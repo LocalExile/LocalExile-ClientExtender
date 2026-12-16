@@ -9,12 +9,17 @@ namespace LocalExile.Client.AssetPipeline.Tests;
 public sealed class DatPatchMergerTests
 {
     [Fact]
-    public void Parse_PassiveJewelSlotsAreReadOnly()
+    public void Parse_ReferenceOnlyTablesAreReadOnly()
     {
         var error = Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse("""
-            {"modId":"test","tables":{"PassiveJewelSlots":{"modify":[{"rowIndex":0,"fields":{"Slot":0}}]}}}
+            {"modId":"test","tables":{"PassiveSkillOverrideTypes":{"modify":[{"rowIndex":0,"fields":{"Id":"x"}}]}}}
             """));
         Assert.Contains("read-only", error.Message);
+
+        var villageError = Assert.Throws<InvalidDataException>(() => DatPatchDocument.Parse("""
+            {"modId":"test","tables":{"VillageBaseStats":{"modify":[{"rowIndex":0,"fields":{"Id":"x"}}]}}}
+            """));
+        Assert.Contains("read-only", villageError.Message);
     }
 
     [Fact]
@@ -685,16 +690,22 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 89 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
-        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + 10 node tables + 41 skill and art tables + gated ActionTypes) must be present
+        // All 101 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + 22 node tables + 41 skill and art tables + gated ActionTypes) must be present
         // in the bundled schema.
-        Assert.Equal(89, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        Assert.Equal(101, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         (string Name, int Stride)[] nodeTables =
         [
             ("PassiveSkills", 354), ("PassiveSkillMasteryGroups", 81), ("PassiveSkillMasteryEffects", 70),
-            ("PassiveSkillOverrides", 156), ("PassiveSkillTattoos", 68),
+            ("PassiveJewelSlots", 77), ("PassiveSkillOverrides", 156), ("PassiveSkillTattoos", 68),
             ("AlternatePassiveSkills", 184), ("PassiveTreeExpansionSkills", 64),
             ("MapDeviceRecipes", 154), ("MapPins", 140), ("MapConnections", 120),
+            ("MemoryLineType", 118), ("DelveRooms", 40),
+            ("LabyrinthSection", 40), ("LabyrinthSectionLayout", 108),
+            ("PantheonPanelLayout", 286), ("VillageShippingPorts", 82),
+            ("DeepwaterRooms", 142), ("SanctumRoomTypes", 101),
+            ("SanctumRooms", 72), ("IncursionRooms", 188),
+            ("DelveFeatures", 212),
         ];
         foreach (var (nodeTable, stride) in nodeTables)
         {
@@ -724,8 +735,7 @@ public sealed class DatPatchMergerTests
         Assert.DoesNotContain("Stats", Dat64SchemaRegistry.AppendableRegistryTables);
         Assert.DoesNotContain("ItemClasses", Dat64SchemaRegistry.AppendableRegistryTables);
         Assert.DoesNotContain("CraftableModTypes", Dat64SchemaRegistry.AppendableRegistryTables);
-        Assert.DoesNotContain("PassiveJewelSlots", Dat64SchemaRegistry.AppendableRegistryTables);
-        Assert.Equal(77, schema.GetRequiredTable("PassiveJewelSlots").RowStride);
+        Assert.DoesNotContain("VillageBaseStats", Dat64SchemaRegistry.AppendableRegistryTables);
 
         // Verified 3.29.3d exact strides
         Assert.Equal(374, schema.GetRequiredTable("BaseItemTypes").RowStride);
@@ -1266,6 +1276,156 @@ public sealed class DatPatchMergerTests
         InvalidOperationException ex464 = Assert.Throws<InvalidOperationException>(() =>
             DatPatchMerger.Merge(stock, [mod464]));
         Assert.Contains("464", ex464.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Merge_RejectsAnExplicitBaseItemTypesHash32ThatIsNotMurmurOfTheId()
+    {
+        InMemoryDat64Source stock = BuildSyntheticStockSource();
+        string Doc(string hash) => $$"""
+        {
+          "schemaVersion": 1,
+          "modId": "hash-check",
+          "tables": {
+            "BaseItemTypes": {
+              "append": [ { "key": "k", "cloneFromId": "Metadata/Items/Currency/CurrencyRemoveMod",
+                "fields": { "Id": "Metadata/Items/Currency/HashCheck", "HASH32": {{hash}} } } ]
+            }
+          }
+        }
+        """;
+
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(Doc("516848240"))]));
+        Assert.Contains("does not match Murmur(Id)", ex.Message, StringComparison.Ordinal);
+
+        uint good = PoeHashing.Hash32("Metadata/Items/Currency/HashCheck");
+        DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(Doc(good.ToString(CultureInfo.InvariantCulture)))]);
+
+        string modifyBadDoc = """
+        {
+          "schemaVersion": 1,
+          "modId": "hash-check-modify",
+          "tables": {
+            "BaseItemTypes": {
+              "modify": [ { "rowIndex": 0, "fields": { "HASH32": 516848240 } } ]
+            }
+          }
+        }
+        """;
+        InvalidOperationException modEx = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(modifyBadDoc)]));
+        Assert.Contains("does not match Murmur(Id)", modEx.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Merge_AppendsMemoryLineTypeWithAutoHash16AndValidatesPantheonParallelArrays()
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema memSchema = schema.GetRequiredTable("MemoryLineType");
+        Dat64TableSchema panSchema = schema.GetRequiredTable("PantheonPanelLayout");
+        int memIdOff = memSchema.TryResolveColumn("Id", out var c1) ? c1!.Offset : throw new InvalidOperationException();
+        int memHashOff = memSchema.TryResolveColumn("HASH16", out var c2) ? c2!.Offset : throw new InvalidOperationException();
+        int panIdOff = panSchema.TryResolveColumn("Id", out var c3) ? c3!.Offset : throw new InvalidOperationException();
+
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MemoryLineType"] = BuildMinimalTableBytes(memSchema, rowCount: 1, (row, buf, data) =>
+            {
+                long idOff = data.AddString("StockMemoryLine");
+                BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(memIdOff, 8), idOff);
+                BinaryPrimitives.WriteUInt16LittleEndian(
+                    buf.AsSpan(memHashOff, 2),
+                    PoeHashing.Hash16Content("StockMemoryLine"));
+            }),
+            ["PantheonPanelLayout"] = BuildMinimalTableBytes(panSchema, rowCount: 1, (row, buf, data) =>
+            {
+                long idOff = data.AddString("StockPantheon");
+                BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(panIdOff, 8), idOff);
+            }),
+        });
+
+        string memPatch = """
+        {
+          "schemaVersion": 1,
+          "modId": "memory-line-test",
+          "tables": {
+            "MemoryLineType": {
+              "append": [ { "key": "custom-mem", "cloneFromIndex": 0, "fields": { "Id": "CustomMemoryLine" } } ]
+            }
+          }
+        }
+        """;
+        DatPatchMergeResult merged = DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(memPatch)]);
+        Assert.True(merged.MergedTables.TryGetValue("MemoryLineType", out byte[]? memBytes));
+        Dat64Table parsedMem = Dat64Table.Parse(memBytes!);
+        Assert.Equal(2, parsedMem.RowCount);
+        ushort expectedHash16 = PoeHashing.Hash16Content("CustomMemoryLine");
+        Assert.Equal(expectedHash16, parsedMem.ReadUInt16(1, memHashOff));
+
+        // PantheonPanelLayout must reject mismatched Effect1_StatsKeys / Effect1_Values lengths.
+        string badPantheon = """
+        {
+          "schemaVersion": 1,
+          "modId": "pantheon-mismatch",
+          "tables": {
+            "PantheonPanelLayout": {
+              "append": [ { "key": "bad-pan", "cloneFromIndex": 0, "fields": {
+                "Id": "CustomPantheon",
+                "Effect1_StatsKeys": [0, 1],
+                "Effect1_Values": [10]
+              } } ]
+            }
+          }
+        }
+        """;
+        InvalidOperationException panEx = Assert.Throws<InvalidOperationException>(() =>
+            DatPatchMerger.Merge(stock, [DatPatchDocument.Parse(badPantheon)]));
+        Assert.Contains("Effect1_StatsKeys", panEx.Message, StringComparison.Ordinal);
+    }
+
+    private static byte[] BuildMinimalTableBytes(
+        Dat64TableSchema schema,
+        int rowCount,
+        Action<int, byte[], SyntheticDataSection> fillRow)
+    {
+        var data = new SyntheticDataSection();
+        byte[] rows = new byte[schema.RowStride * rowCount];
+        for (int r = 0; r < rowCount; r++)
+        {
+            byte[] rowBuf = new byte[schema.RowStride];
+            fillRow(r, rowBuf, data);
+            Buffer.BlockCopy(rowBuf, 0, rows, r * schema.RowStride, schema.RowStride);
+        }
+
+        byte[] dataBytes = data.ToBytes();
+        byte[] full = new byte[4 + rows.Length + 8 + dataBytes.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(full.AsSpan(0, 4), rowCount);
+        Buffer.BlockCopy(rows, 0, full, 4, rows.Length);
+        for (int i = 0; i < 8; i++)
+        {
+            full[4 + rows.Length + i] = 0xBB;
+        }
+        Buffer.BlockCopy(dataBytes, 0, full, 4 + rows.Length + 8, dataBytes.Length);
+        return full;
+    }
+
+    private sealed class SyntheticDataSection
+    {
+        private readonly List<byte> _bytes = [0, 0, 0, 0, 0, 0, 0, 0];
+
+        public long AddString(string value)
+        {
+            long offset = _bytes.Count;
+            _bytes.AddRange(System.Text.Encoding.Unicode.GetBytes(value));
+            _bytes.Add(0);
+            _bytes.Add(0);
+            _bytes.Add(0);
+            _bytes.Add(0);
+            return offset;
+        }
+
+        public byte[] ToBytes() => [.. _bytes];
     }
 
     [Fact]

@@ -431,8 +431,12 @@ public static partial class DatPatchMerger
     private static readonly HashSet<string> NodeTableNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "PassiveSkills", "PassiveSkillMasteryGroups", "PassiveSkillMasteryEffects",
-        "PassiveSkillOverrides", "PassiveSkillTattoos", "AlternatePassiveSkills",
+        "PassiveJewelSlots", "PassiveSkillOverrides", "PassiveSkillTattoos", "AlternatePassiveSkills",
         "PassiveTreeExpansionSkills", "MapDeviceRecipes", "MapPins", "MapConnections",
+        "MemoryLineType", "PantheonPanelLayout", "VillageShippingPorts",
+        "DeepwaterRooms", "SanctumRoomTypes", "SanctumRooms",
+        "IncursionRooms", "DelveFeatures", "DelveRooms",
+        "LabyrinthSection", "LabyrinthSectionLayout",
     };
 
     internal static bool IsNodeTable(string tableName) => NodeTableNames.Contains(tableName);
@@ -927,6 +931,18 @@ public static partial class DatPatchMerger
                                 }
                             }
                         }
+                        else if (explicitH32 && schema.Name.Equals("BaseItemTypes", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // The client resolves item bases by Murmur(Id); reject mismatched explicit HASH32 on modify as well as append.
+                            string srcName = schema.Policy.Hash32SourceColumn ?? schema.PrimaryIdColumn?.Name ?? "Id";
+                            uint expected = ComputeStringHash(schema.Policy.Hash32, ReadHashSource(state, rowBytes, srcName));
+                            uint actualH32 = BinaryPrimitives.ReadUInt32LittleEndian(rowBytes.AsSpan(modH32.Offset, 4));
+                            if (actualH32 != expected)
+                            {
+                                throw new InvalidOperationException(
+                                    $"BaseItemTypes.HASH32 0x{actualH32:X8} on row {targetRow} in mod '{mod.ModId}' does not match Murmur(Id) 0x{expected:X8}; omit HASH32 to auto-compute it.");
+                            }
+                        }
                         else if (!explicitH32 &&
                             schema.Policy.Hash32 is Dat64Hash32Policy.Murmur2Utf8Seed0 or Dat64Hash32Policy.Murmur2Utf8SeedC58F1A7B)
                         {
@@ -1138,6 +1154,17 @@ public static partial class DatPatchMerger
                     {
                         throw new InvalidOperationException(
                             $"{state.Schema.Name}.HASH32 (0x{hash32:X8}) does not match referenced MtxTypes.HASH32 (0x{expectedMtxHash:X8}) while appending '{entry.Key}' for mod '{mod.ModId}'.");
+                    }
+
+                    // The client resolves item bases by Murmur(Id); any other BaseItemTypes HASH32 makes the item invisible.
+                    if (state.Schema.Name.Equals("BaseItemTypes", StringComparison.OrdinalIgnoreCase))
+                    {
+                        uint expected = ComputeAutoHash32(state, rowBytes, entry.Key, tableStates, registry, source, auxReadTables);
+                        if (hash32 != expected)
+                        {
+                            throw new InvalidOperationException(
+                                $"BaseItemTypes.HASH32 0x{hash32:X8} for '{entry.Key}' in mod '{mod.ModId}' does not match Murmur(Id) 0x{expected:X8}; omit HASH32 to auto-compute it.");
+                        }
                     }
                 }
                 else

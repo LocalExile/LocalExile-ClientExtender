@@ -1837,3 +1837,23 @@ public unsafe struct NmAbiTable
     public delegate* unmanaged[Cdecl]<ulong, NmStatus> ActionClearOverride;
     public delegate* unmanaged[Cdecl]<NmActionDiagnostics*, NmStatus> ActionGetDiagnostics;
 }
+
+/// <summary>Matches <c>nm_atlas_widget_desc_t</c> (672 bytes, zero hidden padding).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmAtlasWidgetDesc
+{
+    public uint StructSize;
+    public uint Kind;
+    public int Progress;
+    public int MaxProgress;
+    public byte IsActive;
+    public byte Reserved0;
+    public ushort Reserved1;
+    public float OffsetX;
+    public float OffsetY;
+    public uint Reserved2;
+    public fixed byte Title[64];
+    public fixed byte Tooltip[256];
+    public fixed byte ActiveTooltip[256];
+    public fixed byte Text[64];
+}

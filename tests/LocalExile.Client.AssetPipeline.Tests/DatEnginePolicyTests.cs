@@ -435,20 +435,20 @@ public sealed class DatEnginePolicyTests
             {"tables":[
               {"name":"Music","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"i32"}]},
               {"name":"GameObjectTasks","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"i32"}]},
-              {"name":"IncursionRooms","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"u32"}]},
+              {"name":"LabyrinthCraftOptions","columns":[{"name":"Id","type":"string"},{"name":"HASH16","type":"u32"}]},
               {"name":"SanctumPersistentEffects","columns":[{"name":"Name","type":"string"},{"name":"HASH16","type":"i32"}]}
             ]}
             """);
         var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
         {
             ["Music"] = Table(12), ["GameObjectTasks"] = Table(12),
-            ["IncursionRooms"] = Table(12), ["SanctumPersistentEffects"] = Table(12),
+            ["LabyrinthCraftOptions"] = Table(12), ["SanctumPersistentEffects"] = Table(12),
         });
         var patch = DatPatchDocument.Parse("""
             {"modId":"test","tables":{
               "Music":{"append":[{"key":"m","fields":{"Id":"Strength1"}}]},
               "GameObjectTasks":{"append":[{"key":"g","fields":{"Id":"Sweep"}}]},
-              "IncursionRooms":{"append":[{"key":"r","fields":{"Id":"Strength1"}}]},
+              "LabyrinthCraftOptions":{"append":[{"key":"r","fields":{"Id":"Strength1"}}]},
               "SanctumPersistentEffects":{"append":[
                 {"key":"s1","fields":{"Name":"Boon"}},
                 {"key":"s2","fields":{"Name":"Boon"}},
@@ -461,12 +461,28 @@ public sealed class DatEnginePolicyTests
         Assert.Equal(22100, Dat64Table.Parse(result.MergedTables["Music"]).ReadInt32(1, 8));
         Assert.Equal((ushort)36657, result.RowMap.Tables["GameObjectTasks"].Entries["g"].Hash16);
         Assert.Equal(36657, Dat64Table.Parse(result.MergedTables["GameObjectTasks"]).ReadInt32(1, 8));
-        Assert.Equal((ushort)22100, result.RowMap.Tables["IncursionRooms"].Entries["r"].Hash16);
-        Assert.Equal(22100u, Dat64Table.Parse(result.MergedTables["IncursionRooms"]).ReadUInt32(1, 8));
+        Assert.Equal((ushort)22100, result.RowMap.Tables["LabyrinthCraftOptions"].Entries["r"].Hash16);
+        Assert.Equal(22100u, Dat64Table.Parse(result.MergedTables["LabyrinthCraftOptions"]).ReadUInt32(1, 8));
         ushort boonHash = PoeHashing.Hash16Content("Boon");
         Assert.Equal(boonHash, result.RowMap.Tables["SanctumPersistentEffects"].Entries["s1"].Hash16);
         Assert.Equal(boonHash, result.RowMap.Tables["SanctumPersistentEffects"].Entries["s2"].Hash16);
         Assert.Equal((ushort)4242, result.RowMap.Tables["SanctumPersistentEffects"].Entries["s4"].Hash16);
+
+        // IncursionRooms is bundled as an offline node table with a verified 3.29.3d layout; verify its u32 HASH16 policy against the real layout.
+        var defaultRegistry = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema incursionSchema = defaultRegistry.GetRequiredTable("IncursionRooms");
+        var incursionSource = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["IncursionRooms"] = Table(incursionSchema.RowStride),
+        });
+        var incursionPatch = DatPatchDocument.Parse("""
+            {"modId":"test-incursion","tables":{
+              "IncursionRooms":{"append":[{"key":"r","fields":{"Id":"Strength1"}}]}
+            }}
+            """);
+        var incursionResult = DatPatchMerger.Merge(incursionSource, [incursionPatch], defaultRegistry);
+        Assert.Equal((ushort)22100, incursionResult.RowMap.Tables["IncursionRooms"].Entries["r"].Hash16);
+        Assert.Equal(22100u, Dat64Table.Parse(incursionResult.MergedTables["IncursionRooms"]).ReadUInt32(1, incursionSchema.Hash16Column!.Offset));
     }
 
     [Fact]

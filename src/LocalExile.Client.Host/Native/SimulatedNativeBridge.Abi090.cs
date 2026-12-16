@@ -1107,6 +1107,238 @@ public sealed partial class SimulatedNativeBridge
         cb?.Invoke(fixedDt);
     }
 
+    private readonly Dictionary<uint, SimulatedAtlasWidget> _simAtlasWidgets = [];
+    private uint _nextSimAtlasWidgetId = 1;
+    private Action<uint>? _simAtlasWidgetClickCallback;
+    private long _simAtlasWidgetClickToken;
+
+    /// <summary>Snapshot of a custom Central Atlas widget registered against <see cref="SimulatedNativeBridge"/>.</summary>
+    public sealed record SimulatedAtlasWidget(
+        uint WidgetId,
+        LocalExile.Client.Sdk.AtlasWidgetKind Kind,
+        string Title,
+        string Text,
+        string Tooltip,
+        string ActiveTooltip,
+        int Progress,
+        int MaxProgress,
+        bool IsActive,
+        float OffsetX,
+        float OffsetY);
+
+    // Mirrors kMaxRegisteredAtlasWidgets in src/native-shim/src/atlas_widgets_patch.cpp.
+    private const int MaxSimulatedAtlasWidgets = 32;
+
+    // Mirrors the native NmAtlasWidgetDesc fixed buffers (Title/Text 64 bytes, Tooltip/ActiveTooltip
+    // 256 bytes, NUL-terminated): keep at most capacity-1 UTF-8 bytes without splitting a code point.
+    private static string TruncateSimulatedAtlasUtf8(string? value, int capacity)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        int maxBytes = capacity - 1;
+        if (System.Text.Encoding.UTF8.GetByteCount(value) <= maxBytes)
+        {
+            return value;
+        }
+
+        Span<byte> buf = stackalloc byte[maxBytes];
+        System.Text.Encoder encoder = System.Text.Encoding.UTF8.GetEncoder();
+        encoder.Convert(value.AsSpan(), buf, flush: true, out _, out int written, out _);
+        return System.Text.Encoding.UTF8.GetString(buf[..written]);
+    }
+    private const float MaxSimulatedAtlasWidgetOffset = 10_000f;
+
+    /// <summary>Controls whether simulated Central Atlas widget support is advertised.</summary>
+    public bool EnableSimulatedAtlasWidgets { get; set; } = true;
+
+    /// <inheritdoc/>
+    public bool SupportsAtlasWidgets => !Volatile.Read(ref _disposed) && EnableSimulatedAtlasWidgets;
+
+    private static bool IsValidSimulatedAtlasWidgetArgs(
+        LocalExile.Client.Sdk.AtlasWidgetKind kind,
+        int progress,
+        int maxProgress,
+        float offsetX,
+        float offsetY) =>
+        (kind == LocalExile.Client.Sdk.AtlasWidgetKind.Beacon || kind == LocalExile.Client.Sdk.AtlasWidgetKind.Counter)
+        && progress >= 0
+        && maxProgress >= 0
+        && float.IsFinite(offsetX) && MathF.Abs(offsetX) <= MaxSimulatedAtlasWidgetOffset
+        && float.IsFinite(offsetY) && MathF.Abs(offsetY) <= MaxSimulatedAtlasWidgetOffset;
+
+    /// <inheritdoc/>
+    public uint RegisterAtlasWidget(
+        LocalExile.Client.Sdk.AtlasWidgetKind kind,
+        string? title,
+        string? text,
+        string? tooltip,
+        string? activeTooltip,
+        int progress,
+        int maxProgress,
+        bool isActive,
+        float offsetX,
+        float offsetY)
+    {
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasWidgets
+            || !IsValidSimulatedAtlasWidgetArgs(kind, progress, maxProgress, offsetX, offsetY))
+        {
+            return 0;
+        }
+
+        lock (_gate)
+        {
+            if (_nextSimAtlasWidgetId == 0 || _simAtlasWidgets.Count >= MaxSimulatedAtlasWidgets)
+            {
+                return 0;
+            }
+
+            uint id = _nextSimAtlasWidgetId++;
+            _simAtlasWidgets[id] = new SimulatedAtlasWidget(
+                id,
+                kind,
+                TruncateSimulatedAtlasUtf8(title, 64),
+                TruncateSimulatedAtlasUtf8(text, 64),
+                TruncateSimulatedAtlasUtf8(tooltip, 256),
+                TruncateSimulatedAtlasUtf8(activeTooltip, 256),
+                progress,
+                maxProgress,
+                isActive,
+                offsetX,
+                offsetY);
+            return id;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool UpdateAtlasWidget(
+        uint widgetId,
+        LocalExile.Client.Sdk.AtlasWidgetKind kind,
+        string? title,
+        string? text,
+        string? tooltip,
+        string? activeTooltip,
+        int progress,
+        int maxProgress,
+        bool isActive,
+        float offsetX,
+        float offsetY)
+    {
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasWidgets
+            || !IsValidSimulatedAtlasWidgetArgs(kind, progress, maxProgress, offsetX, offsetY))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (!_simAtlasWidgets.ContainsKey(widgetId))
+            {
+                return false;
+            }
+
+            _simAtlasWidgets[widgetId] = new SimulatedAtlasWidget(
+                widgetId,
+                kind,
+                TruncateSimulatedAtlasUtf8(title, 64),
+                TruncateSimulatedAtlasUtf8(text, 64),
+                TruncateSimulatedAtlasUtf8(tooltip, 256),
+                TruncateSimulatedAtlasUtf8(activeTooltip, 256),
+                progress,
+                maxProgress,
+                isActive,
+                offsetX,
+                offsetY);
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool UnregisterAtlasWidget(uint widgetId)
+    {
+        if (Volatile.Read(ref _disposed))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            return _simAtlasWidgets.Remove(widgetId);
+        }
+    }
+
+    /// <inheritdoc/>
+    public void ClearAtlasWidgets()
+    {
+        if (Volatile.Read(ref _disposed))
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _simAtlasWidgets.Clear();
+        }
+    }
+
+    /// <inheritdoc/>
+    public IDisposable RegisterAtlasWidgetClickCallback(Action<uint> onClick)
+    {
+        ArgumentNullException.ThrowIfNull(onClick);
+        long token;
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return new ActionDisposable(static () => { });
+            }
+
+            token = ++_simAtlasWidgetClickToken;
+            _simAtlasWidgetClickCallback = onClick;
+        }
+
+        return new ActionDisposable(() =>
+        {
+            lock (_gate)
+            {
+                if (_simAtlasWidgetClickToken == token)
+                {
+                    _simAtlasWidgetClickCallback = null;
+                    _simAtlasWidgetClickToken = 0;
+                }
+            }
+        });
+    }
+
+    /// <summary>Returns a snapshot of all currently registered simulated Central Atlas widgets.</summary>
+    public IReadOnlyList<SimulatedAtlasWidget> GetSimulatedAtlasWidgets()
+    {
+        lock (_gate)
+        {
+            return [.. _simAtlasWidgets.Values.OrderBy(w => w.WidgetId)];
+        }
+    }
+
+    /// <summary>Dispatches a simulated player click on a registered Central Atlas beacon.</summary>
+    public bool SimulateAtlasWidgetClick(uint widgetId)
+    {
+        Action<uint>? cb;
+        lock (_gate)
+        {
+            if (!_simAtlasWidgets.TryGetValue(widgetId, out var widget) || widget.Kind != LocalExile.Client.Sdk.AtlasWidgetKind.Beacon)
+            {
+                return false;
+            }
+
+            cb = _simAtlasWidgetClickCallback;
+        }
+
+        cb?.Invoke(widgetId);
+        return cb is not null;
+    }
+
     private static List<ItemModInfo> FilterModsByMask(List<ItemModInfo> mods, ItemModKindMask mask)
     {
         if (mask == ItemModKindMask.All)

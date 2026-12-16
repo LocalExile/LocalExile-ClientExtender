@@ -16,6 +16,7 @@
   - [Platform DX & Deep Game-State](guides/platform-dx-and-gamestate.md)
   - [ServerBridge & Registries](guides/server-bridge.md)
   - [Content, Assets & Packaging](guides/content-and-assets.md)
+  - [Passive Trees, Atlas & Node Systems](guides/passive-and-node-systems.md)
   - [Importing Assets](guides/importing-assets.md)
   - [Testing & Live Proton](guides/testing-and-proton.md)
   - [Harvest Garden Walkthrough](guides/harvest-garden-walkthrough.md)
@@ -35,6 +36,7 @@
   - [Address Library](architecture/address-library.md)
   - [Patcher & Native Shim](architecture/patcher-and-shim.md)
   - [Waypoint Integration](architecture/waypoint-integration.md)
+  - [PassiveGraphAPI RFC](architecture/passive-graph-api-rfc.md)
 
 - **Verification Reports**
   - [Spike R1 Proton Results](reports/r1-proton-results.md)

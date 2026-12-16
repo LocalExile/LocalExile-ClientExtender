@@ -1393,6 +1393,14 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
     const NtApi& nt = nt_api();
     const bool skip_freeze_for_wine = nt.is_wine && !hook_test::force_thread_freeze.load(std::memory_order_relaxed);
     if (!nt.next_thread || !nt.query_system || skip_freeze_for_wine) {
+        if (chain->body_active) {
+            if (!skip_freeze_for_wine) return false;
+            const auto& expected = installing ? chain->original_bytes : chain->pending_patch;
+            if (((!installing || chain->has_body_edits) && chain->body_active->load()) ||
+                std::memcmp(target, expected.data(), len) != 0) {
+                return false;
+            }
+        }
         if (skip_freeze_for_wine) {
             try {
                 static std::once_flag wine_bypass_log_once;
@@ -1423,6 +1431,30 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
         if (g_freeze_threads.size() < want) g_freeze_threads.resize(want);
         if (g_freeze_info.empty()) g_freeze_info.resize(64 * 1024); // 512 KiB, grows on demand
 
+        uintptr_t function_end = chain->target_address + len;
+        uintptr_t detour_begin = 0, detour_end = 0;
+        if (chain->body_active) {
+            MEMORY_BASIC_INFORMATION text{};
+            if (!VirtualQuery(target, &text, sizeof(text)) ||
+                reinterpret_cast<uintptr_t>(target) + len > reinterpret_cast<uintptr_t>(text.BaseAddress) + text.RegionSize) {
+                return false;
+            }
+            DWORD64 base = 0;
+            if (auto* entry = RtlLookupFunctionEntry(chain->target_address, &base, nullptr)) {
+                function_end = base + entry->EndAddress;
+                if (function_end < chain->target_address + len) return false;
+            }
+            if (!installing) {
+                // A caller can be between the entry jump and the detour's active counter.
+                detour_begin = reinterpret_cast<uintptr_t>(chain->raw_detours.front().detour_fn);
+                if (auto* entry = RtlLookupFunctionEntry(detour_begin, &base, nullptr)) {
+                    detour_begin = base + entry->BeginAddress;
+                    detour_end = base + entry->EndAddress;
+                } else {
+                    detour_end = detour_begin + 1;
+                }
+            }
+        }
         DWORD old_protect = 0;
         if (take_injected_failure(hook_test::fail_protect) ||
             !VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old_protect)) {
@@ -1460,6 +1492,15 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
             return ok;
         };
 
+        if (chain->body_active) {
+            const auto& expected = installing ? chain->original_bytes : chain->pending_patch;
+            if (((!installing || chain->has_body_edits) && chain->body_active->load()) ||
+                std::memcmp(target, expected.data(), len) != 0) {
+                finish(false);
+                return failed("hook target active or bytes changed during rewrite", 0, 0);
+            }
+        }
+
         // Pass 1: read every frozen thread's RIP and decide where it goes. Nothing is changed yet, so a thread whose
         // context cannot be read fails the rewrite cleanly.
         const auto target_addr = reinterpret_cast<uintptr_t>(target);
@@ -1477,6 +1518,51 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
                 return failed("GetThreadContext failed on a frozen thread", t.tid, err);
             }
             const uintptr_t rip = static_cast<uintptr_t>(ctx.Rip);
+            if (chain->body_active) {
+                // A body rewrite cannot relocate a partially executed function. Also reject
+                // stock calls parked in a callee with a return address in this function.
+                auto inside = [&](uintptr_t ip) { return ip > target_addr && ip < function_end; };
+                if ((chain->has_body_edits && inside(rip)) || (rip >= detour_begin && rip < detour_end) ||
+                    (rip >= tramp_addr && rip < tramp_addr + chain->trampoline_page_size) ||
+                    (rip >= reinterpret_cast<uintptr_t>(chain->head_stub_page) &&
+                     rip < reinterpret_cast<uintptr_t>(chain->head_stub_page) + chain->head_stub_size)) {
+                    finish(false);
+                    return failed("frozen thread RIP inside hooked function/detour", t.tid, 0);
+                }
+                // A non-inlined guard can be suspended before incrementing the active count.
+                if (!installing || chain->has_body_edits) {
+                    MEMORY_BASIC_INFORMATION stack{};
+                    if (!VirtualQuery(reinterpret_cast<void*>(ctx.Rsp), &stack, sizeof(stack)) ||
+                        stack.State != MEM_COMMIT || (stack.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+                        const DWORD err = GetLastError();
+                        finish(false);
+                        return failed("VirtualQuery failed on frozen thread stack", t.tid, err);
+                    }
+                    const auto end = reinterpret_cast<uintptr_t>(stack.BaseAddress) + stack.RegionSize;
+                    uintptr_t words[256];
+                    const uintptr_t raw_sp = static_cast<uintptr_t>(ctx.Rsp);
+                    const uintptr_t aligned_sp = (raw_sp + sizeof(uintptr_t) - 1u) & ~(sizeof(uintptr_t) - 1u);
+                    if (aligned_sp >= raw_sp) {
+                        for (auto sp = aligned_sp; sp < end && (end - sp) >= sizeof(uintptr_t);) {
+                            const size_t avail = (end - sp) & ~(sizeof(uintptr_t) - 1u);
+                            const size_t size = std::min<size_t>(avail, sizeof(words));
+                            if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(sp), words, size, nullptr)) {
+                                const DWORD err = GetLastError();
+                                finish(false);
+                                return failed("ReadProcessMemory failed on frozen thread stack", t.tid, err);
+                            }
+                            for (size_t j = 0; j < size / sizeof(uintptr_t); ++j) {
+                                const auto ret = words[j];
+                                if (installing ? inside(ret) : (ret > detour_begin && ret < detour_end)) {
+                                    finish(false);
+                                    return failed("frozen thread stack references hooked function/detour", t.tid, 0);
+                                }
+                            }
+                            sp += size;
+                        }
+                    }
+                }
+            }
             t.old_rip = rip;
             if (installing) {
                 // RIP == target is fine: the thread will execute the new jump.
@@ -1972,11 +2058,16 @@ bool HookEngine::user_shadow_stack_enabled() {
 HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
     uint64_t    target_address,
     const char* expected_bytes_hex,
-    nm_status_t& out_status) {
+    nm_status_t& out_status,
+    const InlineBody* body) {
     out_status = NM_OK;
     const uint64_t key = make_chain_key(NM_HOOK_INLINE_DETOUR, target_address);
     auto it = chains_.find(key);
     if (it != chains_.end()) {
+        if (body || it->second->body_active) {
+            out_status = NM_ERR_INVALID_ARG;
+            return nullptr;
+        }
         if (expected_bytes_hex != nullptr && expected_bytes_hex[0] != '\0') {
             // Verify bytes [0 .. min(N, S)-1] against saved original_bytes (since the
             // stolen prologue at target_address is already patched) and any tail bytes
@@ -2173,6 +2264,36 @@ HookEngine::TargetChain* HookEngine::get_or_create_inline_chain_locked(
     } else {
         emit_abs_jmp_x64(patch, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(head_stub)));
     }
+    if (body) {
+        // Defer publication until the detour and its original are linked. The prologue and
+        // both body edits then commit (or restore) as a single frozen rewrite.
+        try {
+            const auto& a = body->first;
+            const auto& b = body->second;
+            if (!body->active) return fail();
+            if (!a.size && !b.size && !a.bytes && !b.bytes && !a.address && !b.address) {
+                chain->body_active = body->active;
+                chain->pending_patch.assign(patch, patch + stolen_len);
+                return chain;
+            }
+            chain->has_body_edits = true;
+            if (!a.bytes || !b.bytes || !a.size || !b.size ||
+                a.address < target_address + stolen_len || b.address <= a.address ||
+                a.size > b.address - a.address || b.address - target_address > 4096 ||
+                b.size > 4096 - (b.address - target_address)) return fail();
+            const auto size = b.address - target_address + b.size;
+            chain->body_active = body->active;
+            chain->original_bytes.assign(target_ptr, target_ptr + size);
+            chain->pending_patch = chain->original_bytes;
+            std::memcpy(chain->pending_patch.data(), patch, stolen_len);
+            for (const auto& edit : {a, b}) {
+                std::memcpy(chain->pending_patch.data() + (edit.address - target_address), edit.bytes, edit.size);
+            }
+            return chain;
+        } catch (...) {
+            return fail();
+        }
+    }
     if (!patch_prologue(chain, patch, true)) {
         return fail();
     }
@@ -2289,7 +2410,7 @@ void HookEngine::retire_empty_chain_locked(TargetChain* chain) {
 
     bool restored = false;
     if (chain->kind == NM_HOOK_INLINE_DETOUR) {
-        restored = patch_prologue(chain, chain->original_bytes.data(), false);
+        restored = chain->body_active || patch_prologue(chain, chain->original_bytes.data(), false);
     } else {
         auto* slot_ptr = reinterpret_cast<void**>(static_cast<uintptr_t>(chain->target_address));
         restored = write_protected_memory(slot_ptr, &chain->original_vtable_fn, sizeof(void*));
@@ -2342,6 +2463,14 @@ nm_status_t HookEngine::install_raw_locked(
     // Publish before relinking: from the relink on, the detour can run on a game thread and call its trampoline.
     publish_out_slot(out_trampoline, next_stub);
     relink_chain_locked(chain);
+    if (chain->body_active && !patch_prologue(chain, chain->pending_patch.data(), true)) {
+        publish_out_slot(out_trampoline, nullptr);
+        handles_.erase(handle);
+        chain->raw_detours.pop_back();
+        free_exec_page(next_stub, kNextStubSize);
+        retire_empty_chain_locked(chain);
+        return NM_ERR_ALLOC_FAILED;
+    }
 
     *out_handle = handle;
     return NM_OK;
@@ -2352,7 +2481,8 @@ nm_status_t HookEngine::install_inline(
     const char*       expected_bytes_hex,
     void*             detour_fn,
     void**            out_trampoline,
-    nm_hook_handle_t* out_handle) noexcept {
+    nm_hook_handle_t* out_handle,
+    const InlineBody* body) noexcept {
     if (target_address == 0 || detour_fn == nullptr || out_handle == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -2362,7 +2492,7 @@ nm_status_t HookEngine::install_inline(
         sweep_retired_stubs_locked(false);
 
         nm_status_t st = NM_OK;
-        TargetChain* chain = get_or_create_inline_chain_locked(target_address, expected_bytes_hex, st);
+        TargetChain* chain = get_or_create_inline_chain_locked(target_address, expected_bytes_hex, st, body);
         if (!chain) {
             return st;
         }
@@ -2544,6 +2674,9 @@ nm_status_t HookEngine::remove_locked(nm_hook_handle_t handle) {
     retired_chains_.reserve(retired_chains_.size() + 1);
 
     TargetChain* chain = cit->second;
+    if (chain->body_active && !patch_prologue(chain, chain->original_bytes.data(), false)) {
+        return NM_ERR_ALLOC_FAILED;
+    }
     if (loc.sub_kind == HandleLocation::RawDetour) {
         for (auto it = chain->raw_detours.begin(); it != chain->raw_detours.end(); ++it) {
             if (it->handle == handle) {

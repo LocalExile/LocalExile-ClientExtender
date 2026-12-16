@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `164`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `170`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -13,6 +13,12 @@
 
 | Type | Kind | Namespace | Summary |
 |---|---|---|---|
+| [`AtlasWidgetKind`](#atlaswidgetkind) | `enum` | `LocalExile.Client.Sdk` | Kind of custom widget rendered in the central Atlas of Worlds boss-tracker area. |
+| [`AtlasBeaconOptions`](#atlasbeaconoptions) | `record` | `LocalExile.Client.Sdk` | Configuration for registering or updating a custom Central Atlas beacon widget. |
+| [`AtlasCounterOptions`](#atlascounteroptions) | `record` | `LocalExile.Client.Sdk` | Configuration for registering or updating a custom Central Atlas counter plaque widget. |
+| [`IAtlasWidgetHandle`](#iatlaswidgethandle) | `interface` | `LocalExile.Client.Sdk` | Live handle to a registered Central Atlas widget (beacon or counter plaque). |
+| [`IAtlasWidgetService`](#iatlaswidgetservice) | `interface` | `LocalExile.Client.Sdk` | Service for registering custom Central Atlas beacons and counter plaques alongside the stock primordial boss trackers. Zero widgets are registered by default. |
+| [`NullAtlasWidgetService`](#nullatlaswidgetservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback implementation of `IAtlasWidgetService`. |
 | [`ModSettingKind`](#modsettingkind) | `enum` | `LocalExile.Client.Sdk` | Control/value kind of a declarative mod setting field rendered in the ImGui Mod Settings tab and MCM. |
 | [`ModSettingField`](#modsettingfield) | `record` | `LocalExile.Client.Sdk` | Metadata describing a single user-configurable setting declared in a mod's `settings.json` or inferred from its settings POCO/record type. |
 | [`ModSettingsSchema`](#modsettingsschema) | `record` | `LocalExile.Client.Sdk` | Parsed settings schema and default JSON payload for a client mod. |
@@ -179,6 +185,156 @@
 | [`IRawMemory`](#irawmemory) | `interface` | `LocalExile.Client.Sdk.Raw` | Low-level raw memory, native call, and hook surface. Only accessible to mods that explicitly declare `rawAccess: true` in their manifest. |
 
 ## Namespace `LocalExile.Client.Sdk`
+
+### `AtlasWidgetKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasWidgetTypes.cs`
+
+Kind of custom widget rendered in the central Atlas of Worlds boss-tracker area.
+
+```csharp
+public enum AtlasWidgetKind: uint
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Beacon = 1` | Custom central Atlas beacon/boss tracker button with progress counter and active glow state. |
+| `Counter = 2` | Custom central Atlas centered counter plaque with hover-only tooltip. |
+
+---
+
+### `AtlasBeaconOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasWidgetTypes.cs`
+
+Configuration for registering or updating a custom Central Atlas beacon widget.
+
+```csharp
+public sealed record AtlasBeaconOptions(string Title, string Tooltip, string? ActiveTooltip = null, int Progress = 0, int MaxProgress = 10, bool IsActive = false, float OffsetX = 0f, float OffsetY = 0f, Action? OnClick = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Title` | Short fallback title shown when `MaxProgress` is 0. |
+| `string Tooltip` | Default hover tooltip text. |
+| `string? ActiveTooltip = null` | Optional hover tooltip text shown when `IsActive` is `true`. |
+| `int Progress = 0` | Current progress numerator (>= 0). |
+| `int MaxProgress = 10` | Progress denominator (>= 0). When > 0, renders `Progress/MaxProgress`. |
+| `bool IsActive = false` | Whether the beacon's active glow state is enabled. |
+| `float OffsetX = 0f` | Horizontal offset in UI units relative to Maven's central tracker. |
+| `float OffsetY = 0f` | Vertical offset in UI units relative to Maven's central tracker. |
+| `Action? OnClick = null` | Optional callback invoked when the player clicks the beacon. |
+
+---
+
+### `AtlasCounterOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasWidgetTypes.cs`
+
+Configuration for registering or updating a custom Central Atlas counter plaque widget.
+
+```csharp
+public sealed record AtlasCounterOptions(string Text, string? Tooltip = null, float OffsetX = 0f, float OffsetY = 0f)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Text` | Centered plaque text (for example `"4/12"` or `"Tier 16"`). |
+| `string? Tooltip = null` | Optional hover-only tooltip text. |
+| `float OffsetX = 0f` | Horizontal offset in UI units relative to Maven's central tracker. |
+| `float OffsetY = 0f` | Vertical offset in UI units relative to Maven's central tracker. |
+
+---
+
+### `IAtlasWidgetHandle`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasWidgetTypes.cs`
+
+Live handle to a registered Central Atlas widget (beacon or counter plaque).
+
+```csharp
+public interface IAtlasWidgetHandle: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `uint WidgetId { get; }` | Native widget identifier assigned by the host, or `0` if unavailable/unregistered. |
+| `AtlasWidgetKind Kind { get; }` | Widget kind (`Beacon` or `Counter`). |
+| `bool IsRegistered { get; }` | `true` while the widget remains registered with the host. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void UpdateBeacon(AtlasBeaconOptions options)` | Updates a registered beacon widget's progress, active state, offset, text, and click handler. |
+| `void UpdateCounter(AtlasCounterOptions options)` | Updates a registered counter plaque's text, hover tooltip, and offset. |
+| `void Unregister()` | Unregisters and hides the widget from the Atlas screen. Idempotent. |
+
+---
+
+### `IAtlasWidgetService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasWidgetTypes.cs`
+
+Service for registering custom Central Atlas beacons and counter plaques alongside the stock primordial boss trackers. Zero widgets are registered by default.
+
+```csharp
+public interface IAtlasWidgetService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool IsAvailable { get; }` | `true` when the host bridge supports Central Atlas widgets. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IAtlasWidgetHandle RegisterBeacon(AtlasBeaconOptions options)` | Registers a custom Central Atlas beacon widget and returns a handle to update or remove it. |
+| `IAtlasWidgetHandle RegisterCounter(AtlasCounterOptions options)` | Registers a custom Central Atlas counter plaque widget and returns a handle to update or remove it. |
+
+---
+
+### `NullAtlasWidgetService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasWidgetTypes.cs`
+
+No-op fallback implementation of `IAtlasWidgetService`.
+
+```csharp
+public sealed class NullAtlasWidgetService: IAtlasWidgetService
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public static readonly NullAtlasWidgetService Instance` | Singleton instance. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsAvailable { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IAtlasWidgetHandle RegisterBeacon(AtlasBeaconOptions options)` | — |
+| `public IAtlasWidgetHandle RegisterCounter(AtlasCounterOptions options)` | — |
+
+---
 
 ### `ModSettingKind`
 

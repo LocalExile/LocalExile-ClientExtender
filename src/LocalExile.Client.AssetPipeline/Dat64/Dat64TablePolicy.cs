@@ -43,6 +43,8 @@ public sealed record Dat64TablePolicy
         ("AdditionalStats", "AdditionalStatsValues"),
         ("SpawnWeight_Tags", "SpawnWeight_Values"), ("SpawnWeight_TagsKeys", "SpawnWeight_Values"),
         ("GenerationWeight_TagsKeys", "GenerationWeight_Values"),
+        ("Effect1_StatsKeys", "Effect1_Values"), ("Effect2_StatsKeys", "Effect2_Values"),
+        ("Effect3_StatsKeys", "Effect3_Values"), ("Effect4_StatsKeys", "Effect4_Values"),
     ];
 
     private static readonly Dat64TablePolicy Default = new();
@@ -93,7 +95,7 @@ public sealed record Dat64TablePolicy
         Register(new() { Hash16 = fold }, "WorldAreas", "MonsterVarieties", "NPCs", "ItemVisualIdentity",
             "ItemVisualEffect", "Music", "AtlasNode", "PassiveSkillMasteryEffects", "PassiveSkillOverrides",
             "Achievements", "AlternateQualityTypes", "HarvestCraftOptions", "IncursionRooms", "LabyrinthCraftOptions",
-            "MercenaryBuilds", "MercenaryFlavourText", "MercenarySupports",
+            "MercenaryBuilds", "MercenaryFlavourText", "MercenarySupports", "MemoryLineType",
             "SentinelPassives", "UltimatumEncounters", "UltimatumItemisedRewards", "UltimatumModifiers");
         // SanctumPersistentEffects hashes display Name with repeated values intentionally sharing HASH16 (129/129).
         Register(new() { Hash16 = Dat64Hash16Policy.FoldMurmur2SeedC58F1A7BNonUnique, Hash16SourceColumn = "Name" }, "SanctumPersistentEffects");

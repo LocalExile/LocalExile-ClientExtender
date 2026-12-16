@@ -2,6 +2,7 @@
 
 #include "nativemods_abi.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -41,9 +42,75 @@ private:
     alignas(std::atomic_ref<void*>::required_alignment) mutable void* raw_ = nullptr;
 };
 
+// Initialization and shutdown advance the epoch under the host's init mutex.
+struct HookStartup {
+    std::atomic<uint64_t> epoch{0};
+
+    std::unique_lock<std::mutex> enter(std::mutex& mutex, uint64_t expected) const {
+        std::unique_lock lock(mutex);
+        if (epoch != expected) return {};
+        return lock;
+    }
+};
+
+// Only the installer or remover owns the handles. Neither holds a service lock across thread suspension.
+template <size_t N>
+class HookBatch {
+    enum class State { Idle, Installing, Cancelled, Ready, Removing, Retry };
+    std::atomic<State> state{State::Idle};
+    std::array<nm_hook_handle_t, N> handles{};
+    size_t count = 0;
+
+    template <typename Remove, typename Reset>
+    bool rollback(Remove remove, Reset reset) noexcept {
+        while (count && !active.load() && remove(handles[count - 1])) --count;
+        if (count || active.load()) {
+            state.store(State::Retry);
+            return false;
+        }
+        reset();
+        state.store(State::Idle);
+        return true;
+    }
+
+public:
+    std::atomic<uint32_t> active{0};
+    bool ready() const noexcept { return state.load() == State::Ready; }
+
+    template <typename Install, typename Remove, typename Reset>
+    bool install(Install arm, Remove remove, Reset reset) noexcept {
+        State expected = State::Idle;
+        if (!state.compare_exchange_strong(expected, State::Installing)) return expected == State::Ready;
+        auto add = [&](nm_hook_handle_t handle) {
+            handles[count++] = handle;
+            return state.load() == State::Installing;
+        };
+        expected = State::Installing;
+        if (arm(add) && state.compare_exchange_strong(expected, State::Ready)) return true;
+        rollback(remove, reset);
+        return false;
+    }
+
+    template <typename Remove, typename Reset>
+    bool uninstall(Remove remove, Reset reset) noexcept {
+        State expected = state.load();
+        for (;;) {
+            if (expected == State::Idle) return true;
+            if (expected == State::Cancelled || expected == State::Removing) return false;
+            const auto next = expected == State::Installing ? State::Cancelled : State::Removing;
+            if (state.compare_exchange_weak(expected, next)) {
+                return next == State::Removing && rollback(remove, reset);
+            }
+        }
+    }
+};
+
 // Test-only fault injection and counters for the prologue rewrite (HookEngine::patch_prologue, Windows).
 // Production never sets the fail_* counters; each positive value makes that many next operations fail.
 namespace hook_test {
+#if defined(NATIVEMODS_SHIM_STATIC)
+inline void (*before_widget_mutation)() = nullptr;
+#endif
 inline std::atomic<int>      fail_protect{0};        // VirtualProtect(RWX) on the target
 inline std::atomic<int>      fail_enumeration{0};    // NtGetNextThread ends with an error status
 inline std::atomic<int>      fail_thread_context{0}; // GetThreadContext on a frozen thread
@@ -79,12 +146,24 @@ public:
     // shadow stacks, no trampoline within a 5-byte jump) the 14-byte jump is used with the call relocated as a real call, and a warning is logged.
     // NM_ERR_INVALID_ARG when the prologue cannot be relocated;
     // NM_ERR_ALLOC_FAILED when the rewrite fails (out of memory, VirtualProtect, a thread that cannot be frozen).
+    struct BodyPatch {
+        uint64_t address;
+        const void* bytes;
+        size_t size;
+    };
+    // Empty edits request exclusive, frozen entry removal for a counted detour.
+    struct InlineBody {
+        BodyPatch first, second;
+        const std::atomic<uint32_t>* active;
+    };
+
     nm_status_t install_inline(
         uint64_t          target_address,
         const char*       expected_bytes_hex,
         void*             detour_fn,
         void**            out_trampoline,
-        nm_hook_handle_t* out_handle) noexcept;
+        nm_hook_handle_t* out_handle,
+        const InlineBody* body = nullptr) noexcept;
 
     // Same publish-before-live contract as install_inline.
     nm_status_t install_vtable(
@@ -191,6 +270,9 @@ private:
         nm_hook_kind_t        kind = NM_HOOK_INLINE_DETOUR;
         uint64_t              target_address = 0;
         std::vector<uint8_t>  original_bytes;
+        std::vector<uint8_t>  pending_patch;
+        const std::atomic<uint32_t>* body_active = nullptr;
+        bool has_body_edits = false;
         std::vector<std::pair<uint16_t, uint16_t>> insn_map; // stolen insn offset -> trampoline offset
         size_t                relocated_size = 0;
         void*                 trampoline_page = nullptr;
@@ -277,7 +359,8 @@ private:
     TargetChain* get_or_create_inline_chain_locked(
         uint64_t    target_address,
         const char* expected_bytes_hex,
-        nm_status_t& out_status);
+        nm_status_t& out_status,
+        const InlineBody* body = nullptr);
     TargetChain* get_or_create_vtable_chain_locked(
         void*       vtable_address,
         uint32_t    slot_index,

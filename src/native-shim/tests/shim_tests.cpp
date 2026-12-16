@@ -4,8 +4,12 @@
 #include "overlay_runtime.hpp"
 #include "address_table.hpp"
 #include "action_services.hpp"
+#include "atlas_cluster_jewels.hpp"
+#include "atlas_widgets_patch.hpp"
+#include "passive_tree_patch.hpp"
 #include <map>
 #include "exception_wall.hpp"
+#include "readable_cache.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
 #include "live_audio.hpp"
@@ -3926,6 +3930,28 @@ int test_inline_hook_call_in_prologue_keeps_return_addresses() {
 
 #if defined(_WIN32)
 namespace {
+std::atomic<bool> entry_parked{false}, release_entry{false};
+std::atomic<uint32_t> entry_active{0}, original_calls{0};
+
+int park_phase = 0;
+NM_NOINLINE void park_entry(int phase) {
+    if (park_phase != phase) return;
+    entry_parked.store(true);
+    while (!release_entry.load()) {}
+}
+
+int NM_CALL parked_entry_detour(int x) {
+    park_entry(0);
+    ++entry_active;
+    park_entry(1);
+    const auto orig = reinterpret_cast<TailCheckFn>(std::atomic_ref<void*>(g_unanchored_slot).load());
+    park_entry(2);
+    const int result = orig ? orig(x) : -1;
+    if (orig) ++original_calls;
+    --entry_active;
+    return result;
+}
+
 struct PrologueFixture {
     nativemods::HookEngine engine;
     void*    code_page = nullptr;
@@ -3991,6 +4017,24 @@ int test_prologue_rewrite_failures_leave_target_untouched() {
     CHECK(ok);
     CHECK(g_spin_bad.load() == 0);
 
+    // Park at entry, before the stock load (mastery click), and after the load (draw).
+    for (park_phase = 0; park_phase < 3; ++park_phase) {
+        entry_parked = release_entry = false;
+        original_calls = 0;
+        const HookEngine::InlineBody entry{{}, {}, &entry_active};
+        nm_hook_handle_t handle = NM_HOOK_INVALID;
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&parked_entry_detour),
+                                      &g_unanchored_slot, &handle, &entry) == NM_OK);
+        int result = 0;
+        std::thread caller([&] { result = reinterpret_cast<TailCheckFn>(f.code_page)(10); });
+        while (!entry_parked.load()) std::this_thread::yield();
+        const bool retained = entry_active.load() == (park_phase == 0 ? 0u : 1u) && f.engine.remove(handle) == NM_ERR_ALLOC_FAILED;
+        release_entry.store(true);
+        caller.join();
+        CHECK(retained && result == 17 && original_calls.load() == 1);
+        CHECK(f.engine.remove(handle) == NM_OK);
+    }
+
     // Deterministic variant: a suspended thread parked inside the stolen bytes. A failed install must leave its RIP
     // where it was; moving it into the trampoline would strand it there once the trampoline is freed.
     {
@@ -4017,6 +4061,41 @@ int test_prologue_rewrite_failures_leave_target_untouched() {
             fault->store(0);
             f.engine.sweep_retired_now();
         }
+        // A body patch cannot relocate a thread paused in the body. Neither edit may leak.
+        auto* code = static_cast<uint8_t*>(f.code_page);
+        std::atomic<uint32_t> active{0};
+        const uint8_t first = 0x41, second = 0x42;
+        const HookEngine::InlineBody body{{f.target_addr + 32, &first, 1},
+                                          {f.target_addr + 64, &second, 1}, &active};
+        nm_hook_handle_t body_handle = NM_HOOK_INVALID;
+        auto arm = [&] {
+            return f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                           &g_unanchored_slot, &body_handle, &body);
+        };
+        moved.Rip = f.target_addr + 64;
+        CHECK(SetThreadContext(parked, &moved));
+        CHECK(arm() == NM_ERR_ALLOC_FAILED);
+        CHECK(code[32] == 0 && code[64] == 0 && std::memcmp(code, f.original, 19) == 0);
+        CHECK(SetThreadContext(parked, &saved));
+        ht::fail_protect.store(1);
+        CHECK(arm() == NM_ERR_ALLOC_FAILED);
+        CHECK(code[32] == 0 && code[64] == 0);
+        CHECK(arm() == NM_OK);
+        active.store(1);
+        f.engine.remove_all();
+        CHECK(code[32] == first && code[64] == second);
+        CHECK(reinterpret_cast<TailCheckFn>(code)(10) == 17);
+        active.store(0);
+        CHECK(SetThreadContext(parked, &moved));
+        CHECK(f.engine.remove(body_handle) == NM_ERR_ALLOC_FAILED);
+        CHECK(code[32] == first && code[64] == second);
+        moved.Rip = f.target_addr;
+        CHECK(SetThreadContext(parked, &moved));
+        CHECK(f.engine.remove(body_handle) == NM_OK);
+        CHECK(code[32] == 0 && code[64] == 0 && std::memcmp(code, f.original, 19) == 0);
+        moved.Rip = inside;
+        CHECK(SetThreadContext(parked, &moved));
+
         // Moving fails on the second of two parked threads: the first, already moved, must be put back.
         HANDLE parked2 = CreateThread(nullptr, 0, &wait_event_thread, pev, CREATE_SUSPENDED, nullptr);
         CHECK(parked2 != nullptr);
@@ -4269,6 +4348,36 @@ int test_wine_skips_thread_freeze_by_default() {
     } else {
         CHECK(frozen_on_install >= 1u);
         CHECK(frozen_on_remove >= 1u);
+    }
+
+    // InlineBody (both entry-only and body-edit) must also install, honor active-call drain, and remove cleanly
+    // under Wine's default non-freezing bypass as well as on native Windows.
+    {
+        std::atomic<uint32_t> active{0};
+        const HookEngine::InlineBody entry{{}, {}, &active};
+        nm_hook_handle_t eh = NM_HOOK_INVALID;
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                      &g_unanchored_slot, &eh, &entry) == NM_OK);
+        CHECK(target_fn(10) == 17);
+        active.store(1);
+        CHECK(f.engine.remove(eh) == NM_ERR_ALLOC_FAILED);
+        active.store(0);
+        CHECK(f.engine.remove(eh) == NM_OK);
+        CHECK(std::memcmp(f.code_page, f.original, sizeof(f.original)) == 0);
+
+        auto* code = static_cast<uint8_t*>(f.code_page);
+        const uint8_t b1 = 0x41, b2 = 0x42;
+        const HookEngine::InlineBody body{{f.target_addr + 32, &b1, 1}, {f.target_addr + 64, &b2, 1}, &active};
+        nm_hook_handle_t bh = NM_HOOK_INVALID;
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                      &g_unanchored_slot, &bh, &body) == NM_OK);
+        CHECK(code[32] == b1 && code[64] == b2);
+        active.store(1);
+        CHECK(f.engine.remove(bh) == NM_ERR_ALLOC_FAILED);
+        CHECK(code[32] == b1 && code[64] == b2);
+        active.store(0);
+        CHECK(f.engine.remove(bh) == NM_OK);
+        CHECK(code[32] == 0 && code[64] == 0 && std::memcmp(f.code_page, f.original, sizeof(f.original)) == 0);
     }
 
     f.engine.sweep_retired_now();
@@ -7912,6 +8021,18 @@ float invoke_action_timing_site(nativemods::actions::Word act) {
     return out;
 }
 
+// An unoptimized lambda conversion adds a thunk whose return address is not the timing site.
+static nativemods::actions::Word captured_caller = 0;
+NM_NOINLINE float probe_caller(nativemods::actions::Word) {
+    using nativemods::actions::Word;
+#if defined(_MSC_VER)
+    captured_caller = reinterpret_cast<Word>(_ReturnAddress());
+#else
+    captured_caller = reinterpret_cast<Word>(__builtin_return_address(0));
+#endif
+    return 1.0f;
+}
+
 int test_action_detours() {
     using namespace nativemods::actions;
     reset();
@@ -8146,15 +8267,6 @@ int test_action_detours() {
     CHECK(d.overridden_projectile_selects == 4 && d.suppressed_primary_emissions == 1);
 
     // Verify playback() scaling when NM_ACTION_CALLER matches timing_calls + 18 / + 6.
-    static Word captured_caller = 0;
-    auto probe_caller = +[](Word) -> float {
-#if defined(_MSC_VER)
-        captured_caller = reinterpret_cast<Word>(_ReturnAddress());
-#else
-        captured_caller = reinterpret_cast<Word>(__builtin_return_address(0));
-#endif
-        return 1.0f;
-    };
     auto invoke_timing = [](float (*fn)(Word), Word act) -> float {
         g_action_timing_target = fn;
         return invoke_action_timing_site(act);
@@ -9770,6 +9882,1360 @@ int test_pre_area_pending_connection_selection_and_token_continuity() {
     return 0;
 }
 
+static int test_passive_tree_find_connected_nodes_patch() {
+    using namespace nativemods::passive_tree_patch;
+
+    // 1. Build a synthetic .text image containing both nodeMap.find and FindConnectedNodes.
+    const std::vector<uint8_t> node_map_find = {
+        0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48,
+        0x8B, 0x41, 0x08, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xDA, 0x48, 0x8B, 0xF9, 0x48, 0x39, 0x01, 0x75,
+        0x16, 0x48, 0x89, 0x02, 0x48, 0x8B, 0xC2, 0x48, 0x8B, 0x5C, 0x24, 0x40, 0x48, 0x8B, 0x74, 0x24,
+        0x48, 0x48, 0x83, 0xC4, 0x20, 0x5F, 0xC3, 0x48, 0x89, 0x6C, 0x24, 0x38, 0x48, 0x8B, 0xD6, 0x48,
+        0xBD, 0x15, 0x7C, 0x4A, 0x7F, 0xB9, 0x79, 0x37, 0x9E, 0xE8, 0x11, 0x22, 0x33, 0x44, 0x4C, 0x8B,
+        0x57, 0x18, 0x48, 0x8B, 0xC8, 0x48, 0x8B, 0xC5, 0x48, 0x8B, 0x6C, 0x24, 0x38, 0x48, 0xF7, 0xE1,
+        0x0F, 0xB6, 0x4F, 0x3E, 0x4C, 0x8B, 0xC0, 0x4C, 0x33, 0xC2, 0x45, 0x0F, 0xB6, 0xC8, 0x49, 0xD3,
+        0xE8, 0x41, 0x0F, 0xBA, 0xE9, 0x08, 0x41, 0x8B, 0xC0, 0x45, 0x3B, 0x0C, 0xC2, 0x75, 0x2F, 0x41,
+        0x8B, 0x44, 0xC2, 0x04, 0x48, 0x8D, 0x0C, 0x40, 0x48, 0x8B, 0x07, 0x48, 0x8D, 0x14, 0xC8, 0x48,
+        0x8B, 0x04, 0xC8, 0x48, 0x39, 0x06
+    };
+    const std::vector<uint8_t> entry_bytes = {
+        0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57,
+        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x60, 0x4D, 0x8B, 0xE1
+    };
+    const std::vector<uint8_t> load_holder = {0x48, 0x8B, 0x86, 0x60, 0x01, 0x00, 0x00};
+    const std::vector<uint8_t> bug2_ctx = {
+        0x48, 0x8B, 0x48, 0x28, 0xE8, 0x02, 0x2C, 0x01, 0x00,
+        0xBA, 0xEA, 0x00, 0x00, 0x00,
+        0x49, 0x8B, 0xCD, 0xE8, 0xF5, 0x06, 0x25, 0xFE,
+        0x48, 0x8B, 0xB6, 0xA0, 0x02, 0x00, 0x00
+    };
+    const std::vector<uint8_t> bug1_block = {
+        0x49, 0x8D, 0x4E, 0x08, 0xE8, 0xC6, 0x08, 0x23, 0xFE, 0x49, 0x8B, 0x46, 0x08, 0x48, 0x8B, 0x48,
+        0x28, 0x4D, 0x8B, 0x06, 0x4C, 0x2B, 0x01, 0x48, 0xB8, 0x2F, 0xE0, 0xF5, 0x36, 0xFA, 0x43, 0x21,
+        0xB9, 0x49, 0xF7, 0xE8, 0x4D, 0x8D, 0x0C, 0x10, 0x49, 0xC1, 0xF9, 0x08, 0x49, 0x8B, 0xC1, 0x48,
+        0xC1, 0xE8, 0x3F, 0x4C, 0x03, 0xC8, 0x4D, 0x3B, 0x4F, 0x18, 0x73, 0x6A
+    };
+
+    auto make_image = [&]() {
+        std::vector<uint8_t> img(0x600, 0xCC);
+        std::memcpy(img.data() + 0x040, node_map_find.data(), node_map_find.size());
+        std::memcpy(img.data() + 0x200, entry_bytes.data(), entry_bytes.size());
+        std::memcpy(img.data() + 0x293, load_holder.data(), load_holder.size());
+        std::memcpy(img.data() + 0x2B5, bug2_ctx.data(), bug2_ctx.size());
+        std::memcpy(img.data() + 0x331, bug1_block.data(), bug1_block.size());
+        return img;
+    };
+
+    // Valid image matches exact offsets.
+    {
+        std::vector<uint8_t> img = make_image();
+        MatchLocations loc{};
+        CHECK(find_patch_locations(img.data(), img.size(), loc));
+        CHECK(loc.node_map_find_offset == 0x040u);
+        CHECK(loc.entry_offset == 0x200u);
+        CHECK(loc.bug2_imm_offset == 0x2BFu);
+        CHECK(loc.bug1_offset == 0x331u);
+    }
+
+    // Fail-closed: corrupting Bug 2 immediate (0xea -> 0xeb) rejects the image.
+    {
+        std::vector<uint8_t> img = make_image();
+        img[0x2BF] = 0xEB;
+        MatchLocations loc{};
+        CHECK(!find_patch_locations(img.data(), img.size(), loc));
+    }
+
+    // Fail-closed: corrupting [rsi + 0x160] load rejects the image.
+    {
+        std::vector<uint8_t> img = make_image();
+        img[0x296] = 0x68;
+        MatchLocations loc{};
+        CHECK(!find_patch_locations(img.data(), img.size(), loc));
+    }
+
+    // Fail-closed: duplicate Bug 1 pattern rejects the image.
+    {
+        std::vector<uint8_t> img = make_image();
+        img.resize(0x800, 0xCC);
+        std::memcpy(img.data() + 0x600, bug1_block.data(), bug1_block.size());
+        MatchLocations loc{};
+        CHECK(!find_patch_locations(img.data(), img.size(), loc));
+    }
+
+    // Fail-closed: duplicate nodeMap.find pattern rejects the image.
+    {
+        std::vector<uint8_t> img = make_image();
+        img.resize(0x800, 0xCC);
+        std::memcpy(img.data() + 0x600, node_map_find.data(), node_map_find.size());
+        MatchLocations loc{};
+        CHECK(!find_patch_locations(img.data(), img.size(), loc));
+    }
+
+    // Fail-closed: null or short buffer rejects cleanly.
+    {
+        MatchLocations loc{};
+        CHECK(!find_patch_locations(nullptr, 0x600, loc));
+        uint8_t tiny[16]{};
+        CHECK(!find_patch_locations(tiny, sizeof(tiny), loc));
+    }
+
+    // Fail-closed: missing entry prologue rejects the image.
+    {
+        std::vector<uint8_t> img = make_image();
+        img[0x200] = 0x90;
+        MatchLocations loc{};
+        CHECK(!find_patch_locations(img.data(), img.size(), loc));
+    }
+
+    // 2. Verify Bug 1 x64 patch byte encoding.
+    {
+        uint8_t patch[kBug1PatchSize]{};
+        const uint64_t addr = 0x1122334455667788ULL;
+        build_bug1_patch_bytes(addr, patch);
+        CHECK(patch[0] == 0x4C && patch[1] == 0x89 && patch[2] == 0xF1); // mov rcx, r14
+        CHECK(patch[3] == 0x48 && patch[4] == 0xB8);                     // movabs rax, imm64
+        uint64_t encoded_addr = 0;
+        std::memcpy(&encoded_addr, patch + 5, sizeof(encoded_addr));
+        CHECK(encoded_addr == addr);
+        CHECK(patch[13] == 0xFF && patch[14] == 0xD0);                   // call rax
+        CHECK(patch[15] == 0x49 && patch[16] == 0x89 && patch[17] == 0xC1); // mov r9, rax
+        for (size_t i = 18; i < kBug1PatchSize; ++i) {
+            CHECK(patch[i] == 0x90);
+        }
+    }
+
+    // 3. Verify resolve_cluster_slot_node_index_with on hit, miss, and null guards.
+    {
+        struct FakeNode {
+            uint8_t  pad[kGraphNodeIndexOffset];
+            uint32_t index;
+        };
+        struct FakeMapEntry {
+            const void* key;
+            uint64_t    reserved;
+            FakeNode*   node;
+        };
+        struct FakeNodeMap {
+            FakeMapEntry* begin;
+            FakeMapEntry* end;
+        };
+        struct FakeMainGraph {
+            uint8_t     pad[kMainGraphNodeMapOffset];
+            FakeNodeMap node_map;
+        };
+        struct FakeHolder {
+            uint8_t        pad[kHolderMainGraphOffset];
+            FakeMainGraph* main_graph;
+        };
+        struct FakeTree {
+            uint8_t     pad[kTreeMainGraphHolderOffset];
+            FakeHolder* holder;
+        };
+
+        int dummy_ps_row_custom = 5728;
+        int dummy_ps_row_missing = 9999;
+        FakeNode custom_node{};
+        custom_node.index = 4196u;
+        FakeMapEntry entries[1] = {{&dummy_ps_row_custom, 0u, &custom_node}};
+        FakeMainGraph main_graph{};
+        main_graph.node_map.begin = entries;
+        main_graph.node_map.end   = entries + 1;
+        FakeHolder holder{};
+        holder.main_graph = &main_graph;
+        FakeTree tree{};
+        tree.holder = &holder;
+
+        auto fake_find = [](const void* map_ptr, void** out_it, const void* key_ptr) -> void* {
+            const auto* m = static_cast<const FakeNodeMap*>(map_ptr);
+            const void* wanted_key = *static_cast<const void* const*>(key_ptr);
+            for (FakeMapEntry* p = m->begin; p != m->end; ++p) {
+                if (p->key == wanted_key) {
+                    *out_it = p;
+                    return out_it;
+                }
+            }
+            *out_it = m->end;
+            return out_it;
+        };
+
+        const void* slot_row_hit[1]  = {&dummy_ps_row_custom};
+        const void* slot_row_miss[1] = {&dummy_ps_row_missing};
+        CHECK(resolve_cluster_slot_node_index_with(&tree, fake_find, slot_row_hit) == 4196u);
+        CHECK(resolve_cluster_slot_node_index_with(&tree, fake_find, slot_row_miss) == UINT64_MAX);
+        CHECK(resolve_cluster_slot_node_index_with(nullptr, fake_find, slot_row_hit) == UINT64_MAX);
+        CHECK(resolve_cluster_slot_node_index_with(&tree, nullptr, slot_row_hit) == UINT64_MAX);
+        CHECK(resolve_cluster_slot_node_index_with(&tree, fake_find, nullptr) == UINT64_MAX);
+
+        auto fake_find_null_it = [](const void*, void** out_it, const void*) -> void* {
+            *out_it = nullptr;
+            return out_it;
+        };
+        CHECK(resolve_cluster_slot_node_index_with(&tree, fake_find_null_it, slot_row_hit) == UINT64_MAX);
+
+        entries[0].node = nullptr;
+        CHECK(resolve_cluster_slot_node_index_with(&tree, fake_find, slot_row_hit) == UINT64_MAX);
+        entries[0].node = &custom_node;
+
+        holder.main_graph = nullptr;
+        CHECK(resolve_cluster_slot_node_index_with(&tree, fake_find, slot_row_hit) == UINT64_MAX);
+        tree.holder = nullptr;
+        CHECK(resolve_cluster_slot_node_index_with(&tree, fake_find, slot_row_hit) == UINT64_MAX);
+    }
+
+    // 4. Verify AtlasPassiveTreeMasteryClick signature scanner and NULL AtlasSubTree guard.
+    {
+        const std::vector<uint8_t> atlas_entry = {
+            0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18, 0x48, 0x89, 0x50, 0x10, 0x48, 0x89, 0x48, 0x08,
+            0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+            0x48, 0x8D, 0x6C, 0x24, 0x90, 0x48, 0x81, 0xEC, 0x70, 0x01, 0x00, 0x00,
+            0x0F, 0x29, 0x70, 0xB8, 0x49, 0x8B, 0xD8, 0x48, 0x8B, 0xF2, 0x48, 0x8B, 0xF9
+        };
+        const std::vector<uint8_t> atlas_crash = {
+            0x48, 0x8B, 0x86, 0x98, 0x02, 0x00, 0x00,
+            0x48, 0x8B, 0x58, 0x08,
+            0x48, 0x8D, 0x8B, 0xD4, 0x00, 0x00, 0x00,
+            0xE8, 0x34, 0x88, 0x78, 0xFF,
+            0x4C, 0x8B, 0xA3, 0xCC, 0x00, 0x00, 0x00,
+            0x4C, 0x2B, 0x20,
+            0x49, 0xC1, 0xFC, 0x03
+        };
+
+        auto make_atlas_img = [&]() {
+            std::vector<uint8_t> img(0x400, 0xCC);
+            std::memcpy(img.data() + 0x080, atlas_entry.data(), atlas_entry.size());
+            std::memcpy(img.data() + 0x1B5, atlas_crash.data(), atlas_crash.size());
+            return img;
+        };
+
+        // Valid image matches exact entry + crash-site offsets (delta 0x135).
+        {
+            std::vector<uint8_t> img = make_atlas_img();
+            AtlasMasteryClickLocation aloc{};
+            CHECK(find_atlas_mastery_click_location(img.data(), img.size(), aloc));
+            CHECK(aloc.entry_offset == 0x080u);
+            CHECK(aloc.crash_site_offset == 0x1B5u);
+        }
+
+        // Fail-closed: corrupting AtlasSubTree offset rejects the image.
+        {
+            std::vector<uint8_t> img = make_atlas_img();
+            img[0x1B5 + 14] = 0xDC; // 0xd4 -> 0xdc
+            AtlasMasteryClickLocation aloc{};
+            CHECK(!find_atlas_mastery_click_location(img.data(), img.size(), aloc));
+        }
+
+        // Fail-closed: duplicate crash-site pattern rejects the image.
+        {
+            std::vector<uint8_t> img = make_atlas_img();
+            img.resize(0x600, 0xCC);
+            std::memcpy(img.data() + 0x400, atlas_crash.data(), atlas_crash.size());
+            AtlasMasteryClickLocation aloc{};
+            CHECK(!find_atlas_mastery_click_location(img.data(), img.size(), aloc));
+        }
+
+        // Fail-closed: missing entry prologue or null/short buffer rejects cleanly.
+        {
+            std::vector<uint8_t> img = make_atlas_img();
+            img[0x080] = 0x90;
+            AtlasMasteryClickLocation aloc{};
+            CHECK(!find_atlas_mastery_click_location(img.data(), img.size(), aloc));
+            CHECK(!find_atlas_mastery_click_location(nullptr, 0x400, aloc));
+            uint8_t tiny[16]{};
+            CHECK(!find_atlas_mastery_click_location(tiny, sizeof(tiny), aloc));
+        }
+
+        // Pointer chain guard: only true when node_ui -> graphNode -> row -> (+0xcc && +0xd4) are non-null.
+        struct FakePassiveRow {
+            uint8_t bytes[0xE0];
+        };
+        struct FakeGraphNode {
+            uint8_t          pad[kGraphNodeRowOffset];
+            FakePassiveRow*  row;
+        };
+        struct FakeNodeUi {
+            uint8_t        pad[kNodeUiGraphNodeOffset];
+            FakeGraphNode* graph_node;
+        };
+
+        int dummy_subtree_row = 1;
+        int dummy_subtree_tbl = 2;
+        FakePassiveRow row{};
+        const void* row_ptr = &dummy_subtree_row;
+        const void* tbl_ptr = &dummy_subtree_tbl;
+        std::memcpy(row.bytes + kPassiveRowAtlasSubTreeRow, &row_ptr, sizeof(row_ptr));
+        std::memcpy(row.bytes + kPassiveRowAtlasSubTreeTbl, &tbl_ptr, sizeof(tbl_ptr));
+        FakeGraphNode gnode{};
+        gnode.row = &row;
+        FakeNodeUi nui{};
+        nui.graph_node = &gnode;
+
+        CHECK(atlas_mastery_node_has_subtree(&nui));
+
+        // Null table ptr (+0xd4) -> rejected (prevents 0x140129838 crash).
+        const void* null_ptr = nullptr;
+        std::memcpy(row.bytes + kPassiveRowAtlasSubTreeTbl, &null_ptr, sizeof(null_ptr));
+        CHECK(!atlas_mastery_node_has_subtree(&nui));
+        std::memcpy(row.bytes + kPassiveRowAtlasSubTreeTbl, &tbl_ptr, sizeof(tbl_ptr));
+
+        // Null row ptr (+0xcc) -> rejected.
+        std::memcpy(row.bytes + kPassiveRowAtlasSubTreeRow, &null_ptr, sizeof(null_ptr));
+        CHECK(!atlas_mastery_node_has_subtree(&nui));
+        std::memcpy(row.bytes + kPassiveRowAtlasSubTreeRow, &row_ptr, sizeof(row_ptr));
+
+        // Null intermediate pointers -> rejected.
+        gnode.row = nullptr;
+        CHECK(!atlas_mastery_node_has_subtree(&nui));
+        nui.graph_node = nullptr;
+        CHECK(!atlas_mastery_node_has_subtree(&nui));
+        CHECK(!atlas_mastery_node_has_subtree(nullptr));
+    }
+
+    // 7. Ascendancy jewel radius layering patch (RenderAscendancyPanels + DrawJewelRadii + DrawJewelRadius).
+    {
+        const uint8_t panels_bytes[] = {
+            0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x70, 0x18,
+            0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57,
+            0x48, 0x8D, 0xA8, 0x18, 0xFC, 0xFF, 0xFF,
+            0x48, 0x81, 0xEC, 0xC0, 0x04, 0x00, 0x00,
+        };
+        const uint8_t radii_bytes[] = {
+            0x48, 0x8B, 0xC4, 0x44, 0x89, 0x40, 0x18,
+            0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+            0x48, 0x8D, 0x6C, 0x24, 0x88,
+            0x48, 0x81, 0xEC, 0x78, 0x01, 0x00, 0x00,
+        };
+        const uint8_t radius_bytes[] = {
+            0x4C, 0x8B, 0xDC, 0x56,
+            0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00,
+            0x49, 0x89, 0x53, 0x10, 0x4C, 0x8B, 0xD2,
+            0x48, 0x83, 0xBA, 0x88, 0x06, 0x00, 0x00, 0x00,
+        };
+
+        // Verify whole-instruction stolen lengths (>= 14B) on both hooked prologues.
+        CHECK(nativemods::HookEngine::compute_stolen_length(panels_bytes, 14) == 15);
+        CHECK(nativemods::HookEngine::compute_stolen_length(radius_bytes, 14) == 15);
+
+        std::vector<uint8_t> buf(0x400, 0xCC);
+        constexpr size_t kPanelsOff = 0x40;
+        constexpr size_t kRadiiOff  = 0x120;
+        constexpr size_t kRadiusOff = 0x240;
+        std::memcpy(buf.data() + kPanelsOff, panels_bytes, sizeof(panels_bytes));
+        std::memcpy(buf.data() + kRadiiOff,  radii_bytes,  sizeof(radii_bytes));
+        std::memcpy(buf.data() + kRadiusOff, radius_bytes, sizeof(radius_bytes));
+
+        AscendancyJewelRadiusLocations loc{};
+        CHECK(find_ascendancy_jewel_radius_locations(buf.data(), buf.size(), loc));
+        CHECK(loc.render_ascendancy_panels_offset == kPanelsOff);
+        CHECK(loc.draw_jewel_radii_offset         == kRadiiOff);
+        CHECK(loc.draw_jewel_radius_offset        == kRadiusOff);
+
+        // Fail-closed: duplicate signature must reject.
+        {
+            auto dup = buf;
+            std::memcpy(dup.data() + 0x300, radius_bytes, sizeof(radius_bytes));
+            AscendancyJewelRadiusLocations bad{};
+            CHECK(!find_ascendancy_jewel_radius_locations(dup.data(), dup.size(), bad));
+        }
+        // Fail-closed: missing signature or null/tiny buffer must reject.
+        {
+            auto missing = buf;
+            missing[kPanelsOff] ^= 0xFF;
+            AscendancyJewelRadiusLocations bad{};
+            CHECK(!find_ascendancy_jewel_radius_locations(missing.data(), missing.size(), bad));
+            CHECK(!find_ascendancy_jewel_radius_locations(nullptr, 0x400, bad));
+            uint8_t tiny[16]{};
+            CHECK(!find_ascendancy_jewel_radius_locations(tiny, sizeof(tiny), bad));
+        }
+
+        // Ascendancy socket classification via row->AscendancyKey (+0x66) or group->IsAscendancy (+0x8c).
+        struct FakeAscRow   { uint8_t bytes[0x80]; };
+        struct FakeAscGroup { uint8_t bytes[0xA0]; };
+        struct FakeAscGraphNode {
+            uint8_t       pad0[kGraphNodeRowOffset];
+            FakeAscRow*   row;
+            uint8_t       pad1[kGraphNodeGroupOffset - kGraphNodeRowOffset - sizeof(void*)];
+            FakeAscGroup* group;
+        };
+        struct FakeAscNodeUi {
+            uint8_t           pad[kNodeUiGraphNodeOffset];
+            FakeAscGraphNode* graph_node;
+        };
+
+        FakeAscRow       row{};
+        FakeAscGroup     grp{};
+        FakeAscGraphNode gnode{};
+        gnode.row   = &row;
+        gnode.group = &grp;
+        FakeAscNodeUi nui{};
+        nui.graph_node = &gnode;
+
+        CHECK(!jewel_radius_node_is_ascendancy(&nui));
+        CHECK(!jewel_radius_node_is_ascendancy(nullptr));
+
+        uint64_t asc_key = 7u;
+        std::memcpy(row.bytes + kPassiveRowAscendancyKey, &asc_key, sizeof(asc_key));
+        CHECK(jewel_radius_node_is_ascendancy(&nui));
+
+        asc_key = 0u;
+        std::memcpy(row.bytes + kPassiveRowAscendancyKey, &asc_key, sizeof(asc_key));
+        CHECK(!jewel_radius_node_is_ascendancy(&nui));
+
+        grp.bytes[kGroupIsAscendancyOffset] = 1u;
+        CHECK(jewel_radius_node_is_ascendancy(&nui));
+
+        // Pass filter truth table.
+        CHECK(should_draw_jewel_radius_for_pass(0u, false, false));
+        CHECK(should_draw_jewel_radius_for_pass(0u, true,  false));
+        CHECK(should_draw_jewel_radius_for_pass(0u, true,  true));
+        CHECK(should_draw_jewel_radius_for_pass(1u, false, false));  // main-tree in pre-panel pass
+        CHECK(!should_draw_jewel_radius_for_pass(1u, true, false));  // Ascendancy skipped before panel
+        CHECK(!should_draw_jewel_radius_for_pass(1u, false, true));  // main-tree skipped in post-panel pass
+        CHECK(should_draw_jewel_radius_for_pass(1u, true,  true));   // Ascendancy drawn after panel
+    }
+
+    // Ascendancy mastery popup positioning (OpenMasteryPopup + GetAbsolutePosition).
+    {
+        const uint8_t open_sig[] = {
+            0x48, 0x8B, 0xC4,
+            0x48, 0x89, 0x58, 0x08,
+            0x48, 0x89, 0x70, 0x18,
+            0x48, 0x89, 0x78, 0x20,
+            0x48, 0x89, 0x50, 0x10,
+            0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+            0x48, 0x8D, 0xA8, 0x88, 0xFD, 0xFF, 0xFF,
+            0x48, 0x81, 0xEC, 0x50, 0x03, 0x00, 0x00,
+            0x0F, 0x29, 0x70, 0xC8,
+        };
+        const uint8_t abs_sig[] = {
+            0x40, 0x53, 0x56, 0x57,
+            0x48, 0x83, 0xEC, 0x20,
+            0x48, 0x8B, 0xB9, 0xE0, 0x01, 0x00, 0x00,
+            0x48, 0x8B, 0xF2,
+            0x48, 0x8B, 0xD9,
+            0x48, 0x85, 0xFF,
+            0x75, 0x17,
+            0xF2, 0x0F, 0x10, 0x81, 0x50, 0x01, 0x00, 0x00,
+            0x48, 0x8B, 0xC2,
+            0xF2, 0x0F, 0x11, 0x02,
+            0x48, 0x83, 0xC4, 0x20,
+            0x5F, 0x5E, 0x5B,
+        };
+        CHECK(nativemods::HookEngine::compute_stolen_length(open_sig, 14) == 15);
+        const uint8_t radii_prologue[] = {
+            0x48, 0x8B, 0xC4, 0x44, 0x89, 0x40, 0x18, 0x55,
+            0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55,
+        };
+        CHECK(nativemods::HookEngine::compute_stolen_length(radii_prologue, 14) == 15);
+
+        std::vector<uint8_t> popup_buf(0x400, 0xCC);
+        std::memcpy(popup_buf.data() + 0x40, open_sig, sizeof(open_sig));
+        std::memcpy(popup_buf.data() + 0x180, abs_sig, sizeof(abs_sig));
+
+        AscendancyMasteryPopupLocations ploc{};
+        CHECK(find_ascendancy_mastery_popup_locations(popup_buf.data(), popup_buf.size(), ploc));
+        CHECK(ploc.open_mastery_popup_offset == 0x40u);
+        CHECK(ploc.get_abs_pos_offset == 0x180u);
+
+        // Duplicate signature fails closed.
+        auto dup_buf = popup_buf;
+        std::memcpy(dup_buf.data() + 0x280, open_sig, sizeof(open_sig));
+        CHECK(!find_ascendancy_mastery_popup_locations(dup_buf.data(), dup_buf.size(), ploc));
+
+        // Missing signature fails closed.
+        auto miss_buf = popup_buf;
+        miss_buf[0x180] = 0x90;
+        CHECK(!find_ascendancy_mastery_popup_locations(miss_buf.data(), miss_buf.size(), ploc));
+
+        // Position math check (live 30151 values).
+        const float node_abs[2]      = {2068.5f, 1147.8f};
+        const float node_wh[2]       = {176.0f, 176.0f};
+        const float popup_abs[2]     = {1387.8f, -4501.7f};
+        const float popup_cur_pos[2] = {-31.7f, -6469.6f};
+        float       new_pos[2]{};
+        CHECK(compute_ascendancy_mastery_popup_pos(
+            node_abs, 0.6f, node_wh, popup_abs, 1.0f, 315.0f, popup_cur_pos, 0.0f, new_pos));
+        // Expected screen target: x = (2068.5 + 176) * 0.6 = 1346.7, y = 1147.8 * 0.6 + 88 * 0.6 - 157.5 = 583.98.
+        const float new_abs_x = popup_abs[0] + (new_pos[0] - popup_cur_pos[0]);
+        const float new_abs_y = popup_abs[1] + (new_pos[1] - popup_cur_pos[1]);
+        CHECK(std::abs(new_abs_x - 1346.7f) < 0.05f);
+        CHECK(std::abs(new_abs_y - 583.98f) < 0.05f);
+
+        // Enclosing Ascendancy panel right edge clamp (min_screen_x > node_right_screen).
+        CHECK(compute_ascendancy_mastery_popup_pos(
+            node_abs, 0.6f, node_wh, popup_abs, 1.0f, 315.0f, popup_cur_pos, 1520.0f, new_pos));
+        const float clamped_abs_x = popup_abs[0] + (new_pos[0] - popup_cur_pos[0]);
+        CHECK(std::abs(clamped_abs_x - 1520.0f) < 0.05f);
+
+        // Non-unit popup scale and invalid inputs.
+        CHECK(compute_ascendancy_mastery_popup_pos(
+            node_abs, 0.35f, node_wh, popup_abs, 0.5f, 315.0f, popup_cur_pos, 0.0f, new_pos));
+        const float scaled_screen_x = (popup_abs[0] + (new_pos[0] - popup_cur_pos[0])) * 0.5f;
+        CHECK(std::abs(scaled_screen_x - (2068.5f + 176.0f) * 0.35f) < 0.05f);
+        CHECK(!compute_ascendancy_mastery_popup_pos(
+            node_abs, 0.0f, node_wh, popup_abs, 1.0f, 315.0f, popup_cur_pos, 0.0f, new_pos));
+        CHECK(!compute_ascendancy_mastery_popup_pos(
+            node_abs, 0.6f, node_wh, popup_abs, 0.0f, 315.0f, popup_cur_pos, 0.0f, new_pos));
+        CHECK(!compute_ascendancy_mastery_popup_pos(
+            nullptr, 0.6f, node_wh, popup_abs, 1.0f, 315.0f, popup_cur_pos, 0.0f, new_pos));
+    }
+
+    // Atlas/Genesis jewel socket allocation redirect: signature scan + fail-closed + selection logic.
+    {
+        std::vector<uint8_t> sock_buf(0x400, 0xCC);
+        const uint8_t get_main_sig[] = {
+            0x48, 0x8B, 0x81, 0x20, 0x03, 0x00, 0x00,
+            0x48, 0x85, 0xC0,
+            0x74, 0x08,
+            0x48, 0x8B, 0x80, 0xE0, 0xC2, 0x00, 0x00,
+            0xC3,
+        };
+        const uint8_t call_site_sig[] = {
+            0x48, 0x8B, 0xD0,
+            0x48, 0x8D, 0x4D, 0xB0,
+            0xE8, 0x11, 0x22, 0x33, 0x44,
+            0x90,
+            0x48, 0x8D, 0x55, 0xB0,
+            0x48, 0x8B, 0x4C, 0x24, 0x70,
+            0xE8, 0x00, 0x00, 0x00, 0x00, // patched below to target 0x200
+            0x0F, 0xB6, 0xD8,
+            0x48, 0x8D, 0x4D, 0xB0,
+            0xE8, 0x55, 0x66, 0x77, 0x88,
+            0x84,
+        };
+        const uint8_t is_alloc_prologue[] = {
+            0x48, 0x89, 0x5C, 0x24, 0x08,
+            0x55, 0x56, 0x57,
+            0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+        };
+        std::memcpy(sock_buf.data() + 0x40, get_main_sig, sizeof(get_main_sig));
+        std::memcpy(sock_buf.data() + 0x100, call_site_sig, sizeof(call_site_sig));
+        std::memcpy(sock_buf.data() + 0x200, is_alloc_prologue, sizeof(is_alloc_prologue));
+        const uint8_t base_is_alloc_sig[] = {
+            0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20,
+            0x48, 0x83, 0x3A, 0x00, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9,
+            0x74, 0x47, 0x4C, 0x8D, 0x42, 0x10, 0x48, 0x8B, 0x91, 0x80,
+            0x01, 0x00, 0x00, 0x48, 0x8B, 0x89, 0x78, 0x01, 0x00, 0x00, 0xE8,
+        };
+        std::memcpy(sock_buf.data() + 0x280, base_is_alloc_sig, sizeof(base_is_alloc_sig));
+        const int32_t rel = static_cast<int32_t>(0x200 - (0x100 + 22 + 5));
+        std::memcpy(sock_buf.data() + 0x100 + 22 + 1, &rel, sizeof(rel));
+
+        AtlasJewelSocketLocations sloc{};
+        CHECK(find_atlas_jewel_socket_locations(sock_buf.data(), sock_buf.size(), sloc));
+        CHECK(sloc.get_main_tree_state_offset == 0x40u);
+        CHECK(sloc.is_allocated_offset == 0x200u);
+        CHECK(sloc.base_is_allocated_offset == 0x280u);
+
+        // Duplicate signature fails closed.
+        auto dup_buf = sock_buf;
+        std::memcpy(dup_buf.data() + 0x300, get_main_sig, sizeof(get_main_sig));
+        CHECK(!find_atlas_jewel_socket_locations(dup_buf.data(), dup_buf.size(), sloc));
+
+        // Mismatched IsAllocated prologue fails closed.
+        auto bad_prologue = sock_buf;
+        bad_prologue[0x200] = 0x90;
+        CHECK(!find_atlas_jewel_socket_locations(bad_prologue.data(), bad_prologue.size(), sloc));
+
+        // Missing BasePassiveTreeState::IsAllocated fails closed.
+        auto bad_base = sock_buf;
+        bad_base[0x280] = 0x90;
+        CHECK(!find_atlas_jewel_socket_locations(bad_base.data(), bad_base.size(), sloc));
+
+        // select_tree_state_for_node_ref checks.
+        std::vector<uint8_t> fake_cd(0xc400, 0);
+        int main_tree_obj = 1, atlas_tree_0 = 2, atlas_tree_1 = 3, genesis_tree_obj = 4, other_tree = 5;
+        void* p_main    = &main_tree_obj;
+        void* p_atlas0  = &atlas_tree_0;
+        void* p_atlas1  = &atlas_tree_1;
+        void* p_genesis = &genesis_tree_obj;
+        std::memcpy(fake_cd.data() + kClientDataMainTreeOffset, &p_main, sizeof(p_main));
+        fake_cd[kClientDataActiveAtlasIdxOffset] = 1u;
+        std::memcpy(fake_cd.data() + kClientDataAtlasTreesBaseOffset + 0u * kClientDataAtlasTreeStride, &p_atlas0, sizeof(p_atlas0));
+        std::memcpy(fake_cd.data() + kClientDataAtlasTreesBaseOffset + 1u * kClientDataAtlasTreeStride, &p_atlas1, sizeof(p_atlas1));
+        std::memcpy(fake_cd.data() + kClientDataGenesisTreeOffset, &p_genesis, sizeof(p_genesis));
+
+        std::vector<uint8_t> row_buf(0x100, 0);
+        const void* row_ptr = row_buf.data();
+        const void* node_ref = &row_ptr;
+
+        // SkillType 0 (Main) -> no redirect.
+        uint32_t st = 0;
+        std::memcpy(row_buf.data() + kPassiveRowSkillTypeOffset, &st, sizeof(st));
+        CHECK(select_tree_state_for_node_ref(p_main, node_ref, fake_cd.data(), p_main) == nullptr);
+
+        // SkillType 1 (Atlas) -> active Atlas preset (idx 1).
+        st = kPassiveSkillTypeAtlas;
+        std::memcpy(row_buf.data() + kPassiveRowSkillTypeOffset, &st, sizeof(st));
+        CHECK(select_tree_state_for_node_ref(p_main, node_ref, fake_cd.data(), p_main) == p_atlas1);
+
+        // Switch active Atlas preset to idx 0.
+        fake_cd[kClientDataActiveAtlasIdxOffset] = 0u;
+        CHECK(select_tree_state_for_node_ref(p_main, node_ref, fake_cd.data(), p_main) == p_atlas0);
+
+        // Out-of-range active Atlas preset -> fail closed (nullptr).
+        fake_cd[kClientDataActiveAtlasIdxOffset] = kClientDataMaxAtlasTreeSlots;
+        CHECK(select_tree_state_for_node_ref(p_main, node_ref, fake_cd.data(), p_main) == nullptr);
+        fake_cd[kClientDataActiveAtlasIdxOffset] = 1u;
+
+        // SkillType 2 (Genesis) -> Genesis tree.
+        st = kPassiveSkillTypeGenesis;
+        std::memcpy(row_buf.data() + kPassiveRowSkillTypeOffset, &st, sizeof(st));
+        CHECK(select_tree_state_for_node_ref(p_main, node_ref, fake_cd.data(), p_main) == p_genesis);
+
+        // Mismatched / non-main tree_state -> no redirect.
+        CHECK(select_tree_state_for_node_ref(&other_tree, node_ref, fake_cd.data(), p_main) == nullptr);
+        CHECK(select_tree_state_for_node_ref(p_main, node_ref, fake_cd.data(), &other_tree) == nullptr);
+    }
+
+    // 7. Genesis Tree (BrequelSkillTreeCanvas::UpdateNode) lazy JewelSlotUI SetClientData patch.
+    {
+        const uint8_t update_sig[] = {
+            0x48, 0x89, 0x5C, 0x24, 0x10,
+            0x48, 0x89, 0x74, 0x24, 0x18,
+            0x55, 0x57, 0x41, 0x56,
+            0x48, 0x8B, 0xEC,
+            0x48, 0x83, 0xEC, 0x60,
+            0x49, 0x8B, 0xD8,
+            0x48, 0x8B, 0xF2,
+            0x48, 0x8B, 0xF9,
+            0x48, 0x83,
+        };
+        const uint8_t set_cd_sig[] = {
+            0x48, 0x89, 0x5C, 0x24, 0x18,
+            0x57,
+            0x48, 0x83, 0xEC, 0x20,
+            0x48, 0x83, 0xB9, 0x78, 0x07, 0x00, 0x00, 0x00,
+            0x48, 0x8B, 0xFA,
+            0x48, 0x8B, 0xD9,
+            0x0F, 0x84, 0x9C, 0x00, 0x00, 0x00,
+            0x48, 0x8B,
+        };
+        std::vector<uint8_t> code(0x400u, 0xCCu);
+        std::memcpy(code.data() + 0x40u, update_sig, sizeof(update_sig));
+        std::memcpy(code.data() + 0x180u, set_cd_sig, sizeof(set_cd_sig));
+
+        BrequelJewelSlotLocations loc{};
+        CHECK(find_brequel_jewel_slot_locations(code.data(), code.size(), loc));
+        CHECK(loc.brequel_update_node_offset == 0x40u);
+        CHECK(loc.node_set_client_data_offset == 0x180u);
+
+        // Duplicate signature -> fail closed.
+        std::memcpy(code.data() + 0x280u, update_sig, sizeof(update_sig));
+        CHECK(!find_brequel_jewel_slot_locations(code.data(), code.size(), loc));
+
+        // Pure helper checks.
+        std::vector<uint8_t> fake_canvas(0x700u, 0);
+        std::vector<uint8_t> fake_node(0x800u, 0);
+        int cd_sentinel = 1;
+        int slot_sentinel = 2;
+        void* p_cd = &cd_sentinel;
+        void* p_slot = &slot_sentinel;
+        int32_t slot_idx = 63;
+        int32_t no_slot = -1;
+
+        std::memcpy(fake_canvas.data() + kCanvasClientDataOffset, &p_cd, sizeof(p_cd));
+        std::memcpy(fake_node.data() + kNodeUiJewelSlotIndexOffset, &slot_idx, sizeof(slot_idx));
+
+        void* out_cd = nullptr;
+        CHECK(should_init_brequel_jewel_slot_client_data(fake_canvas.data(), fake_node.data(), out_cd));
+        CHECK(out_cd == p_cd);
+
+        // Non-jewel node (slot_idx == -1) -> false.
+        std::memcpy(fake_node.data() + kNodeUiJewelSlotIndexOffset, &no_slot, sizeof(no_slot));
+        CHECK(!should_init_brequel_jewel_slot_client_data(fake_canvas.data(), fake_node.data(), out_cd));
+        std::memcpy(fake_node.data() + kNodeUiJewelSlotIndexOffset, &slot_idx, sizeof(slot_idx));
+
+        // Already has JewelSlotUI -> false.
+        std::memcpy(fake_node.data() + kNodeUiJewelSlotPtrOffset, &p_slot, sizeof(p_slot));
+        CHECK(!should_init_brequel_jewel_slot_client_data(fake_canvas.data(), fake_node.data(), out_cd));
+        void* null_p = nullptr;
+        std::memcpy(fake_node.data() + kNodeUiJewelSlotPtrOffset, &null_p, sizeof(null_p));
+
+        // Already has m_clientData -> false.
+        std::memcpy(fake_node.data() + kNodeUiClientDataOffset, &p_cd, sizeof(p_cd));
+        CHECK(!should_init_brequel_jewel_slot_client_data(fake_canvas.data(), fake_node.data(), out_cd));
+        std::memcpy(fake_node.data() + kNodeUiClientDataOffset, &null_p, sizeof(null_p));
+
+        // Canvas has null m_clientData -> false.
+        std::memcpy(fake_canvas.data() + kCanvasClientDataOffset, &null_p, sizeof(null_p));
+        CHECK(!should_init_brequel_jewel_slot_client_data(fake_canvas.data(), fake_node.data(), out_cd));
+    }
+
+    // Genesis Tree jewel pickup bypass (MainInventoryGridUI::SendPickUpItem).
+    {
+        static constexpr uint8_t send_pickup_sig[] = {
+            0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10,
+            0x48, 0x89, 0x7C, 0x24, 0x18, 0x55, 0x41, 0x54, 0x41, 0x55,
+            0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x6C, 0x24, 0xD0, 0x48,
+            0x81, 0xEC, 0x30, 0x01, 0x00, 0x00, 0x41, 0x0F, 0xB7, 0xD8,
+            0x44, 0x8B, 0xE2, 0x48, 0x8B, 0xF1, 0x48, 0x8D,
+        };
+        static constexpr uint8_t get_ui_sig[] = {
+            0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10,
+            0x48, 0x89, 0x7C, 0x24, 0x18, 0x41, 0x56, 0x48, 0x83, 0xEC,
+            0x40, 0x48, 0x8D, 0x4C, 0x24, 0x30, 0xE8, 0xC1, 0xC8, 0xF7,
+            0xFF, 0x48,
+        };
+        static constexpr uint8_t get_base_sig[] = {
+            0x48, 0x89, 0x5C, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20,
+            0x48, 0x8B, 0xF9, 0x48, 0x83, 0xC1, 0x08, 0xE8, 0x1A, 0x88,
+            0xFE, 0xFF, 0x48, 0x8B, 0xD8, 0x4C, 0x8D, 0x44, 0x24, 0x30,
+            0x48, 0x8D,
+        };
+        std::vector<uint8_t> code(0x800u, 0xCCu);
+        const size_t send_off = 0x100u;
+        const size_t ui_off   = 0x480u;
+        const size_t base_off = 0x500u;
+        const size_t lookup_target = 0x580u;
+        const size_t client_send_target = 0x600u;
+        std::memcpy(code.data() + send_off, send_pickup_sig, sizeof(send_pickup_sig));
+        std::memcpy(code.data() + ui_off, get_ui_sig, sizeof(get_ui_sig));
+        std::memcpy(code.data() + base_off, get_base_sig, sizeof(get_base_sig));
+
+        const size_t lookup_call_off = send_off + 0xA4u;
+        const int32_t lookup_rel = static_cast<int32_t>(lookup_target - (lookup_call_off + 5u));
+        code[lookup_call_off] = 0xE8u;
+        std::memcpy(code.data() + lookup_call_off + 1u, &lookup_rel, sizeof(lookup_rel));
+
+        const size_t client_call_off = send_off + 0x2B5u;
+        const int32_t client_rel = static_cast<int32_t>(client_send_target - (client_call_off + 5u));
+        code[client_call_off] = 0xE8u;
+        std::memcpy(code.data() + client_call_off + 1u, &client_rel, sizeof(client_rel));
+
+        BrequelJewelPickupLocations ploc{};
+        CHECK(find_brequel_jewel_pickup_locations(code.data(), code.size(), ploc));
+        CHECK(ploc.main_inv_send_pickup_offset == send_off);
+        CHECK(ploc.main_inv_lookup_item_offset == lookup_target);
+        CHECK(ploc.client_send_pickup_offset == client_send_target);
+        CHECK(ploc.get_ingame_ui_offset == ui_off);
+        CHECK(ploc.get_base_comp_offset == base_off);
+
+        // Corrupt call opcode -> fail closed.
+        code[client_call_off] = 0x90u;
+        CHECK(!find_brequel_jewel_pickup_locations(code.data(), code.size(), ploc));
+
+        // BaseItemTypes.Id UTF-16 prefix check.
+        auto to_u16 = [](const char* s) {
+            std::vector<uint16_t> out;
+            while (*s) out.push_back(static_cast<uint16_t>(static_cast<uint8_t>(*s++)));
+            out.push_back(0u);
+            return out;
+        };
+        const auto jewel_id = to_u16("Metadata/Items/Jewels/JewelPrismatic");
+        const auto fruit_id = to_u16("Metadata/Items/Brequel/BrequelFruit");
+        CHECK(is_jewel_base_item_id(jewel_id.data()));
+        CHECK(!is_jewel_base_item_id(fruit_id.data()));
+        CHECK(!is_jewel_base_item_id(nullptr));
+    }
+
+    ++g_tests_passed;
+    return 0;
+}
+
+
+
+int test_atlas_cluster_jewels() {
+    using namespace nativemods;
+
+    {
+        int a = 0, b = 0;
+        AtlasPendingSync sync;
+        std::vector<uint16_t> ids{235};
+        const auto old = sync.replace(&a);
+        CHECK(sync.publish(&a, old, ids));
+        const auto other = sync.replace(&b);
+        CHECK(!sync.take(&b, other, 235));
+        sync.retire(&a);
+        const auto recycled = sync.replace(&a);
+        CHECK(!sync.take(&a, old, 235) && !sync.take(&a, recycled, 235));
+        ids = {235};
+        CHECK(sync.publish(&a, recycled, ids));
+        const auto empty = sync.replace(&a);
+        CHECK(!sync.publish(&a, recycled, ids));
+        CHECK(!sync.take(&a, empty, 235));
+        ids = {235};
+        CHECK(sync.publish(&b, other, ids));
+        CHECK(sync.take(&b, other, 235) && !sync.take(&b, other, 235));
+        sync.retire(nullptr);
+        CHECK(sync.revision(&b) == 0);
+
+        const uint16_t repeated[]{50000, 235, 235, 50000, 234};
+        std::vector<uint16_t> allocated;
+        for (int pass = 0; pass < 2; ++pass) {
+            std::vector<uint16_t> stock, clusters;
+            atlas_partition_ids(repeated, std::size(repeated), [](auto id) { return id == 50000; }, stock, clusters);
+            allocated = stock;
+            for (auto id : clusters) allocated.insert(std::lower_bound(allocated.begin(), allocated.end(), id), id);
+            CHECK((allocated == std::vector<uint16_t>{234, 235, 50000}));
+            CHECK(10 - allocated.size() == 7);
+        }
+        CHECK(std::erase(allocated, 50000) == 1 && allocated.size() == 2);
+
+        void* edge[]{&a, &b};
+        void* edges[65]{};
+        std::fill_n(edges, 65, static_cast<void*>(edge));
+        auto visit = [&](void* node) { return node == &b; };
+        CHECK(atlas_visit_edges(edges, edges + 64, 1, visit));
+        CHECK(!atlas_visit_edges(edges, edges + 65, 1, visit));
+        edges[1] = nullptr;
+        CHECK(!atlas_visit_edges(edges, edges + 2, 1, visit));
+
+        AtlasAttachment attached;
+        int adds = 0;
+        attached.bind(&a, &b, [] { return false; });
+        attached.bind(&a, &b, [&] { ++adds; return true; });
+        attached.bind(&a, &b, [&] { ++adds; return true; });
+        CHECK(adds == 1);
+        attached.bind(&a, &a, [] { return false; });
+        attached.bind(&a, &b, [&] { ++adds; return true; });
+        attached.bind(&a, &b, [&] { ++adds; return true; });
+        CHECK(adds == 2);
+        CHECK(atlas_unspent_points(INT32_MIN, 1, 0) == 0);
+        CHECK(atlas_unspent_points(INT32_MAX, 0, 1) == 0);
+        CHECK(atlas_unspent_points(2, 0, -1) == 0);
+        CHECK(atlas_unspent_points(1, 1, 0) == 0);
+        CHECK(atlas_unspent_points(5, 3, 1) == 3);
+
+        uint8_t flag = 7;
+        void* owner = &a;
+        CHECK(!atlas_retry_build(owner, flag, &b, [] { return 0; }));
+        CHECK(owner == &a && flag == 7);
+        CHECK(!atlas_retry_build(owner, flag, &b, []() -> uint8_t { throw SimulatedMsvcException("build"); }));
+        CHECK(owner == &a && flag == 7);
+        int destroys = 0;
+        atlas_visit_owned([] { throw SimulatedMsvcException("callback"); }, [&] { ++destroys; });
+        CHECK(destroys == 1);
+
+        alignas(void*) uint8_t bytes[65 * sizeof(void*)]{};
+        CHECK(!atlas_valid_span(bytes, bytes + 3, 2, 4096));
+        CHECK(!atlas_valid_span(bytes + 1, bytes + 3, 2, 4096));
+        CHECK(!atlas_valid_span(bytes, bytes + sizeof(bytes), sizeof(void*), 64));
+        CHECK(atlas_valid_span(bytes, bytes + 64 * sizeof(void*), sizeof(void*), 64));
+    }
+    const std::vector<uint16_t> alloc = {234, 235, 29045, 50000};
+    CHECK(atlas_allocated_contains(alloc.data(), alloc.data() + alloc.size(), 234));
+    CHECK(atlas_allocated_contains(alloc.data(), alloc.data() + alloc.size(), 50000));
+    CHECK(!atlas_allocated_contains(alloc.data(), alloc.data() + alloc.size(), 236));
+    CHECK(!atlas_allocated_contains(nullptr, nullptr, 234));
+
+    const uint16_t nb_entry[] = {50000, 235};
+    const uint16_t nb_next[]  = {235, 237};
+    const uint16_t nb_far[]   = {237, 238};
+    CHECK(!atlas_can_allocate_cluster_node(alloc.data(), alloc.data() + alloc.size(), 5, 234, nb_entry, 2));
+    CHECK(!atlas_can_allocate_cluster_node(alloc.data(), alloc.data() + alloc.size(), 0, 236, nb_next, 2));
+    CHECK(atlas_can_allocate_cluster_node(alloc.data(), alloc.data() + alloc.size(), 2, 236, nb_next, 2));
+    CHECK(!atlas_can_allocate_cluster_node(alloc.data(), alloc.data() + alloc.size(), 2, 239, nb_far, 2));
+
+    auto ring_neighbors = [](uint16_t id, std::vector<AtlasClusterNeighbor>& out) {
+        if (id == 234) {
+            out.push_back({50000, false});
+            out.push_back({235, true});
+            out.push_back({236, true});
+        } else if (id == 235) {
+            out.push_back({234, true});
+            out.push_back({236, true});
+        } else if (id == 236) {
+            out.push_back({235, true});
+            out.push_back({234, true});
+        }
+        return true;
+    };
+    CHECK(atlas_can_refund_cluster_node(alloc.data(), alloc.data() + alloc.size(), 235, ring_neighbors));
+    CHECK(!atlas_can_refund_cluster_node(alloc.data(), alloc.data() + alloc.size(), 234, ring_neighbors));
+    const std::vector<uint16_t> single = {234, 50000};
+    CHECK(!atlas_can_refund_cluster_node(single.data(), single.data() + single.size(), 234,
+        [](uint16_t, auto&) { return false; }));
+    CHECK(!atlas_can_refund_static_node({234, 235}, 234, [](uint16_t, auto&, bool&) { return false; }));
+    CHECK(atlas_can_refund_cluster_node(single.data(), single.data() + single.size(), 234, ring_neighbors));
+    const std::vector<uint16_t> cycle = {234, 235, 236, 50000};
+    CHECK(atlas_can_refund_cluster_node(cycle.data(), cycle.data() + cycle.size(), 235, ring_neighbors));
+    CHECK(atlas_can_refund_cluster_node(cycle.data(), cycle.data() + cycle.size(), 236, ring_neighbors));
+    CHECK(!atlas_can_refund_cluster_node(cycle.data(), cycle.data() + cycle.size(), 234, ring_neighbors));
+
+    CHECK(atlas_should_block_socket_refund(true, true));
+    CHECK(!atlas_should_block_socket_refund(true, false));
+    CHECK(!atlas_should_block_socket_refund(false, true));
+
+    int dummy_main = 0, dummy_atlas = 0;
+    CHECK(atlas_cluster_filter_matches_view(&dummy_atlas, &dummy_atlas));
+    CHECK(!atlas_cluster_filter_matches_view(&dummy_main, &dummy_atlas));
+    CHECK(!atlas_cluster_filter_matches_view(nullptr, &dummy_atlas));
+
+    HookEngine engine;
+    CHECK(!install_atlas_cluster_hooks(NM_BUILD_UNKNOWN, 0x140000000ULL, engine));
+    CHECK(!install_atlas_cluster_hooks(NM_BUILD_3_29_3D_328228, 0, engine));
+    uninstall_atlas_cluster_hooks(&engine);
+
+    ++g_tests_passed;
+    return 0;
+}
+
+int test_atlas_central_widgets_registry_and_abi() {
+    using namespace nativemods;
+
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ULL, 0x10000u, nullptr) == NM_OK);
+
+    // Zero hardcoded widgets by default!
+    CHECK(atlas_widget_registry_count() == 0u);
+    CHECK(atlas_widget_registry_snapshot().empty());
+    CHECK(!atlas_widget_dispatch_click(1u));
+
+    // Invalid descriptors rejected fail-closed.
+    nm_atlas_widget_desc_t bad{};
+    uint32_t wid = 0;
+    CHECK(nm_atlas_widget_register(nullptr, &wid) == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_widget_register(&bad, &wid) == NM_ERR_INVALID_ARG);
+    bad.struct_size = sizeof(bad);
+    bad.kind = 999u;
+    CHECK(nm_atlas_widget_register(&bad, &wid) == NM_ERR_INVALID_ARG);
+    bad.kind = NM_ATLAS_WIDGET_BEACON;
+    CHECK(nm_atlas_widget_register(&bad, nullptr) == NM_ERR_INVALID_ARG);
+
+    // Register a beacon widget via C ABI.
+    nm_atlas_widget_desc_t beacon{};
+    beacon.struct_size = sizeof(beacon);
+    beacon.kind = NM_ATLAS_WIDGET_BEACON;
+    beacon.progress = 3;
+    beacon.max_progress = 10;
+    beacon.is_active = 0;
+    beacon.offset_x = -80.0f;
+    beacon.offset_y = 24.0f;
+    std::snprintf(beacon.title, sizeof(beacon.title), "Custom Beacon");
+    std::snprintf(beacon.tooltip, sizeof(beacon.tooltip), "Track custom boss maps");
+    std::snprintf(beacon.active_tooltip, sizeof(beacon.active_tooltip), "Active: boss witnessing maps");
+
+    uint32_t beacon_id = 0;
+    const uint64_t gen0 = atlas_widget_registry_generation();
+    CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
+    CHECK(beacon_id != 0u);
+    CHECK(atlas_widget_registry_count() == 1u);
+    CHECK(atlas_widget_registry_generation() == gen0 + 1u);
+
+    const auto half = atlas_progress(100, 200);
+    CHECK(half.count == 100 && half.fill == 0.5f);
+    CHECK(atlas_progress(0, 0).fill == 0.0f && atlas_progress(0, 200).fill == 0.0f);
+    CHECK(atlas_progress(201, 200).fill == 1.0f);
+
+#if defined(_WIN32)
+    auto* pages = static_cast<uint8_t*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(pages);
+    auto* tracker = pages + 4096 - 0x328;
+    *reinterpret_cast<void**>(pages + 0x2d8) = pages + 4096;
+    DWORD previous = 0;
+    CHECK(VirtualProtect(pages + 4096, 4096, PAGE_READONLY, &previous));
+    CHECK(!atlas_beacon_writable(pages));
+    CHECK(VirtualProtect(pages + 4096, 4096, PAGE_READWRITE | PAGE_GUARD, &previous));
+    CHECK(!atlas_supply_game_state(tracker, pages));
+    CHECK(!*reinterpret_cast<void**>(tracker + 0x308));
+    CHECK(VirtualProtect(pages + 4096, 4096, PAGE_READWRITE, &previous));
+    CHECK(atlas_beacon_writable(pages) && atlas_supply_game_state(tracker, pages));
+    CHECK(*reinterpret_cast<void**>(tracker + 0x308) == pages && tracker[0x328] == 1);
+    CHECK(VirtualFree(pages, 0, MEM_RELEASE));
+#endif
+
+    auto failed = beacon;
+    failed.progress = 8;
+    std::snprintf(failed.title, sizeof(failed.title), "Changed");
+    std::memset(failed.tooltip, 'x', sizeof(failed.tooltip) - 1);
+    t_fail_alloc_in = 0; // Short title fits inline, long tooltip needs storage.
+    const auto status = nm_atlas_widget_update(beacon_id, &failed);
+    t_fail_alloc_in = -1;
+    CHECK(status == NM_ERR_ALLOC_FAILED && atlas_widget_registry_generation() == gen0 + 1u);
+
+    // Register a counter plaque widget via C ABI.
+    nm_atlas_widget_desc_t counter{};
+    counter.struct_size = sizeof(counter);
+    counter.kind = NM_ATLAS_WIDGET_COUNTER;
+    counter.offset_x = 0.0f;
+    counter.offset_y = 90.0f;
+    std::snprintf(counter.text, sizeof(counter.text), "4/12");
+    std::snprintf(counter.tooltip, sizeof(counter.tooltip), "Bonus objectives completed");
+
+    uint32_t counter_id = 0;
+    CHECK(nm_atlas_widget_register(&counter, &counter_id) == NM_OK);
+    CHECK(counter_id != 0u && counter_id != beacon_id);
+    CHECK(atlas_widget_registry_count() == 2u);
+
+    const auto unchanged = atlas_widget_registry_snapshot().front();
+    CHECK(unchanged.widget_id == beacon_id && unchanged.progress == beacon.progress);
+    CHECK(unchanged.title == beacon.title && unchanged.tooltip == beacon.tooltip);
+
+    // Update beacon progress & active state.
+    beacon.progress = 10;
+    beacon.is_active = 1;
+    CHECK(nm_atlas_widget_update(beacon_id, &beacon) == NM_OK);
+    CHECK(nm_atlas_widget_update(999999u, &beacon) == NM_ERR_NOT_FOUND);
+    const auto snap = atlas_widget_registry_snapshot();
+    CHECK(snap.size() == 2u);
+    CHECK(snap[0].widget_id == beacon_id && snap[0].progress == 10 && snap[0].is_active);
+    CHECK(snap[1].widget_id == counter_id && snap[1].text == "4/12");
+
+    // Click callback dispatch.
+    struct ClickState { uint32_t last_id = 0; int count = 0; } click_state{};
+    auto on_click = [](uint32_t id, void* ud) {
+        auto* st = static_cast<ClickState*>(ud);
+        st->last_id = id;
+        st->count++;
+    };
+    CHECK(nm_atlas_widget_set_click_callback(+on_click, &click_state) == NM_OK);
+    CHECK(!atlas_widget_dispatch_click(counter_id));
+    CHECK(atlas_widget_dispatch_click(beacon_id));
+    CHECK(click_state.last_id == beacon_id && click_state.count == 1);
+    CHECK(!atlas_widget_dispatch_click(999999u));
+
+    // Unregister one, then clear all.
+    CHECK(nm_atlas_widget_unregister(beacon_id) == NM_OK);
+    CHECK(nm_atlas_widget_unregister(beacon_id) == NM_ERR_NOT_FOUND);
+    CHECK(atlas_widget_registry_count() == 1u);
+    CHECK(!atlas_widget_dispatch_click(beacon_id));
+
+    CHECK(nm_atlas_widget_clear_all() == NM_OK);
+    CHECK(atlas_widget_registry_count() == 0u);
+
+    // UTF-8 -> UTF-16LE conversion sanity (ASCII, multi-byte, surrogate boundary, invalid sequences).
+    CHECK(utf8_to_u16_bounded("Atlas 3/7") == u"Atlas 3/7");
+    CHECK(utf8_to_u16_bounded("abcdefgh", 4u) == u"abcd");
+    // 2-byte (é = U+00E9), 3-byte (漢 = U+6F22), 4-byte (🔥 = U+1F525 -> D83D DD25).
+    CHECK(utf8_to_u16_bounded("\xC3\xA9\xE6\xBC\xA2\xF0\x9F\x94\xA5", 16u) ==
+          std::u16string({0x00E9u, 0x6F22u, 0xD83Du, 0xDD25u}));
+    // Never emit a lone high surrogate when max_code_units lands mid-surrogate-pair.
+    CHECK(utf8_to_u16_bounded("A\xF0\x9F\x94\xA5", 2u) == u"A");
+    CHECK(utf8_to_u16_bounded("A\xF0\x9F\x94\xA5", 3u) ==
+          std::u16string({u'A', 0xD83Du, 0xDD25u}));
+    // Invalid sequences: lone continuation, overlong 2-byte NUL, truncated 3-byte, UTF-8 surrogate (U+D800), >U+10FFFF.
+    CHECK(utf8_to_u16_bounded(std::string("a\x80" "b", 3u), 16u) ==
+          std::u16string({u'a', 0xFFFDu, u'b'}));
+    CHECK(utf8_to_u16_bounded(std::string("\xC0\x80", 2u), 16u) ==
+          std::u16string({0xFFFDu, 0xFFFDu}));
+    CHECK(utf8_to_u16_bounded(std::string("\xE6\xBC", 2u), 16u) ==
+          std::u16string({0xFFFDu, 0xFFFDu}));
+    CHECK(utf8_to_u16_bounded(std::string("\xED\xA0\x80", 3u), 16u) ==
+          std::u16string({0xFFFDu, 0xFFFDu, 0xFFFDu}));
+    CHECK(utf8_to_u16_bounded(std::string("\xF4\x90\x80\x80", 4u), 16u) ==
+          std::u16string({0xFFFDu, 0xFFFDu, 0xFFFDu, 0xFFFDu}));
+
+    // Fail-closed build gate & empty pattern check.
+    CHECK(nm_atlas_widgets_is_ready() == 0u);
+    AtlasWidgetsPatchLocations loc{};
+    CHECK(!find_atlas_widgets_patch_locations(nullptr, 0, loc));
+    HookEngine engine;
+    CHECK(!install_atlas_widgets_patch(NM_BUILD_UNKNOWN, 0x140000000ULL, engine));
+    CHECK(!install_atlas_widgets_patch(NM_BUILD_3_29_3D_328228, 0, engine));
+    CHECK(nm_atlas_widgets_is_ready() == 0u);
+    uninstall_atlas_widgets_patch(&engine);
+
+    for (int stop = 0; stop < 3; ++stop) {
+        HookStartup startup;
+        std::mutex mutex;
+        const auto epoch = startup.epoch.load();
+        HookBatch<1> batches[3];
+        int handles = 0;
+        auto remove = [&](auto) { --handles; return true; };
+        for (int i = 0; i < 3; ++i) {
+            if (i == stop) {
+                std::lock_guard lock(mutex);
+                ++startup.epoch;
+                for (auto& batch : batches) CHECK(batch.uninstall(remove, [] {}));
+            }
+            if (auto stage = startup.enter(mutex, epoch)) {
+                CHECK(batches[i].install([&](auto add) { ++handles; return add(42); }, remove, [] {}));
+            }
+        }
+        CHECK(handles == 0);
+        for (auto& batch : batches) CHECK(!batch.ready());
+    }
+    {
+        HookBatch<2> batch;
+        int originals = 1, attempts = 0;
+        auto remove = [&](auto h) { return h == 42 && ++attempts > 1; };
+        auto reset = [&] { originals = 0; };
+        CHECK(!batch.install([&](auto add) {
+            add(42);
+            batch.uninstall(remove, reset); // shutdown between install and publication
+            return true;
+        }, remove, reset));
+        CHECK(!batch.ready() && originals == 1 && attempts == 1);
+        CHECK(batch.uninstall(remove, reset) && originals == 0 && attempts == 2);
+        originals = 1;
+        CHECK(batch.install([](auto add) { return add(42); }, remove, reset));
+        ++batch.active;
+        CHECK(!batch.uninstall(remove, reset) && originals == 1 && attempts == 2);
+        --batch.active;
+        CHECK(batch.uninstall(remove, reset) && originals == 0 && attempts == 3);
+    }
+    {
+        struct Slot { uint32_t widget_id{}, kind{}; void* elem{}; int row{}; bool pos_initialized{}, initialized{}; };
+        std::array<Slot, 64> slots{};
+        struct Screen {
+            std::array<Slot, 1> instances{};
+            bool has_widgets = true;
+            uint64_t synced_generation = 1;
+            void* atlas_screen = nullptr;
+        };
+        for (uint32_t id : {0u, 1u}) {
+            Screen old;
+            int recycled = 0;
+            old.instances[0] = {id, NM_ATLAS_WIDGET_BEACON, &recycled};
+            bool stock_refresh = false;
+            atlas_construct_screen(old, [&] {
+                stock_refresh = old.instances[0].elem != &recycled;
+                return &recycled;
+            });
+            CHECK(stock_refresh && old.atlas_screen == &recycled && !old.has_widgets);
+        }
+        int children = 0, hidden = 0;
+        auto* first = atlas_widget_slot(slots, 1, NM_ATLAS_WIDGET_BEACON);
+        CHECK(first != nullptr);
+        first->widget_id = 1;
+        first->kind = NM_ATLAS_WIDGET_BEACON;
+        CHECK(!atlas_spawn_widget(*first, [&]() -> bool {
+            first->elem = &first->row;
+            ++children;
+            throw std::bad_alloc();
+        }, [&](auto&) { ++hidden; }));
+        CHECK(!first->widget_id && hidden == 1);
+        for (uint32_t id = 1; id <= 5000; ++id) {
+            auto* slot = atlas_widget_slot(slots, id, NM_ATLAS_WIDGET_BEACON);
+            CHECK(slot == first && slot->elem == &slot->row);
+            slot->widget_id = id;
+            slot->widget_id = 0;
+        }
+        CHECK(children == 1);
+        uint64_t synced = atlas_widget_registry_generation();
+        int copies = 0;
+        auto reconcile = [&](const auto&) { ++copies; return true; };
+        for (int i = 0; i < 100; ++i) atlas_reconcile_if_changed(synced, reconcile);
+        CHECK(copies == 0);
+        uint32_t last = 0;
+        CHECK(nm_atlas_widget_register(&beacon, &last) == NM_OK);
+        CHECK(nm_atlas_widget_unregister(last) == NM_OK);
+        atlas_reconcile_if_changed(synced, reconcile);
+        atlas_reconcile_if_changed(synced, reconcile);
+        CHECK(copies == 1);
+    }
+    for (int failure = 0; failure < 4; ++failure) {
+        struct Counter {
+            uint32_t widget_id = 1;
+            bool pos_initialized{}, initialized{}, attached{}, tip_attached{};
+            void* elem{};
+            void* tip{};
+        } slot;
+        int counter = 0, tooltip = 0, children = 0;
+        bool visible = false, retry = false;
+        auto spawn = [&] {
+            auto attach = [&](void*) {
+                if (!retry && failure == 0) return false;
+                ++children;
+                return true;
+            };
+            if (!atlas_ensure_child(slot.elem, slot.attached, [&] { return &counter; }, attach)) return false;
+            if (!retry && failure == 1) throw std::bad_alloc();
+            counter = 1;
+            if (!atlas_ensure_child(slot.tip, slot.tip_attached, [&] {
+                    return !retry && failure == 2 ? nullptr : &tooltip;
+                }, attach)) return false;
+            if (!retry && failure == 3) throw std::bad_alloc();
+            tooltip = 2;
+            visible = true;
+            return true;
+        };
+        auto hide = [&](auto&) { visible = false; };
+        CHECK(!atlas_spawn_widget(slot, spawn, hide));
+        CHECK(!slot.initialized && !slot.widget_id && !visible);
+        retry = true;
+        slot.widget_id = 1;
+        CHECK(atlas_spawn_widget(slot, spawn, hide));
+        CHECK(slot.initialized && visible && counter == 1 && tooltip == 2 && children == 2);
+    }
+    {
+        uint64_t synced = 0;
+        int child = 0, writes = 0;
+        bool visible = true;
+        auto reconcile = [&](const auto&) {
+            return atlas_set_beacon_line(&child, L"New title", [&](void* line, const auto&) {
+                return line == &child && ++writes > 1;
+            }, [&](void*, bool show) { visible = show; });
+        };
+        atlas_reconcile_if_changed(synced, reconcile);
+        CHECK(!visible && !synced && writes == 1);
+        atlas_reconcile_if_changed(synced, reconcile);
+        CHECK(visible && synced == atlas_widget_registry_generation() && writes == 2);
+    }
+    CHECK(atlas_counter_style_flags(0x80042u) == 0x42u);
+    CHECK(atlas_beacon_sprite_offset(false) == 0x330u);
+    CHECK(atlas_beacon_sprite_offset(true) == 0x350u);
+    {
+        AtlasCounterFont stock{}, counter_font{}, tip_font{};
+        uint8_t refs = 1;
+        stock.ptr = u"Fontin-SmallCaps";
+        stock.cap = stock.len = 16;
+        stock.asset = &refs;
+        stock.style[31] = 42;
+        std::u16string names[2];
+        size_t index = 0;
+        auto assign = [&](AtlasCounterFont* dst, const char16_t* src, size_t len) {
+            auto& name = names[index++];
+            name.assign(src, len);
+            dst->ptr = name.data();
+            dst->len = dst->cap = len;
+        };
+        auto retain = [](uint8_t* asset) { ++*asset; };
+        CHECK(copy_atlas_counter_font(counter_font, stock, assign, retain, nullptr));
+        CHECK(copy_atlas_counter_font(tip_font, stock, assign, retain, nullptr));
+        CHECK(!copy_atlas_counter_font(tip_font, stock, assign, retain, stock.asset));
+        CHECK(refs == 3 && counter_font.asset == stock.asset && tip_font.asset == stock.asset);
+        CHECK(names[0] == stock.ptr && names[1] == stock.ptr && tip_font.style == stock.style);
+        CHECK(counter_font.ptr != stock.ptr && tip_font.ptr != stock.ptr && counter_font.ptr != tip_font.ptr);
+        CHECK(index == 2);
+        --*counter_font.asset;
+        --*tip_font.asset;
+        CHECK(refs == 1);
+    }
+
+    CHECK(kInventoryTypePassiveJewels == 23);
+    {
+        uint8_t atlas[0x20]{};
+        atlas_notify_unspent_points(atlas, [](void* list, void*, void* owner) {
+            if (list == static_cast<uint8_t*>(owner) + 0x18) ++*static_cast<uint8_t*>(owner);
+        });
+        CHECK(atlas[0] == 1);
+    }
+    {
+        // Start node 29045 has a real row but is absent from the allocated vector.
+        uint8_t start[0x55]{}, other[0x55]{}, icon[0x55]{};
+        icon[0x54] = 1;
+        CHECK(atlas_static_edge(nullptr, start) == AtlasStaticEdge::Root);
+        CHECK(atlas_static_edge(other, start) == AtlasStaticEdge::Neighbor);
+        CHECK(atlas_static_edge(other, nullptr) == AtlasStaticEdge::Neighbor);
+        CHECK(atlas_static_edge(icon, start) == AtlasStaticEdge::Icon);
+        const std::vector<uint16_t> allocated{100, 42692, 44775};
+        auto neighbors = [&](uint16_t id, std::vector<uint16_t>& out, bool& root) {
+            const auto* row = id == 100 ? other : start;
+            root = atlas_static_edge(row, start) == AtlasStaticEdge::Root;
+            if (id == 100) out.push_back(42692);
+            if (id == 42692) out.push_back(100);
+            return true;
+        };
+        CHECK(atlas_can_refund_static_node(allocated, 100, neighbors));
+        CHECK(atlas_can_refund_static_node(allocated, 44775, neighbors));
+        CHECK(!atlas_can_refund_static_node(allocated, 42692, neighbors));
+    }
+
+    CHECK(!guarded_access([] { throw SimulatedMsvcException("stale read"); }));
+    CHECK(guarded_access([] {}));
+#if defined(_WIN32)
+    {
+        auto* pages = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x30000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        CHECK(pages != nullptr);
+        DWORD old = 0;
+        CHECK(VirtualProtect(pages + 0x10000, 0x10000, PAGE_READONLY, &old));
+        CHECK(VirtualProtect(pages + 0x20000, 0x10000, PAGE_NOACCESS, &old));
+        CHECK(ptr_writable(pages, 0x10000));
+        CHECK(!ptr_writable(pages, 0));
+        CHECK(!ptr_writable(nullptr, 1));
+        CHECK(!ptr_writable(pages + 0xfffe, 4));
+        CHECK(!ptr_writable(pages + 0x10000, sizeof(void*)));
+        CHECK(ptr_readable_cached(pages + 0xffff, 2));
+        CHECK(ptr_readable_cached(pages, 0x20000));
+        CHECK(!ptr_readable_cached(pages, 0x20001));
+        CHECK(VirtualProtect(pages, 0x10000, PAGE_NOACCESS, &old));
+        CHECK(!guarded_access([&] { (void)*static_cast<volatile uint8_t*>(pages); }));
+        int a = 0, b = 0, destroys = 0;
+        void* owner = &a;
+        uint8_t flag = 1;
+        auto fault = [&]() -> uint8_t { return *static_cast<volatile uint8_t*>(pages); };
+        CHECK(!atlas_retry_build(owner, flag, &b, fault));
+        CHECK(owner == &a && flag == 1);
+        atlas_visit_owned(fault, [&] { ++destroys; });
+        CHECK(destroys == 1);
+        CHECK(VirtualFree(pages, 0, MEM_RELEASE));
+    }
+#endif
+
+    // Non-mutating static Atlas refund connectivity (used when cluster nodes are allocated).
+    {
+        // Graph: root <-> 10 <-> 20 <-> 30; leaf 30 refundable, bridge 20 not refundable, root-adj 10 not refundable.
+        const std::vector<uint16_t> static_alloc = {10u, 20u, 30u};
+        auto get_nb = [](uint16_t id, std::vector<uint16_t>& out, bool& adj_root) {
+            adj_root = (id == 10u);
+            if (id == 10u) { out.push_back(20u); }
+            else if (id == 20u) { out.push_back(10u); out.push_back(30u); }
+            else if (id == 30u) { out.push_back(20u); }
+            return true;
+        };
+        CHECK(atlas_can_refund_static_node(static_alloc, 30u, get_nb));
+        CHECK(!atlas_can_refund_static_node(static_alloc, 20u, get_nb));
+        CHECK(!atlas_can_refund_static_node(static_alloc, 10u, get_nb));
+        CHECK(!atlas_can_refund_static_node(static_alloc, 99u, get_nb));
+    }
+
+    // Hardening: compute_ascendancy_mastery_popup_pos rejects NaN/Infinity;
+    // atlas_can_allocate_cluster_node honors ignore_already_allocated.
+    {
+        const float node_abs[2] = {100.0f, 200.0f};
+        const float node_wh[2] = {50.0f, 50.0f};
+        const float popup_abs[2] = {0.0f, 0.0f};
+        const float popup_cur[2] = {0.0f, 0.0f};
+        float out_pos[2] = {0.0f, 0.0f};
+        CHECK(!passive_tree_patch::compute_ascendancy_mastery_popup_pos(
+            node_abs, std::numeric_limits<float>::quiet_NaN(), node_wh,
+            popup_abs, 1.0f, 100.0f, popup_cur, 0.0f, out_pos));
+        CHECK(!passive_tree_patch::compute_ascendancy_mastery_popup_pos(
+            node_abs, 1.0f, node_wh,
+            popup_abs, std::numeric_limits<float>::infinity(), 100.0f, popup_cur, 0.0f, out_pos));
+
+        const uint16_t allocated[2] = {100u, 200u};
+        const uint16_t neighbors[1] = {100u};
+        CHECK(!atlas_can_allocate_cluster_node(allocated, allocated + 2, 1, 200u, neighbors, 1, false));
+        CHECK(atlas_can_allocate_cluster_node(allocated, allocated + 2, 1, 200u, neighbors, 1, true));
+
+        // Extreme finite offsets must be rejected to prevent base_x + offset_x overflow to +Inf.
+        nm_atlas_widget_desc_t huge_off{};
+        huge_off.struct_size = sizeof(huge_off);
+        huge_off.kind = NM_ATLAS_WIDGET_BEACON;
+        huge_off.offset_x = std::numeric_limits<float>::max();
+        uint32_t huge_id = 0;
+        CHECK(nm_atlas_widget_register(&huge_off, &huge_id) == NM_ERR_INVALID_ARG);
+    }
+
+    CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
+    const auto stale_id = beacon_id;
+    CHECK(nm_shutdown() == NM_OK);
+    CHECK(atlas_widget_registry_count() == 0u);
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ULL, 0x10000u, nullptr) == NM_OK);
+    CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
+    CHECK(!atlas_widget_dispatch_click(beacon_id));
+    CHECK(nm_atlas_widget_unregister(stale_id) == NM_ERR_NOT_FOUND);
+    ClickState replacement{};
+    CHECK(nm_atlas_widget_set_click_callback(+on_click, &replacement) == NM_OK);
+    CHECK(nm_atlas_widget_set_click_callback(nullptr, &click_state) == NM_OK);
+    CHECK(atlas_widget_dispatch_click(beacon_id) && replacement.count == 1 && click_state.count == 1);
+    CHECK(nm_atlas_widget_set_click_callback(nullptr, &replacement) == NM_OK);
+    CHECK(!atlas_widget_dispatch_click(beacon_id));
+
+#if defined(NATIVEMODS_SHIM_STATIC)
+    // Force a complete host replacement between admission and publication.
+    hook_test::before_widget_mutation = [] {
+        if (nm_shutdown() != NM_OK ||
+            nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ULL, 0x10000u, nullptr) != NM_OK)
+            std::abort();
+    };
+    CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_ERR_NOT_INITIALIZED);
+    CHECK(atlas_widget_registry_count() == 0u);
+    CHECK(nm_atlas_widget_update(beacon_id, &beacon) == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_widget_unregister(beacon_id) == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_widget_clear_all() == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_widget_set_click_callback(+on_click, &click_state) == NM_ERR_NOT_INITIALIZED);
+    hook_test::before_widget_mutation = nullptr;
+    CHECK(nm_atlas_widget_register(&beacon, &beacon_id) == NM_OK);
+    CHECK(!atlas_widget_dispatch_click(beacon_id));
+#endif
+    CHECK(nm_shutdown() == NM_OK);
+
+    ++g_tests_passed;
+    return 0;
+}
+
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (argc >= 2 && std::strcmp(argv[1], "--dx12-restart") == 0) return test_dx12_swapchain_restart();
@@ -9860,6 +11326,9 @@ int main(int argc, char** argv) {
     if (test_overlay_dir_batch_registration_and_lifo() != 0) return 1;
     if (test_startup_overlay_readiness_barrier() != 0) return 1;
     if (test_pre_area_pending_connection_selection_and_token_continuity() != 0) return 1;
+    if (test_passive_tree_find_connected_nodes_patch() != 0) return 1;
+    if (test_atlas_cluster_jewels() != 0) return 1;
+    if (test_atlas_central_widgets_registry_and_abi() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;
