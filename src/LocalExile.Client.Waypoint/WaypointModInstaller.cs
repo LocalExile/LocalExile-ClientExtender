@@ -494,7 +494,7 @@ public sealed class WaypointModInstaller
         }
     }
 
-    private static FileStream OpenDeploymentLock(string localExileRoot)
+    internal static FileStream OpenDeploymentLock(string localExileRoot)
     {
         string root = Path.GetFullPath(localExileRoot);
         string path = Path.Combine(root, ".lece-deployment.lock");

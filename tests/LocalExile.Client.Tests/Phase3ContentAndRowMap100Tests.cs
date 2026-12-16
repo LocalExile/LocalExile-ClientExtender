@@ -271,9 +271,52 @@ public sealed class Phase3ContentAndRowMap100Tests
     }
 
     [Theory]
+    [InlineData(false, @"\uD800")]
+    [InlineData(false, @"\uDC00")]
+    [InlineData(true, @"\uD800")]
+    [InlineData(true, @"\uDC00")]
+    public void MalformedPropertyNameWarnsOnStartupAndRemount(bool inTables, string escape)
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            string field = $"\"{escape}\":0";
+            string json = inTables ? $"{{\"digest\":\"abc\",\"tables\":{{{field}}}}}" : $"{{\"digest\":\"abc\",{field}}}";
+            var error = Assert.Throws<InvalidDataException>(() => ContentRowMap.Parse(json));
+            Assert.IsType<InvalidOperationException>(error.InnerException);
+            File.WriteAllText(Path.Combine(cache.FullName, ContentRowMap.FileName), json);
+            int warnings = 0;
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                MergedCacheDirectory = cache.FullName,
+                LogSink = (level, _, message) =>
+                {
+                    if (level == "WARN" && message.Contains(ContentRowMap.FileName, StringComparison.Ordinal)) warnings++;
+                },
+            });
+            Assert.Equal(1, warnings);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+            runtime.MountMergedCache(cache.FullName);
+            Assert.Equal(2, warnings);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+        }
+        finally { cache.Delete(true); }
+    }
+
+    [Theory]
     [InlineData("areaRowsDigest")]
     [InlineData("areaTableBinding")]
+    [InlineData("tables")]
     [InlineData("WorldAreas")]
+    [InlineData("tableSha256")]
+    [InlineData("stockRowCount")]
+    [InlineData("mergedRowCount")]
+    [InlineData("entries")]
+    [InlineData("lece_beach")]
+    [InlineData("rowIndex")]
+    [InlineData("hash16")]
+    [InlineData("modId")]
     public void DuplicateAreaIdentityWithholdsClaim(string field)
     {
         var cache = Directory.CreateTempSubdirectory();
@@ -288,11 +331,28 @@ public sealed class Phase3ContentAndRowMap100Tests
             using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions());
             string json = map.ToJson();
             using var doc = JsonDocument.Parse(json);
-            var parent = field == "WorldAreas" ? doc.RootElement.GetProperty("tables") : doc.RootElement;
+            var tables = doc.RootElement.GetProperty("tables");
+            var areas = tables.GetProperty("WorldAreas");
+            var entries = areas.GetProperty("entries");
+            var parent = field switch
+            {
+                "areaRowsDigest" or "areaTableBinding" or "tables" => doc.RootElement,
+                "WorldAreas" => tables,
+                "lece_beach" => entries,
+                "rowIndex" or "hash16" or "modId" => entries.GetProperty("lece_beach"),
+                _ => areas,
+            };
             string valid = $"\"{field}\": {parent.GetProperty(field).GetRawText()}";
             foreach (string key in new[] { field, field.ToUpperInvariant() })
             {
-                string invalid = $"\"{key}\": null";
+                string conflicting = parent.GetProperty(field).ValueKind switch
+                {
+                    JsonValueKind.Number => "99",
+                    JsonValueKind.String => "\"wrong\"",
+                    JsonValueKind.Object when field == "lece_beach" => """{"modId":"wrong","rowIndex":99,"hash16":99}""",
+                    _ => "{}",
+                };
+                string invalid = $"\"{key}\": {conflicting}";
                 foreach (string pair in new[] { $"{valid},{invalid}", $"{invalid},{valid}" })
                 {
                     File.WriteAllText(Path.Combine(cache.FullName, ContentRowMap.FileName), json.Replace(valid, pair, StringComparison.Ordinal));

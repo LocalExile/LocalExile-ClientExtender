@@ -564,16 +564,13 @@ public sealed record ContentRowMap
         });
         if (document.RootElement.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("Expected a row map object.");
-        var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var field in document.RootElement.EnumerateObject())
+        try
         {
-            bool tables = field.Name.Equals("tables", StringComparison.OrdinalIgnoreCase);
-            if ((tables || field.Name.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase) ||
-                field.Name.Equals("areaTableBinding", StringComparison.OrdinalIgnoreCase)) && !identities.Add(field.Name))
-                throw new InvalidDataException("Duplicate row map identity field.");
-            if (tables && field.Value.ValueKind == JsonValueKind.Object &&
-                field.Value.EnumerateObject().Count(t => t.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase)) > 1)
-                throw new InvalidDataException("Duplicate WorldAreas table.");
+            ValidateAreaIdentity(document.RootElement);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidDataException("Invalid row map property name.", ex);
         }
         ContentRowMap map = document.RootElement.Deserialize<ContentRowMap>(ReadOptions)
             ?? throw new InvalidDataException("Failed to deserialize content-row-map.json: root evaluated to null.");
@@ -588,6 +585,43 @@ public sealed record ContentRowMap
         }
 
         return map;
+    }
+
+    private static void ValidateAreaIdentity(JsonElement root)
+    {
+        var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in root.EnumerateObject())
+        {
+            string name = field.Name;
+            bool tables = name.Equals("tables", StringComparison.OrdinalIgnoreCase);
+            if ((tables || name.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("areaTableBinding", StringComparison.OrdinalIgnoreCase)) && !identities.Add(name))
+                throw new InvalidDataException("Duplicate row map identity field.");
+            if (!tables || field.Value.ValueKind != JsonValueKind.Object) continue;
+            bool foundAreas = false;
+            foreach (var table in field.Value.EnumerateObject())
+            {
+                if (!table.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase)) continue;
+                if (foundAreas) throw new InvalidDataException("Duplicate WorldAreas table.");
+                foundAreas = true;
+                ValidateUniqueAreaProperties(table.Value);
+            }
+        }
+    }
+
+    private static void ValidateUniqueAreaProperties(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray()) ValidateUniqueAreaProperties(item);
+        }
+        if (value.ValueKind != JsonValueKind.Object) return;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in value.EnumerateObject())
+        {
+            if (!names.Add(field.Name)) throw new InvalidDataException("Duplicate WorldAreas property.");
+            ValidateUniqueAreaProperties(field.Value);
+        }
     }
 
     /// <summary>Loads and parses a <see cref="ContentRowMap"/> from disk.</summary>
