@@ -30,7 +30,8 @@ entry in the effective semicolon-separated `LECE_OVERLAY_DIR` /
 the managed host resolves `Mods`, `Mods/Client`, `../Mods`, `../Mods/Client`, and `../../Mods/Client` relative to the
 folder containing `LocalExile.Client.Host.dll`—`LECE_HOST_DIR` / `NATIVEMODS_HOST_DIR`, the folder of
 `LocalExile.ClientHost.dll`, `nativemods-host/`, or `host/`. In all cases when booted via the native shim,
-it ignores the merged-cache env vars for its priority-500 `.merged-cache/` mount and logs the chosen
+its priority-500 merged-cache mount uses `LECE_MERGED_CACHE_DIR` / `NATIVEMODS_MERGED_CACHE_DIR` when set, otherwise
+`.merged-cache/` under the active managed mods root, and logs the chosen
 directory in `Client mod auto-load complete: ... loaded from '<dir>'.` or, if absent,
 `Mods directory '<dir>' not found; skipping client mod auto-load.` in the managed log:
 `LECE_MANAGED_LOG_PATH` / `NATIVEMODS_MANAGED_LOG_PATH`, else `LECE_LOG_PATH` / `NATIVEMODS_LOG_PATH`,

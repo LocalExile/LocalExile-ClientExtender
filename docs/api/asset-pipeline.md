@@ -1649,8 +1649,8 @@ public sealed record DatPatchDocument
 | Method | Summary |
 |---|---|
 | `public static DatPatchDocument Parse(string json)` | — |
-| `public static DatPatchDocument LoadFromFile(string path)` | — |
-| `public static DatPatchDocument LoadStandaloneMergeInput(string path)` | Reads an author-supplied standalone merge input with bounded, strict decoding. |
+| `public static DatPatchDocument LoadStandaloneMergeInput(string path)` | — |
+| `public static DatPatchDocument LoadFromFile(string path)` | Reads a DAT patch with bounded, strict decoding. |
 | `public string ToJson()` | — |
 
 ---
@@ -2042,6 +2042,7 @@ public sealed record ContentRowMap
 | `public required IReadOnlyDictionary<string, ContentTableRowMap> Tables { get; init; }` | — |
 | `public required IReadOnlyList<GeneratedOverlayEntry> GeneratedOverlays { get; init; }` | — |
 | `public string? AreaRowsDigest { get; init; }` | SHA-256 over the appended `WorldAreas` rows (`AreaRowsDigest`); null without any. |
+| `public string? AreaTableBinding { get; init; }` | SHA-256 of the area digest and WorldAreas table checksum, separated by a newline. |
 
 **Methods:**
 
@@ -5140,7 +5141,7 @@ public sealed record TextAssetPatchDocument
 | Method | Summary |
 |---|---|
 | `public static TextAssetPatchDocument Parse(string json)` | — |
-| `public static TextAssetPatchDocument LoadFromFile(string path)` | — |
+| `public static TextAssetPatchDocument LoadFromFile(string path)` | Reads a text patch with bounded, strict decoding. |
 | `public string ToJson()` | — |
 
 ---

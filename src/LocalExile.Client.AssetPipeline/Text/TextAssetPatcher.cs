@@ -39,6 +39,46 @@ public enum TextPatchOperationKind
     AppendToList = 6,
 }
 
+internal sealed class TextPatchOperationKindJsonConverter : JsonConverter<TextPatchOperationKind>
+{
+    private static readonly Dictionary<string, TextPatchOperationKind> NamedValues =
+        Enum.GetNames<TextPatchOperationKind>()
+            .ToDictionary(name => name, Enum.Parse<TextPatchOperationKind>, StringComparer.OrdinalIgnoreCase);
+
+    public override TextPatchOperationKind Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            string? raw = reader.GetString();
+            if (raw is not null && NamedValues.TryGetValue(raw, out TextPatchOperationKind parsed))
+            {
+                return parsed;
+            }
+
+            throw new InvalidDataException($"Unknown .textpatch.json operation 'kind' '{raw}'.");
+        }
+
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int numeric))
+        {
+            return (TextPatchOperationKind)numeric;
+        }
+
+        throw new JsonException($"Invalid token '{reader.TokenType}' for {nameof(TextPatchOperationKind)}.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, TextPatchOperationKind value, JsonSerializerOptions options)
+    {
+        if (Enum.IsDefined(value))
+        {
+            writer.WriteStringValue(value.ToString());
+        }
+        else
+        {
+            writer.WriteNumberValue((int)value);
+        }
+    }
+}
+
 /// <summary>
 /// A single anchor-based structural mutation operation targeting a PoE text asset (<c>.ui</c>, <c>.ot</c>, <c>.ao</c>, etc.).
 /// </summary>
@@ -77,11 +117,19 @@ public sealed record TextAssetPatchDocument
 {
     public const int CurrentSchemaVersion = 1;
 
+    private static readonly JsonDocumentOptions DocumentOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
     private static readonly JsonSerializerOptions ReadOptions = new()
     {
         PropertyNameCaseInsensitive = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
+        // Strict kind parsing only for patch documents; the enum keeps its public converter (dictionary keys).
+        Converters = { new TextPatchOperationKindJsonConverter() },
     };
 
     private static readonly JsonSerializerOptions WriteOptions = new()
@@ -98,7 +146,17 @@ public sealed record TextAssetPatchDocument
 
     public static TextAssetPatchDocument Parse(string json)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(json);
+        ArgumentNullException.ThrowIfNull(json);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new InvalidDataException(".textpatch.json is empty.");
+        }
+
+        using (JsonDocument raw = JsonDocument.Parse(json, DocumentOptions))
+        {
+            RejectDuplicateProperties(raw.RootElement);
+        }
+
         TextAssetPatchDocument doc = JsonSerializer.Deserialize<TextAssetPatchDocument>(json, ReadOptions)
             ?? throw new InvalidDataException("Failed to deserialize .textpatch.json document.");
         if (doc.SchemaVersion != CurrentSchemaVersion)
@@ -116,14 +174,58 @@ public sealed record TextAssetPatchDocument
             throw new InvalidDataException(".textpatch.json must declare a non-empty 'targetPath'.");
         }
 
+        if (doc.Operations is null || doc.Operations.Any(op => op is null || !Enum.IsDefined(op.Kind)))
+        {
+            throw new InvalidDataException(".textpatch.json has a null operation or an unknown operation 'kind'.");
+        }
+
         return doc;
     }
 
-    public static TextAssetPatchDocument LoadFromFile(string path)
+    private static void RejectDuplicateProperties(JsonElement element)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return Parse(File.ReadAllText(path));
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (JsonProperty property in element.EnumerateObject())
+                {
+                    string name;
+                    try
+                    {
+                        name = property.Name;
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        throw new InvalidDataException(".textpatch.json contains a malformed property name.", ex);
+                    }
+
+                    if (!seen.Add(name))
+                    {
+                        throw new InvalidDataException($".textpatch.json contains duplicate property '{name}'.");
+                    }
+
+                    RejectDuplicateProperties(property.Value);
+                }
+
+                break;
+            }
+            case JsonValueKind.Array:
+            {
+                foreach (JsonElement item in element.EnumerateArray())
+                {
+                    RejectDuplicateProperties(item);
+                }
+
+                break;
+            }
+        }
     }
+
+    /// <summary>Reads a text patch with bounded, strict decoding.</summary>
+    public static TextAssetPatchDocument LoadFromFile(string path)
+        => Parse(PatchDocumentFile.ReadText(path, ".textpatch.json"));
 
     public string ToJson() => JsonSerializer.Serialize(this, WriteOptions);
 }

@@ -104,7 +104,9 @@ typedef enum nm_host_flags_t {
     NM_HOST_FLAG_CORECLR_BOOTING  = 1u << 2,
     NM_HOST_FLAG_CORECLR_BOOTED   = 1u << 3,
     NM_HOST_FLAG_PROXY_MODE       = 1u << 4,
-    NM_HOST_FLAG_SIMULATED        = 1u << 5
+    NM_HOST_FLAG_SIMULATED        = 1u << 5,
+    /* Every live FileSystem read route and the path-hash lookup are hooked, so the game reads what overlays resolve. */
+    NM_HOST_FLAG_FILE_HOOKS_ARMED = 1u << 6
 } nm_host_flags_t;
 
 /* Address library symbol kinds. */

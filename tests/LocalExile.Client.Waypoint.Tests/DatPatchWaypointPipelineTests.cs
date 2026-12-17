@@ -442,8 +442,11 @@ public sealed class DatPatchWaypointPipelineTests
             }
 
             File.WriteAllBytes(installedPatch, before[installedPatch]);
-            File.AppendAllText(installedPatch, new string(' ', 16 * 1024 * 1024));
+            File.AppendAllText(installedPatch, new string(' ', 16 * 1024 * 1024 - before[installedPatch].Length));
             Assert.Equal(betaReport.MergedCacheDigest, installer.RebuildMergedCache(localExileRoot, stock).Digest);
+            File.AppendAllText(installedPatch, " ");
+            var oversized = Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(localExileRoot, stock));
+            Assert.Contains("16 MiB", oversized.Message);
 
             File.Delete(installedPatch);
             Assert.DoesNotContain(installer.AuditPackage(pkgCollisionDir, localExileRoot, installOpts)
@@ -643,6 +646,469 @@ public sealed class DatPatchWaypointPipelineTests
                 { NativeClient = client with { ActionAliases = [new("Alias535", "Unknown")] } }).IsValid);
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    private static string Patch(string id, int hash) => $$"""
+        { "schemaVersion": 1, "modId": "{{id}}", "tables": { "WorldAreas": { "append": [
+          { "key": "{{id}}", "cloneFromRow": 0, "fields": { "Id": "{{id}}", "HASH16": {{hash}} } }
+        ] } } }
+        """;
+    private static InMemoryDat64Source Stock(bool malformed, byte id = 65)
+    {
+        var row = new byte[662];
+        BinaryPrimitives.WriteUInt64LittleEndian(row, 8);
+        byte[] variables = [0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, id, malformed ? (byte)0xD8 : (byte)0, 0, 0];
+        return new(new Dictionary<string, byte[]>
+        {
+            ["WorldAreas"] = new Dat64Table(1, row.Length, row, variables).Serialize(),
+        });
+    }
+    private static string[] Snapshot(string directory) => Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
+        .Order(StringComparer.Ordinal)
+        .Select(path => $"{Path.GetRelativePath(directory, path)}:{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)))}")
+        .ToArray();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MalformedDatEncodingRejectsInstallAndRebuildWithoutPublication(bool utf16)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string install = Path.Combine(root.FullName, "install");
+            string package = Path.Combine(root.FullName, "package");
+            const string id = "area-encoding";
+            string patch = Patch(id, 1234).Replace($"\"Id\": \"{id}\"", "\"Id\": \"AreaX\"");
+            CreateModPackage(package, id, patch);
+            string input = Path.Combine(package, "client", "Mods", id, "content.datpatch.json");
+            Encoding encoding = utf16 ? Encoding.Unicode : new UTF8Encoding(false);
+            File.WriteAllText(input, patch.Replace("AreaX", "Area\U0001F600\uFFFD"), encoding);
+            var installer = new WaypointModInstaller();
+            var options = new InstallOptions { Dat64Source = Stock(false) };
+            var result = installer.Install(package, install, options);
+            Assert.True(result.Succeeded, result.ToHumanReadableSummary());
+            var rebuilt = installer.RebuildMergedCache(install, Stock(false));
+            Assert.True(rebuilt.Built);
+            string table = Assert.Single(Directory.GetFiles(rebuilt.MergedCacheDirectory, "*", SearchOption.AllDirectories),
+                path => path.EndsWith("WorldAreas.datc64", StringComparison.OrdinalIgnoreCase));
+            Assert.True(File.ReadAllBytes(table).AsSpan().IndexOf(Encoding.Unicode.GetBytes("Area\U0001F600\uFFFD")) >= 0);
+
+            byte[] malformed = [.. encoding.GetPreamble(), .. encoding.GetBytes(patch)];
+            int offset = malformed.AsSpan().IndexOf(encoding.GetBytes("X"));
+            if (utf16) malformed[offset + 1] = 0xD8;
+            else malformed[offset] = 0xFF;
+            File.WriteAllBytes(input, malformed);
+            string[] before = Snapshot(install);
+            var rejected = installer.Install(package, install, options);
+            Assert.False(rejected.Succeeded);
+            Assert.Contains("malformed text encoding", rejected.ToHumanReadableSummary());
+            Assert.Equal(before, Snapshot(install));
+
+            string installed = Assert.Single(Directory.GetFiles(install, "content.datpatch.json", SearchOption.AllDirectories));
+            File.WriteAllBytes(installed, malformed);
+            before = Snapshot(install);
+            var error = Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(install, Stock(false)));
+            Assert.Contains("malformed text encoding", error.Message);
+            Assert.Equal(before, Snapshot(install));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("""[{"kind":"InsertAfter, MergeBlock","anchor":"base"}]""")]
+    [InlineData("""[{"kind":7,"Kind":"Delete","anchor":"base"}]""")]
+    [InlineData("""[{"kind":"InsertAfter","kind":"Delete","anchor":"base","content":"new"}]""")]
+    [InlineData("""[{"kind":"Delete","anchor":"base","\uD800":1}]""")]
+    public void MalformedTextPatchRejectsInstallBeforeReplacingCache(string malformedOperations)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string install = Path.Combine(root.FullName, "install");
+            string package = Path.Combine(root.FullName, "package");
+            string stockClientDir = Path.Combine(root.FullName, "stock-client");
+            const string id = "text-guard";
+
+            Directory.CreateDirectory(Path.Combine(stockClientDir, "Metadata"));
+            File.WriteAllText(Path.Combine(stockClientDir, "Metadata", "a.txt"), "base\r\n", new UTF8Encoding(false));
+
+            Directory.CreateDirectory(Path.Combine(package, "client", "Mods", id));
+            var manifest = new DualModManifest
+            {
+                Id = id,
+                Name = id,
+                Description = "Malformed text patch guard",
+                Author = "Test",
+                Version = "1.0.0",
+                CompatibleClientVersions = ["0.5.2-beta"],
+                Kind = "feature",
+                NativeClient = new NativeClientManifest
+                {
+                    SdkVersionRange = ">=1.0.0 <2.0.0",
+                    PayloadDir = "client",
+                    DatPatches = [$"Mods/{id}/content.datpatch.json"],
+                    TextPatches = [$"Mods/{id}/text.textpatch.json"],
+                },
+            };
+            File.WriteAllText(Path.Combine(package, "mod.json"), manifest.ToJson(), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(package, "client", "Mods", id, "content.datpatch.json"), Patch(id, 4321), new UTF8Encoding(false));
+            string validText = $$"""{"schemaVersion":1,"modId":"{{id}}","targetPath":"Metadata/a.txt","operations":[{"kind":"InsertAfter","anchor":"base","content":"_ok"}]}""";
+            string textPath = Path.Combine(package, "client", "Mods", id, "text.textpatch.json");
+            File.WriteAllText(textPath, validText, new UTF8Encoding(false));
+
+            var installer = new WaypointModInstaller();
+            var options = new InstallOptions
+            {
+                Dat64Source = Stock(false),
+                StockClientDirectory = stockClientDir,
+            };
+            var initial = installer.Install(package, install, options);
+            Assert.True(initial.Succeeded, initial.ToHumanReadableSummary());
+
+            string[] before = Snapshot(install);
+            string malformedText = $$"""{"schemaVersion":1,"modId":"{{id}}","targetPath":"Metadata/a.txt","operations":{{malformedOperations}}}""";
+            File.WriteAllText(textPath, malformedText, new UTF8Encoding(false));
+
+            var rejected = installer.Install(package, install, options);
+            Assert.False(rejected.Succeeded);
+            Assert.Contains("TXT001", rejected.ToHumanReadableSummary());
+            Assert.Equal(before, Snapshot(install));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task Upgrade_ValidatesStockIdentityAndRetainedPatchesBeforeReplacingAnyFiles()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"lece-waypoint-preflight-{Guid.NewGuid():N}");
+        string installRoot = Path.Combine(root, "install");
+        string package = Path.Combine(root, "package");
+        string retained = Path.Combine(root, "retained");
+        const string modId = "area-upgrade";
+        const string retainedId = "area-retained";
+        try
+        {
+            CreateModPackage(package, modId, Patch(modId, 1234));
+            CreateModPackage(retained, retainedId, Patch(retainedId, 1235));
+            var installer = new WaypointModInstaller();
+            var valid = new InstallOptions { Dat64Source = Stock(false), EnableOnInstall = false };
+            using var firstReading = new ManualResetEventSlim();
+            using var letFirstFinish = new ManualResetEventSlim();
+            using var secondStarted = new ManualResetEventSlim();
+            using var secondReading = new ManualResetEventSlim();
+            var first = Task.Run(() => installer.Install(package, installRoot, valid with
+            {
+                Dat64Source = new ObservedStockSource(Stock(false), () =>
+                {
+                    firstReading.Set();
+                    Assert.True(letFirstFinish.Wait(TimeSpan.FromSeconds(10)));
+                }),
+            }));
+            Task<InstallAuditReport>? second = null;
+            try
+            {
+                Assert.True(firstReading.Wait(TimeSpan.FromSeconds(10)));
+                second = Task.Run(() =>
+                {
+                    secondStarted.Set();
+                    return new WaypointModInstaller().Install(retained, Path.Combine(installRoot, "."), valid with
+                    {
+                        Dat64Source = new ObservedStockSource(Stock(false), secondReading.Set),
+                    });
+                });
+                Assert.True(secondStarted.Wait(TimeSpan.FromSeconds(10)));
+                Assert.False(secondReading.Wait(TimeSpan.FromMilliseconds(250)));
+            }
+            finally
+            {
+                letFirstFinish.Set();
+                await Task.WhenAll(second is null ? [first] : new[] { first, second });
+            }
+            Assert.True((await first).Succeeded);
+            Assert.True((await second!).Succeeded);
+
+            CreateModPackage(package, modId, Patch(modId, 1236));
+            string[] installed = Snapshot(installRoot);
+            var upgrade = valid with { EnableOnInstall = true };
+            Assert.False(installer.Install(package, installRoot, upgrade with { Dat64Source = Stock(true) }).Succeeded);
+            Assert.Equal(installed, Snapshot(installRoot));
+
+            string retainedPatch = Directory.GetFiles(installRoot, "content.datpatch.json", SearchOption.AllDirectories)
+                .Single(path => path.Contains(retainedId, StringComparison.Ordinal));
+            byte[] original = File.ReadAllBytes(retainedPatch);
+            File.WriteAllText(retainedPatch, "invalid");
+            string[] damaged = Snapshot(installRoot);
+            Assert.False(installer.Install(package, installRoot, upgrade).Succeeded);
+            Assert.Equal(damaged, Snapshot(installRoot));
+            File.WriteAllBytes(retainedPatch, original);
+
+            Assert.True(installer.Install(package, installRoot, upgrade).Succeeded);
+            Assert.NotEqual(installed, Snapshot(installRoot));
+            string mapPath = Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories).Single();
+            var merged = LocalExile.Client.AssetPipeline.Dat64.ContentRowMap.Parse(File.ReadAllText(mapPath));
+            Assert.Equal((ushort)1236, merged.Tables["WorldAreas"].Entries[modId].Hash16);
+            Assert.Equal((ushort)1235, merged.Tables["WorldAreas"].Entries[retainedId].Hash16);
+            Assert.NotNull(merged.AreaRowsDigest);
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                MergedCacheDirectory = WaypointModInstaller.GetMergedCacheDirectory(installRoot),
+            });
+            Assert.Equal(merged.AreaRowsDigest, runtime.SendHandshake().AreaRowsDigest);
+
+            if (OperatingSystem.IsWindows())
+            {
+                string cache = WaypointModInstaller.GetMergedCacheDirectory(installRoot);
+                string[] before = Snapshot(cache);
+                string ledgerPath = WaypointModInstaller.GetLedgerPath(installRoot);
+                using var openLedger = new FileStream(ledgerPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                Exception? failure = Record.Exception(() => installer.RebuildMergedCache(installRoot, Stock(false, id: 66)));
+                Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+                Assert.Equal(before, Snapshot(cache));
+
+                // A failed ledger publication leaves payload, mod state and cache as the ledger describes them.
+                CreateModPackage(package, modId, Patch(modId, 1237));
+                string[] deployed = Snapshot(installRoot);
+                Assert.False(installer.Install(package, installRoot, upgrade with { EnableOnInstall = false }).Succeeded);
+                Assert.Equal(deployed, Snapshot(installRoot));
+                Assert.False(installer.Uninstall(retainedId, installRoot, upgrade).Succeeded);
+                Assert.Equal(deployed, Snapshot(installRoot));
+                Assert.Empty(Directory.GetDirectories(installRoot, ".prev-*", SearchOption.AllDirectories));
+            }
+
+            // Removing the last area mod clears the cache even though the sprite mod's stock sheet is missing.
+            string sprites = Path.Combine(root, "sprites");
+            string textures = Path.Combine(sprites, "client", "Art", "Textures", "Mods", "sprite-only");
+            Directory.CreateDirectory(textures);
+            File.WriteAllBytes(Path.Combine(textures, "atlas.dds"), [1]);
+            File.WriteAllBytes(Path.Combine(textures, "atlas.dds.header"), [1]);
+            File.WriteAllText(Path.Combine(sprites, "mod.json"), """
+                {
+                  "id": "sprite-only", "name": "Sprite only", "version": "1.0.0",
+                  "compatibleClientVersions": ["0.5.2-beta"], "kind": "feature",
+                  "nativeClient": {
+                    "sdkVersionRange": ">=1.0.0 <2.0.0", "payloadDir": "client",
+                    "spritePatches": [
+                      { "name": "Art/2DArt/UIImages/Mods/sprite-only/Gem", "texture": "Art/Textures/Mods/sprite-only/atlas.dds", "x1": 1, "y1": 1, "x2": 64, "y2": 64 }
+                    ]
+                  }
+                }
+                """);
+            var spriteInstall = installer.Install(sprites, installRoot, valid);
+            Assert.True(spriteInstall.Succeeded, spriteInstall.ToHumanReadableSummary());
+            Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            installer.Uninstall(retainedId, installRoot, valid);
+            Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            installer.Uninstall(modId, installRoot, valid);
+            Assert.Empty(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+
+            // A damaged patch in a remaining mod does not block an uninstall: the cache is cleared instead.
+            Assert.True(installer.Install(package, installRoot, valid).Succeeded);
+            string keptPatch = Directory.GetFiles(installRoot, "content.datpatch.json", SearchOption.AllDirectories).Single();
+            string keptPatchText = File.ReadAllText(keptPatch);
+            // A patch that does not parse, one that parses but no longer merges, and a stock sprite sheet that is malformed.
+            string badStock = Path.Combine(root, "bad-stock");
+            Directory.CreateDirectory(Path.Combine(badStock, "art"));
+            File.WriteAllBytes(Path.Combine(badStock, "art", "uiimages1.txt"), [1, 2, 3]);
+            foreach ((string damagedPatch, InstallOptions uninstall, string cause) in new[]
+            {
+                ("invalid", valid, "Cannot read DAT patch"),
+                ("", valid, "Cannot read DAT patch"),
+                (keptPatchText.Replace("WorldAreas", "Stats"), valid, "closed table 'Stats'"),
+                (keptPatchText, valid with { StockClientDirectory = badStock }, "Expected opening quote for sprite name"),
+            })
+            {
+                Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
+                Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+                File.WriteAllText(keptPatch, damagedPatch);
+                UninstallResult blocked = installer.Uninstall(retainedId, installRoot, uninstall);
+                Assert.True(blocked.Succeeded && blocked.RemovedClientDir, blocked.Message);
+                Assert.Contains(cause, blocked.Message);
+                Assert.Empty(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+                Assert.Null(WaypointModInstaller.ReadLedger(installRoot).MergedCacheDigest);
+                File.WriteAllText(keptPatch, keptPatchText);
+            }
+
+            // A patch that is only locked is not damaged: the uninstall fails and changes nothing.
+            Assert.True(installer.Install(retained, installRoot, valid).Succeeded);
+            using (new FileStream(keptPatch, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(installer.Uninstall(retainedId, installRoot, valid).Succeeded);
+            }
+            Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            File.Delete(keptPatch);
+            Directory.CreateDirectory(keptPatch);
+            Assert.False(installer.Uninstall(retainedId, installRoot, valid).Succeeded);
+            Directory.Delete(keptPatch);
+            Assert.True(installer.Uninstall(retainedId, installRoot, valid).RemovedClientDir);
+            Assert.Null(WaypointModInstaller.ReadLedger(installRoot).MergedCacheDigest);
+            Assert.True(installer.Uninstall(modId, installRoot, valid).RemovedClientDir);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Uninstall_DoesNotBypassLockedLowercasePatchViaHybridCaseSibling()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"lece-hybrid-case-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            string installRoot = Path.Combine(root, "game");
+            string stockClientDir = Path.Combine(root, "stock-client");
+            Directory.CreateDirectory(Path.Combine(stockClientDir, "metadata"));
+            File.WriteAllText(Path.Combine(stockClientDir, "metadata", "hybridkeep.txt"), "base", new UTF8Encoding(false));
+
+            string modId = "hybrid-keep";
+            string removedId = "hybrid-remove";
+            string keptPkg = Path.Combine(root, "pkg-keep");
+            string removedPkg = Path.Combine(root, "pkg-remove");
+            string keptDat = Patch(modId, 1241);
+            string keptText = """{"schemaVersion":1,"modId":"hybrid-keep","targetPath":"metadata/hybridkeep.txt","operations":[{"kind":"InsertAfter","anchor":"base","content":"\nkeep-line"}]}""";
+            string removedDat = Patch(removedId, 1242);
+
+            Directory.CreateDirectory(Path.Combine(keptPkg, "client", "Mods", modId));
+            var keptManifest = new DualModManifest
+            {
+                Id = modId,
+                Name = modId,
+                Description = "Hybrid case test",
+                Author = "Test",
+                Version = "1.0.0",
+                CompatibleClientVersions = ["0.5.2-beta"],
+                Kind = "feature",
+                NativeClient = new NativeClientManifest
+                {
+                    SdkVersionRange = ">=1.0.0 <2.0.0",
+                    PayloadDir = "client",
+                    DatPatches = [$"Mods/{modId}/Content.datpatch.json"],
+                    TextPatches = [$"Mods/{modId}/Text.textpatch.json"],
+                },
+            };
+            File.WriteAllText(Path.Combine(keptPkg, "mod.json"), keptManifest.ToJson(), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(keptPkg, "client", "Mods", modId, "Content.datpatch.json"), keptDat, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(keptPkg, "client", "Mods", modId, "Text.textpatch.json"), keptText, new UTF8Encoding(false));
+            CreateModPackage(removedPkg, removedId, removedDat);
+
+            var options = new InstallOptions
+            {
+                Dat64Source = Stock(false),
+                StockClientDirectory = stockClientDir,
+                EnableOnInstall = false,
+            };
+            var installer = new WaypointModInstaller();
+            var keepInstall = installer.Install(keptPkg, installRoot, options);
+            Assert.True(keepInstall.Succeeded, keepInstall.ToHumanReadableSummary());
+            var remInstall = installer.Install(removedPkg, installRoot, options);
+            Assert.True(remInstall.Succeeded, remInstall.ToHumanReadableSummary());
+
+            string clientModsRoot = WaypointModInstaller.GetClientModsRoot(installRoot);
+            string filesDir = Path.Combine(clientModsRoot, modId, "files");
+            string lowerDat = Path.Combine(filesDir, "mods", modId, "content.datpatch.json");
+            string lowerText = Path.Combine(filesDir, "mods", modId, "text.textpatch.json");
+            Assert.True(File.Exists(lowerDat));
+            Assert.True(File.Exists(lowerText));
+
+            // On case-sensitive filesystems, place undeclared hybrid siblings (Mods/.../content.datpatch.json
+            // and Mods/.../text.textpatch.json). Whole-path resolution must ignore them and still hit the
+            // locked lowercase files.
+            string hybridDir = Path.Combine(filesDir, "Mods", modId);
+            bool caseSensitive = !Directory.Exists(hybridDir);
+            if (caseSensitive)
+            {
+                Directory.CreateDirectory(hybridDir);
+                File.WriteAllText(Path.Combine(hybridDir, "content.datpatch.json"), keptDat, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(hybridDir, "text.textpatch.json"), keptText, new UTF8Encoding(false));
+            }
+
+            string ledgerPath = WaypointModInstaller.GetLedgerPath(installRoot);
+            string ledgerBefore = File.ReadAllText(ledgerPath);
+            string rowMapPath = Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+            string rowMapBefore = File.ReadAllText(rowMapPath);
+            string removedClientDir = Path.Combine(clientModsRoot, removedId);
+
+            // Lock lowercase DAT patch: uninstall must fail and preserve ledger, cache, and removed mod dir.
+            using (new FileStream(lowerDat, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(installer.Uninstall(removedId, installRoot, options).Succeeded);
+            }
+            Assert.Equal(ledgerBefore, File.ReadAllText(ledgerPath));
+            Assert.Equal(rowMapBefore, File.ReadAllText(rowMapPath));
+            Assert.True(Directory.Exists(removedClientDir));
+
+            // Lock lowercase text patch: uninstall must likewise fail and preserve everything.
+            using (new FileStream(lowerText, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(installer.Uninstall(removedId, installRoot, options).Succeeded);
+            }
+            Assert.Equal(ledgerBefore, File.ReadAllText(ledgerPath));
+            Assert.Equal(rowMapBefore, File.ReadAllText(rowMapPath));
+            Assert.True(Directory.Exists(removedClientDir));
+
+            // After unlocking both, retry succeeds cleanly.
+            Assert.True(installer.Uninstall(removedId, installRoot, options).RemovedClientDir);
+            Assert.False(Directory.Exists(removedClientDir));
+
+            // On case-sensitive Unix, when the exact directory permits traversal (0100) but denies listing,
+            // enumeration is inconclusive and must fall back to reading the exact path directly rather than
+            // silently selecting the lowercase sibling.
+            if (!OperatingSystem.IsWindows() && caseSensitive)
+            {
+                Assert.True(installer.Install(removedPkg, installRoot, options).Succeeded);
+                string exactDat = Path.Combine(hybridDir, "Content.datpatch.json");
+                string exactText = Path.Combine(hybridDir, "Text.textpatch.json");
+                File.WriteAllText(exactDat, keptDat, new UTF8Encoding(false));
+                File.WriteAllText(exactText, keptText, new UTF8Encoding(false));
+
+                string permLedgerBefore = File.ReadAllText(ledgerPath);
+                string permRowMapPath = Assert.Single(Directory.GetFiles(installRoot, "content-row-map.json", SearchOption.AllDirectories));
+                string permRowMapBefore = File.ReadAllText(permRowMapPath);
+
+                try
+                {
+                    File.SetUnixFileMode(hybridDir, UnixFileMode.UserExecute);
+                    using (new FileStream(exactDat, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        Assert.False(installer.Uninstall(removedId, installRoot, options).Succeeded);
+                    }
+                    Assert.Equal(permLedgerBefore, File.ReadAllText(ledgerPath));
+                    Assert.Equal(permRowMapBefore, File.ReadAllText(permRowMapPath));
+                    Assert.True(Directory.Exists(removedClientDir));
+
+                    using (new FileStream(exactText, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        Assert.False(installer.Uninstall(removedId, installRoot, options).Succeeded);
+                    }
+                    Assert.Equal(permLedgerBefore, File.ReadAllText(ledgerPath));
+                    Assert.Equal(permRowMapBefore, File.ReadAllText(permRowMapPath));
+                    Assert.True(Directory.Exists(removedClientDir));
+
+                    Assert.True(installer.Uninstall(removedId, installRoot, options).RemovedClientDir);
+                    Assert.False(Directory.Exists(removedClientDir));
+                }
+                finally
+                {
+                    File.SetUnixFileMode(hybridDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class ObservedStockSource(IDat64Source stock, Action onRead) : IDat64Source
+    {
+        public bool TryReadTable(string tableName, out byte[] bytes)
+        {
+            onRead();
+            return stock.TryReadTable(tableName, out bytes);
+        }
     }
 
     private static void CreateModPackage(string dir, string modId, string datPatchJson)

@@ -134,7 +134,10 @@ public sealed class ClientHostRuntime : IDisposable
     private readonly EnvelopeChunkReassembler _passiveChatChunkReassembler = new();
     private readonly bool _useBuiltInModSettingsTab;
     private readonly RegistryMcmHostAdapter? _mcmHostAdapter;
-    private IDisposable? _mergedCacheOverlayHandle;
+    private readonly object _mergedCacheGate = new();
+    private readonly object _handshakeSendGate = new();
+    private bool _mountingMergedCache;
+    private MergedCacheMountResult? _mergedCacheMount;
     private IDisposable? _customUiDrawableRenderer;
     private IDisposable? _hotReloadWatcherHandle;
     private IDisposable? _builtInModSettingsTabHandle;
@@ -146,6 +149,8 @@ public sealed class ClientHostRuntime : IDisposable
     private long _disconnectedSinceTimestamp;
     private ulong _lastObservedConnectionToken;
     private ulong _handshakeConnectionToken;
+    private readonly LinkedList<string?> _areaSendAttempts = new();
+    private bool _warnedEffectiveAreaMismatch;
     private bool _isLiveConnected;
 
     internal bool IsDisposed => Volatile.Read(ref _disposed);
@@ -303,7 +308,7 @@ public sealed class ClientHostRuntime : IDisposable
     public ServerHandshake? LastServerHandshake { get; private set; }
 
     /// <summary>Result of the <c>t=0</c> <c>Client/Mods/.merged-cache/</c> auto-mount, if a merged cache was discovered and mounted.</summary>
-    public MergedCacheMountResult? MergedCacheMount { get; private set; }
+    public MergedCacheMountResult? MergedCacheMount => Volatile.Read(ref _mergedCacheMount);
 
     /// <summary>Raised when a <see cref="ServerHandshake"/> is received and processed.</summary>
     public event Action<ServerHandshake>? HandshakeCompleted;
@@ -680,19 +685,31 @@ public sealed class ClientHostRuntime : IDisposable
     public MergedCacheMountResult MountMergedCache(string mergedCacheDirectory, int priority = 500)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mergedCacheDirectory);
-        Interlocked.Exchange(ref _mergedCacheOverlayHandle, null)?.Dispose();
-
-        MergedCacheMountResult result = FileOverlayService.MountMergedCache(mergedCacheDirectory, Content, priority, Log);
-        if (result.Mounted)
+        var messages = new List<(string Level, string Category, string Message)>();
+        MergedCacheMountResult result;
+        lock (_mergedCacheGate)
         {
-            _mergedCacheOverlayHandle = result.OverlayHandle;
-            MergedCacheMount = result;
-        }
-        else
-        {
-            MergedCacheMount = null;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_mountingMergedCache)
+                throw new InvalidOperationException("A merged cache mount is already in progress on this thread.");
+            _mountingMergedCache = true;
+            try
+            {
+                result = FileOverlayService.MountMergedCache(mergedCacheDirectory, priority: priority,
+                    log: (level, category, message) => messages.Add((level, category, message)));
+                MergedCacheMountResult? previous = MergedCacheMount;
+                Content.SetRowMap(result.RowMap);
+                Volatile.Write(ref _mergedCacheMount, result.Mounted ? result : null);
+                _warnedEffectiveAreaMismatch = false;
+                previous?.OverlayHandle?.Dispose();
+            }
+            finally
+            {
+                _mountingMergedCache = false;
+            }
         }
 
+        foreach (var (level, category, message) in messages) Log(level, category, message);
         return result;
     }
 
@@ -703,11 +720,6 @@ public sealed class ClientHostRuntime : IDisposable
             return options.MergedCacheDirectory;
         }
 
-        if (!string.IsNullOrWhiteSpace(options.ModsRootDirectory))
-        {
-            return Path.Combine(options.ModsRootDirectory, ".merged-cache");
-        }
-
         string? envCache = Environment.GetEnvironmentVariable("LECE_MERGED_CACHE_DIR");
         if (string.IsNullOrWhiteSpace(envCache))
         {
@@ -716,6 +728,11 @@ public sealed class ClientHostRuntime : IDisposable
         if (!string.IsNullOrWhiteSpace(envCache))
         {
             return envCache;
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.ModsRootDirectory))
+        {
+            return Path.Combine(options.ModsRootDirectory, ".merged-cache");
         }
 
         string? envMods = Environment.GetEnvironmentVariable("LECE_MODS_DIR");
@@ -734,6 +751,33 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Sends a <see cref="ClientHandshake"/> advertising the extender, SDK, client build, installed mods, and mounted content row map digest.</summary>
     public ClientHandshake SendHandshake()
     {
+        ContentRowMap? rowMap;
+        MergedCacheMountResult? mount;
+        string? areaDigest;
+        lock (_mergedCacheGate)
+        {
+            mount = MergedCacheMount;
+            rowMap = _mountingMergedCache ? null : Content.RowMap;
+            areaDigest = ReferenceEquals(rowMap, mount?.RowMap) ? rowMap?.AreaRowsDigest : null;
+        }
+        if (areaDigest is not null)
+        {
+            bool matches = mount?.VerifiedAreaTableHash is { } hash && FileOverlayService.IsEffectiveAreaTable(hash);
+            bool warn = false;
+            lock (_mergedCacheGate)
+            {
+                if (!ReferenceEquals(mount, MergedCacheMount) || !ReferenceEquals(rowMap, Content.RowMap))
+                    areaDigest = null;
+                else if (!matches)
+                {
+                    areaDigest = null;
+                    warn = !_warnedEffectiveAreaMismatch;
+                    _warnedEffectiveAreaMismatch = true;
+                }
+            }
+            if (warn)
+                Log("WARN", "content", "The effective WorldAreas table differs from the merged cache. Remove any competing WorldAreas overlay and restart the client.");
+        }
         var handshake = new ClientHandshake(
             ExtenderVersion: _options.ExtenderVersion,
             SdkVersion: SdkVersion.Current,
@@ -786,14 +830,34 @@ public sealed class ClientHostRuntime : IDisposable
                 "tier1.ui-ex",
                 "tier1.phase5",
             ],
-            ContentRowMapDigest: Content.ContentRowMapDigest)
+            ContentRowMapDigest: rowMap?.Digest)
         {
-            AreaRowsDigest = Content.RowMap?.AreaRowsDigest,
-            GameplayContentDigest = Content.RowMap?.GameplayDigest,
-            CosmeticContentDigest = Content.RowMap?.CosmeticDigest,
+            AreaRowsDigest = areaDigest,
+            GameplayContentDigest = rowMap?.GameplayDigest,
+            CosmeticContentDigest = rowMap?.CosmeticDigest,
         };
 
-        _systemChannel.Send(handshake);
+        // Sent outside the gate. A remount after the recheck is no different from one after the send: on the
+        // native bridge the digest is only ever the one bound to the table the game loaded at startup.
+        // A synchronous reply sees the newest attempt. A success supersedes all older attempts.
+        LinkedListNode<string?> attempt;
+        lock (_handshakeSendGate)
+            attempt = _areaSendAttempts.AddLast(areaDigest);
+        try
+        {
+            _systemChannel.Send(handshake);
+        }
+        catch
+        {
+            lock (_handshakeSendGate)
+                if (attempt.List is not null) _areaSendAttempts.Remove(attempt);
+            throw;
+        }
+        lock (_handshakeSendGate)
+        {
+            while (attempt.Previous is not null)
+                _areaSendAttempts.RemoveFirst();
+        }
         return handshake;
     }
 
@@ -1061,21 +1125,24 @@ public sealed class ClientHostRuntime : IDisposable
         {
             Log("WARN", "host", $"Gameplay content differs from the server (server {expectedGameplay}, client {Content.RowMap?.GameplayDigest ?? "none"}).");
         }
-        if (handshake.ExpectedAreaRowsDigest is { } expectedAreas)
+        if (handshake.ExpectedAreaRowsDigest is { } expectedAreas && IsSha256Hex(expectedAreas))
         {
-            string? mine = Content.RowMap?.AreaRowsDigest;
+            string? mine;
+            lock (_handshakeSendGate)
+                mine = _areaSendAttempts.Last?.Value;
             bool same = string.Equals(mine, expectedAreas, StringComparison.OrdinalIgnoreCase);
-            // A merged cache written before LECE had areaRowsDigest lists appended area rows but no digest.
-            bool staleCache = mine is null
-                && Content.RowMap?.Tables.TryGetValue("WorldAreas", out var areas) == true
-                && areas.Entries.Values.Any(e => e.StockId is null);
             Log(same ? "INFO" : "WARN", "host", same
                 ? $"Mod area rows match the server's ({expectedAreas})."
-                : $"Mod area rows differ from the server's (server {expectedAreas}, client {mine ?? "none"}): the server may refuse entry to its mod areas."
-                    + (staleCache ? " The merged cache was built by an older LECE and has no area digest: rebuild it (reinstall the mod or run `nativemods merge`)." : string.Empty));
+                : $"Mod area rows differ from the server's (server {expectedAreas}, client {mine ?? "none"}): the server may refuse entry to its mod areas.");
         }
         HandshakeCompleted?.Invoke(handshake);
     }
+
+    internal static bool IsSha256Hex(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigit);
+
+    internal const string AreaCacheRebuildHint =
+        "Rebuild the cache with the full patch set: reinstall an installed mod with stock data for a deployment-managed cache, " +
+        "or run `nativemods merge` with every original patch for a standalone cache. See the content and assets guide for commands.";
 
     internal void HandleServerUiCommand(ServerUiCommand cmd)
     {
@@ -1302,7 +1369,11 @@ public sealed class ClientHostRuntime : IDisposable
         _frameSub.Dispose();
         Interlocked.Exchange(ref _hotReloadWatcherHandle, null)?.Dispose();
         Interlocked.Exchange(ref _builtInModSettingsTabHandle, null)?.Dispose();
-        Interlocked.Exchange(ref _mergedCacheOverlayHandle, null)?.Dispose();
+        lock (_mergedCacheGate)
+        {
+            Content.SetRowMap(null);
+            Interlocked.Exchange(ref _mergedCacheMount, null)?.OverlayHandle?.Dispose();
+        }
         Interlocked.Exchange(ref _customUiDrawableRenderer, null)?.Dispose();
         ControlServer?.Dispose();
         ControlServer = null;

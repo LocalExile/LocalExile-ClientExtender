@@ -1218,6 +1218,9 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public nint ImageBase { get; }
 
+    /// <summary>Whether the host reported that the game reads files through the overlay resolver on every route.</summary>
+    internal bool GameReadsOverlays { get; }
+
     /// <inheritdoc/>
     public bool IsOnGameThread =>
         s_inNativeGameFrame ||
@@ -1247,6 +1250,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             string sha = info.GetExeSha256();
             ExecutableSha256 = string.IsNullOrWhiteSpace(sha) ? null : sha;
             ImageBase = checked((nint)info.ImageBase);
+            GameReadsOverlays = (info.Flags & NmHostFlags.FileHooksArmed) != 0;
         }
         else
         {
@@ -1951,9 +1955,16 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
     /// <inheritdoc/>
     public byte[]? ReadStockGameFile(string virtualPath)
+        => ReadNativeFile(virtualPath, _table->FilesReadStock);
+
+    internal byte[]? ReadNativeOverlay(string virtualPath)
+        => ReadNativeFile(virtualPath, _table->ResolveFileOverlay, Services.FileOverlayService.MaxAreaTableBytes);
+
+    private byte[]? ReadNativeFile(
+        string virtualPath, delegate* unmanaged[Cdecl]<byte*, byte**, nuint*, NmStatus> read, int maxBytes = int.MaxValue)
     {
         string normalized = NormalizeAndValidateVirtualPath(virtualPath);
-        if (_table->FilesReadStock is null)
+        if (read is null)
         {
             return null;
         }
@@ -1965,13 +1976,14 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         {
             fixed (byte* pPath = utf8)
             {
-                NmStatus status = _table->FilesReadStock(pPath, &outData, &outSize);
+                NmStatus status = read(pPath, &outData, &outSize);
                 if (status != NmStatus.Ok || outData is null)
                 {
                     return null;
                 }
             }
 
+            if (outSize > (nuint)maxBytes) throw new OverflowException();
             int len = checked((int)outSize);
             byte[] copy = new byte[len];
             if (len > 0)

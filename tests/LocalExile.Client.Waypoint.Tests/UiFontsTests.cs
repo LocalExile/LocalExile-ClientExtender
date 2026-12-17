@@ -639,6 +639,67 @@ public sealed class UiFontsTests
             UiFontSettingsPatcher.Merge(selfClosingStock, [entry, entry with { ModId = "mod-b" }]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartupWaitsForDeploymentAndRediscoversInputs(bool clean)
+    {
+        string root = CreateTempDir("bridge-lock");
+        string client = Path.Combine(root, "Client");
+        string mods = WaypointModInstaller.GetClientModsRoot(root);
+        string mod = Path.Combine(mods, "font-a");
+        string staged = Path.Combine(root, "staged");
+        try
+        {
+            WriteStockUiSettings(client);
+            WriteModPackage(mod, "font-a", """
+                "uiFonts": [
+                  { "id": "CurrentFont", "typeface": "Current Font", "file": "Art/2DArt/Fonts/Mods/font-a/A.ttf", "size": 28 }
+                ]
+                """);
+            WritePayloadFont(mod, "Art/2DArt/Fonts/Mods/font-a/A.ttf");
+            var built = LeceCacheBridge.EnsureMergedCacheUpToDate(client);
+            Assert.NotNull(built);
+            Assert.True(built.Rebuilt, built.Error);
+            Assert.NotNull(built.ContentRowMapDigest);
+            Directory.Move(mod, staged);
+            if (!clean)
+            {
+                WriteModPackage(mod, "font-a", """
+                    "uiFonts": [
+                      { "id": "OldFont", "typeface": "Old Font", "file": "Art/2DArt/Fonts/Mods/font-a/A.ttf", "size": 24 }
+                    ]
+                    """);
+                WritePayloadFont(mod, "Art/2DArt/Fonts/Mods/font-a/A.ttf");
+            }
+
+            Task<LeceCacheBridge.BridgeResponse?> startup;
+            using (File.Open(Path.Combine(root, ".lece-deployment.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                startup = Task.Run(() =>
+                {
+                    started.SetResult();
+                    return LeceCacheBridge.EnsureMergedCacheUpToDate(client, mods);
+                });
+                await started.Task;
+                await Task.Delay(250);
+                Assert.False(startup.IsCompleted);
+                if (!clean) Directory.Delete(mod, recursive: true);
+                Directory.Move(staged, mod);
+                var ledger = new DeploymentLedger(1, DateTimeOffset.UtcNow, [], built.ContentRowMapDigest);
+                File.WriteAllText(WaypointModInstaller.GetLedgerPath(root), System.Text.Json.JsonSerializer.Serialize(ledger));
+            }
+            Assert.Null(await startup.WaitAsync(TimeSpan.FromSeconds(5)));
+            var status = LeceCacheBridge.CheckCache(new() { Action = "check-cache", RootDirectory = root });
+            Assert.True(status.IsCurrent);
+            Assert.Equal(WaypointModInstaller.ReadLedger(root).MergedCacheDigest, status.ContentRowMapDigest);
+            string xml = Path.Combine(mods, ".merged-cache", "Metadata", "UI", "UISettings.xml");
+            Assert.Contains("CurrentFont", DecodeMergedUiSettings(xml), StringComparison.Ordinal);
+        }
+        finally { DeleteTempDir(root); }
+    }
+
     [Fact]
     public void LeceCacheBridge_MergesUiFontsTracksFreshnessAndRejectsMissingStockOrConflicts()
     {

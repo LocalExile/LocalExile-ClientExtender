@@ -73,7 +73,12 @@ public sealed record DatPatchDocument
 
     public static DatPatchDocument Parse(string json)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(json);
+        ArgumentNullException.ThrowIfNull(json);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new InvalidDataException(".datpatch.json is empty.");
+        }
+
         using JsonDocument input = JsonDocument.Parse(json, new JsonDocumentOptions
         {
             AllowTrailingCommas = ReadOptions.AllowTrailingCommas,
@@ -189,61 +194,11 @@ public sealed record DatPatchDocument
         }
     }
 
+    public static DatPatchDocument LoadStandaloneMergeInput(string path) => LoadFromFile(path);
+
+    /// <summary>Reads a DAT patch with bounded, strict decoding.</summary>
     public static DatPatchDocument LoadFromFile(string path)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return Parse(File.ReadAllText(path));
-    }
-
-    /// <summary>Reads an author-supplied standalone merge input with bounded, strict decoding.</summary>
-    public static DatPatchDocument LoadStandaloneMergeInput(string path)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        using FileStream file = File.OpenRead(path);
-        long length = file.Length;
-        if (length > MaxPatchSize)
-        {
-            throw new InvalidDataException(".datpatch.json exceeds the 16 MiB input limit.");
-        }
-
-        var bytes = new byte[(int)length];
-        file.ReadExactly(bytes);
-        if (file.ReadByte() >= 0)
-        {
-            throw new IOException(".datpatch.json changed length while being read.");
-        }
-
-        ReadOnlySpan<byte> content = bytes;
-        Encoding encoding = StrictPatchEncodings[^1];
-        foreach (Encoding candidate in StrictPatchEncodings)
-        {
-            if (content.StartsWith(candidate.Preamble))
-            {
-                encoding = candidate;
-                content = content[candidate.Preamble.Length..];
-                break;
-            }
-        }
-
-        try
-        {
-            return Parse(encoding.GetString(content));
-        }
-        catch (DecoderFallbackException ex)
-        {
-            throw new InvalidDataException(".datpatch.json contains malformed text encoding.", ex);
-        }
-    }
-
-    private const int MaxPatchSize = 16 * 1024 * 1024;
-    private static readonly Encoding[] StrictPatchEncodings =
-    [
-        new UTF32Encoding(bigEndian: false, byteOrderMark: true, throwOnInvalidCharacters: true),
-        new UTF32Encoding(bigEndian: true, byteOrderMark: true, throwOnInvalidCharacters: true),
-        new UnicodeEncoding(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true),
-        new UnicodeEncoding(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true),
-        new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true),
-    ];
+        => Parse(PatchDocumentFile.ReadText(path, ".datpatch.json"));
 
     public string ToJson() => JsonSerializer.Serialize(this, WriteOptions);
 
@@ -296,6 +251,38 @@ public sealed record DatPatchDocument
             if (patch is { Modify.Count: > 0 } && Dat64SchemaRegistry.IsLookupOnly(table.Trim()))
             {
                 throw new InvalidDataException($"Table '{table}' is read-only and cannot be modified.");
+            }
+            if (patch is null || !table.Trim().Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("WorldAreas");
+            foreach (var fields in patch.Append.Select(row => row.Fields).Concat(patch.Modify.Select(row => row.Fields)))
+            {
+                foreach (var (field, value) in fields)
+                {
+                    if (value.ValueKind != JsonValueKind.String ||
+                        !schema.TryResolveColumn(field, out var column) ||
+                        column?.Offset != schema.PrimaryIdColumn!.Offset)
+                    {
+                        continue;
+                    }
+
+                    string? id;
+                    try
+                    {
+                        id = value.GetString();
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        throw new InvalidDataException("A WorldAreas.Id contains invalid UTF-16.", ex);
+                    }
+                    if (!AreaRowsDigest.IsValidId(id))
+                    {
+                        throw new InvalidDataException("A WorldAreas.Id cannot contain control characters or unpaired UTF-16 surrogates.");
+                    }
+                }
             }
         }
 

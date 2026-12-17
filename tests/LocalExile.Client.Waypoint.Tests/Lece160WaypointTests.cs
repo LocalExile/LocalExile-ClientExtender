@@ -485,6 +485,19 @@ public sealed class Lece160WaypointTests
             Assert.Equal(0xFE, otBytes[1]);
             string otText = Encoding.Unicode.GetString(otBytes[2..]);
             Assert.Contains("mod_flag = true", otText, StringComparison.Ordinal);
+
+            // A text patch that is only locked is not dropped from the cache: the uninstall fails and changes nothing.
+            string installedTextPatch = Assert.Single(Directory.GetFiles(localExileRoot, "sample.textpatch.json", SearchOption.AllDirectories));
+            using (new FileStream(installedTextPatch, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.False(installer.Install(modBDir, localExileRoot, opts).Succeeded);
+                Assert.ThrowsAny<IOException>(() => installer.RebuildMergedCache(localExileRoot, stockClient));
+                Assert.False(installer.Uninstall("mod-sprite-b", localExileRoot, opts).Succeeded);
+            }
+            Assert.Equal(otBytes, File.ReadAllBytes(mergedOtPath));
+            Assert.Equal(spriteBytes, File.ReadAllBytes(mergedSpritesPath));
+            Assert.True(installer.Uninstall("mod-sprite-b", localExileRoot, opts).RemovedClientDir);
+            Assert.Contains("mod_flag = true", Encoding.Unicode.GetString(File.ReadAllBytes(mergedOtPath)), StringComparison.Ordinal);
         }
         finally
         {

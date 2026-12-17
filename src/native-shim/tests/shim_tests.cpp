@@ -572,6 +572,13 @@ int test_address_table_3293d_and_3293c() {
     CHECK(off_flags_3c->offset == 0x1e8u);
     CHECK(nm_shutdown() == NM_OK);
 
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        CHECK(nm_get_host_info(&host) == NM_OK);
+        CHECK((host.flags & NM_HOST_FLAG_FILE_HOOKS_ARMED) == 0);
+        CHECK(nm_shutdown() == NM_OK);
+    }
+
     // 3.29.3c build 327984 (release): distinct table for the 24 RVAs that differ from build 328126
     CHECK(nm_initialize_for_build(
               NM_BUILD_3_29_3C_327984,
@@ -2098,6 +2105,11 @@ int test_utf16_extensions_nobom_and_overlay_reclaim() {
         CHECK(!first.expired());
     }
     CHECK(first.expired());
+    {
+        auto held = ov.acquire_index();
+        ov.clear();
+        CHECK(held != nullptr && !held->empty);
+    }
 
     // Clipboard round-trip (mutex-backed stub on Linux, CF_UNICODETEXT on Windows)
     CHECK(nm_clipboard_set_text("LocalExile-0.2.0") == NM_OK);
@@ -9324,6 +9336,103 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.has_file_overlay("Data/TestTable.datc64", &sz) == NM_OK && sz == dat_a.size());
 
     ov.clear();
+    constexpr char area_path[] = "Data/WorldAreas.datc64";
+    write_bin(dir_a / area_path, dat_a.data(), dat_a.size());
+    write_bin(dir_b / area_path, dat_b.data(), dat_b.size());
+    CHECK(ov.register_startup_file_overlay_dirs({dir_a.string(), dir_b.string()}, &tokens) == NM_OK);
+    CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == dat_b.size());
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
+    for (bool remove : {false, true}) {
+        if (remove) fs::remove(dir_b / area_path);
+        else fs::resize_file(dir_b / area_path, 1);
+        ov.invalidate_disk_path(area_path);
+        CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == dat_b.size());
+        CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
+        uint64_t copied = 0;
+        uint8_t byte = 0;
+        CHECK(ov.read_disk_overlay_range(area_path, 1, 1, &byte, &copied) && copied == 1 && byte == dat_b[1]);
+        copied = 0;
+        byte = 0;
+        CHECK(ov.read_disk_overlay_range(area_path, dat_b.size(), 1, &byte, &copied) && copied == 0);
+        uint64_t ignored = 99;
+        CHECK(ov.read_disk_overlay_range(area_path, 0, 0, nullptr, &ignored) && ignored == 0);
+    }
+    uint64_t late_token = 0;
+    CHECK(ov.register_file_overlay_dir(dir_a.string().c_str(), &late_token) == NM_OK);
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
+    CHECK(ov.unregister_file_overlay_dir(late_token) == NM_OK);
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
+    // Range reads slice the same frozen bytes without reopening the removed file.
+    uint64_t copied_area = 0;
+    uint8_t area_byte = 0;
+    CHECK(ov.read_disk_overlay_range(area_path, 1, 1, &area_byte, &copied_area) && copied_area == 1 && area_byte == dat_b[1]);
+    uint64_t past_end = 0;
+    CHECK(ov.read_disk_overlay_range(area_path, 1, 99, &area_byte, &past_end) && past_end == 1);
+    uint8_t* abi_bytes = nullptr;
+    CHECK(ov.resolve_file_overlay(area_path, &abi_bytes, &sz) == NM_OK && sz == dat_b.size());
+    CHECK(std::memcmp(abi_bytes, dat_b.data(), sz) == 0);
+    CHECK(ov.free_file_overlay_buffer(abi_bytes) == NM_OK);
+    // Unregistering the startup winner stops serving its frozen table; the remaining startup directory decides.
+    CHECK(tokens.size() == 2u);
+    CHECK(ov.unregister_file_overlay_dir(tokens[1]) == NM_OK);
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
+    CHECK(ov.read_disk_overlay_range(area_path, 1, 1, &area_byte, &copied_area) && copied_area == 1 && area_byte == dat_a[1]);
+    CHECK(ov.unregister_file_overlay_dir(tokens[0]) == NM_OK);
+    CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
+    ov.clear();
+    constexpr size_t limit = 16u << 20;
+    fs::resize_file(dir_a / area_path, limit + 1);
+    CHECK(ov.register_startup_file_overlay_dirs({dir_a.string()}, &tokens) == NM_OK);
+    CHECK(ov.has_file_overlay(area_path, &sz) != NM_OK);
+    CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
+    ov.clear();
+    fs::resize_file(dir_a / area_path, limit);
+    write_bin(dir_b / area_path, dat_b.data(), dat_b.size());
+    std::vector<std::string> roots(4, dir_a.string());
+    roots.push_back(dir_b.string());
+    CHECK(ov.register_startup_file_overlay_dirs(roots, &tokens) == NM_OK);
+    // The budget is charged from highest to lowest priority: the last root wins and the lowest copy is dropped.
+    CHECK(tokens.size() == roots.size() && tokens.back() != 0);
+    CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == dat_b.size());
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
+    CHECK(ov.unregister_file_overlay_dir(tokens.back()) == NM_OK);
+    CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == limit);
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved.size() == limit);
+    ov.clear();
+    write_bin(dir_a / area_path, dat_a.data(), dat_a.size());
+    fs::remove(dir_b / area_path);
+    // A root registered twice: the later registration owns the frozen table.
+    CHECK(ov.register_startup_file_overlay_dirs({dir_a.string(), dir_a.string()}, &tokens) == NM_OK);
+    CHECK(tokens.size() == 2u);
+    fs::remove(dir_a / area_path);
+    CHECK(ov.unregister_file_overlay_dir(tokens[0]) == NM_OK);
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
+    CHECK(ov.unregister_file_overlay_dir(tokens[1]) == NM_OK);
+    CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
+    ov.clear();
+#if defined(_WIN32)
+    // A table that cannot be read at startup is not served this session, even once it is readable.
+    write_bin(dir_a / area_path, dat_a.data(), dat_a.size());
+    HANDLE exclusive = CreateFileW((dir_a / area_path).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(exclusive != INVALID_HANDLE_VALUE);
+    CHECK(ov.register_startup_file_overlay_dirs({dir_a.string()}, &tokens) == NM_OK);
+    CloseHandle(exclusive);
+    ov.invalidate_disk_path(area_path);
+    CHECK(ov.register_file_overlay_dir(dir_b.string().c_str(), &late_token) == NM_OK);
+    CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
+    ov.clear();
+#else
+    if (geteuid() != 0) { // root reads the file whatever its permissions
+        write_bin(dir_a / area_path, dat_a.data(), dat_a.size());
+        fs::permissions(dir_a / area_path, fs::perms::none);
+        CHECK(ov.register_startup_file_overlay_dirs({dir_a.string()}, &tokens) == NM_OK);
+        fs::permissions(dir_a / area_path, fs::perms::owner_read | fs::perms::owner_write);
+        ov.invalidate_disk_path(area_path);
+        CHECK(ov.register_file_overlay_dir(dir_b.string().c_str(), &late_token) == NM_OK);
+        CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
+        ov.clear();
+    }
+#endif
     fs::remove_all(tmp_root, ec);
 
     ++g_tests_passed;

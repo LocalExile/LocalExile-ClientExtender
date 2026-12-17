@@ -1,11 +1,15 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Addresses;
 using LocalExile.Client.Sdk.Engine;
@@ -14,6 +18,10 @@ using LocalExile.Client.Sdk.Protocol;
 using LocalExile.Client.ServerBridge;
 using LocalExile.Client.ServerBridge.Lite;
 using Xunit;
+using Dat64Table = LocalExile.Client.AssetPipeline.Dat64.Dat64Table;
+using DatPatchDocument = LocalExile.Client.AssetPipeline.Dat64.DatPatchDocument;
+using DatPatchMerger = LocalExile.Client.AssetPipeline.Dat64.DatPatchMerger;
+using InMemoryDat64Source = LocalExile.Client.AssetPipeline.Dat64.InMemoryDat64Source;
 
 namespace LocalExile.Client.Tests;
 
@@ -22,6 +30,383 @@ public sealed class Phase3ContentAndRowMap100Tests
 {
     private const string SampleDigestA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string SampleDigestB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    private static ContentTableMap WriteWorldAreas(string cache, int hash = 4660)
+    {
+        var fixedRow = new byte[662];
+        BinaryPrimitives.WriteUInt64LittleEndian(fixedRow, 8);
+        BinaryPrimitives.WriteUInt16LittleEndian(fixedRow.AsSpan(42), 42);
+        byte[] variables = [0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 65, 0, 0, 0];
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["WorldAreas"] = new Dat64Table(1, fixedRow.Length, fixedRow, variables).Serialize(),
+        });
+        var result = DatPatchMerger.Merge(source, [DatPatchDocument.Parse($$"""
+        { "schemaVersion": 1, "modId": "mod-areas", "tables": { "WorldAreas": { "append": [
+          { "key": "lece_beach", "fields": { "Id": "MapLeceBeach", "Name": "Beach", "HASH16": {{hash}} } }
+        ] } } }
+        """)]);
+        Directory.CreateDirectory(Path.Combine(cache, "Data"));
+        File.WriteAllBytes(Path.Combine(cache, "Data", "WorldAreas.datc64"), result.MergedTables["WorldAreas"]);
+        var table = result.RowMap.Tables["WorldAreas"];
+        return new ContentTableMap
+        {
+            StockRowCount = table.StockRowCount,
+            MergedRowCount = table.MergedRowCount,
+            TableSha256 = table.TableSha256,
+            Entries = new Dictionary<string, ContentRowEntry>
+            {
+                ["lece_beach"] = new() { ModId = "mod-areas", RowIndex = 1, Hash16 = (ushort)hash },
+            },
+        };
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("replaced")]
+    [InlineData("truncated")]
+    [InlineData("oversized")]
+    public void AreaHandshake_OmitsDigestOnTableDrift(string drift)
+    {
+        string cache = Path.Combine(Path.GetTempPath(), $"lece-area-drift-{Guid.NewGuid():N}");
+        try
+        {
+            var map = new ContentRowMap
+            {
+                Digest = SampleDigestA,
+                AreaRowsDigest = SampleDigestB,
+                Mods = ["mod-areas"],
+                Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache) },
+            };
+            File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), BindAreaTable(map).ToJson());
+            const string virtualPath = "Data/WorldAreas.datc64";
+            string path = Path.Combine(cache, virtualPath);
+            byte[] original = File.ReadAllBytes(path);
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions { MergedCacheDirectory = cache });
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            using (runtime.FileOverlayService.RegisterVirtualFile(virtualPath, original.AsMemory(0, 12), priority: 501))
+                Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            switch (drift)
+            {
+                case "oversized":
+                    using (var file = File.OpenWrite(path)) file.SetLength((16 << 20) + 1);
+                    break;
+                case "missing": File.Delete(path); break;
+                case "replaced": WriteWorldAreas(cache, hash: 4661); break;
+                case "truncated": File.WriteAllBytes(path, original[..12]); break;
+            }
+            runtime.FileOverlayService.Invalidate(virtualPath);
+            Assert.Equal(original, runtime.FileOverlayService.ReadAllBytes(virtualPath));
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            runtime.MountMergedCache(cache);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+            Assert.False(runtime.FileOverlayService.Exists(virtualPath));
+        }
+        finally
+        {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AreaRemount_CommittedGenerationSurvivesOlderMountLogAndFailedReplacement()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"lece-area-remount-{Guid.NewGuid():N}");
+        string first = Path.Combine(root, "first");
+        string second = Path.Combine(root, "second");
+        const string path = "Data/WorldAreas.datc64";
+        try
+        {
+            foreach (var (cache, digest, hash) in new[] { (first, SampleDigestA, 4660), (second, SampleDigestB, 4661) })
+            {
+                var map = new ContentRowMap
+                {
+                    Digest = digest, AreaRowsDigest = digest, Mods = ["mod-areas"],
+                    Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache, hash) },
+                };
+                File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), BindAreaTable(map).ToJson());
+            }
+            using var firstLogged = new ManualResetEventSlim();
+            using var resumeFirst = new ManualResetEventSlim();
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                LogSink = (_, _, message) =>
+                {
+                    if (message.StartsWith($"Mounted .merged-cache from '{first}'", StringComparison.Ordinal))
+                    {
+                        firstLogged.Set();
+                        Assert.True(resumeFirst.Wait(TimeSpan.FromSeconds(10)));
+                    }
+                },
+            });
+            Task mountFirst = Task.Run(() => runtime.MountMergedCache(first));
+            try
+            {
+                Assert.True(firstLogged.Wait(TimeSpan.FromSeconds(10)));
+                runtime.MountMergedCache(second);
+                Assert.Throws<ArgumentException>(() => runtime.MountMergedCache("\0"));
+            }
+            finally
+            {
+                resumeFirst.Set();
+                await mountFirst;
+            }
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            Assert.Equal(File.ReadAllBytes(Path.Combine(second, path)), runtime.FileOverlayService.ReadAllBytes(path));
+            runtime.Dispose();
+            Assert.False(runtime.FileOverlayService.Exists(path));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static ContentRowMap BindAreaTable(ContentRowMap map) =>
+        map.AreaRowsDigest is { } digest ? map with
+        {
+            AreaTableBinding = FileOverlayService.ComputeAreaTableBinding(digest,
+                map.Tables.First(t => t.Key.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase)).Value.TableSha256),
+        } : map;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus ArmedHost(NmHostInfo* info)
+    {
+        info->Flags = NmHostFlags.Initialized | NmHostFlags.FileHooksArmed;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus LowerOverlay(byte* path, byte** bytes, nuint* size)
+    {
+        *bytes = (byte*)NativeMemory.Alloc(1);
+        **bytes = 42;
+        *size = 1;
+        return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus ReleaseOverlay(byte* bytes)
+    {
+        NativeMemory.Free(bytes);
+        return NmStatus.Ok;
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public unsafe void MissingNativeStartupTableStaysExcludedAfterUnlock(bool unlockBeforeMount, bool lowerLayer)
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string path = "Data/WorldAreas.datc64";
+            var map = BindAreaTable(new ContentRowMap
+            {
+                Digest = SampleDigestA, AreaRowsDigest = SampleDigestB, Mods = ["mod-areas"],
+                Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache.FullName) },
+            });
+            File.WriteAllText(Path.Combine(cache.FullName, ContentRowMap.FileName), map.ToJson());
+            File.WriteAllText(Path.Combine(cache.FullName, "other.txt"), "keep");
+            using var held = File.Open(Path.Combine(cache.FullName, path), FileMode.Open, FileAccess.Read, FileShare.None);
+            // The armed shim has no resolver entry for the locked startup file.
+            NmAbiTable table = new() { StructSize = (uint)sizeof(NmAbiTable), AbiVersion = NativeShimConstants.AbiVersion, GetHostInfo = &ArmedHost };
+            if (lowerLayer)
+            {
+                table.ResolveFileOverlay = &LowerOverlay;
+                table.FreeFileOverlayBuffer = &ReleaseOverlay;
+            }
+            using var bridge = new NativeShimBridge((nint)(&table));
+            var files = new FileOverlayService(bridge);
+            if (unlockBeforeMount) held.Dispose();
+            var mount = files.MountMergedCache(cache.FullName);
+            using var handle = mount.OverlayHandle;
+            using var ordinary = files.RegisterDirectory(cache.FullName);
+            held.Dispose();
+            files.Invalidate(path);
+            Assert.Null(mount.RowMap!.AreaRowsDigest);
+            Assert.DoesNotContain("data/worldareas.datc64", mount.MountedVirtualPaths);
+            Assert.True(files.Exists("other.txt"));
+            Assert.Equal(lowerLayer, files.Exists(path));
+            Assert.Equal(lowerLayer ? new byte[] { 42 } : null, files.ReadAllBytes(path));
+        }
+        finally { cache.Delete(true); }
+    }
+
+    [Fact]
+    public void AreaSnapshotBudgetIsSharedAcrossMountedRoots()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var bridge = new SimulatedNativeBridge();
+            var files = new FileOverlayService(bridge);
+            var handles = new List<IDisposable>();
+            for (int i = 0; i < 5; i++)
+            {
+                string cache = Path.Combine(root.FullName, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                var table = WriteWorldAreas(cache);
+                string path = Path.Combine(cache, "Data", "WorldAreas.datc64");
+                using (var file = File.OpenWrite(path)) file.SetLength(16 << 20);
+                using var input = File.OpenRead(path);
+                table = table with { TableSha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(input)) };
+                var map = BindAreaTable(new ContentRowMap
+                {
+                    Digest = SampleDigestA, AreaRowsDigest = SampleDigestB, Mods = ["mod-areas"],
+                    Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = table },
+                });
+                File.WriteAllText(Path.Combine(cache, ContentRowMap.FileName), map.ToJson());
+                var mount = files.MountMergedCache(cache);
+                Assert.Equal(i < 4 ? SampleDigestB : null, mount.RowMap!.AreaRowsDigest);
+                if (mount.OverlayHandle is { } handle) handles.Add(handle);
+            }
+            Assert.Equal(4, handles.Count);
+            foreach (var handle in handles) handle.Dispose();
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("""{"\uD800":1}""")]
+    [InlineData("""{"\uDC00":1}""")]
+    [InlineData("\"\\uD800\"")]
+    [InlineData("\"\\uDC00\"")]
+    public void MalformedUnrelatedTextDuringDigestRecoveryWarnsAndClearsClaim(string other)
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(cache.FullName, ContentRowMap.FileName);
+            string invalid = $$"""{"digest":"abc","areaRowsDigest":42,"other":{{other}}}""";
+            File.WriteAllText(path, invalid);
+            int warnings = 0;
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                MergedCacheDirectory = cache.FullName,
+                LogSink = (level, _, message) =>
+                {
+                    if (level == "WARN" && message.Contains("area digest", StringComparison.Ordinal)) warnings++;
+                },
+            });
+            Assert.Equal(1, warnings);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+
+            var map = BindAreaTable(new ContentRowMap
+            {
+                Digest = SampleDigestA, AreaRowsDigest = SampleDigestB, Mods = ["mod-areas"],
+                Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache.FullName) },
+            });
+            File.WriteAllText(path, map.ToJson());
+            runtime.MountMergedCache(cache.FullName);
+            Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
+            File.WriteAllText(path, invalid);
+            runtime.MountMergedCache(cache.FullName);
+            Assert.Equal(2, warnings);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+        }
+        finally { cache.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(false, @"\uD800")]
+    [InlineData(false, @"\uDC00")]
+    [InlineData(true, @"\uD800")]
+    [InlineData(true, @"\uDC00")]
+    public void MalformedPropertyNameWarnsOnStartupAndRemount(bool inTables, string escape)
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            string field = $"\"{escape}\":0";
+            string json = inTables ? $"{{\"digest\":\"abc\",\"tables\":{{{field}}}}}" : $"{{\"digest\":\"abc\",{field}}}";
+            var error = Assert.Throws<InvalidDataException>(() => ContentRowMap.Parse(json));
+            Assert.IsType<InvalidOperationException>(error.InnerException);
+            File.WriteAllText(Path.Combine(cache.FullName, ContentRowMap.FileName), json);
+            int warnings = 0;
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                MergedCacheDirectory = cache.FullName,
+                LogSink = (level, _, message) =>
+                {
+                    if (level == "WARN" && message.Contains(ContentRowMap.FileName, StringComparison.Ordinal)) warnings++;
+                },
+            });
+            Assert.Equal(1, warnings);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+            runtime.MountMergedCache(cache.FullName);
+            Assert.Equal(2, warnings);
+            Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+        }
+        finally { cache.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("areaRowsDigest")]
+    [InlineData("areaTableBinding")]
+    [InlineData("tables")]
+    [InlineData("WorldAreas")]
+    [InlineData("tableSha256")]
+    [InlineData("stockRowCount")]
+    [InlineData("mergedRowCount")]
+    [InlineData("entries")]
+    [InlineData("lece_beach")]
+    [InlineData("rowIndex")]
+    [InlineData("hash16")]
+    [InlineData("modId")]
+    public void DuplicateAreaIdentityWithholdsClaim(string field)
+    {
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            var map = BindAreaTable(new ContentRowMap
+            {
+                Digest = SampleDigestA, AreaRowsDigest = SampleDigestB, Mods = ["mod-areas"],
+                Tables = new Dictionary<string, ContentTableMap> { ["WorldAreas"] = WriteWorldAreas(cache.FullName) },
+            });
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions());
+            string json = map.ToJson();
+            using var doc = JsonDocument.Parse(json);
+            var tables = doc.RootElement.GetProperty("tables");
+            var areas = tables.GetProperty("WorldAreas");
+            var entries = areas.GetProperty("entries");
+            var parent = field switch
+            {
+                "areaRowsDigest" or "areaTableBinding" or "tables" => doc.RootElement,
+                "WorldAreas" => tables,
+                "lece_beach" => entries,
+                "rowIndex" or "hash16" or "modId" => entries.GetProperty("lece_beach"),
+                _ => areas,
+            };
+            string valid = $"\"{field}\": {parent.GetProperty(field).GetRawText()}";
+            foreach (string key in new[] { field, field.ToUpperInvariant() })
+            {
+                string conflicting = parent.GetProperty(field).ValueKind switch
+                {
+                    JsonValueKind.Number => "99",
+                    JsonValueKind.String => "\"wrong\"",
+                    JsonValueKind.Object when field == "lece_beach" => """{"modId":"wrong","rowIndex":99,"hash16":99}""",
+                    _ => "{}",
+                };
+                string invalid = $"\"{key}\": {conflicting}";
+                foreach (string pair in new[] { $"{valid},{invalid}", $"{invalid},{valid}" })
+                {
+                    File.WriteAllText(Path.Combine(cache.FullName, ContentRowMap.FileName), json.Replace(valid, pair, StringComparison.Ordinal));
+                    runtime.MountMergedCache(cache.FullName);
+                    Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+                    if (field is "areaRowsDigest" or "areaTableBinding")
+                        Assert.Equal(SampleDigestA, runtime.SendHandshake().ContentRowMapDigest);
+                }
+            }
+        }
+        finally { cache.Delete(true); }
+    }
 
     [Fact]
     public void Sdk100Freeze_PreservesProtocol1Abi040AndBackwardCompatRanges()
@@ -83,6 +468,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                             ["beta_shard"] = new ContentRowEntry { ModId = "mod-beta", RowIndex = 1001, Hash32 = 0x87654321u },
                         },
                     },
+                    ["WorldAreas"] = WriteWorldAreas(mergedCache),
                     ["Stats"] = new ContentTableMap
                     {
                         StockRowCount = 23362,
@@ -103,7 +489,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                     },
                 ],
             };
-            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), rowMap.ToJson(), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), BindAreaTable(rowMap).ToJson(), new UTF8Encoding(false));
 
             using var bridge = new SimulatedNativeBridge();
             using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
@@ -166,8 +552,19 @@ public sealed class Phase3ContentAndRowMap100Tests
 
     [Theory]
     [InlineData("match")]
+    [InlineData("nested")]
     [InlineData("differ")]
     [InlineData("stale")]
+    [InlineData("stale-no-server-digest")]
+    [InlineData("malformed-local")]
+    [InlineData("short-local")]
+    [InlineData("non-ascii-local")]
+    [InlineData("non-string-local")]
+    [InlineData("non-string-binding")]
+    [InlineData("swapped-digest")]
+    [InlineData("unbound-digest")]
+    [InlineData("blank-cache")]
+    [InlineData("malformed-server")]
     public void ServerHandshake_LogsWhetherTheModAreaRowsMatch(string kind)
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"nativemods-area-digest-{Guid.NewGuid():N}");
@@ -175,28 +572,38 @@ public sealed class Phase3ContentAndRowMap100Tests
         Directory.CreateDirectory(Path.Combine(mergedCache, "Data"));
         try
         {
-            File.WriteAllBytes(Path.Combine(mergedCache, "Data", "WorldAreas.datc64"), [0x01, 0x00, 0x00, 0x00, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB]);
+            string mixedCaseDigest = "Ab" + SampleDigestB[2..];
             // "stale": written by an LECE without areaRowsDigest, yet it lists an appended area row (no StockId).
             var rowMap = new ContentRowMap
             {
                 Digest = SampleDigestA,
-                AreaRowsDigest = kind == "stale" ? null : SampleDigestB,
+                AreaRowsDigest = kind switch
+                {
+                    "stale" or "stale-no-server-digest" => null,
+                    "malformed-local" => "BAD\nLOG",
+                    "short-local" => SampleDigestB[1..],
+                    "non-ascii-local" => "Ａ" + SampleDigestB[1..],
+                    _ => mixedCaseDigest,
+                },
                 Mods = ["mod-areas"],
                 Tables = new Dictionary<string, ContentTableMap>
                 {
-                    ["WorldAreas"] = new ContentTableMap
-                    {
-                        StockRowCount = 1,
-                        MergedRowCount = 2,
-                        TableSha256 = "1111111111111111111111111111111111111111111111111111111111111111",
-                        Entries = new Dictionary<string, ContentRowEntry>
-                        {
-                            ["lece_beach"] = new ContentRowEntry { ModId = "mod-areas", RowIndex = 1, Hash16 = 4660 },
-                        },
-                    },
+                    ["worldareas"] = WriteWorldAreas(mergedCache),
                 },
             };
-            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), rowMap.ToJson(), new UTF8Encoding(false));
+            rowMap = BindAreaTable(rowMap);
+            string json = kind switch
+            {
+                // Comments and trailing commas are accepted by the normal parser, so the fallback must accept them too.
+                "non-string-local" => "// cache\n" + rowMap.ToJson().Replace($"\"{mixedCaseDigest}\"", "123", StringComparison.Ordinal)
+                    .TrimEnd().TrimEnd('}') + ",}",
+                "non-string-binding" => rowMap.ToJson().Replace($"\"{rowMap.AreaTableBinding}\"", "123", StringComparison.Ordinal),
+                "swapped-digest" => (rowMap with { AreaRowsDigest = SampleDigestA }).ToJson(),
+                "unbound-digest" => (rowMap with { AreaTableBinding = null }).ToJson(),
+                "blank-cache" => " \n",
+                _ => rowMap.ToJson(),
+            };
+            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), json, new UTF8Encoding(false));
 
             var logs = new List<(string Level, string Message)>();
             using var bridge = new SimulatedNativeBridge();
@@ -215,16 +622,61 @@ public sealed class Phase3ContentAndRowMap100Tests
                 RequiredMods: [],
                 ServerCapabilities: [])
             {
-                ExpectedAreaRowsDigest = kind == "match" ? SampleDigestB : SampleDigestA,
+                ExpectedAreaRowsDigest = kind switch
+                {
+                    "match" or "nested" => mixedCaseDigest.ToLowerInvariant(),
+                    "stale-no-server-digest" => null,
+                    "malformed-server" => "BAD\nLOG",
+                    _ => SampleDigestA,
+                },
             };
+            string? sent = null;
+            if (kind == "nested")
+            {
+                bridge.OnOutgoingRulesetPacket = (_, _) =>
+                {
+                    bridge.OnOutgoingRulesetPacket = null;
+                    sent = runtime.SendHandshake().AreaRowsDigest;
+                    throw new IOException("outer send failed");
+                };
+                Assert.Throws<IOException>(() => runtime.SendHandshake());
+            }
+            else
+            {
+                sent = runtime.SendHandshake().AreaRowsDigest;
+                runtime.SendHandshake(); // Retries must not repeat the rebuild warning.
+            }
             ModEnvelope env = MessageCodec.CreateTypedEnvelope(MessageCodec.SystemChannel, serverHs);
             bridge.SimulateIncomingRulesetPacket(IRulesetRegistry.DefaultHostChannelRulesetId, MessageCodec.EncodeEnvelope(env));
 
+            bool missing = kind is "stale" or "stale-no-server-digest" or "malformed-local" or
+                "short-local" or "non-ascii-local" or "non-string-local" or "non-string-binding" or "blank-cache" or "swapped-digest" or "unbound-digest";
+            Assert.Equal(missing ? null : mixedCaseDigest, sent);
+            // A malformed area digest costs only the area claim, not the rest of the row map.
+            Assert.Equal(kind == "blank-cache" ? null : SampleDigestA, runtime.SendHandshake().ContentRowMapDigest);
+            Assert.DoesNotContain(logs, l => l.Message.Contains("BAD\nLOG", StringComparison.Ordinal));
+            if (missing)
+            {
+                var warning = Assert.Single(logs, l => l.Message.Contains("Rebuild the cache", StringComparison.Ordinal));
+                Assert.Equal("WARN", warning.Level);
+                Assert.Contains("full patch set", warning.Message);
+                Assert.Contains("nativemods merge", warning.Message);
+                runtime.MountMergedCache(mergedCache);
+                Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+                Assert.Equal(2, logs.Count(l => l.Message.Contains("Rebuild the cache", StringComparison.Ordinal)));
+            }
+
+            if (kind is "stale-no-server-digest" or "malformed-server")
+            {
+                Assert.DoesNotContain(logs, l => l.Message.StartsWith("Mod area rows", StringComparison.Ordinal));
+                return;
+            }
+
             (string level, string line) = Assert.Single(logs, l => l.Message.StartsWith("Mod area rows", StringComparison.Ordinal));
-            Assert.Equal(kind == "match" ? "INFO" : "WARN", level);
-            Assert.StartsWith(kind == "match" ? "Mod area rows match the server's" : "Mod area rows differ from the server's", line);
-            Assert.Equal(kind == "stale", line.Contains("rebuild it", StringComparison.Ordinal));
-            Assert.Equal(kind == "stale", line.Contains("client none", StringComparison.Ordinal));
+            bool match = kind is "match" or "nested";
+            Assert.Equal(match ? "INFO" : "WARN", level);
+            Assert.StartsWith(match ? "Mod area rows match the server's" : "Mod area rows differ from the server's", line);
+            Assert.Equal(missing, line.Contains("client none", StringComparison.Ordinal));
         }
         finally
         {
@@ -233,6 +685,55 @@ public sealed class Phase3ContentAndRowMap100Tests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void MountLog_DoesNotEchoAMalformedCacheDigest()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"nativemods-bad-digest-{Guid.NewGuid():N}");
+        string mergedCache = Path.Combine(tempRoot, "Client", "Mods", ".merged-cache");
+        Directory.CreateDirectory(mergedCache);
+        try
+        {
+            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName),
+                new ContentRowMap { Digest = "BAD\nLOG", Mods = ["mod-areas"] }.ToJson(), new UTF8Encoding(false));
+            var logs = new List<string>();
+            using var bridge = new SimulatedNativeBridge();
+            using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+            {
+                MergedCacheDirectory = mergedCache,
+                LogSink = (_, _, message) => logs.Add(message),
+            });
+            Assert.Contains(logs, l => l.StartsWith("Mounted .merged-cache", StringComparison.Ordinal) &&
+                l.Contains("digest=<invalid>", StringComparison.Ordinal));
+            Assert.DoesNotContain(logs, l => l.Contains("BAD\nLOG", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void SendHandshake_CallbackCanWaitForAnotherSender()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions());
+        using var sent = new ManualResetEventSlim();
+        int calls = 0;
+        bridge.OnOutgoingRulesetPacket = (_, _) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                _ = Task.Run(() => { runtime.SendHandshake(); sent.Set(); });
+                Assert.True(sent.Wait(TimeSpan.FromSeconds(5)));
+            }
+        };
+        runtime.SendHandshake();
+        Assert.Equal(2, calls);
     }
 
     [Fact]
@@ -412,6 +913,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                             ["siphon_orb"] = new ContentRowEntry { ModId = "siphon", RowIndex = 500, Hash32 = 0xAABBCCDDu, Hash16 = 0x1234 },
                         },
                     },
+                    ["WorldAreas"] = WriteWorldAreas(mergedCache),
                     ["Stats"] = new ContentTableMap
                     {
                         StockRowCount = 23362,
@@ -424,7 +926,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                     },
                 },
             };
-            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), rowMap.ToJson(), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(mergedCache, ContentRowMap.FileName), BindAreaTable(rowMap).ToJson(), new UTF8Encoding(false));
 
             // Server side loads from LocalExile root and binds expected digest onto ClientBridgeHost.
             ServerContentRowMap? serverRowMap = ServerContentRowMap.TryLoadFromLocalExileRoot(tempRoot);

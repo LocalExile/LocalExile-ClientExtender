@@ -478,6 +478,17 @@ public sealed class WaypointModInstaller
         if (!DualModPackageValidator.IsPhysicalPath(localExileRoot))
             throw new IOException("Redirected LocalExile root paths are not supported.");
 
+        FileStream deploymentLock;
+        try
+        {
+            deploymentLock = OpenDeploymentLock(localExileRoot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            return LockFailureReport(packageDir, ex.Message);
+        }
+
+        using var deploymentLockScope = deploymentLock;
         var audit = AuditPackageCore(packageDir, localExileRoot, options, allowAutoNormalizedEncErrors: true);
         if (!audit.Succeeded)
             return audit;
@@ -490,6 +501,69 @@ public sealed class WaypointModInstaller
             or ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
         {
             return audit with { Succeeded = false, FailureReason = ex.Message };
+        }
+    }
+
+    private static InstallAuditReport LockFailureReport(string packageDir, string message)
+    {
+        string modId = Path.GetFileName(Path.TrimEndingDirectorySeparator(packageDir));
+        if (string.IsNullOrEmpty(modId)) modId = packageDir;
+        string modName = modId;
+        string version = "0.0.0";
+        bool hasNativeClient = false;
+        try
+        {
+            DualModManifest manifest = DualModManifest.LoadFromFile(Path.Combine(packageDir, "mod.json"));
+            modId = manifest.Id;
+            modName = manifest.DisplayName;
+            version = manifest.Version;
+            hasNativeClient = manifest.NativeClient is not null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException)
+        {
+        }
+
+        return new InstallAuditReport(
+            Succeeded: false,
+            IsUpgrade: false,
+            PreviousVersion: null,
+            ModId: modId,
+            ModName: modName,
+            Version: version,
+            HasNativeClient: hasNativeClient,
+            RawAccessRequested: false,
+            RawAccessJustification: null,
+            ReplacedStockPaths: [],
+            AddedOverlayPaths: [],
+            CustomOpcodes: [],
+            GealBuiltins: [],
+            CustomControls: [],
+            ContentRegistries: [],
+            Validation: new ValidationReport([]),
+            Conflicts: [],
+            DeployedFiles: [],
+            ServerTargetDir: null,
+            ClientTargetDir: null,
+            BundleFile: null,
+            FailureReason: message);
+    }
+
+    internal static FileStream OpenDeploymentLock(string localExileRoot)
+    {
+        string root = Path.GetFullPath(localExileRoot);
+        string path = Path.Combine(root, ".lece-deployment.lock");
+        if (!DualModPackageValidator.IsPhysicalPath(path))
+            throw new IOException("Redirected LocalExile deployment lock paths are not supported.");
+        Directory.CreateDirectory(root);
+        // Keep the lock file: unlinking it would let another process lock a different file.
+        var wait = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException ex) when ((ex.HResult & 0xFFFF) is 11 or 32 or 33 && wait.Elapsed < TimeSpan.FromSeconds(30))
+            {
+                Thread.Sleep(50);
+            }
         }
     }
 
@@ -643,8 +717,10 @@ public sealed class WaypointModInstaller
         ArgumentException.ThrowIfNullOrWhiteSpace(localExileRoot);
         ArgumentNullException.ThrowIfNull(source);
 
+        using var deploymentLock = OpenDeploymentLock(localExileRoot);
+        using var deployment = new StagedDeployment();
         var ledger = ReadLedger(localExileRoot);
-        MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source)
+        MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source, deployment: deployment)
             ?? new MergedCacheBuildResult(false, GetMergedCacheDirectory(localExileRoot), null, [], [], []);
         WriteLedger(
             localExileRoot,
@@ -653,7 +729,8 @@ public sealed class WaypointModInstaller
                 DateTimeOffset.UtcNow,
                 ledger.Mods,
                 result.Digest,
-                result.Built ? DateTimeOffset.UtcNow : null));
+                result.Built ? DateTimeOffset.UtcNow : null), deployment);
+        deployment.Publish();
         return result;
     }
 
@@ -667,9 +744,11 @@ public sealed class WaypointModInstaller
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(localExileRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(stockClientDirectory);
+        using var deploymentLock = OpenDeploymentLock(localExileRoot);
+        using var deployment = new StagedDeployment();
         var ledger = ReadLedger(localExileRoot);
         using var source = new DirectoryDat64Source(stockClientDirectory);
-        MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source, stockClientDir: stockClientDirectory)
+        MergedCacheBuildResult result = BuildMergedCacheCore(localExileRoot, ledger.Mods, source, stockClientDir: stockClientDirectory, deployment: deployment)
             ?? new MergedCacheBuildResult(false, GetMergedCacheDirectory(localExileRoot), null, [], [], []);
         WriteLedger(
             localExileRoot,
@@ -678,7 +757,8 @@ public sealed class WaypointModInstaller
                 DateTimeOffset.UtcNow,
                 ledger.Mods,
                 result.Digest,
-                result.Built ? DateTimeOffset.UtcNow : null));
+                result.Built ? DateTimeOffset.UtcNow : null), deployment);
+        deployment.Publish();
         return result;
     }
 
@@ -709,20 +789,38 @@ public sealed class WaypointModInstaller
         EnsureWithinDirectory(serverDir, serverRoot);
         EnsureWithinDirectory(clientDir, clientRoot);
 
+        FileStream deploymentLock;
+        try
+        {
+            deploymentLock = OpenDeploymentLock(localExileRoot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            return new(false, modId, false, false, ex.Message);
+        }
+
+        using var deploymentLockScope = deploymentLock;
         var ledger = ReadLedger(localExileRoot);
         var remaining = ledger.Mods
             .Where(m => !m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))
             .ToList();
         bool wasInLedger = remaining.Count != ledger.Mods.Count;
+        string? cacheFailure = null;
         List<DatPatchDocument>? remainingDatPatches = null;
+        List<TextAssetPatchDocument>? remainingTextPatches = null;
         if (wasInLedger && (options?.RebuildMergedCache ?? true))
         {
             try
             {
+                remainingTextPatches = CollectInstalledModTextPatches(localExileRoot, remaining);
                 remainingDatPatches = CollectInstalledModDatPatches(localExileRoot, remaining);
                 _ = InstalledAnimations(localExileRoot, remaining);
             }
-            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (remainingTextPatches is not null && ex is (FileNotFoundException or InvalidDataException { InnerException: JsonException or InvalidDataException }))
+            {
+                cacheFailure = ex.Message;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or ArgumentException)
             {
                 return new(false, modId, false, false, ex.Message);
             }
@@ -758,20 +856,37 @@ public sealed class WaypointModInstaller
                 DateTimeOffset? mergedCacheUpdatedUtc = ledger.MergedCacheUpdatedUtc;
                 if (remainingDatPatches is not null)
                 {
-                    MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(
-                        localExileRoot, remaining, options ?? new InstallOptions(), remainingDatPatches, deployment: deployment);
-                    if (buildResult is not null)
+                    try
                     {
-                        mergedCacheDigest = buildResult.Digest;
-                        mergedCacheUpdatedUtc = buildResult.Built ? DateTimeOffset.UtcNow : null;
+                        MergedCacheBuildResult? buildResult = TryRebuildMergedCacheForMods(
+                            localExileRoot, remaining, options ?? new InstallOptions(), remainingDatPatches, remainingTextPatches, deployment);
+                        if (buildResult?.Built != true && remaining.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
+                            return new(false, modId, false, false, "Cannot rebuild the cache required by remaining animation mods.");
+                        mergedCacheDigest = buildResult?.Digest;
+                        mergedCacheUpdatedUtc = buildResult?.Built == true ? DateTimeOffset.UtcNow : null;
                     }
+                    catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or FileNotFoundException or OverflowException or FormatException)
+                    {
+                        cacheFailure = ex.Message;
+                    }
+                }
+                if (cacheFailure is not null)
+                {
+                    // Remaining animation mods need their merged stock assets to keep working.
+                    if (remaining.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
+                        return new(false, modId, false, false, cacheFailure);
+                    deployment.Remove(GetMergedCacheDirectory(localExileRoot));
+                    mergedCacheDigest = null;
+                    mergedCacheUpdatedUtc = null;
                 }
 
                 WriteLedger(localExileRoot, new DeploymentLedger(1, DateTimeOffset.UtcNow, remaining, mergedCacheDigest, mergedCacheUpdatedUtc), deployment);
             }
 
             deployment.Publish();
-            return new(true, modId, removedServer, removedClient, $"Uninstalled '{modId}' cleanly.");
+            return new(true, modId, removedServer, removedClient, cacheFailure is null
+                ? $"Uninstalled '{modId}' cleanly."
+                : $"Uninstalled '{modId}' and cleared the merged cache: {cacheFailure}");
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException
             or ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
@@ -1035,25 +1150,57 @@ public sealed class WaypointModInstaller
             return path;
         }
 
-        public void Remove(string target) => changes.Add((target, null, false));
+        public void Remove(string target)
+        {
+            // A failed merge may already have staged a partial cache. Never publish it.
+            if (changes.Count > 0 && changes[^1].Target == target && changes[^1].Staging is { } staging)
+            {
+                Cleanup(staging, false);
+                changes.RemoveAt(changes.Count - 1);
+            }
+            changes.Add((target, null, false));
+        }
 
         public void Publish()
         {
             var backups = new List<(string Path, bool File)>();
-            foreach (var (target, staging, file) in changes)
+            try
             {
-                if (file ? File.Exists(target) : Directory.Exists(target))
+                foreach (var (target, staging, file) in changes)
                 {
-                    string backup = Path.Combine(Path.GetDirectoryName(target)!, $".prev-{Guid.NewGuid():N}");
-                    Move(target, backup, file);
-                    undo.Push((backup, target, file));
-                    backups.Add((backup, file));
+                    if (file ? File.Exists(target) : Directory.Exists(target))
+                    {
+                        string backup = Path.Combine(Path.GetDirectoryName(target)!, $".prev-{Guid.NewGuid():N}");
+                        Move(target, backup, file);
+                        undo.Push((backup, target, file));
+                        backups.Add((backup, file));
+                    }
+                    if (staging != null)
+                    {
+                        Move(staging, target, file);
+                        undo.Push((target, staging, file));
+                    }
                 }
-                if (staging != null)
+            }
+            catch (Exception publishError)
+            {
+                while (undo.TryPop(out var step))
                 {
-                    Move(staging, target, file);
-                    undo.Push((target, staging, file));
+                    try { Move(step.From, step.To, step.File); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
+                var remainingBackups = backups
+                    .Where(b => b.File ? File.Exists(b.Path) : Directory.Exists(b.Path))
+                    .Select(b => b.Path)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                if (remainingBackups.Length > 0)
+                {
+                    throw new IOException(
+                        $"{publishError.Message} Previous files remain at: {string.Join(", ", remainingBackups)}.",
+                        publishError);
+                }
+                throw;
             }
             undo.Clear();
             foreach (var (path, file) in backups) Cleanup(path, file);
@@ -1099,11 +1246,12 @@ public sealed class WaypointModInstaller
         IReadOnlyList<InstalledDualModRecord> installedMods,
         InstallOptions options,
         List<DatPatchDocument>? preloadedPatches = null,
+        List<TextAssetPatchDocument>? preloadedTextPatches = null,
         StagedDeployment? deployment = null)
     {
         var patches = preloadedPatches ?? CollectInstalledModDatPatches(localExileRoot, installedMods);
         var spritePatches = CollectInstalledModSpritePatches(installedMods);
-        var textPatches = CollectInstalledModTextPatches(localExileRoot, installedMods);
+        var textPatches = preloadedTextPatches ?? CollectInstalledModTextPatches(localExileRoot, installedMods);
         var uiFonts = CollectInstalledModUiFonts(installedMods);
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
 
@@ -1302,6 +1450,83 @@ public sealed class WaypointModInstaller
         return result;
     }
 
+    private static T ReadInstalledPatch<T>(string exactPath, string lowerPath, Func<string, T> read)
+    {
+        if (exactPath != lowerPath && ResolveCompleteOnDiskPath(exactPath, lowerPath) is { } onDiskPath)
+        {
+            return read(onDiskPath);
+        }
+
+        try { return read(exactPath); }
+        catch (Exception ex) when (exactPath != lowerPath && ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return read(lowerPath);
+        }
+    }
+
+    private static string? ResolveCompleteOnDiskPath(string exactPath, string lowerPath)
+    {
+        char[] seps = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
+        string[] exactParts = exactPath.Split(seps, StringSplitOptions.RemoveEmptyEntries);
+        string[] lowerParts = lowerPath.Split(seps, StringSplitOptions.RemoveEmptyEntries);
+        if (exactParts.Length != lowerParts.Length || exactParts.Length == 0)
+            return null;
+
+        int common = 0;
+        while (common < exactParts.Length && string.Equals(exactParts[common], lowerParts[common], StringComparison.Ordinal))
+            common++;
+
+        string prefix = Path.GetPathRoot(exactPath) ?? "";
+        int start = 0;
+        if (!string.IsNullOrEmpty(prefix) && exactParts.Length > 0
+            && string.Equals(exactParts[0], prefix.TrimEnd(seps), StringComparison.Ordinal))
+        {
+            start = 1;
+        }
+        for (int i = start; i < common; i++)
+            prefix = string.IsNullOrEmpty(prefix) ? exactParts[i] : Path.Combine(prefix, exactParts[i]);
+
+        bool? exactExists = ExactTailExistsOnDisk(prefix, exactParts, common);
+        if (exactExists is null)
+            return null;
+        if (exactExists.Value)
+            return exactPath;
+        return ExactTailExistsOnDisk(prefix, lowerParts, common) == true ? lowerPath : null;
+    }
+
+    private static bool? ExactTailExistsOnDisk(string prefix, string[] parts, int startIndex)
+    {
+        string current = prefix;
+        for (int i = startIndex; i < parts.Length; i++)
+        {
+            if (string.IsNullOrEmpty(current) || !Directory.Exists(current))
+                return false;
+
+            string? match = null;
+            try
+            {
+                foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+                {
+                    if (string.Equals(Path.GetFileName(entry), parts[i], StringComparison.Ordinal))
+                    {
+                        match = entry;
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+
+            if (match is null)
+                return false;
+            current = match;
+        }
+
+        return File.Exists(current);
+    }
+
     private static List<TextAssetPatchDocument> CollectInstalledModTextPatches(
         string localExileRoot,
         IReadOnlyList<InstalledDualModRecord> installedMods)
@@ -1325,20 +1550,7 @@ public sealed class WaypointModInstaller
                 string normalized = DualModPackageValidator.NormalizeVirtualPath(rawRel);
                 string exactPath = Path.Combine(filesDir, Path.Combine(normalized.Split('/')));
                 string lowerPath = Path.Combine(filesDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
-                string? resolved = File.Exists(exactPath) ? exactPath : File.Exists(lowerPath) ? lowerPath : null;
-                if (resolved is null)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    docs.Add(TextAssetPatchDocument.LoadFromFile(resolved));
-                }
-                catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
-                {
-                    // Corrupted patch files are surfaced by validation.
-                }
+                docs.Add(ReadInstalledPatch(exactPath, lowerPath, TextAssetPatchDocument.LoadFromFile));
             }
         }
 
@@ -1472,7 +1684,7 @@ public sealed class WaypointModInstaller
             if (mod.DatPatches is not { Count: > 0 } && mod.Manifest.NativeClient?.DatPatches.Count is not > 0 &&
                 mod.Manifest.NativeClient?.ActionAliases is not { Count: > 0 })
                 continue;
-            if (TryLoadInstalledModDatPatch(localExileRoot, mod) is { } doc)
+            if (TryLoadInstalledModDatPatch(localExileRoot, mod, required: true) is { } doc)
             {
                 patches.Add(doc);
             }
@@ -1481,7 +1693,7 @@ public sealed class WaypointModInstaller
         return patches;
     }
 
-    private static DatPatchDocument? TryLoadInstalledModDatPatch(string localExileRoot, InstalledDualModRecord installed)
+    private static DatPatchDocument? TryLoadInstalledModDatPatch(string localExileRoot, InstalledDualModRecord installed, bool required = false)
     {
         IReadOnlyList<string> patchPaths = installed.DatPatches is { Count: > 0 }
             ? installed.DatPatches
@@ -1503,16 +1715,16 @@ public sealed class WaypointModInstaller
             string normalized = DualModPackageValidator.NormalizeVirtualPath(rawRel);
             string exactPath = Path.Combine(filesDir, Path.Combine(normalized.Split('/')));
             string lowerPath = Path.Combine(filesDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
-            string? resolved = File.Exists(exactPath) ? exactPath : File.Exists(lowerPath) ? lowerPath : null;
-            if (resolved is null)
-            {
-                continue;
-            }
-
             DatPatchDocument doc;
             try
             {
-                doc = DatPatchDocument.LoadFromFile(resolved);
+                doc = ReadInstalledPatch(exactPath, lowerPath, DatPatchDocument.LoadFromFile);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                if (required)
+                    throw new FileNotFoundException($"Missing DAT patch '{normalized}' from installed mod '{installed.Id}'.", ex);
+                continue;
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
             {

@@ -222,6 +222,14 @@ public sealed class Dat64Table
     }
 
     public string ReadStringAtOffset(ulong varOffset)
+        => ReadStringAtOffset(varOffset, Encoding.Unicode);
+
+    private static readonly Encoding StrictUtf16 = new UnicodeEncoding(false, false, true);
+
+    internal string ReadIdentityString(int rowIndex, int columnOffset)
+        => ReadStringAtOffset(ReadUInt64(rowIndex, columnOffset), StrictUtf16);
+
+    private string ReadStringAtOffset(ulong varOffset, Encoding encoding)
     {
         if (varOffset > (ulong)_variableSection.Length)
         {
@@ -256,7 +264,7 @@ public sealed class Dat64Table
             end += 2;
         }
 
-        return Encoding.Unicode.GetString(_variableSection, start, end - start);
+        return encoding.GetString(_variableSection, start, end - start);
     }
 
     public bool[] ReadBoolArray(int rowIndex, int columnOffset)

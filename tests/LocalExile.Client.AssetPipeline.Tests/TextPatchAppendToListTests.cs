@@ -99,6 +99,105 @@ public sealed class TextPatchAppendToListTests
         Assert.Contains("\tIdle = \"idle, emerge:weight=1000\" ;", TextAssetPatcher.Apply(ActPath, Encode(StockAct), [doc]).DecodedText);
     }
 
+    [Theory]
+    [InlineData("""[ { "kind": 7, "anchor": "Idle", "content": "x" } ]""")]
+    [InlineData("""[ { "kind": 7, "Kind": "Delete", "anchor": "base" } ]""")]
+    [InlineData("""[ { "kind": "InsertAfter", "kind": "Delete", "anchor": "base", "content": "new" } ]""")]
+    [InlineData("""[ { "kind": "InsertAfter, MergeBlock", "anchor": "base" } ]""")]
+    [InlineData("""[ { "kind": "5", "anchor": "base" } ]""")]
+    [InlineData("[ null ]")]
+    [InlineData("null")]
+    public void ParseRejectsOperationsThePatcherCannotApply(string operations)
+    {
+        string json = $$"""{ "schemaVersion": 1, "modId": "pool-mod", "targetPath": "Metadata/a.act", "operations": {{operations}} }""";
+
+        Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.Parse(json));
+    }
+
+    [Fact]
+    public void LoadFromFile_IsBoundedAndUsesStrictDecoding()
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            const string json = """{ "schemaVersion": 1, "modId": "m", "targetPath": "Metadata/a.act", "operations": [] }""";
+            string utf16Path = Path.Combine(dir, "utf16.textpatch.json");
+            File.WriteAllText(utf16Path, json, new UnicodeEncoding(bigEndian: false, byteOrderMark: true));
+            Assert.Equal("m", TextAssetPatchDocument.LoadFromFile(utf16Path).ModId);
+
+            string malformedPath = Path.Combine(dir, "malformed.textpatch.json");
+            File.WriteAllBytes(malformedPath, [0x7B, 0xFF, 0x7D]);
+            var malformed = Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.LoadFromFile(malformedPath));
+            Assert.Contains("malformed text encoding", malformed.Message);
+
+            string oversizedPath = Path.Combine(dir, "oversized.textpatch.json");
+            using (FileStream stream = File.Create(oversizedPath))
+                stream.SetLength((16 * 1024 * 1024) + 1);
+            var oversized = Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.LoadFromFile(oversizedPath));
+            Assert.Contains("16 MiB", oversized.Message);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ParseRejectsDuplicateDocumentPropertiesCaseInsensitively()
+    {
+        const string json = """
+        {
+          "schemaVersion": 1,
+          "modId": "pool-mod",
+          "ModId": "other-mod",
+          "targetPath": "Metadata/a.act",
+          "operations": []
+        }
+        """;
+
+        Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.Parse(json));
+    }
+
+    [Fact]
+    public void ParseAcceptsSingleMixedCaseKeysAndValidNamedOrNumericKinds()
+    {
+        TextAssetPatchDocument doc = TextAssetPatchDocument.Parse("""
+        {
+          "SchemaVersion": 1,
+          "ModId": "pool-mod",
+          "TargetPath": "Metadata/a.act",
+          "Operations": [
+            { "Kind": "InsertAfter", "Anchor": "base", "Content": "a" },
+            { "kind": "mergeBlock", "anchor": "base", "content": "b" },
+            { "KIND": "DELETE", "ANCHOR": "base" },
+            { "kind": 1, "anchor": "base", "content": "c" },
+            { "kind": 4, "anchor": "base", "content": "d" },
+            { "kind": 5, "anchor": "base" }
+          ]
+        }
+        """);
+
+        Assert.Equal(
+            [
+                TextPatchOperationKind.InsertAfter,
+                TextPatchOperationKind.MergeBlock,
+                TextPatchOperationKind.Delete,
+                TextPatchOperationKind.InsertAfter,
+                TextPatchOperationKind.MergeBlock,
+                TextPatchOperationKind.Delete,
+            ],
+            doc.Operations.Select(op => op.Kind).ToArray());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  \n")]
+    public void ParseReportsAnEmptyPatchFileAsInvalidData(string json)
+    {
+        Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.Parse(json));
+        Assert.Throws<InvalidDataException>(() => LocalExile.Client.AssetPipeline.Dat64.DatPatchDocument.Parse(json));
+    }
+
     [Fact]
     public void ANewKeyGoesInWithMergeBlockThenTakesAppends()
     {
@@ -205,6 +304,15 @@ public sealed class TextPatchAppendToListTests
 
         Assert.True(files > 0, $"no .act files under '{root}'");
         Console.WriteLine($"{files} stock .act files, {appended} lists appended to");
+    }
+
+    [Fact]
+    public void KindStillWorksAsDictionaryKey()
+    {
+        var map = new Dictionary<TextPatchOperationKind, int> { [TextPatchOperationKind.Delete] = 1 };
+        string json = System.Text.Json.JsonSerializer.Serialize(map);
+        Assert.Equal("""{"Delete":1}""", json);
+        Assert.Equal(map, System.Text.Json.JsonSerializer.Deserialize<Dictionary<TextPatchOperationKind, int>>(json));
     }
 
     private static TextAssetPatchDocument Doc(string modId, params TextPatchOperation[] ops) => new()

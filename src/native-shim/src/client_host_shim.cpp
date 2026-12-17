@@ -2822,6 +2822,9 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         {
             StartupOverlayGuard ready_guard(&s.live_hooks);
             s.live_hooks.install_filesystem_hooks(detected_build, base, s.hooks, s.allocator, s.channels);
+            if (s.live_hooks.filesystem_hooks_armed()) {
+                s.flags |= NM_HOST_FLAG_FILE_HOOKS_ARMED;
+            }
             s.live_hooks.register_startup_disk_overlays(dll_dir, s.channels);
         }
         s.live_hooks.install_live_hooks(detected_build, base, s.hooks, s.allocator, s.channels);

@@ -133,7 +133,26 @@ public static class LeceCacheBridge
             ModsDirectory = modsDirectory,
             StockClientDirectory = clientDirectory,
         };
+        // A read-only or current cache needs no lock; only serialize once a change may be required.
         BridgeResponse status = CheckCache(checkReq);
+        if (!status.Ok) return status;
+        if (status.IsCurrent)
+        {
+            return null;
+        }
+
+        FileStream deploymentLock;
+        try
+        {
+            deploymentLock = OpenDeploymentLock(checkReq);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            return new BridgeResponse { Ok = false, IsCurrent = false, Error = ex.Message };
+        }
+
+        using var deploymentLockScope = deploymentLock;
+        status = CheckCache(checkReq);
         if (!status.Ok) return status;
         if (status.IsCurrent)
         {
@@ -153,7 +172,7 @@ public static class LeceCacheBridge
             {
                 return status with { Ok = false, Error = string.Join("; ", status.Warnings) };
             }
-            return CleanCache(checkReq with { Action = "clean-cache" });
+            return RunCacheOperation(checkReq, CleanCacheCore);
         }
 
         if (string.Equals(status.StockDatSourceKind, "none", StringComparison.OrdinalIgnoreCase))
@@ -161,12 +180,16 @@ public static class LeceCacheBridge
             return status;
         }
 
-        return RebuildCache(checkReq with { Action = "rebuild-cache" });
+        return RunCacheOperation(checkReq, RebuildCacheCore);
     }
 
-    private static BridgeResponse RunCacheOperation(BridgeRequest request, Func<BridgeRequest, BridgeResponse> operation)
+    private static BridgeResponse RunCacheOperation(BridgeRequest request, Func<BridgeRequest, BridgeResponse> operation, bool write = false)
     {
-        try { return operation(request); }
+        try
+        {
+            using var deploymentLock = write ? OpenDeploymentLock(request) : null;
+            return operation(request);
+        }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException
             or ArgumentException or InvalidOperationException or NotSupportedException or OverflowException)
         {
@@ -238,7 +261,7 @@ public static class LeceCacheBridge
         };
     }
 
-    public static BridgeResponse CleanCache(BridgeRequest request) => RunCacheOperation(request, CleanCacheCore);
+    public static BridgeResponse CleanCache(BridgeRequest request) => RunCacheOperation(request, CleanCacheCore, write: true);
 
     private static BridgeResponse CleanCacheCore(BridgeRequest request)
     {
@@ -262,7 +285,7 @@ public static class LeceCacheBridge
         };
     }
 
-    public static BridgeResponse RebuildCache(BridgeRequest request) => RunCacheOperation(request, RebuildCacheCore);
+    public static BridgeResponse RebuildCache(BridgeRequest request) => RunCacheOperation(request, RebuildCacheCore, write: true);
 
     private static BridgeResponse RebuildCacheCore(BridgeRequest request)
     {
@@ -284,7 +307,7 @@ public static class LeceCacheBridge
                     Warnings = warnings,
                 };
             }
-            return CleanCache(request);
+            return CleanCacheCore(request);
         }
 
         string? validatedExportDir = null;
@@ -677,6 +700,28 @@ public static class LeceCacheBridge
 
     private static (string ClientDir, string ModsDir, string MergedCacheDir, string? StockDir, string SourceKind) ResolveDirectories(BridgeRequest request)
     {
+        var (clientDir, modsDir) = ResolveClientAndMods(request);
+        string mergedCacheDir = Path.Combine(modsDir, WaypointModInstaller.MergedCacheDirectoryName);
+        string? explicitStock = !string.IsNullOrWhiteSpace(request.StockClientDirectory)
+            ? NormalizeDirPath(request.StockClientDirectory)
+            : null;
+        string? stockDir = DetectStockDirectory(explicitStock) ?? DetectStockDirectory(clientDir);
+        string sourceKind = DetectStockSourceKind(stockDir);
+        return (clientDir, modsDir, mergedCacheDir, stockDir, sourceKind);
+    }
+
+    private static FileStream OpenDeploymentLock(BridgeRequest request)
+    {
+        var (_, modsDir) = ResolveClientAndMods(request);
+        var client = Directory.GetParent(modsDir);
+        string root = client?.Name.Equals("Client", StringComparison.OrdinalIgnoreCase) == true
+            ? client.Parent?.FullName ?? client.FullName
+            : client?.FullName ?? modsDir;
+        return WaypointModInstaller.OpenDeploymentLock(root);
+    }
+
+    private static (string ClientDir, string ModsDir) ResolveClientAndMods(BridgeRequest request)
+    {
         string clientDir;
         string modsDir;
         if (!string.IsNullOrWhiteSpace(request.ClientDirectory))
@@ -704,13 +749,7 @@ public static class LeceCacheBridge
             throw new InvalidDataException("LeceCacheBridge requires rootDirectory, clientDirectory, or modsDirectory.");
         }
 
-        string mergedCacheDir = Path.Combine(modsDir, WaypointModInstaller.MergedCacheDirectoryName);
-        string? explicitStock = !string.IsNullOrWhiteSpace(request.StockClientDirectory)
-            ? NormalizeDirPath(request.StockClientDirectory)
-            : null;
-        string? stockDir = DetectStockDirectory(explicitStock) ?? DetectStockDirectory(clientDir);
-        string sourceKind = DetectStockSourceKind(stockDir);
-        return (clientDir, modsDir, mergedCacheDir, stockDir, sourceKind);
+        return (clientDir, modsDir);
     }
 
     private static string? DetectStockDirectory(string? candidate)

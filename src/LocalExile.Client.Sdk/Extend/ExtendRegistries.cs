@@ -487,6 +487,10 @@ public sealed record ContentRowMap
     [JsonPropertyName("areaRowsDigest")]
     public string? AreaRowsDigest { get; init; }
 
+    /// <summary>SHA-256 of the area digest and WorldAreas table checksum, separated by a newline.</summary>
+    [JsonPropertyName("areaTableBinding")]
+    public string? AreaTableBinding { get; init; }
+
     /// <summary>Deterministically ordered list of mod identifiers included in this merged cache.</summary>
     [JsonPropertyName("mods")]
     public IReadOnlyList<string> Mods { get; init; } = [];
@@ -553,7 +557,22 @@ public sealed record ContentRowMap
     public static ContentRowMap Parse(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
-        ContentRowMap map = JsonSerializer.Deserialize<ContentRowMap>(json, ReadOptions)
+        using var document = JsonDocument.Parse(json, new JsonDocumentOptions
+        {
+            CommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
+        });
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Expected a row map object.");
+        try
+        {
+            ValidateAreaIdentity(document.RootElement);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidDataException("Invalid row map property name.", ex);
+        }
+        ContentRowMap map = document.RootElement.Deserialize<ContentRowMap>(ReadOptions)
             ?? throw new InvalidDataException("Failed to deserialize content-row-map.json: root evaluated to null.");
         if (map.SchemaVersion != CurrentSchemaVersion)
         {
@@ -566,6 +585,53 @@ public sealed record ContentRowMap
         }
 
         return map;
+    }
+
+    private static void ValidateAreaIdentity(JsonElement root)
+    {
+        var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in root.EnumerateObject())
+        {
+            string name = field.Name;
+            bool tables = name.Equals("tables", StringComparison.OrdinalIgnoreCase);
+            bool areaRowsDigest = name.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase);
+            bool areaTableBinding = name.Equals("areaTableBinding", StringComparison.OrdinalIgnoreCase);
+            if ((tables || areaRowsDigest || areaTableBinding) && !identities.Add(name))
+            {
+                // A duplicate area claim can be recovered by dropping only the area digest; other structural duplicates
+                // invalidate the whole row map.
+                if (areaRowsDigest || areaTableBinding)
+                {
+                    throw new JsonException("Duplicate row map area identity field.",
+                        areaRowsDigest ? "$.areaRowsDigest" : "$.areaTableBinding", lineNumber: null, bytePositionInLine: null);
+                }
+                throw new InvalidDataException("Duplicate row map identity field.");
+            }
+            if (!tables || field.Value.ValueKind != JsonValueKind.Object) continue;
+            bool foundAreas = false;
+            foreach (var table in field.Value.EnumerateObject())
+            {
+                if (!table.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase)) continue;
+                if (foundAreas) throw new InvalidDataException("Duplicate WorldAreas table.");
+                foundAreas = true;
+                ValidateUniqueAreaProperties(table.Value);
+            }
+        }
+    }
+
+    private static void ValidateUniqueAreaProperties(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray()) ValidateUniqueAreaProperties(item);
+        }
+        if (value.ValueKind != JsonValueKind.Object) return;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in value.EnumerateObject())
+        {
+            if (!names.Add(field.Name)) throw new InvalidDataException("Duplicate WorldAreas property.");
+            ValidateUniqueAreaProperties(field.Value);
+        }
     }
 
     /// <summary>Loads and parses a <see cref="ContentRowMap"/> from disk.</summary>

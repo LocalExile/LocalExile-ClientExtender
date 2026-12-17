@@ -37,11 +37,20 @@ public static class AreaRowsDigest
     /// One line per row in row order: <c>rowIndex \t Id \t HASH16 \t copyOf \t overrides \n</c>; <c>copyOf</c> is
     /// lower-cased, overrides are <c>name=value</c> joined by <c>;</c>, names lower-cased and sorted ordinally.
     /// </summary>
+    /// <exception cref="ArgumentException"><c>Id</c> or <c>copyOf</c> is null, contains a control character,
+    /// or contains an unpaired UTF-16 surrogate.</exception>
     public static string CanonicalText(IEnumerable<AreaRow> rows)
     {
         var text = new StringBuilder();
         foreach (AreaRow row in rows.OrderBy(r => r.RowIndex))
         {
+            if (!IsValidId(row.Id) || !IsValidId(row.CopyOf))
+            {
+                throw new ArgumentException(
+                    $"Area row {row.RowIndex}: Id and copyOf must be non-null and cannot contain control characters or unpaired UTF-16 surrogates.",
+                    nameof(rows));
+            }
+
             string overrides = string.Join(';', row.Overrides
                 .Select(o => (Name: o.Key.ToLowerInvariant(), o.Value))
                 .OrderBy(o => o.Name, StringComparer.Ordinal)
@@ -51,6 +60,29 @@ public static class AreaRowsDigest
         }
 
         return text.ToString();
+    }
+
+    internal static bool IsValidId(string? value)
+    {
+        if (value is null)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < value.Length; i++)
+        {
+            char current = value[i];
+            if (char.IsHighSurrogate(current) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+            {
+                i++;
+            }
+            else if (char.IsSurrogate(current) || char.IsControl(current))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>A bool column's value: <c>true</c> or <c>false</c>.</summary>

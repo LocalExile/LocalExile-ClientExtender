@@ -440,6 +440,8 @@ public sealed class PlayerAnimationCliTests : IDisposable
         string[] Snapshot() => Directory.EnumerateFiles(installed, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
             .Select(p => p + " " + DualModPackageValidator.ComputeFileSha256(p)).ToArray();
         var before = Snapshot();
+        Assert.False(installer.Uninstall("first", installed).Succeeded);
+        Assert.Equal(before, Snapshot());
         // Corrupt stock AST so remaining mod's cache rebuild throws during uninstall of 'first'.
         File.WriteAllBytes(Path.Combine(Stock, player.AstPath), [0, 1, 2]);
         var failedUninstall = installer.Uninstall("first", installed, options);
@@ -488,6 +490,15 @@ public sealed class PlayerAnimationCliTests : IDisposable
             """{"schemaVersion":1,"modId":"text-mod","targetPath":"Metadata/Nonexistent/Missing.ot","operations":[{"kind":"InsertAfter","anchor":"a","content":"b"}]}""");
         Assert.True(installer.Install(animPkg, staleRoot, new() { StockClientDirectory = Stock }).Succeeded);
         Assert.True(installer.Install(textPkg, staleRoot, new() { StockClientDirectory = Stock }).Succeeded);
+        string retained = Directory.GetFiles(staleRoot, "missing.textpatch.json", SearchOption.AllDirectories).Single();
+        string original = File.ReadAllText(retained);
+        foreach (string invalid in new[] { "   ", original.Replace("InsertAfter", "InvalidKind", StringComparison.Ordinal) })
+        {
+            File.WriteAllText(retained, invalid);
+            Assert.False(installer.Uninstall("anim-mod", staleRoot, options).Succeeded);
+            Assert.Equal(2, WaypointModInstaller.ReadLedger(staleRoot).Mods.Count);
+        }
+        File.WriteAllText(retained, original);
         string staleCache = WaypointModInstaller.GetMergedCacheDirectory(staleRoot);
         Assert.True(File.Exists(Path.Combine(staleCache, AnimationContactsExporter.FileName)));
         Assert.True(installer.Uninstall("anim-mod", staleRoot, new() { StockClientDirectory = Stock }).Succeeded);

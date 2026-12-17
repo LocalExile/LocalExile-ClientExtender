@@ -391,6 +391,9 @@ public sealed record ContentRowMap
     /// <summary>SHA-256 over the appended <c>WorldAreas</c> rows (<see cref="Dat64.AreaRowsDigest"/>); null without any.</summary>
     public string? AreaRowsDigest { get; init; }
 
+    /// <summary>SHA-256 of the area digest and WorldAreas table checksum, separated by a newline.</summary>
+    public string? AreaTableBinding { get; init; }
+
     public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
 
     public static ContentRowMap Parse(string json)
@@ -1090,12 +1093,24 @@ public static partial class DatPatchMerger
                     RecordInheritedNodeColumns(state, reservedRowIndex, templateRow, entry.Fields);
                 }
 
-                rowBytes = state.Patcher.CloneRowDeep(templateRow, state.Schema);
                 if (isArea)
                 {
-                    copyOf = state.StockTable.ReadString(templateRow, state.Schema.PrimaryIdColumn!.Offset);
+                    try
+                    {
+                        copyOf = state.StockTable.ReadIdentityString(templateRow, state.Schema.PrimaryIdColumn!.Offset);
+                    }
+                    catch (System.Text.DecoderFallbackException ex)
+                    {
+                        throw new InvalidDataException($"WorldAreas stock row {templateRow} has an invalid UTF-16 Id.", ex);
+                    }
+                    if (!AreaRowsDigest.IsValidId(copyOf))
+                    {
+                        throw new InvalidDataException(
+                            $"WorldAreas stock row {templateRow} Id cannot be used as copyOf: it contains control characters or unpaired UTF-16 surrogates.");
+                    }
                     areaTemplateRow = templateRow;
                 }
+                rowBytes = state.Patcher.CloneRowDeep(templateRow, state.Schema);
             }
             else
             {
@@ -1282,6 +1297,17 @@ public static partial class DatPatchMerger
             // Enforce primary unique column constraints (e.g. BaseItemTypes.Id, CurrencyItems.BaseItemTypesKey, ModType.Name).
             EnforceUniqueColumnsOnAppend(state, rowBytes, mod.ModId, entry.Key);
 
+            string areaId = string.Empty;
+            if (isArea)
+            {
+                areaId = ReadPrimaryStringOrFallback(state, rowBytes, string.Empty);
+                if (!AreaRowsDigest.IsValidId(areaId))
+                {
+                    throw new InvalidDataException(
+                        $"WorldAreas row appended as '{entry.Key}' in mod '{mod.ModId}' has an Id with control characters or unpaired UTF-16 surrogates.");
+                }
+            }
+
             int actualRowIndex = state.Patcher.AppendRow(rowBytes);
             if (actualRowIndex != reservedRowIndex)
             {
@@ -1316,7 +1342,7 @@ public static partial class DatPatchMerger
 
                 areaRows.Add(new AreaRow(
                     actualRowIndex,
-                    ReadPrimaryStringOrFallback(state, rowBytes, string.Empty),
+                    areaId,
                     computedHash16 ?? 0,
                     copyOf,
                     AreaOverrideTexts(state, rowBytes, explicitlyWrittenOffsets)));
@@ -1433,6 +1459,7 @@ public static partial class DatPatchMerger
             if (isCosmetic) hasCosmetic = true;
             else hasGameplay = true;
         }
+        string? areaDigest = AreaRowsDigest.Compute(areaRows);
         var rowMap = new ContentRowMap
         {
             ClientBuild = "3.29.3d",
@@ -1444,7 +1471,9 @@ public static partial class DatPatchMerger
                 .Union((options?.OverlayMods ?? []).Order(StringComparer.Ordinal), StringComparer.OrdinalIgnoreCase).ToList(),
             Tables = rowMapTables,
             GeneratedOverlays = overlayEntries,
-            AreaRowsDigest = AreaRowsDigest.Compute(areaRows),
+            AreaRowsDigest = areaDigest,
+            AreaTableBinding = areaDigest is null ? null : Convert.ToHexStringLower(
+                SHA256.HashData(Encoding.ASCII.GetBytes($"{areaDigest}\n{rowMapTables["WorldAreas"].TableSha256}"))),
         };
         string rowMapJson = rowMap.ToJson();
 
@@ -2415,6 +2444,13 @@ public static partial class DatPatchMerger
                 if (IsNodeTable(state.Schema.Name) && str.Contains('\0'))
                 {
                     throw new InvalidOperationException($"Column '{state.Schema.Name}.{col.Name}' cannot contain NUL in mod '{DiagnosticValue(modId)}' ({DiagnosticValue(entryContext)}).");
+                }
+                // Validate before writing: an embedded NUL terminates the DAT string on readback.
+                if (state.Schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase) &&
+                    col.Offset == state.Schema.PrimaryIdColumn?.Offset && !AreaRowsDigest.IsValidId(str))
+                {
+                    throw new InvalidOperationException(
+                        $"WorldAreas.Id in mod '{modId}' ({entryContext}) cannot contain control characters or unpaired UTF-16 surrogates.");
                 }
                 state.Patcher.SetStringFresh(targetBuffer, byteOffset, str);
                 break;
