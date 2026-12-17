@@ -67,8 +67,13 @@ struct ShimState {
 // Heap-held so that process exit runs no destructor: a thread terminated by then may still hold one of these
 // locks. A dynamic unload deletes it after the orderly shutdown (DllMain).
 ShimState& state() {
+#if defined(_WIN32)
     static ShimState* const instance = new ShimState;
     return *instance;
+#else
+    static ShimState instance;
+    return instance;
+#endif
 }
 
 } // namespace
@@ -2972,9 +2977,9 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
                     static_cast<unsigned long long>(get_msvc_cxx_passthrough_count()),
                     state().clr.is_booted() ? 1 : 0);
         nm_shutdown();
-        logger_close();
-        delete &state(); // the overlay runtime was shut down above; its destructor would do nothing more
-        // The logger state and the overlay runtime singleton stay allocated: a small leak per unload, accepted.
+        overlay::OverlayRuntime::destroy_for_unload();
+        delete &state();
+        logger_destroy_for_unload();
     }
     return TRUE;
 }

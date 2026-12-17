@@ -29,6 +29,9 @@ size_t logger_read_since(
 
 // Flushes and closes the active log handle.
 void logger_close();
+#if defined(_WIN32)
+void logger_destroy_for_unload();
+#endif
 
 // Self-contained FIPS 180-4 SHA-256 helpers (zero external crypto DLL dependencies).
 std::string sha256_hex_bytes(const uint8_t* data, size_t len);

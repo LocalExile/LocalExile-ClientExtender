@@ -104,6 +104,9 @@ using TextureLookupFn = std::function<uint64_t(uint32_t texture_id)>;
 class OverlayRuntime {
 public:
     static OverlayRuntime& instance();
+#if defined(_WIN32)
+    static void destroy_for_unload();
+#endif
 
     // Public C ABI handlers
     nm_status_t get_state(nm_overlay_state_t* out_state) const;
