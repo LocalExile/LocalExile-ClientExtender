@@ -1,6 +1,6 @@
 # LECE (LocalExile Client Extender) Documentation Wiki
 
-Developer and mod-authoring documentation for **LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.8.0`, C ABI `0.10.0`, `559` symbols / `560` offsets across `3.29.3d` and both `3.29.3c` builds)* — the universal client extender, managed `.NET 10` mod host, DX12/Vulkan Dear ImGui + ImPlot overlay, Pause Menu MCM, public Client SDK, LocalExile ServerBridge + `ServerBridgeLite`, Asset Pipeline (`DatPatchMerger` across the append allowlist + `.fmt`/`.ast`/`.smd` PBR 3D pipeline + `GgpkReader`), `nativemods` CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
+Developer and mod-authoring documentation for **LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.8.1`, C ABI `0.10.0`, `559` symbols / `560` offsets across `3.29.3d` and both `3.29.3c` builds)* — the universal client extender, managed `.NET 10` mod host, DX12/Vulkan Dear ImGui + ImPlot overlay, Pause Menu MCM, public Client SDK, LocalExile ServerBridge + `ServerBridgeLite`, Asset Pipeline (`DatPatchMerger` across the append allowlist + `.fmt`/`.ast`/`.smd` PBR 3D pipeline + `GgpkReader`), `nativemods` CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
 
 ---
 
@@ -99,7 +99,7 @@ flowchart TB
 
 ---
 
-## Verifying 1.8.0
+## Verifying 1.8.1
 
 Follow the [build and test steps](../README.md#quickstart--verification) and use the [generated API reference](api/README.md) for current signatures. The managed host and native shim must come from the same release. See the [native interface](architecture/patcher-and-shim.md) for the 0.10.0 layout.
 

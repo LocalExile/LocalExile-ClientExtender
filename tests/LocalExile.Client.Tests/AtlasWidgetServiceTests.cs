@@ -9,7 +9,7 @@ namespace LocalExile.Client.Host.Tests;
 public sealed class AtlasWidgetServiceTests
 {
     [Fact]
-    public void HostDoesNotAdvertiseWidgetsInReleased180()
+    public void HostDoesNotAdvertiseWidgetsInReleased181()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "NativeMods.slnx")))
@@ -19,14 +19,14 @@ public sealed class AtlasWidgetServiceTests
         int property = Array.FindIndex(source, line => line.Contains("public AtlasWidgetService AtlasWidgets", StringComparison.Ordinal));
         Assert.True(property > 0);
         Assert.DoesNotContain("1.7.2+", source[property - 1], StringComparison.Ordinal);
-        Assert.DoesNotContain("1.8.0+", source[property - 1], StringComparison.Ordinal);
+        Assert.DoesNotContain("1.8.1+", source[property - 1], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void WidgetGuideRangeExcludesReleased180()
+    public void WidgetGuideRangeExcludesReleased181()
     {
-        Assert.Equal(SdkVersion.Parsed > new Version(1, 8, 0) && SdkVersion.Parsed < new Version(2, 0, 0),
-            SdkVersion.IsCompatible(">1.8.0 <2.0.0"));
+        Assert.Equal(SdkVersion.Parsed > new Version(1, 8, 1) && SdkVersion.Parsed < new Version(2, 0, 0),
+            SdkVersion.IsCompatible(">1.8.1 <2.0.0"));
     }
 
     [Fact]

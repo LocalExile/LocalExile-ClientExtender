@@ -6,8 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-17
+
+### Changed
+- **SDK compatibility** — The SDK and ServerBridge packages now target 1.8.1. Ranges such as `>=1.8.0 <2.0.0` and `~1.8.0` include this release; an exact `1.8.0` excludes it.
+
 ### Fixed
 - **Merged cache without Node.js on PATH (#98):** the asset decompression worker now starts with the Node.js that a LocalExile release ships in `Tools/node`, and uses `node` from PATH only when there is none.
+- **Area digest validation and merged-cache deployment (PR #97):**
+  - `content-row-map.json` now records `areaTableBinding`, a checksum of the area digest and `WorldAreas` table SHA-256. The client validates the served table against that summary and withholds the area digest when the table is missing, damaged, ambiguous, oversized or differs from the startup table; `NM_HOST_FLAG_FILE_HOOKS_ARMED` reports when all live file hooks and path-hash lookup are armed.
+  - Startup `WorldAreas` snapshots are frozen in memory (16 MiB per table, 64 MiB across roots) and the budget is charged highest-priority-first so `.merged-cache` and `LECE_OVERLAY_DIR` cannot be displaced by lower-priority mod roots; range reads slice the frozen table and cache snapshots stay immutable after startup.
+  - DAT and text patch documents are limited to 16 MiB and decoded strictly (UTF-8 or BOM-marked UTF-16/UTF-32); duplicate JSON inputs, compound enum kinds, malformed stock and appended `WorldAreas` IDs, and unreadable or damaged installed patches are rejected before deployment or merge.
+  - Waypoint serializes install, uninstall and cache rebuilds with a per-root deployment lock, keeps installed mods and the previous cache on failed publication, reports any backups that could not be restored, and clears the cache on uninstall when remaining non-animation mods no longer merge.
 
 ## [1.8.0] - 2026-12-16
 
