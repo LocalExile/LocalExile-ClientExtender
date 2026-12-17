@@ -719,6 +719,22 @@ public sealed class Bundles2Reader : IGameArchiveReader
         return !string.IsNullOrEmpty(dir) && Directory.Exists(Path.Combine(dir, "node_modules"));
     }
 
+    /// <summary>
+    /// The Node.js that runs <paramref name="oozWorkerScript"/>: the one a LocalExile release ships
+    /// (<c>Tools/node</c> beside <c>Tools/ooz</c>), else <c>node</c> from PATH.
+    /// </summary>
+    internal static string NodeFor(string oozWorkerScript)
+    {
+        string? tools = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(oozWorkerScript)));
+        if (string.IsNullOrEmpty(tools))
+        {
+            return "node";
+        }
+
+        string bundled = Path.Combine(tools, "node", OperatingSystem.IsWindows() ? "node.exe" : "node");
+        return File.Exists(bundled) ? bundled : "node";
+    }
+
     private static string? TryResolveGitWorktreeMainRoot(string dir)
     {
         string dotGitFile = Path.Combine(dir, ".git");
@@ -903,9 +919,10 @@ public sealed class Bundles2Reader : IGameArchiveReader
                     "Oodle chunk requires Selkie/Leviathan support; supply pre-extracted Data/*.datc64 or LocalExile Tools/ooz/ooz_worker.mjs.");
             }
 
+            string node = NodeFor(oozWorkerScript);
             var psi = new ProcessStartInfo
             {
-                FileName = "node",
+                FileName = node,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = false,
@@ -920,7 +937,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
             }
             catch (System.ComponentModel.Win32Exception ex)
             {
-                throw new InvalidOperationException($"Could not start 'node' for ooz_worker ({ex.Message}); Node.js must be on PATH.", ex);
+                throw new InvalidOperationException($"Could not start '{node}' for ooz_worker ({ex.Message}); Node.js must be in Tools/node beside Tools/ooz or on PATH.", ex);
             }
 
             _toWorker = _nodeProcess.StandardInput.BaseStream;

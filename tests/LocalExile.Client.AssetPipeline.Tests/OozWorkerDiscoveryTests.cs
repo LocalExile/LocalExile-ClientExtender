@@ -470,6 +470,46 @@ public sealed class OozWorkerDiscoveryTests
         }
     }
 
+    [Fact]
+    public void NodeFor_BundledNodeBesideOoz_ReturnsBundledNode()
+    {
+        string tempDir = CreateTempDir("bundled-node");
+        try
+        {
+            string worker = Path.Combine(tempDir, "Tools", "ooz", "ooz_worker.mjs");
+            string node = Path.Combine(tempDir, "Tools", "node", OperatingSystem.IsWindows() ? "node.exe" : "node");
+            Directory.CreateDirectory(Path.GetDirectoryName(worker)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(node)!);
+            File.WriteAllText(worker, "// worker");
+            File.WriteAllText(node, "node");
+
+            Assert.Equal(Path.GetFullPath(node), Bundles2Reader.NodeFor(worker));
+        }
+        finally
+        {
+            Cleanup(tempDir);
+        }
+    }
+
+    [Fact]
+    public void NodeFor_NoBundledNode_ReturnsNodeFromPath()
+    {
+        string tempDir = CreateTempDir("path-node");
+        try
+        {
+            string worker = Path.Combine(tempDir, "Tools", "ooz", "ooz_worker.mjs");
+            // A 'node' folder without the program is not a bundled Node.
+            Directory.CreateDirectory(Path.Combine(tempDir, "Tools", "node"));
+
+            Assert.Equal("node", Bundles2Reader.NodeFor(worker));
+            Assert.Equal("node", Bundles2Reader.NodeFor("ooz_worker.mjs"));
+        }
+        finally
+        {
+            Cleanup(tempDir);
+        }
+    }
+
     private static string CreateTempDir(string prefix)
     {
         string path = Path.Combine(Path.GetTempPath(), $"lece-ooz-{prefix}-{Guid.NewGuid():N}");
