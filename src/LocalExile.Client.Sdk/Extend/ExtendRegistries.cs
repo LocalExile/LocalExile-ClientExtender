@@ -594,9 +594,19 @@ public sealed record ContentRowMap
         {
             string name = field.Name;
             bool tables = name.Equals("tables", StringComparison.OrdinalIgnoreCase);
-            if ((tables || name.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase) ||
-                name.Equals("areaTableBinding", StringComparison.OrdinalIgnoreCase)) && !identities.Add(name))
+            bool areaRowsDigest = name.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase);
+            bool areaTableBinding = name.Equals("areaTableBinding", StringComparison.OrdinalIgnoreCase);
+            if ((tables || areaRowsDigest || areaTableBinding) && !identities.Add(name))
+            {
+                // A duplicate area claim can be recovered by dropping only the area digest; other structural duplicates
+                // invalidate the whole row map.
+                if (areaRowsDigest || areaTableBinding)
+                {
+                    throw new JsonException("Duplicate row map area identity field.",
+                        areaRowsDigest ? "$.areaRowsDigest" : "$.areaTableBinding", lineNumber: null, bytePositionInLine: null);
+                }
                 throw new InvalidDataException("Duplicate row map identity field.");
+            }
             if (!tables || field.Value.ValueKind != JsonValueKind.Object) continue;
             bool foundAreas = false;
             foreach (var table in field.Value.EnumerateObject())

@@ -102,7 +102,7 @@ public sealed class Phase3ContentAndRowMap100Tests
             Assert.Equal(SampleDigestB, runtime.SendHandshake().AreaRowsDigest);
             runtime.MountMergedCache(cache);
             Assert.Null(runtime.SendHandshake().AreaRowsDigest);
-            if (drift == "oversized") Assert.False(runtime.FileOverlayService.Exists(virtualPath));
+            Assert.False(runtime.FileOverlayService.Exists(virtualPath));
         }
         finally
         {
@@ -400,6 +400,8 @@ public sealed class Phase3ContentAndRowMap100Tests
                     File.WriteAllText(Path.Combine(cache.FullName, ContentRowMap.FileName), json.Replace(valid, pair, StringComparison.Ordinal));
                     runtime.MountMergedCache(cache.FullName);
                     Assert.Null(runtime.SendHandshake().AreaRowsDigest);
+                    if (field is "areaRowsDigest" or "areaTableBinding")
+                        Assert.Equal(SampleDigestA, runtime.SendHandshake().ContentRowMapDigest);
                 }
             }
         }

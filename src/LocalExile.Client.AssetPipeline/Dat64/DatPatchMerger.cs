@@ -1103,6 +1103,11 @@ public static partial class DatPatchMerger
                     {
                         throw new InvalidDataException($"WorldAreas stock row {templateRow} has an invalid UTF-16 Id.", ex);
                     }
+                    if (!AreaRowsDigest.IsValidId(copyOf))
+                    {
+                        throw new InvalidDataException(
+                            $"WorldAreas stock row {templateRow} Id cannot be used as copyOf: it contains control characters or unpaired UTF-16 surrogates.");
+                    }
                     areaTemplateRow = templateRow;
                 }
                 rowBytes = state.Patcher.CloneRowDeep(templateRow, state.Schema);
@@ -1292,6 +1297,17 @@ public static partial class DatPatchMerger
             // Enforce primary unique column constraints (e.g. BaseItemTypes.Id, CurrencyItems.BaseItemTypesKey, ModType.Name).
             EnforceUniqueColumnsOnAppend(state, rowBytes, mod.ModId, entry.Key);
 
+            string areaId = string.Empty;
+            if (isArea)
+            {
+                areaId = ReadPrimaryStringOrFallback(state, rowBytes, string.Empty);
+                if (!AreaRowsDigest.IsValidId(areaId))
+                {
+                    throw new InvalidDataException(
+                        $"WorldAreas row appended as '{entry.Key}' in mod '{mod.ModId}' has an Id with control characters or unpaired UTF-16 surrogates.");
+                }
+            }
+
             int actualRowIndex = state.Patcher.AppendRow(rowBytes);
             if (actualRowIndex != reservedRowIndex)
             {
@@ -1326,7 +1342,7 @@ public static partial class DatPatchMerger
 
                 areaRows.Add(new AreaRow(
                     actualRowIndex,
-                    ReadPrimaryStringOrFallback(state, rowBytes, string.Empty),
+                    areaId,
                     computedHash16 ?? 0,
                     copyOf,
                     AreaOverrideTexts(state, rowBytes, explicitlyWrittenOffsets)));

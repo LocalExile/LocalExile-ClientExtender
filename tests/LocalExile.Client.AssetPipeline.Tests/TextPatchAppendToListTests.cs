@@ -115,6 +115,34 @@ public sealed class TextPatchAppendToListTests
     }
 
     [Fact]
+    public void LoadFromFile_IsBoundedAndUsesStrictDecoding()
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            const string json = """{ "schemaVersion": 1, "modId": "m", "targetPath": "Metadata/a.act", "operations": [] }""";
+            string utf16Path = Path.Combine(dir, "utf16.textpatch.json");
+            File.WriteAllText(utf16Path, json, new UnicodeEncoding(bigEndian: false, byteOrderMark: true));
+            Assert.Equal("m", TextAssetPatchDocument.LoadFromFile(utf16Path).ModId);
+
+            string malformedPath = Path.Combine(dir, "malformed.textpatch.json");
+            File.WriteAllBytes(malformedPath, [0x7B, 0xFF, 0x7D]);
+            var malformed = Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.LoadFromFile(malformedPath));
+            Assert.Contains("malformed text encoding", malformed.Message);
+
+            string oversizedPath = Path.Combine(dir, "oversized.textpatch.json");
+            using (FileStream stream = File.Create(oversizedPath))
+                stream.SetLength((16 * 1024 * 1024) + 1);
+            var oversized = Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.LoadFromFile(oversizedPath));
+            Assert.Contains("16 MiB", oversized.Message);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ParseRejectsDuplicateDocumentPropertiesCaseInsensitively()
     {
         const string json = """

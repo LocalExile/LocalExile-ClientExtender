@@ -478,7 +478,17 @@ public sealed class WaypointModInstaller
         if (!DualModPackageValidator.IsPhysicalPath(localExileRoot))
             throw new IOException("Redirected LocalExile root paths are not supported.");
 
-        using var deploymentLock = OpenDeploymentLock(localExileRoot);
+        FileStream deploymentLock;
+        try
+        {
+            deploymentLock = OpenDeploymentLock(localExileRoot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            return LockFailureReport(packageDir, ex.Message);
+        }
+
+        using var deploymentLockScope = deploymentLock;
         var audit = AuditPackageCore(packageDir, localExileRoot, options, allowAutoNormalizedEncErrors: true);
         if (!audit.Succeeded)
             return audit;
@@ -492,6 +502,50 @@ public sealed class WaypointModInstaller
         {
             return audit with { Succeeded = false, FailureReason = ex.Message };
         }
+    }
+
+    private static InstallAuditReport LockFailureReport(string packageDir, string message)
+    {
+        string modId = Path.GetFileName(Path.TrimEndingDirectorySeparator(packageDir));
+        if (string.IsNullOrEmpty(modId)) modId = packageDir;
+        string modName = modId;
+        string version = "0.0.0";
+        bool hasNativeClient = false;
+        try
+        {
+            DualModManifest manifest = DualModManifest.LoadFromFile(Path.Combine(packageDir, "mod.json"));
+            modId = manifest.Id;
+            modName = manifest.DisplayName;
+            version = manifest.Version;
+            hasNativeClient = manifest.NativeClient is not null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException)
+        {
+        }
+
+        return new InstallAuditReport(
+            Succeeded: false,
+            IsUpgrade: false,
+            PreviousVersion: null,
+            ModId: modId,
+            ModName: modName,
+            Version: version,
+            HasNativeClient: hasNativeClient,
+            RawAccessRequested: false,
+            RawAccessJustification: null,
+            ReplacedStockPaths: [],
+            AddedOverlayPaths: [],
+            CustomOpcodes: [],
+            GealBuiltins: [],
+            CustomControls: [],
+            ContentRegistries: [],
+            Validation: new ValidationReport([]),
+            Conflicts: [],
+            DeployedFiles: [],
+            ServerTargetDir: null,
+            ClientTargetDir: null,
+            BundleFile: null,
+            FailureReason: message);
     }
 
     internal static FileStream OpenDeploymentLock(string localExileRoot)
@@ -735,7 +789,17 @@ public sealed class WaypointModInstaller
         EnsureWithinDirectory(serverDir, serverRoot);
         EnsureWithinDirectory(clientDir, clientRoot);
 
-        using var deploymentLock = OpenDeploymentLock(localExileRoot);
+        FileStream deploymentLock;
+        try
+        {
+            deploymentLock = OpenDeploymentLock(localExileRoot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            return new(false, modId, false, false, ex.Message);
+        }
+
+        using var deploymentLockScope = deploymentLock;
         var ledger = ReadLedger(localExileRoot);
         var remaining = ledger.Mods
             .Where(m => !m.Id.Equals(modId, StringComparison.OrdinalIgnoreCase))
@@ -1100,20 +1164,43 @@ public sealed class WaypointModInstaller
         public void Publish()
         {
             var backups = new List<(string Path, bool File)>();
-            foreach (var (target, staging, file) in changes)
+            try
             {
-                if (file ? File.Exists(target) : Directory.Exists(target))
+                foreach (var (target, staging, file) in changes)
                 {
-                    string backup = Path.Combine(Path.GetDirectoryName(target)!, $".prev-{Guid.NewGuid():N}");
-                    Move(target, backup, file);
-                    undo.Push((backup, target, file));
-                    backups.Add((backup, file));
+                    if (file ? File.Exists(target) : Directory.Exists(target))
+                    {
+                        string backup = Path.Combine(Path.GetDirectoryName(target)!, $".prev-{Guid.NewGuid():N}");
+                        Move(target, backup, file);
+                        undo.Push((backup, target, file));
+                        backups.Add((backup, file));
+                    }
+                    if (staging != null)
+                    {
+                        Move(staging, target, file);
+                        undo.Push((target, staging, file));
+                    }
                 }
-                if (staging != null)
+            }
+            catch (Exception publishError)
+            {
+                while (undo.TryPop(out var step))
                 {
-                    Move(staging, target, file);
-                    undo.Push((target, staging, file));
+                    try { Move(step.From, step.To, step.File); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
+                var remainingBackups = backups
+                    .Where(b => b.File ? File.Exists(b.Path) : Directory.Exists(b.Path))
+                    .Select(b => b.Path)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                if (remainingBackups.Length > 0)
+                {
+                    throw new IOException(
+                        $"{publishError.Message} Previous files remain at: {string.Join(", ", remainingBackups)}.",
+                        publishError);
+                }
+                throw;
             }
             undo.Clear();
             foreach (var (path, file) in backups) Cleanup(path, file);
@@ -1463,7 +1550,7 @@ public sealed class WaypointModInstaller
                 string normalized = DualModPackageValidator.NormalizeVirtualPath(rawRel);
                 string exactPath = Path.Combine(filesDir, Path.Combine(normalized.Split('/')));
                 string lowerPath = Path.Combine(filesDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
-                docs.Add(TextAssetPatchDocument.Parse(ReadInstalledPatch(exactPath, lowerPath, File.ReadAllText)));
+                docs.Add(ReadInstalledPatch(exactPath, lowerPath, TextAssetPatchDocument.LoadFromFile));
             }
         }
 

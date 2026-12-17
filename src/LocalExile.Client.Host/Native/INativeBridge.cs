@@ -1250,7 +1250,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             string sha = info.GetExeSha256();
             ExecutableSha256 = string.IsNullOrWhiteSpace(sha) ? null : sha;
             ImageBase = checked((nint)info.ImageBase);
-            GameReadsOverlays = (info.Flags & (NmHostFlags.FileHooksArmed | NmHostFlags.Simulated)) != 0;
+            GameReadsOverlays = (info.Flags & NmHostFlags.FileHooksArmed) != 0;
         }
         else
         {

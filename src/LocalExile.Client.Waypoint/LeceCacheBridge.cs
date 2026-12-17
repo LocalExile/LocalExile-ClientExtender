@@ -133,8 +133,26 @@ public static class LeceCacheBridge
             ModsDirectory = modsDirectory,
             StockClientDirectory = clientDirectory,
         };
-        using var deploymentLock = OpenDeploymentLock(checkReq);
+        // A read-only or current cache needs no lock; only serialize once a change may be required.
         BridgeResponse status = CheckCache(checkReq);
+        if (!status.Ok) return status;
+        if (status.IsCurrent)
+        {
+            return null;
+        }
+
+        FileStream deploymentLock;
+        try
+        {
+            deploymentLock = OpenDeploymentLock(checkReq);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            return new BridgeResponse { Ok = false, IsCurrent = false, Error = ex.Message };
+        }
+
+        using var deploymentLockScope = deploymentLock;
+        status = CheckCache(checkReq);
         if (!status.Ok) return status;
         if (status.IsCurrent)
         {

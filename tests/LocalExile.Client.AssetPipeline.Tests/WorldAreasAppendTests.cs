@@ -293,6 +293,28 @@ public sealed class WorldAreasAppendTests
         Assert.Contains("invalid UTF-16 Id", error.Message);
     }
 
+    [Theory]
+    [InlineData(0x0A)]
+    [InlineData(0x09)]
+    [InlineData(0x85)]
+    public void Merge_RejectsAControlCharacterInTheStockAreaId(int unit)
+    {
+        byte[] table = BuildStockTable(rows: 1, shareLoadingScreens: false);
+        Dat64Table parsed = Dat64Table.Parse(table);
+        int id = table.Length - parsed.VariableSection.Length + (int)parsed.ReadUInt64(0, IdOff);
+        BinaryPrimitives.WriteUInt16LittleEndian(table.AsSpan(id, 2), (ushort)unit);
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]> { ["WorldAreas"] = table });
+        var patch = Parse("""
+            { "schemaVersion": 1, "modId": "m", "tables": { "WorldAreas": { "append": [
+              { "key": "a", "cloneFromRow": 0, "fields": { "Id": "MapA" } }
+            ] } } }
+            """);
+
+        var error = Assert.Throws<InvalidDataException>(() => DatPatchMerger.Merge(stock, [patch], Schema));
+        Assert.Contains("WorldAreas stock row 0", error.Message);
+        Assert.Contains("copyOf", error.Message);
+    }
+
     [Fact]
     public void CanonicalText_RejectsUnpairedSurrogatesInEitherIdentity()
     {

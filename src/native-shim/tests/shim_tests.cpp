@@ -9350,17 +9350,24 @@ int test_overlay_dir_batch_registration_and_lifo() {
         CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
         uint64_t copied = 0;
         uint8_t byte = 0;
-        CHECK(!ov.read_disk_overlay_range(area_path, 1, 1, &byte, &copied) && copied == 0);
+        CHECK(ov.read_disk_overlay_range(area_path, 1, 1, &byte, &copied) && copied == 1 && byte == dat_b[1]);
+        copied = 0;
+        byte = 0;
+        CHECK(ov.read_disk_overlay_range(area_path, dat_b.size(), 1, &byte, &copied) && copied == 0);
+        uint64_t ignored = 99;
+        CHECK(ov.read_disk_overlay_range(area_path, 0, 0, nullptr, &ignored) && ignored == 0);
     }
     uint64_t late_token = 0;
     CHECK(ov.register_file_overlay_dir(dir_a.string().c_str(), &late_token) == NM_OK);
     CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
     CHECK(ov.unregister_file_overlay_dir(late_token) == NM_OK);
     CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
-    // Range reads must fall back to the same frozen bytes, never reopen the removed file.
+    // Range reads slice the same frozen bytes without reopening the removed file.
     uint64_t copied_area = 0;
     uint8_t area_byte = 0;
-    CHECK(!ov.read_disk_overlay_range(area_path, 1, 1, &area_byte, &copied_area) && copied_area == 0);
+    CHECK(ov.read_disk_overlay_range(area_path, 1, 1, &area_byte, &copied_area) && copied_area == 1 && area_byte == dat_b[1]);
+    uint64_t past_end = 0;
+    CHECK(ov.read_disk_overlay_range(area_path, 1, 99, &area_byte, &past_end) && past_end == 1);
     uint8_t* abi_bytes = nullptr;
     CHECK(ov.resolve_file_overlay(area_path, &abi_bytes, &sz) == NM_OK && sz == dat_b.size());
     CHECK(std::memcmp(abi_bytes, dat_b.data(), sz) == 0);
@@ -9369,6 +9376,7 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(tokens.size() == 2u);
     CHECK(ov.unregister_file_overlay_dir(tokens[1]) == NM_OK);
     CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_a);
+    CHECK(ov.read_disk_overlay_range(area_path, 1, 1, &area_byte, &copied_area) && copied_area == 1 && area_byte == dat_a[1]);
     CHECK(ov.unregister_file_overlay_dir(tokens[0]) == NM_OK);
     CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
     ov.clear();
@@ -9383,7 +9391,13 @@ int test_overlay_dir_batch_registration_and_lifo() {
     std::vector<std::string> roots(4, dir_a.string());
     roots.push_back(dir_b.string());
     CHECK(ov.register_startup_file_overlay_dirs(roots, &tokens) == NM_OK);
+    // The budget is charged from highest to lowest priority: the last root wins and the lowest copy is dropped.
+    CHECK(tokens.size() == roots.size() && tokens.back() != 0);
+    CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == dat_b.size());
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved == dat_b);
+    CHECK(ov.unregister_file_overlay_dir(tokens.back()) == NM_OK);
     CHECK(ov.has_file_overlay(area_path, &sz) == NM_OK && sz == limit);
+    CHECK(ov.resolve_file_overlay_owned(area_path, resolved) && resolved.size() == limit);
     ov.clear();
     write_bin(dir_a / area_path, dat_a.data(), dat_a.size());
     fs::remove(dir_b / area_path);
@@ -9403,6 +9417,7 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(exclusive != INVALID_HANDLE_VALUE);
     CHECK(ov.register_startup_file_overlay_dirs({dir_a.string()}, &tokens) == NM_OK);
     CloseHandle(exclusive);
+    ov.invalidate_disk_path(area_path);
     CHECK(ov.register_file_overlay_dir(dir_b.string().c_str(), &late_token) == NM_OK);
     CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
     ov.clear();
@@ -9412,6 +9427,7 @@ int test_overlay_dir_batch_registration_and_lifo() {
         fs::permissions(dir_a / area_path, fs::perms::none);
         CHECK(ov.register_startup_file_overlay_dirs({dir_a.string()}, &tokens) == NM_OK);
         fs::permissions(dir_a / area_path, fs::perms::owner_read | fs::perms::owner_write);
+        ov.invalidate_disk_path(area_path);
         CHECK(ov.register_file_overlay_dir(dir_b.string().c_str(), &late_token) == NM_OK);
         CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
         ov.clear();

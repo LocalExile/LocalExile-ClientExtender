@@ -313,11 +313,12 @@ void maybe_transcode_poe_text_inplace(const std::string& normalized_path, std::v
     }
 }
 
-void mark_disk_entry_unavailable(const OverlayIndex::DiskFileEntry& entry) {
+void mark_disk_entry_unavailable(const OverlayIndex::DiskFileEntry& entry, bool oversized = false) {
     if (entry.served_size.exchange(OverlayIndex::kServedSizeUnavailable, std::memory_order_relaxed) !=
         OverlayIndex::kServedSizeUnavailable) {
-        logger_logf("WARN", "[OVERLAY] Indexed file '%s' is no longer readable; falling back",
-                    entry.resolved_path.c_str());
+        logger_logf("WARN", "[OVERLAY] Indexed file '%s' is %s; falling back",
+                    entry.resolved_path.c_str(),
+                    oversized ? "larger than its size limit" : "no longer readable");
     }
 }
 
@@ -765,7 +766,8 @@ bool OverlayAndChannels::read_disk_file(const std::string& normalized, const Ove
     }
     const auto& resolved_path = entry.resolved_path;
     // Worst case: each raw LF expands to four bytes, plus a two-byte BOM.
-    const uint64_t limit = entry.is_utf16_text ? kMaxDiskTextBytes : std::min(max_bytes, out_bytes.max_size());
+    const uint64_t limit = std::min<uint64_t>(
+        max_bytes, entry.is_utf16_text ? kMaxDiskTextBytes : out_bytes.max_size());
     out_bytes.clear();
 #if defined(_WIN32)
     uint64_t file_size = 0;
@@ -776,7 +778,7 @@ bool OverlayAndChannels::read_disk_file(const std::string& normalized, const Ove
     }
     std::unique_ptr<void, decltype(&CloseHandle)> handle(h, CloseHandle);
     if (file_size > limit) {
-        mark_disk_entry_unavailable(entry);
+        mark_disk_entry_unavailable(entry, true);
         return false;
     }
     const size_t total = static_cast<size_t>(file_size);
@@ -800,7 +802,7 @@ bool OverlayAndChannels::read_disk_file(const std::string& normalized, const Ove
         return false;
     }
     if (file_size > limit) {
-        mark_disk_entry_unavailable(entry);
+        mark_disk_entry_unavailable(entry, true);
         return false;
     }
     const size_t total = static_cast<size_t>(file_size);
@@ -928,6 +930,8 @@ OverlayAndChannels::OverlayDirEntry OverlayAndChannels::scan_dir(const std::stri
             constexpr size_t max_table = 16u << 20;
             if (read_disk_file(area->first, area->second, *bytes, std::min(max_table, *area_budget))) {
                 *area_budget -= bytes->size();
+                // Report the frozen snapshot's size even if the file changed between indexing and this read.
+                area->second.served_size.store(bytes->size(), std::memory_order_relaxed);
                 area->second.startup_bytes = std::move(bytes);
             } else
                 files->erase(area);
@@ -1007,11 +1011,12 @@ nm_status_t OverlayAndChannels::register_file_overlay_dirs(
     }
     const auto epoch = lifecycle_.load();
     size_t area_budget = 64u << 20;
-    // Scan outside the registry lock, like register_file_overlay_dir.
+    // Scan outside the registry lock, like register_file_overlay_dir. Later roots have higher LIFO priority, so scan
+    // (and charge the startup WorldAreas budget) from highest to lowest priority to keep the tables that can win.
     std::vector<OverlayDirEntry> scanned(root_dirs_utf8.size());
     std::vector<bool> usable(root_dirs_utf8.size(), false);
     std::vector<size_t> counts(root_dirs_utf8.size(), 0u);
-    for (size_t i = 0; i < root_dirs_utf8.size(); ++i) {
+    for (size_t i = root_dirs_utf8.size(); i-- > 0;) {
         if (root_dirs_utf8[i].empty()) continue;
         try {
             scanned[i] = scan_dir(root_dirs_utf8[i], startup ? &area_budget : nullptr);
@@ -1341,7 +1346,21 @@ bool OverlayAndChannels::read_disk_overlay_range(
         if (disk.served_size.load(std::memory_order_relaxed) == OverlayIndex::kServedSizeUnavailable) {
             continue;
         }
-        if (disk.is_utf16_text || disk.startup_bytes) {
+        if (disk.startup_bytes) {
+            // The startup table is frozen in memory: slice it without copying the whole table per range request.
+            if (dst == nullptr || count == 0) {
+                return true;
+            }
+            const auto& bytes = *disk.startup_bytes;
+            const uint64_t size = bytes.size();
+            if (offset < size) {
+                const uint64_t want = std::min<uint64_t>(count, size - offset);
+                std::memcpy(dst, bytes.data() + offset, static_cast<size_t>(want));
+                *out_copied = want;
+            }
+            return true;
+        }
+        if (disk.is_utf16_text) {
             return false;
         }
         if (dst == nullptr || count == 0) {

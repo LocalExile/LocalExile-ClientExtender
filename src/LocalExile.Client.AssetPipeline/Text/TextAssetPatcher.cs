@@ -223,11 +223,9 @@ public sealed record TextAssetPatchDocument
         }
     }
 
+    /// <summary>Reads a text patch with bounded, strict decoding.</summary>
     public static TextAssetPatchDocument LoadFromFile(string path)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        return Parse(File.ReadAllText(path));
-    }
+        => Parse(PatchDocumentFile.ReadText(path, ".textpatch.json"));
 
     public string ToJson() => JsonSerializer.Serialize(this, WriteOptions);
 }

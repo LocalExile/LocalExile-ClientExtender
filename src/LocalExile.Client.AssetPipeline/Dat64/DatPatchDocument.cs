@@ -198,53 +198,7 @@ public sealed record DatPatchDocument
 
     /// <summary>Reads a DAT patch with bounded, strict decoding.</summary>
     public static DatPatchDocument LoadFromFile(string path)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        using FileStream file = File.OpenRead(path);
-        long length = file.Length;
-        if (length > MaxPatchSize)
-        {
-            throw new InvalidDataException(".datpatch.json exceeds the 16 MiB input limit.");
-        }
-
-        var bytes = new byte[(int)length];
-        file.ReadExactly(bytes);
-        if (file.ReadByte() >= 0)
-        {
-            throw new IOException(".datpatch.json changed length while being read.");
-        }
-
-        ReadOnlySpan<byte> content = bytes;
-        Encoding encoding = StrictPatchEncodings[^1];
-        foreach (Encoding candidate in StrictPatchEncodings)
-        {
-            if (content.StartsWith(candidate.Preamble))
-            {
-                encoding = candidate;
-                content = content[candidate.Preamble.Length..];
-                break;
-            }
-        }
-
-        try
-        {
-            return Parse(encoding.GetString(content));
-        }
-        catch (DecoderFallbackException ex)
-        {
-            throw new InvalidDataException(".datpatch.json contains malformed text encoding.", ex);
-        }
-    }
-
-    private const int MaxPatchSize = 16 * 1024 * 1024;
-    private static readonly Encoding[] StrictPatchEncodings =
-    [
-        new UTF32Encoding(bigEndian: false, byteOrderMark: true, throwOnInvalidCharacters: true),
-        new UTF32Encoding(bigEndian: true, byteOrderMark: true, throwOnInvalidCharacters: true),
-        new UnicodeEncoding(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true),
-        new UnicodeEncoding(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true),
-        new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true),
-    ];
+        => Parse(PatchDocumentFile.ReadText(path, ".datpatch.json"));
 
     public string ToJson() => JsonSerializer.Serialize(this, WriteOptions);
 

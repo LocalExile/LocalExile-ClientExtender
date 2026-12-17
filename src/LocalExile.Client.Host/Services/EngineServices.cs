@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk;
@@ -262,29 +261,37 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             ContentTableMap? areas = areaTables.Length == 1 ? areaTables[0].Value : null;
             if (rowMap.AreaRowsDigest is { } digest)
             {
-                if (ClientHostRuntime.IsSha256Hex(digest) && areas?.TableSha256 is { } areaHash &&
-                    ClientHostRuntime.IsSha256Hex(areaHash) && rowMap.AreaTableBinding is { } binding &&
-                    ComputeAreaTableBinding(digest, areaHash).Equals(binding, StringComparison.OrdinalIgnoreCase) &&
-                    !ambiguous.Contains(WorldAreasPath) &&
+                // Verify the table against the row map summary regardless of the digest claim so a damaged table is
+                // never mounted; only a verified table may be served once the cache advertises an area digest.
+                bool areaHashValid = areas?.TableSha256 is { } areaHash && ClientHostRuntime.IsSha256Hex(areaHash);
+                if (areaHashValid && !ambiguous.Contains(WorldAreasPath) &&
                     indexed.TryGetValue(WorldAreasPath, out string? areaPath))
                 {
                     try
                     {
                         byte[] bytes = ReadAreaTable(areaPath);
-                        if (DatTableService.MatchesAreaTable(bytes, areas))
+                        if (DatTableService.MatchesAreaTable(bytes, areas!))
                         {
                             validatedAreaBytes = bytes;
-                            verifiedAreaTableHash = areaHash;
+                            verifiedAreaTableHash = areas!.TableSha256;
                         }
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        excluded.Add(WorldAreasPath);
+                        // Unreadable or oversized tables leave validatedAreaBytes null and are excluded below.
                     }
                 }
                 if (validatedAreaBytes is null)
                 {
-                    string problem = ClientHostRuntime.IsSha256Hex(digest)
+                    excluded.Add(WorldAreasPath);
+                }
+                bool isWellFormedDigest = ClientHostRuntime.IsSha256Hex(digest);
+                bool bindingMatches = isWellFormedDigest && areaHashValid && areas is not null &&
+                    rowMap.AreaTableBinding is { } binding &&
+                    ComputeAreaTableBinding(digest, areas.TableSha256).Equals(binding, StringComparison.OrdinalIgnoreCase);
+                if (validatedAreaBytes is null || !bindingMatches)
+                {
+                    string problem = isWellFormedDigest
                         ? "The merged cache's area digest does not match a valid WorldAreas table or has no matching table binding."
                         : "The merged cache's area digest is malformed (expected 64 hex digits).";
                     log?.Invoke("WARN", "content", $"{problem} {ClientHostRuntime.AreaCacheRebuildHint}");
@@ -352,13 +359,25 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     {
         try
         {
-            // Same leniency as ContentRowMap.Parse.
+            // Same leniency as ContentRowMap.Parse. Enumerate properties instead of building a JsonObject so that
+            // duplicate root area fields (which JsonObject cannot hold) are dropped with the malformed claim.
             var lenient = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
-            if (JsonNode.Parse(File.ReadAllText(rowMapPath), documentOptions: lenient) is not JsonObject root) return null;
-            foreach (string name in root.Select(p => p.Key).Where(k => k.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase) ||
-                k.Equals("areaTableBinding", StringComparison.OrdinalIgnoreCase)).ToArray())
-                root.Remove(name);
-            return ContentRowMap.Parse(root.ToJsonString());
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(rowMapPath), lenient);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return null;
+            using var filtered = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(filtered))
+            {
+                writer.WriteStartObject();
+                foreach (JsonProperty property in document.RootElement.EnumerateObject())
+                {
+                    if (property.Name.Equals("areaRowsDigest", StringComparison.OrdinalIgnoreCase) ||
+                        property.Name.Equals("areaTableBinding", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    property.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }
+            return ContentRowMap.Parse(Encoding.UTF8.GetString(filtered.ToArray()));
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
         {
@@ -584,7 +603,10 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
         byte[]? bytes = ResolveOverlayOnly(normalized);
         if (bytes is null && normalized == WorldAreasPath && _startupWorldAreasSha256 is not null && _bridge is NativeShimBridge native)
-            bytes = native.ReadNativeOverlay(normalized);
+        {
+            try { bytes = native.ReadNativeOverlay(normalized); }
+            catch (OverflowException) { return null; }
+        }
         return bytes ?? _bridge.ReadStockGameFile(normalized);
     }
 
