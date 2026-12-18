@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Mod sound volume capture:** The shim checks for fresh Master and SoundEffect samples and wraps the FMOD update import again when it returns to FMOD's own update. It wraps only that function: an import that already holds another hook is left alone and reported. An unreadable slider keeps the last gain unless the other slider is muted. The next mod-audio tick or playback request applies sampled gain; if capture is pending and no sample is available, new sounds use their default gain. A read-only import is left unchanged and reported once in the log, and the capture notices no longer depend on the frame hook. Shutdown discards stale samples and attempts to restore the import if the shim still owns it. At process exit the shim no longer runs its teardown, which could wait on a lock held by an already terminated thread.
+
 ## [1.8.1] - 2026-12-17
 
 ### Changed

@@ -64,10 +64,23 @@ struct ShimState {
     void*               frame_stub_page = nullptr;
 };
 
+// Heap-held so that process exit runs no destructor: a thread terminated by then may still hold one of these
+// locks. A dynamic unload deletes it after the orderly shutdown (DllMain).
 ShimState& state() {
+#if defined(_WIN32)
+    static ShimState* const instance = new ShimState;
+    return *instance;
+#else
     static ShimState instance;
     return instance;
+#endif
 }
+
+} // namespace
+
+LiveAudioManager& shim_audio_for_tests() { return state().audio; }
+
+namespace {
 
 const nm_abi_table_t kAbiTable = {
     sizeof(nm_abi_table_t),
@@ -534,6 +547,9 @@ static nm_status_t initialize_for_build(
     }
     actions::TeardownGuard teardown;
 
+#if defined(_WIN32)
+    if (build_id != NM_BUILD_SYNTHETIC) LiveAudioManager::prepare_game_studio_capture(GetModuleHandleW(nullptr));
+#endif
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
@@ -545,6 +561,7 @@ static nm_status_t initialize_for_build(
     // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
     if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    LiveAudioManager::stop_game_studio_capture();
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -589,9 +606,12 @@ static nm_status_t initialize_for_build(
     s.audio.configure(dll_dir, image_base, build_id, &s.channels);
     if (build_id != NM_BUILD_SYNTHETIC) {
         // The process exe, not image_base: callers (and tests) may pass a base that is not mapped.
-        const bool follows = LiveAudioManager::capture_game_studio_system(GetModuleHandleW(nullptr));
-        logger_logf(follows ? "INFO" : "WARN", "[AUDIO] Mod sounds %s the game's volume sliders",
-                    follows ? "follow" : "cannot follow (System::update import not found or not patchable)");
+        if (!LiveAudioManager::capture_game_studio_system(GetModuleHandleW(nullptr))) {
+            logger_logf("WARN", "[AUDIO] Mod sounds cannot follow the game's volume: "
+                                "System::update import not found or not patchable");
+        } else if (!LiveAudioManager::start_game_studio_capture_monitor()) {
+            logger_logf("WARN", "[AUDIO] Cannot monitor game volume capture for delayed binding or displacement");
+        }
         const EmbeddedSymbol* alloc_sym = find_symbol(build_id, "allocator.alloc");
         const EmbeddedSymbol* free_sym  = find_symbol(build_id, "allocator.free");
         const EmbeddedSymbol* ctr_sym   = find_symbol(build_id, "allocator.global_byte_counter");
@@ -653,6 +673,7 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
     if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    LiveAudioManager::stop_game_studio_capture();
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
@@ -2859,6 +2880,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     // Install register-preserving prologue hook at frame.state_stack_pass_a
     // after confirming both pass_a and pass_a_hook match.
     const EmbeddedSymbol* active_pass_a_sym = find_symbol(detected_build, "frame.state_stack_pass_a");
+    bool audio_tick_armed = false;
     if (pass_a_ok && pass_a_hook_ok && active_pass_a_sym && active_pass_a_sym->rva != 0) {
         auto& s = state();
         auto stage = s.startup.enter(s.init_mutex, startup_epoch);
@@ -2880,6 +2902,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                 s.frame_hook_handle = handle;
                 s.frame_stub_page = stub;
                 s.flags |= NM_HOST_FLAG_FRAME_HOOK_ARMED;
+                audio_tick_armed = true;
                 logger_logf("INFO", "Frame hook armed at 0x%llX (RVA 0x%llX; stub=%p tramp=%p handle=%llu)",
                             static_cast<unsigned long long>(pass_a_addr),
                             static_cast<unsigned long long>(active_pass_a_sym->rva),
@@ -2893,6 +2916,10 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                             static_cast<int>(hook_st));
             }
         }
+    }
+
+    if (!audio_tick_armed) {
+        logger_logf("WARN", "[AUDIO] No frame hook; playing mod sounds won't track slider changes until the next playback request");
     }
 
     // Compute disk SHA-256 off the startup critical path after all hooks are armed.
@@ -2943,16 +2970,16 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         // Never run CoreCLR, SHA-256 I/O, or hook installation under the Windows loader lock!
         HANDLE th = CreateThread(nullptr, 0, DeferredInitThread, nullptr, 0, nullptr);
         if (th) CloseHandle(th);
-    } else if (reason == DLL_PROCESS_DETACH) {
-        logger_logf("INFO", "DLL_PROCESS_DETACH (process_exit=%d, live_frames=%llu, msvc_cxx_passthrough=%llu, coreclr_booted=%d)",
-                    reserved != nullptr ? 1 : 0,
+    } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {
+        // During process exit Windows may have terminated a worker holding the logger mutex.
+        logger_logf("INFO", "DLL_PROCESS_DETACH (process_exit=0, live_frames=%llu, msvc_cxx_passthrough=%llu, coreclr_booted=%d)",
                     static_cast<unsigned long long>(g_live_frame_count.load(std::memory_order_relaxed)),
                     static_cast<unsigned long long>(get_msvc_cxx_passthrough_count()),
                     state().clr.is_booted() ? 1 : 0);
-        if (reserved == nullptr) {
-            nm_shutdown();
-        }
-        logger_close();
+        nm_shutdown();
+        overlay::OverlayRuntime::destroy_for_unload();
+        delete &state();
+        logger_destroy_for_unload();
     }
     return TRUE;
 }

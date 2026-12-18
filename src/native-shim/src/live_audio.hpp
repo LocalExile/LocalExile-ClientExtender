@@ -82,12 +82,17 @@ public:
 
     nm_status_t get_effective_volume(int32_t channel_handle, float* out_volume);
 
+    // Pin the wrapper and resolve any loaded Studio exports before taking the host's initialization lock. Capture
+    // registers nothing without it.
+    static void prepare_game_studio_capture(void* exe_module) noexcept;
     // Points the exe's delay-load import of FMOD Studio's System::update at a wrapper that, after each real update on
     // the game's own thread, reads the game's sound-effect volume, so mod sounds can follow the game's volume
-    // sliders. True when the slot holds the wrapper, or held it and another hook has since chained onto it.
+    // sliders. True when the import was registered for capture; capture may still be pending delay-load resolution.
     static bool  capture_game_studio_system(void* exe_module) noexcept;
-    // Same; a slot value inside [loader_begin, loader_end) is taken for the delay-load thunk (default: the exe image).
+    // Same; only the Studio export itself is wrapped now, so the loader range is ignored.
     static bool  capture_game_studio_system(void* exe_module, uintptr_t loader_begin, uintptr_t loader_end) noexcept;
+    static bool  start_game_studio_capture_monitor() noexcept;
+    static void stop_game_studio_capture() noexcept;
     static void* game_studio_system() noexcept;
     // The game's combined sound-effect and master volume read after its latest update, or NaN before the first successful read.
     static float game_sfx_volume() noexcept;
@@ -105,7 +110,12 @@ public:
 
     // Tests only: the Studio functions the wrapper reads with (null = from fmodstudio.dll), and a full reset.
     static void set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume) noexcept;
+    static void set_studio_api_for_tests(StudioGetVcaFn get_vca, StudioVcaGetVolumeFn get_volume,
+                                         void* update_export) noexcept;
     static void reset_game_studio_capture_for_tests() noexcept;
+    // One monitor pass, run now instead of on the timer.
+    static void run_capture_check_for_tests() noexcept;
+    std::mutex& mutex_for_tests() noexcept { return mutex_; }
 
     void tick_update();
     void reset();
@@ -153,7 +163,6 @@ private:
     bool  fmod_3d_ready_ = false;
     float applied_game_volume_ = 1.0f;
     float logged_game_volume_ = 1.0f;
-    bool  warned_studio_api_missing_ = false;
 #endif
 };
 

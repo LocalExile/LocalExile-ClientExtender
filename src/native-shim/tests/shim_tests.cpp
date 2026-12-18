@@ -9508,10 +9508,17 @@ int g_vca = 0;
 int g_master_vca = 0;
 float g_master = 1.0f;
 int g_lookups = 0;
+int32_t g_master_rc = 0;
 void* g_update_self = nullptr;
 int32_t g_update_rc = 0;
 int g_thunk_calls = 0;
 void** g_thunk_slot = nullptr;
+#if defined(_WIN32)
+HANDLE g_sfx_entered = nullptr;
+HANDLE g_sfx_resume = nullptr;
+nm_status_t g_host_info_status = NM_OK;
+int g_master_reads = 0;
+#endif
 
 int32_t NM_CALL fake_get_vca(void* /*system*/, const char* path, void** out_vca) {
     ++g_lookups;
@@ -9525,10 +9532,21 @@ int32_t NM_CALL fake_get_vca(void* /*system*/, const char* path, void** out_vca)
 }
 int32_t NM_CALL fake_vca_get_volume(void* vca, float* out_volume, float* out_final) {
     if (vca == &g_master_vca) {
+#if defined(_WIN32)
+        ++g_master_reads;
+#endif
         *out_volume = *out_final = g_master;
-        return 0;
+        return g_master_rc;
     }
     if (vca != &g_vca) return 30;
+#if defined(_WIN32)
+    if (g_sfx_entered) {
+        SetEvent(g_sfx_entered);
+        WaitForSingleObject(g_sfx_resume, 5000);
+        nm_host_info_t info{};
+        g_host_info_status = nm_get_host_info(&info);
+    }
+#endif
     *out_volume = g_volume;
     *out_final = g_final;
     return g_volume_rc;
@@ -9547,7 +9565,9 @@ int32_t NM_CALL fake_other_hook(void* self) {
 // Stands in for the delay-load thunk: binds the slot to the export, then calls it.
 int32_t NM_CALL fake_thunk(void* self) {
     ++g_thunk_calls;
-    *g_thunk_slot = reinterpret_cast<void*>(&fake_studio_update);
+    auto* const bound = reinterpret_cast<void*>(&fake_studio_update);
+    std::atomic_ref<void*>(*g_thunk_slot).store(bound);
+    nativemods::LiveAudioManager::set_studio_api_for_tests(fake_get_vca, fake_vca_get_volume, bound);
     return fake_studio_update(self);
 }
 } // namespace audio_volume_test
@@ -9603,13 +9623,14 @@ int test_audio_follows_game_volume() {
     // A synthetic image: a VA-based fmodstudio descriptor (left alone), an RVA-based one with an ordinal entry,
     // getVCA and update, and a descriptor for another DLL that also names update.
     constexpr char kUpdate[] = "?update@System@Studio@FMOD@@QEAA?AW4FMOD_RESULT@@XZ";
-    alignas(16) static uint8_t img[0x1000];
+    alignas(4096) static uint8_t img[0x1000]; // its own page: the read-only case below protects it
     std::memset(img, 0, sizeof(img));
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(img);
     dos->e_magic = IMAGE_DOS_SIGNATURE;
     dos->e_lfanew = 0x40;
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(img + 0x40);
     nt->Signature = IMAGE_NT_SIGNATURE;
+    nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
     nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
     nt->OptionalHeader.SizeOfImage = sizeof(img);
     nt->OptionalHeader.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
@@ -9647,12 +9668,30 @@ int test_audio_follows_game_volume() {
     *va_slot = bound;
     *other_slot = bound;
     LiveAudioManager::reset_game_studio_capture_for_tests();
-    LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume);
+    LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume, bound);
+    LiveAudioManager::prepare_game_studio_capture(img);
+
+    const LONG nt_offset = dos->e_lfanew;
+    dos->e_lfanew = nt_offset + 1;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    dos->e_lfanew = nt_offset;
 
     // Tables that leave the image are not read.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, 0x1000};
     CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, 3 * sizeof(*d)};
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0x200, delay_dir.Size - 1};
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = delay_dir;
+    auto* truncated_names = reinterpret_cast<uint64_t*>(img + sizeof(img) - sizeof(uint64_t));
+    truncated_names[0] = int1[2];
+    d[1].ImportNameTableRVA = sizeof(img) - sizeof(uint64_t);
+    d[1].ImportAddressTableRVA = 0x390;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    CHECK(slots[2] == bound);
+    d[1].ImportAddressTableRVA = 0x380;
+    d[1].ImportNameTableRVA = 0x300;
     d[1].DllNameRVA = 0x2000;
     CHECK(!LiveAudioManager::capture_game_studio_system(img));
     d[1].DllNameRVA = 0x520;
@@ -9673,20 +9712,54 @@ int test_audio_follows_game_volume() {
     CHECK(slots[2] == nullptr);
     slots[2] = bound;
 
-    // Slot already bound to the export (outside the image): wrapped, and the wrapper forwards to it.
+    d[2].DllNameRVA = 0x500;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    CHECK(slots[2] == bound && *other_slot == bound);
+    // A second fmodstudio descriptor with a broken table, and a nameless descriptor that is not all zero.
+    d[2].ImportAddressTableRVA = 0;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    d[2].ImportAddressTableRVA = 0x3e0;
+    d[2].DllNameRVA = 0x540;
+    d[3].ImportAddressTableRVA = 0x3e0;
+    CHECK(!LiveAudioManager::capture_game_studio_system(img));
+    d[3].ImportAddressTableRVA = 0;
+    CHECK(slots[2] == bound && *other_slot == bound);
+
     CHECK(!LiveAudioManager::capture_game_studio_system(nullptr));
+    // Someone else's hook already in the slot is left alone: only FMOD's own update is wrapped.
+    void* const prior_hook = reinterpret_cast<void*>(&t::fake_other_hook);
+    t::g_chained_next = bound;
+    slots[2] = prior_hook;
+    CHECK(LiveAudioManager::capture_game_studio_system(img) && slots[2] == prior_hook);
+    int game_studio = 0;
+    auto update = [&](void* self) { return reinterpret_cast<int32_t(NM_CALL*)(void*)>(slots[2])(self); };
+    CHECK(update(&game_studio) == 0 && t::g_chained_calls == 1 && t::g_update_self == &game_studio);
+    CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(slots[2] == prior_hook);
+    t::g_chained_calls = 0;
+
+    // A slot already bound to the export also works.
+    slots[2] = bound;
     CHECK(LiveAudioManager::capture_game_studio_system(img));
     CHECK(slots[0] == &a && slots[1] == &b);
     CHECK(slots[2] != bound && slots[2] != nullptr);
     CHECK(*va_slot == bound && *other_slot == bound);
     void* const wrapper = slots[2];
+    CHECK(LiveAudioManager::capture_game_studio_system(img, 0, 0) && slots[2] == wrapper); // the old overload
     CHECK(LiveAudioManager::capture_game_studio_system(img)); // already wrapped: nothing changes
     CHECK(slots[2] == wrapper);
     CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
 
+    // Master unreadable from the start: SoundEffect alone can mute and lift the mute.
+    t::g_master_rc = 30;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_volume = 0.5f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    t::g_master_rc = 0;
+
     // The game calls through the slot: the wrapper forwards, then reads the volume on the game's thread.
-    auto update = [&](void* self) { return reinterpret_cast<int32_t(NM_CALL*)(void*)>(slots[2])(self); };
-    int game_studio = 0;
     t::g_volume = 0.07f;
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_update_self == &game_studio);
@@ -9710,7 +9783,64 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
     t::g_volume_rc = 30; // a failed read keeps the last value
     CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    t::g_master = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_master = 1.0f;
     t::g_volume_rc = 0;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_volume = 0.25f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);
+    t::g_volume = 0.5f;
+
+    // A recovered SoundEffect slider can mute on the first update that can read it.
+    t::g_volume_rc = 30;
+    for (int i = 0; i < 4; ++i) {
+        CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);
+    }
+    t::g_volume_rc = 0;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_volume = 0.5f;
+
+    // A mute taken from one slider lifts when that slider is audible again, even if the other stays unreadable.
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    t::g_master_rc = 30;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_volume = 0.75f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.75f);
+    // The mute came from a full sample, then Master became unreadable.
+    t::g_master_rc = 0;
+    t::g_volume = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_master_rc = 30;
+    t::g_volume = 0.5f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    t::g_master_rc = 0;
+    // The roles swapped: Master mutes and lifts while SoundEffect is unreadable.
+    t::g_volume_rc = 30;
+    t::g_master = 0.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.0f);
+    t::g_master = 0.5f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.25f);
+    t::g_volume_rc = 0;
+    t::g_master = 1.0f;
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+
+    // Both delayed binding and displacement recover without a PassA tick.
+    auto wait_for_slot = [&](void* expected) {
+        for (int i = 0; i < 250; ++i) {
+            if (std::atomic_ref<void*>(slots[2]).load() == expected) return true;
+            Sleep(10);
+        }
+        return false;
+    };
+    slots[2] = bound;
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    CHECK(wait_for_slot(wrapper));
+    LiveAudioManager::stop_game_studio_capture();
 
     // Another hook chains onto the wrapper; capturing again leaves it alone instead of forwarding to it.
     t::g_chained_next = wrapper;
@@ -9720,16 +9850,41 @@ int test_audio_follows_game_volume() {
     t::g_update_self = nullptr;
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_chained_calls == 1 && t::g_update_self == &game_studio);
-    slots[2] = wrapper;
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(slots[2] == reinterpret_cast<void*>(&t::fake_other_hook));
+    const int lookups = t::g_lookups;
+    CHECK(update(&game_studio) == 0 && t::g_chained_calls == 2);
+    CHECK(t::g_lookups == lookups && std::isnan(LiveAudioManager::game_sfx_volume()));
 
-    // Slot still on the delay-load thunk: called once, it binds the slot, and the wrapper takes the slot back.
+    // Each scenario below reads only the log written after its own mark.
+    auto log_mark = [] {
+        std::string log(1 << 20, '\0');
+        uint64_t next_seq = 0;
+        nativemods::logger_read_since(0, log.data(), log.size(), &next_seq);
+        return next_seq;
+    };
+    auto logged = [](uint64_t since, const char* text) {
+        for (int i = 0; i < 250; ++i) {
+            std::string log(1 << 20, '\0');
+            uint64_t next_seq = 0;
+            log.resize(nativemods::logger_read_since(since, log.data(), log.size(), &next_seq));
+            if (log.find(text) != std::string::npos) return true;
+            Sleep(10);
+        }
+        return false;
+    };
+
+    // Let the game resolve its thunk before the verifier wraps the known export.
     LiveAudioManager::reset_game_studio_capture_for_tests();
+    uint64_t mark = log_mark();
     LiveAudioManager::set_studio_api_for_tests(t::fake_get_vca, t::fake_vca_get_volume);
     slots[2] = reinterpret_cast<void*>(&t::fake_thunk);
     t::g_thunk_slot = &slots[2];
-    const auto thunk_at = reinterpret_cast<uintptr_t>(&t::fake_thunk);
-    CHECK(LiveAudioManager::capture_game_studio_system(img, thunk_at, thunk_at + 1));
-    CHECK(slots[2] == wrapper);
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    CHECK(std::atomic_ref<void*>(slots[2]).load() == reinterpret_cast<void*>(&t::fake_thunk));
+    CHECK(t::fake_thunk(&game_studio) == 0);
+    CHECK(wait_for_slot(wrapper));
     t::g_update_self = nullptr;
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_thunk_calls == 1 && t::g_update_self == &game_studio && slots[2] == wrapper);
@@ -9737,6 +9892,95 @@ int test_audio_follows_game_volume() {
     CHECK(update(&game_studio) == 0);
     CHECK(t::g_thunk_calls == 1 && t::g_update_self == &game_studio);
     CHECK(LiveAudioManager::game_sfx_volume() == 0.5f);
+    CHECK(logged(mark, "[AUDIO] Captured both game volume sliders")); // from the monitor: no frame tick runs here
+    t::g_volume_rc = 30; // the getter fails once the session has stopped: no fresh lookup may start
+    t::g_sfx_entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    t::g_sfx_resume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(t::g_sfx_entered && t::g_sfx_resume);
+    const int master_reads = t::g_master_reads;
+    int32_t update_result = -1;
+    std::thread in_flight([&] { update_result = reinterpret_cast<int32_t(NM_CALL*)(void*)>(wrapper)(&game_studio); });
+    const bool sampling = WaitForSingleObject(t::g_sfx_entered, 5000) == WAIT_OBJECT_0;
+    const int lookups_in_flight = t::g_lookups;
+    HANDLE stopped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    nm_status_t shutdown_status = NM_ERR_NOT_INITIALIZED;
+    std::thread stop([&] {
+        shutdown_status = nm_shutdown();
+        SetEvent(stopped);
+    });
+    const bool stopped_before_getter = WaitForSingleObject(stopped, 3000) == WAIT_OBJECT_0;
+    SetEvent(t::g_sfx_resume);
+    in_flight.join();
+    stop.join();
+    CloseHandle(stopped);
+    CloseHandle(t::g_sfx_entered);
+    CloseHandle(t::g_sfx_resume);
+    t::g_sfx_entered = t::g_sfx_resume = nullptr;
+    t::g_volume_rc = 0;
+    CHECK(sampling && stopped_before_getter && shutdown_status == NM_OK);
+    CHECK(t::g_lookups == lookups_in_flight);
+    CHECK(t::g_host_info_status == NM_ERR_NOT_INITIALIZED);
+    CHECK(update_result == 0 && t::g_master_reads == master_reads);
+    CHECK(std::isnan(LiveAudioManager::game_sfx_volume()));
+    CHECK(slots[2] == bound);
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
+    CHECK(update(&game_studio) == 0 && LiveAudioManager::game_sfx_volume() == 0.5f);
+    LiveAudioManager::stop_game_studio_capture();
+
+    // A read-only import page is left alone and reported, not treated as a pending capture.
+    DWORD writable_protect = 0;
+    mark = log_mark();
+    CHECK(slots[2] == bound && VirtualProtect(img, sizeof(img), PAGE_READONLY, &writable_protect));
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    const bool reported = logged(mark, "[AUDIO] The game's Studio update import is read-only");
+    // Monitor passes are run by hand from here on: the forty that raise a warning would take ten seconds.
+    auto count = [](uint64_t since, const char* text) {
+        std::string log(1 << 20, '\0');
+        uint64_t next_seq = 0;
+        log.resize(nativemods::logger_read_since(since, log.data(), log.size(), &next_seq));
+        int n = 0;
+        for (size_t at = log.find(text); at != std::string::npos; at = log.find(text, at + 1)) ++n;
+        return n;
+    };
+    auto check_passes = [](int n) {
+        while (n-- > 0) LiveAudioManager::run_capture_check_for_tests();
+    };
+    check_passes(45);
+    const int read_only_reports = count(mark, "[AUDIO] The game's Studio update import is read-only");
+    const int read_only_unconfirmed = count(mark, "[AUDIO] Cannot confirm game volume capture");
+    CHECK(VirtualProtect(img, sizeof(img), writable_protect, &writable_protect));
+    // Once writable the import is wrapped, and a wrapper that nothing calls is reported like any other.
+    check_passes(45);
+    const int rewrapped_unconfirmed = count(mark, "[AUDIO] Cannot confirm game volume capture");
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(reported && slots[2] == bound && read_only_reports == 1 && read_only_unconfirmed == 0 &&
+          rewrapped_unconfirmed == 1);
+
+    // A wrapped import that no update goes through is reported once, and so is the recovery.
+    mark = log_mark();
+    CHECK(LiveAudioManager::capture_game_studio_system(img) && slots[2] == wrapper);
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    check_passes(45);
+    CHECK(count(mark, "[AUDIO] Cannot confirm game volume capture") == 1);
+    CHECK(count(mark, "[AUDIO] Captured both game volume sliders") == 0);
+    CHECK(update(&game_studio) == 0);
+    check_passes(3);
+    CHECK(count(mark, "[AUDIO] Captured both game volume sliders") == 1);
+    LiveAudioManager::stop_game_studio_capture();
+
+    // Another hook that stays in the slot is named as the reason.
+    mark = log_mark();
+    t::g_chained_next = bound;
+    slots[2] = prior_hook;
+    CHECK(LiveAudioManager::capture_game_studio_system(img));
+    CHECK(LiveAudioManager::start_game_studio_capture_monitor());
+    check_passes(45);
+    CHECK(count(mark, "[AUDIO] The game's Studio update import is not bound to FMOD Studio") == 1);
+    CHECK(count(mark, "[AUDIO] Cannot confirm game volume capture") == 0);
+    LiveAudioManager::stop_game_studio_capture();
+    CHECK(slots[2] == prior_hook);
+    slots[2] = bound;
 
     // No delay-import directory: nothing to wrap.
     nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT] = {0, 0};
@@ -9750,6 +9994,41 @@ int test_audio_follows_game_volume() {
 }
 
 #if defined(_WIN32)
+namespace nativemods { LiveAudioManager& shim_audio_for_tests(); }
+
+// Child mode of test_exit_with_audio_lock_held: exits while another thread holds the audio lock.
+int exit_with_audio_lock_held() {
+    HANDLE held = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::thread([held] {
+        nativemods::shim_audio_for_tests().mutex_for_tests().lock();
+        SetEvent(held);
+        Sleep(INFINITE);
+    }).detach();
+    WaitForSingleObject(held, INFINITE);
+    std::exit(23);
+}
+
+// Process exit must not run the shim's teardown: a thread that will never run again may hold its locks.
+int test_exit_with_audio_lock_held() {
+    wchar_t exe[MAX_PATH];
+    CHECK(GetModuleFileNameW(nullptr, exe, MAX_PATH) > 0);
+    std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --exit-with-audio-lock";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    CHECK(CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi));
+    const bool exited = WaitForSingleObject(pi.hProcess, 20000) == WAIT_OBJECT_0;
+    if (!exited) TerminateProcess(pi.hProcess, 1);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CHECK(exited && code == 23);
+    ++g_tests_passed;
+    std::printf("  [OK] process exit with the audio lock held\n");
+    return 0;
+}
+
 // Opt in on a D3D12-capable desktop with nativemods_shim_tests.exe --dx12-restart.
 int test_dx12_swapchain_restart() {
     using Microsoft::WRL::ComPtr;
@@ -11349,6 +11628,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (argc >= 2 && std::strcmp(argv[1], "--dx12-restart") == 0) return test_dx12_swapchain_restart();
     if (argc >= 2 && std::strcmp(argv[1], "--shadow-stack-probe") == 0) return shadow_stack_probe();
+    if (argc >= 2 && std::strcmp(argv[1], "--exit-with-audio-lock") == 0) return exit_with_audio_lock_held();
 #endif
     if (argc >= 2 && std::strcmp(argv[1], "--overlay") == 0) {
         if (test_disk_overlay_precedence_lazy_size_and_range() != 0) return 1;
@@ -11412,6 +11692,9 @@ int main(int argc, char** argv) {
     if (test_virtual_focus_redirects_and_restores_module_imports() != 0) return 1;
     if (test_xinput_throttle_caches_not_connected_slots() != 0) return 1;
     if (test_audio_follows_game_volume() != 0) return 1;
+#if defined(_WIN32)
+    if (test_exit_with_audio_lock_held() != 0) return 1;
+#endif
     if (test_ten_arg_raw_inline_detour() != 0) return 1;
     if (test_phase4_prologues_hookengine_safety() != 0) return 1;
     if (test_phase4_rich_ui_tooltips_and_stash_affinity() != 0) return 1;
