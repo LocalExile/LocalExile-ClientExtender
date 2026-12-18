@@ -5831,7 +5831,12 @@ int test_phase5_prologues_and_address_table() {
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
     CHECK(offs != nullptr);
-    CHECK(off_count == 560u);
+    CHECK(off_count == 565u);
+    CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.tab_container.tab_entry_stride")->offset == 0x90u);
+    CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.tab_container.tab_entry_bg_color")->offset == 0x20u);
+    CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.tab_container.tab_entry_fg_color")->offset == 0x24u);
+    CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.tab_container.tab_button_bg_color")->offset == 0x330u);
+    CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.tab_container.tab_button_fg_color")->offset == 0x334u);
 
     // Verify all 16 new Phase 5 offsets resolve to exact verified values.
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "items.stack.size")->offset == 0x18u);
@@ -6439,8 +6444,8 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     // 2. Verify all 21 new offsets exist with identical values in both 3.29.3d and 3.29.3c
     {
         uint32_t off_count_3d = 0u, off_count_3c = 0u;
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 560u);
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 560u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 565u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 565u);
         struct ExpectedOff {
             const char* name;
             size_t      offset;

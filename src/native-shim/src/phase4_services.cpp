@@ -3373,11 +3373,16 @@ nm_status_t Phase4Services::ui_tab_container_set_colors(
         uint8_t* entry = begin + static_cast<size_t>(c->index) * stride;
         if (!ptr_readable_p4(entry, stride)) return -5;
         const size_t entry_button_off = off_or_p4(c->bid, "ui.tab_container.tab_entry_button", 0x88u);
+        const size_t entry_bg_off = off_or_p4(c->bid, "ui.tab_container.tab_entry_bg_color", 0x20u);
+        const size_t entry_fg_off = off_or_p4(c->bid, "ui.tab_container.tab_entry_fg_color", 0x24u);
+        if (entry_button_off > stride - sizeof(void*) ||
+            entry_bg_off > stride - sizeof(uint32_t) ||
+            entry_fg_off > stride - sizeof(uint32_t)) {
+            return -5;
+        }
         void* button = nullptr;
         if (!read_mem_p4(entry, entry_button_off, button) || !button) return -6;
 
-        const size_t entry_bg_off = off_or_p4(c->bid, "ui.tab_container.tab_entry_bg_color", 0x20u);
-        const size_t entry_fg_off = off_or_p4(c->bid, "ui.tab_container.tab_entry_fg_color", 0x24u);
         const size_t button_bg_off = off_or_p4(c->bid, "ui.tab_container.tab_button_bg_color", 0x330u);
         const size_t button_fg_off = off_or_p4(c->bid, "ui.tab_container.tab_button_fg_color", 0x334u);
         uint8_t* button_bytes = static_cast<uint8_t*>(button);
@@ -3410,6 +3415,7 @@ nm_status_t Phase4Services::ui_tab_container_set_colors(
     if (rc != 0) return (rc >= -4) ? NM_ERR_INVALID_ARG : NM_ERR_GAME_EXCEPTION;
     return NM_OK;
 #else
+    (void)index;
     (void)background_argb;
     (void)foreground_argb;
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
