@@ -216,6 +216,8 @@ public interface ITabContainer: IUiControl
 |---|---|
 | `void SelectTab(int index)` | Selects the tab at `index` and raises `ActiveTabChanged` if changed. |
 | `IUiControl AddTab(string title, string? iconPath = null, bool hidden = false)` | Appends a new tab with the given caption and optional icon, returning the tab's content container control. Returns: The content container `IUiControl` for the new tab. |
+| `IUiControl AddTab(string title, string? iconPath, bool hidden, uint? backgroundColor, uint? foregroundColor)` | Appends a new tab with optional native colours. `backgroundColor` tints the tab button's background/base colour (native `TabButton+0x330`); `foregroundColor` overrides the tab caption's text colour (native `TabButton+0x334`). Colours are packed `0xAARRGGBB`; `null` leaves that colour at the game's default. The game applies the foreground override when the tab's visual state updates (hover/select). Requires a shim/host that supports tab colour overrides. Returns: The content container `IUiControl` for the new tab. |
+| `bool TrySetTabColors(int index, uint? backgroundColor, uint? foregroundColor)` | Updates the colours of an existing tab by zero-based index. `backgroundColor` writes the native button background/tint colour; `foregroundColor` writes the caption text colour. Pass `null` for a colour to leave that field unchanged. Returns `false` when the host does not support colour overrides or the index is out of range. |
 | `void ClearTabs()` | Removes all tabs from this container. |
 
 ---

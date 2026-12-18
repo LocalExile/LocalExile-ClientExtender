@@ -135,6 +135,48 @@ public interface ITabContainer : IUiControl
     /// <returns>The content container <see cref="IUiControl"/> for the new tab.</returns>
     IUiControl AddTab(string title, string? iconPath = null, bool hidden = false);
 
+    /// <summary>
+    /// Appends a new tab with optional native colours. <paramref name="backgroundColor"/> tints the tab button's
+    /// background/base colour (native <c>TabButton+0x330</c>); <paramref name="foregroundColor"/> overrides the
+    /// tab caption's text colour (native <c>TabButton+0x334</c>). Colours are packed <c>0xAARRGGBB</c>;
+    /// <c>null</c> leaves that colour at the game's default. The game applies the foreground override when the
+    /// tab's visual state updates (hover/select). Requires a shim/host that supports tab colour overrides.
+    /// </summary>
+    /// <param name="title">Display caption for the tab header.</param>
+    /// <param name="iconPath">Optional virtual texture path for the tab header icon.</param>
+    /// <param name="hidden">Whether the newly added tab starts hidden.</param>
+    /// <param name="backgroundColor">Optional background/tint colour, packed <c>0xAARRGGBB</c>.</param>
+    /// <param name="foregroundColor">Optional caption text colour, packed <c>0xAARRGGBB</c>.</param>
+    /// <returns>The content container <see cref="IUiControl"/> for the new tab.</returns>
+    IUiControl AddTab(
+        string title,
+        string? iconPath,
+        bool hidden,
+        uint? backgroundColor,
+        uint? foregroundColor)
+    {
+        int countBefore = TabCount;
+        IUiControl page = AddTab(title, iconPath, hidden);
+        // Only recolour the tab this call actually appended; a failed/ignored AddTab must never touch the previous tab.
+        if ((backgroundColor.HasValue || foregroundColor.HasValue) && TabCount == countBefore + 1)
+        {
+            _ = TrySetTabColors(TabCount - 1, backgroundColor, foregroundColor);
+        }
+
+        return page;
+    }
+
+    /// <summary>
+    /// Updates the colours of an existing tab by zero-based index. <paramref name="backgroundColor"/> writes the
+    /// native button background/tint colour; <paramref name="foregroundColor"/> writes the caption text colour.
+    /// Pass <c>null</c> for a colour to leave that field unchanged. Returns <c>false</c> when the host does not
+    /// support colour overrides or the index is out of range.
+    /// </summary>
+    /// <param name="index">Zero-based tab index.</param>
+    /// <param name="backgroundColor">Background/tint colour packed <c>0xAARRGGBB</c>, or <c>null</c> to keep it.</param>
+    /// <param name="foregroundColor">Caption text colour packed <c>0xAARRGGBB</c>, or <c>null</c> to keep it.</param>
+    bool TrySetTabColors(int index, uint? backgroundColor, uint? foregroundColor) => false;
+
     /// <summary>Removes all tabs from this container.</summary>
     void ClearTabs();
 

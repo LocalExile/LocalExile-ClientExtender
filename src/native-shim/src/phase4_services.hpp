@@ -54,6 +54,7 @@ public:
     nm_status_t ui_tab_container_select(void* ctrl, int32_t index) const;
     nm_status_t ui_tab_container_add_tab(void* ctrl, const char* label_utf8, uint32_t style, int32_t hidden, void** out_page) const;
     nm_status_t ui_tab_container_add_tab_ex(void* ctrl, const char* label_utf8, const char* icon_path_utf8, uint32_t style, int32_t hidden, void** out_page) const;
+    nm_status_t ui_tab_container_set_colors(void* ctrl, uint32_t index, uint32_t background_argb, uint32_t foreground_argb, uint32_t color_mask) const;
     nm_status_t ui_tab_container_subscribe_changed(void* ctrl, nm_ui_int_event_callback_t cb, void* user_data, uint64_t* out_sub);
     nm_status_t ui_combobox_get_count(void* ctrl, uint32_t* out_count) const;
     nm_status_t ui_combobox_get_selected(void* ctrl, int32_t* out_index) const;

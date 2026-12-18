@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Per-tab colours in `ITabContainer.AddTab`:** added an `AddTab(title, iconPath, hidden, backgroundColor, foregroundColor)` overload (optional packed `0xAARRGGBB` colours) and `ITabContainer.TrySetTabColors(index, backgroundColor, foregroundColor)`. Colours reach the game through the guarded native-shim export `nm_ui_tab_container_set_colors`, which validates the `TabContainer` vector and writes both the `TabButton` background tint (`+0x330`) and caption foreground override (`+0x334`) and their entry copies (`+0x20`/`+0x24`) inside `invoke_guarded`; the five layout offsets are registered in the versioned address tables. Existing 3-argument `AddTab` calls are unchanged, and `SimulatedNativeBridge` records the colours for tests.
+
 ### Fixed
 - **Mod sound volume capture:** The shim checks for fresh Master and SoundEffect samples and wraps the FMOD update import again when it returns to FMOD's own update. It wraps only that function: an import that already holds another hook is left alone and reported. An unreadable slider keeps the last gain unless the other slider is muted. The next mod-audio tick or playback request applies sampled gain; if capture is pending and no sample is available, new sounds use their default gain. A read-only import is left unchanged and reported once in the log, and the capture notices no longer depend on the frame hook. Shutdown discards stale samples and attempts to restore the import if the shim still owns it. At process exit the shim no longer runs its teardown, which could wait on a lock held by an already terminated thread.
 

@@ -207,6 +207,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public float ScrollOffset { get; set; }
         public float MaxScrollOffset { get; set; }
         public List<(string Title, nint PageHandle, bool Hidden)> Tabs { get; } = [];
+        public Dictionary<int, uint> TabBackgroundColors { get; } = [];
+        public Dictionary<int, uint> TabForegroundColors { get; } = [];
         public int ActiveTabIndex { get; set; } = -1;
         public Action<int>? ActiveTabChangedHandler { get; set; }
         public List<(string Text, bool Enabled, uint Tag)> ComboItems { get; } = [];
@@ -4157,8 +4159,35 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             if (_nativeUiControls.TryGetValue(tabContainerControl, out SimulatedNativeUiControl? ctrl))
             {
                 ctrl.Tabs.Clear();
+                ctrl.TabBackgroundColors.Clear();
+                ctrl.TabForegroundColors.Clear();
                 ctrl.ActiveTabIndex = -1;
             }
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool TrySetNativeUiTabColors(nint tabContainerControl, int index, uint? backgroundColor, uint? foregroundColor)
+    {
+        lock (_gate)
+        {
+            if (!_nativeUiControls.TryGetValue(tabContainerControl, out SimulatedNativeUiControl? ctrl) ||
+                index < 0 || index >= ctrl.Tabs.Count || (!backgroundColor.HasValue && !foregroundColor.HasValue))
+            {
+                return false;
+            }
+
+            if (backgroundColor.HasValue)
+            {
+                ctrl.TabBackgroundColors[index] = backgroundColor.Value;
+            }
+
+            if (foregroundColor.HasValue)
+            {
+                ctrl.TabForegroundColors[index] = foregroundColor.Value;
+            }
+
+            return true;
         }
     }
 

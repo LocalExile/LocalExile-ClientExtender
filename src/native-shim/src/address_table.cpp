@@ -1710,7 +1710,7 @@ constexpr std::array<EmbeddedSymbol, 559> kSymbols3293c328126 = {{
     {"items.config_store_set_string",      "items",        NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x192a340ull,  "488bc448895808488968104889701848"},
 }};
 
-constexpr std::array<EmbeddedOffset, 560> kOffsets3293d = {{
+constexpr std::array<EmbeddedOffset, 565> kOffsets3293d = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2033,6 +2033,11 @@ constexpr std::array<EmbeddedOffset, 560> kOffsets3293d = {{
     {"ui.tab_container.tabs_end",          0x310u},
     {"ui.tab_container.tab_entry_content", 0x80u},
     {"ui.tab_container.tab_entry_button",  0x88u},
+    {"ui.tab_container.tab_entry_stride",  0x90u},
+    {"ui.tab_container.tab_entry_bg_color", 0x20u},
+    {"ui.tab_container.tab_entry_fg_color", 0x24u},
+    {"ui.tab_container.tab_button_bg_color", 0x330u},
+    {"ui.tab_container.tab_button_fg_color", 0x334u},
     {"ui.tab_container.active_tab_index",  0x320u},
     {"ui.tab_container.active_tab_has_value", 0x328u},
     {"ui.combobox.items_iface",            0x418u},
@@ -2273,7 +2278,7 @@ constexpr std::array<EmbeddedOffset, 560> kOffsets3293d = {{
     {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 560> kOffsets3293c327984 = {{
+constexpr std::array<EmbeddedOffset, 565> kOffsets3293c327984 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2596,6 +2601,11 @@ constexpr std::array<EmbeddedOffset, 560> kOffsets3293c327984 = {{
     {"ui.tab_container.tabs_end",          0x310u},
     {"ui.tab_container.tab_entry_content", 0x80u},
     {"ui.tab_container.tab_entry_button",  0x88u},
+    {"ui.tab_container.tab_entry_stride",  0x90u},
+    {"ui.tab_container.tab_entry_bg_color", 0x20u},
+    {"ui.tab_container.tab_entry_fg_color", 0x24u},
+    {"ui.tab_container.tab_button_bg_color", 0x330u},
+    {"ui.tab_container.tab_button_fg_color", 0x334u},
     {"ui.tab_container.active_tab_index",  0x320u},
     {"ui.tab_container.active_tab_has_value", 0x328u},
     {"ui.combobox.items_iface",            0x418u},
@@ -2836,7 +2846,7 @@ constexpr std::array<EmbeddedOffset, 560> kOffsets3293c327984 = {{
     {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 560> kOffsets3293c328126 = {{
+constexpr std::array<EmbeddedOffset, 565> kOffsets3293c328126 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -3159,6 +3169,11 @@ constexpr std::array<EmbeddedOffset, 560> kOffsets3293c328126 = {{
     {"ui.tab_container.tabs_end",          0x310u},
     {"ui.tab_container.tab_entry_content", 0x80u},
     {"ui.tab_container.tab_entry_button",  0x88u},
+    {"ui.tab_container.tab_entry_stride",  0x90u},
+    {"ui.tab_container.tab_entry_bg_color", 0x20u},
+    {"ui.tab_container.tab_entry_fg_color", 0x24u},
+    {"ui.tab_container.tab_button_bg_color", 0x330u},
+    {"ui.tab_container.tab_button_fg_color", 0x334u},
     {"ui.tab_container.active_tab_index",  0x320u},
     {"ui.tab_container.active_tab_has_value", 0x328u},
     {"ui.combobox.items_iface",            0x418u},

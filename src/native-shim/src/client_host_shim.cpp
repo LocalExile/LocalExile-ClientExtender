@@ -2120,6 +2120,16 @@ NM_API nm_status_t NM_CALL nm_ui_tab_container_clear_tabs(void* ctrl) {
     return state().phase6.ui_tab_container_clear_tabs(ctrl);
 }
 
+NM_API nm_status_t NM_CALL nm_ui_tab_container_set_colors(
+    void*    ctrl,
+    uint32_t index,
+    uint32_t background_argb,
+    uint32_t foreground_argb,
+    uint32_t color_mask) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase4.ui_tab_container_set_colors(ctrl, index, background_argb, foreground_argb, color_mask);
+}
+
 NM_API nm_status_t NM_CALL nm_ui_combobox_get_selected_text(
     void*   ctrl,
     char*   out_utf8,
