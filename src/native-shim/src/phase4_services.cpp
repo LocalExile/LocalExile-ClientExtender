@@ -3324,7 +3324,100 @@ nm_status_t Phase4Services::ui_tab_container_get_count(void* ctrl, uint32_t* out
     if (st != NM_OK || rc != 0) return (st != NM_OK) ? st : NM_ERR_GAME_EXCEPTION;
     *out_count = ctx.count;
     return NM_OK;
+    #else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    #endif
+}
+
+nm_status_t Phase4Services::ui_tab_container_set_colors(
+    void*    ctrl,
+    uint32_t index,
+    uint32_t background_argb,
+    uint32_t foreground_argb,
+    uint32_t color_mask) const {
+    constexpr uint32_t kMaskBackground = 1u;
+    constexpr uint32_t kMaskForeground = 2u;
+    if (!ctrl || (color_mask & ~(kMaskBackground | kMaskForeground)) != 0u || color_mask == 0u) {
+        return NM_ERR_INVALID_ARG;
+    }
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    struct Ctx {
+        nm_build_id_t bid;
+        void*         ctrl;
+        uint32_t      index;
+        uint32_t      background;
+        uint32_t      foreground;
+        uint32_t      mask;
+    } ctx{build_id_, ctrl, index, background_argb, foreground_argb, color_mask};
+    // Every native read/write happens inside one guarded call: read/write helpers first validate the whole
+    // TabContainer vector and all target addresses, so a stale control, malformed vector or changed build
+    // layout cannot turn into a process-killing access violation on the game thread.
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        uint8_t* begin = nullptr;
+        uint8_t* end = nullptr;
+        if (!read_mem_p4(c->ctrl, off_or_p4(c->bid, "ui.tab_container.tabs_begin", 0x308u), begin) ||
+            !read_mem_p4(c->ctrl, off_or_p4(c->bid, "ui.tab_container.tabs_end", 0x310u), end) ||
+            !begin || !end || end < begin) {
+            return -1;
+        }
+        const size_t stride = static_cast<size_t>(
+            off_or_p4(c->bid, "ui.tab_container.tab_entry_stride", kTabEntryStride));
+        if (stride < kTabEntryStride) return -2;
+        const size_t bytes = static_cast<size_t>(end - begin);
+        if ((bytes % stride) != 0u) return -3;
+        const size_t count = bytes / stride;
+        if (count > 1024u || static_cast<size_t>(c->index) >= count) return -4;
+
+        uint8_t* entry = begin + static_cast<size_t>(c->index) * stride;
+        if (!ptr_readable_p4(entry, stride)) return -5;
+        const size_t entry_button_off = off_or_p4(c->bid, "ui.tab_container.tab_entry_button", 0x88u);
+        const size_t entry_bg_off = off_or_p4(c->bid, "ui.tab_container.tab_entry_bg_color", 0x20u);
+        const size_t entry_fg_off = off_or_p4(c->bid, "ui.tab_container.tab_entry_fg_color", 0x24u);
+        if (entry_button_off > stride - sizeof(void*) ||
+            entry_bg_off > stride - sizeof(uint32_t) ||
+            entry_fg_off > stride - sizeof(uint32_t)) {
+            return -5;
+        }
+        void* button = nullptr;
+        if (!read_mem_p4(entry, entry_button_off, button) || !button) return -6;
+
+        const size_t button_bg_off = off_or_p4(c->bid, "ui.tab_container.tab_button_bg_color", 0x330u);
+        const size_t button_fg_off = off_or_p4(c->bid, "ui.tab_container.tab_button_fg_color", 0x334u);
+        uint8_t* button_bytes = static_cast<uint8_t*>(button);
+
+        // Validate every destination before the first mutation so the entry and button copies cannot diverge.
+        if ((c->mask & kMaskBackground) != 0u &&
+            (!ptr_writable(entry + entry_bg_off, sizeof(uint32_t)) ||
+             !ptr_writable(button_bytes + button_bg_off, sizeof(uint32_t)))) {
+            return -7;
+        }
+        if ((c->mask & kMaskForeground) != 0u &&
+            (!ptr_writable(entry + entry_fg_off, sizeof(uint32_t)) ||
+             !ptr_writable(button_bytes + button_fg_off, sizeof(uint32_t)))) {
+            return -8;
+        }
+        if ((c->mask & kMaskBackground) != 0u) {
+            std::memcpy(entry + entry_bg_off, &c->background, sizeof(uint32_t));
+            std::memcpy(button_bytes + button_bg_off, &c->background, sizeof(uint32_t));
+        }
+        if ((c->mask & kMaskForeground) != 0u) {
+            std::memcpy(entry + entry_fg_off, &c->foreground, sizeof(uint32_t));
+            std::memcpy(button_bytes + button_fg_off, &c->foreground, sizeof(uint32_t));
+        }
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc != 0) return (rc >= -4) ? NM_ERR_INVALID_ARG : NM_ERR_GAME_EXCEPTION;
+    return NM_OK;
 #else
+    (void)index;
+    (void)background_argb;
+    (void)foreground_argb;
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }

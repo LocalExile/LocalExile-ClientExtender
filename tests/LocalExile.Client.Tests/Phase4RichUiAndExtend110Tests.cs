@@ -6,6 +6,7 @@ using System.Text;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Sdk.Extend;
@@ -148,6 +149,27 @@ public sealed class Phase4RichUiAndExtend110Tests
         tabs.ClearTabs();
         Assert.Equal(0, tabs.TabCount);
         Assert.Equal(-1, tabs.ActiveTabIndex);
+
+        // Coloured runtime tabs: background + foreground overload and TrySetTabColors.
+        IUiControl coloured = tabs.AddTab("Coloured", null, false, backgroundColor: 0xFF311E54u, foregroundColor: 0xFFC9B7F0u);
+        Assert.Equal(1, tabs.TabCount);
+        Assert.True(coloured.Visible);
+        SimulatedNativeBridge.SimulatedNativeUiControl tabsCtrl =
+            bridge.GetSimulatedNativeUiControlByHandle(((UiControlNode)tabs).NativeControlHandle)!;
+        Assert.NotNull(tabsCtrl);
+        Assert.Equal(0xFF311E54u, tabsCtrl.TabBackgroundColors[0]);
+        Assert.Equal(0xFFC9B7F0u, tabsCtrl.TabForegroundColors[0]);
+        Assert.True(tabs.TrySetTabColors(0, backgroundColor: 0xFF112233u, foregroundColor: null));
+        Assert.Equal(0xFF112233u, tabsCtrl.TabBackgroundColors[0]);
+        Assert.Equal(0xFFC9B7F0u, tabsCtrl.TabForegroundColors[0]);
+        Assert.True(tabs.TrySetTabColors(0, backgroundColor: null, foregroundColor: 0xFFFFFFFFu));
+        Assert.Equal(0xFF112233u, tabsCtrl.TabBackgroundColors[0]);
+        Assert.Equal(0xFFFFFFFFu, tabsCtrl.TabForegroundColors[0]);
+        Assert.False(tabs.TrySetTabColors(5, backgroundColor: 0xFF000000u, foregroundColor: null));
+        tabs.ClearTabs();
+        Assert.Equal(0, tabs.TabCount);
+        Assert.Empty(tabsCtrl.TabBackgroundColors);
+        Assert.Empty(tabsCtrl.TabForegroundColors);
 
         // ComboBox
         IComboBox combo = host.Ui.CreateComboBox(frame, "dyn_combo");

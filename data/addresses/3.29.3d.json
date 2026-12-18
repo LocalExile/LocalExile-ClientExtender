@@ -10183,6 +10183,51 @@
       "notes": "Tab header button Control* within 0x90B entry.",
       "source": "Phase 4 RE #129/#132"
     },
+{
+"name": "ui.tab_container.tab_entry_stride",
+"struct": "TabContainer",
+"offset": "0x90",
+"type": "uint32_t",
+"status": "static_verified",
+"notes": "Byte stride between TabContainerEntry records in the TabContainer vector.",
+"source": "PR #101 tab colour API"
+},
+{
+"name": "ui.tab_container.tab_entry_bg_color",
+"struct": "TabContainerEntry",
+"offset": "0x20",
+"type": "uint32_t",
+"status": "static_verified",
+"notes": "Background/base ARGB colour dword stored on the tab entry (mirrored to TabButton+0x330).",
+"source": "PR #101 tab colour API"
+},
+{
+"name": "ui.tab_container.tab_entry_fg_color",
+"struct": "TabContainerEntry",
+"offset": "0x24",
+"type": "uint32_t",
+"status": "static_verified",
+"notes": "Caption foreground ARGB colour override stored on the tab entry (mirrored to TabButton+0x334).",
+"source": "PR #101 tab colour API"
+},
+{
+"name": "ui.tab_container.tab_button_bg_color",
+"struct": "TabButton",
+"offset": "0x330",
+"type": "uint32_t",
+"status": "static_verified",
+"notes": "TabButton background/base ARGB tint colour read by its render path.",
+"source": "PR #101 tab colour API"
+},
+{
+"name": "ui.tab_container.tab_button_fg_color",
+"struct": "TabButton",
+"offset": "0x334",
+"type": "uint32_t",
+"status": "static_verified",
+"notes": "TabButton caption foreground ARGB override; 0 lets the game derive the text colour from the background.",
+"source": "PR #101 tab colour API"
+},
     {
       "name": "ui.tab_container.active_tab_index",
       "struct": "TabContainer",

@@ -565,6 +565,12 @@ public interface INativeBridge : IDisposable
     /// <summary>Clears all tabs from a native <c>TabContainer</c>.</summary>
     void ClearNativeUiTabs(nint tabContainerControl) { }
 
+    /// <summary>
+    /// Sets the background/foreground colours of a tab at <paramref name="index"/> in a native <c>TabContainer</c>.
+    /// Colours are ARGB packed; <c>null</c> leaves that field unchanged. Returns <c>false</c> if unsupported.
+    /// </summary>
+    bool TrySetNativeUiTabColors(nint tabContainerControl, int index, uint? backgroundColor, uint? foregroundColor) => false;
+
     /// <summary>Reads tab count and active tab index from a native <c>TabContainer</c>.</summary>
     bool TryGetNativeUiTabState(nint tabContainerControl, out int count, out int activeIndex)
     {
@@ -4865,6 +4871,36 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         {
             _table->UiTabContainerClearTabs((void*)tabContainerControl);
         }
+    }
+
+    // nm_ui_tab_container_set_colors is a plain export (no ABI table slot), so an older shim simply lacks it.
+    // The native shim validates the TabContainer vector and every target address inside invoke_guarded before
+    // writing the entry/button colour copies; managed code never touches native struct memory directly.
+    private static readonly delegate* unmanaged[Cdecl]<void*, uint, uint, uint, uint, NmStatus> s_uiTabContainerSetColors = ResolveUiTabContainerSetColors();
+
+    private static delegate* unmanaged[Cdecl]<void*, uint, uint, uint, uint, NmStatus> ResolveUiTabContainerSetColors() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_ui_tab_container_set_colors", out nint export)
+            ? (delegate* unmanaged[Cdecl]<void*, uint, uint, uint, uint, NmStatus>)export
+            : null;
+
+    /// <inheritdoc/>
+    public bool TrySetNativeUiTabColors(nint tabContainerControl, int index, uint? backgroundColor, uint? foregroundColor)
+    {
+        if (Volatile.Read(ref _disposed) || tabContainerControl == nint.Zero || index < 0 ||
+            (!backgroundColor.HasValue && !foregroundColor.HasValue))
+        {
+            return false;
+        }
+
+        delegate* unmanaged[Cdecl]<void*, uint, uint, uint, uint, NmStatus> fn = s_uiTabContainerSetColors;
+        if (fn is null)
+        {
+            return false;
+        }
+
+        uint mask = (backgroundColor.HasValue ? 1u : 0u) | (foregroundColor.HasValue ? 2u : 0u);
+        return fn((void*)tabContainerControl, (uint)index, backgroundColor ?? 0u, foregroundColor ?? 0u, mask) == NmStatus.Ok;
     }
 
     /// <inheritdoc/>

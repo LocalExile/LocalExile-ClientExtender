@@ -245,6 +245,18 @@ public sealed class UiTabContainerNode(string id, UiControlNode? parent) : UiCon
     }
 
     /// <inheritdoc/>
+    public bool TrySetTabColors(int index, uint? backgroundColor, uint? foregroundColor)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle == nint.Zero || NativeBridge is null || index < 0 || index >= TabCount)
+        {
+            return false;
+        }
+
+        return NativeBridge.TrySetNativeUiTabColors(NativeControlHandle, index, backgroundColor, foregroundColor);
+    }
+
+    /// <inheritdoc/>
     public void ClearTabs()
     {
         ThrowIfDestroyed();

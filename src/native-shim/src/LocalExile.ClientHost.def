@@ -205,6 +205,7 @@ EXPORTS
     nm_ui_scrollable_set_range
     nm_ui_scrollable_update_bounds
     nm_ui_tab_container_add_tab_ex
+    nm_ui_tab_container_set_colors
     nm_ui_tab_container_clear_tabs
     nm_ui_combobox_get_selected_text
     nm_ui_combobox_is_open
