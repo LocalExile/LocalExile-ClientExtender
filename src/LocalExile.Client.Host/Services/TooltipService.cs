@@ -14,11 +14,17 @@ public sealed class TooltipService : ITooltipService, IDisposable
     /// <summary>Virtual path of the NativeMods-owned custom tooltip overlay <c>.ui</c> layout.</summary>
     public const string OverlayVirtualPath = "Metadata/UI/Mods/NativeMods/CustomTooltipOverlay.ui";
 
+    /// <summary>Virtual path of the NativeMods-owned minimal single-line PoE HUD tooltip overlay <c>.ui</c> layout.</summary>
+    public const string SimpleOverlayVirtualPath = "Metadata/UI/Mods/NativeMods/SimpleTooltipOverlay.ui";
+
     private const int MaxOverlayLines = 24;
     private const float OverlayWidth = 580f;
     private const float LabelWidth = OverlayWidth - 20f;
     private const float LineTop = 40f;
     private const float LineHeight = 26f;
+    private const float SimpleBarHeight = 40f;
+    private const float CursorOffsetX = 18f;
+    private const float CursorOffsetY = 18f;
 
     private sealed record AugmenterEntry(
         long Id,
@@ -32,17 +38,35 @@ public sealed class TooltipService : ITooltipService, IDisposable
     private readonly FileOverlayService _files;
     private readonly HoverService _hover;
     private CameraService? _camera;
+    private InputService? _input;
     private Action<string, string, string>? _log;
     private bool _placementMeasureFailed;
     private readonly Lock _gate = new();
     private readonly List<AugmenterEntry> _augmenters = [];
     private readonly List<AttachedTooltipEntry> _attachedTooltips = [];
     private readonly IDisposable _overlayRegistration;
+    private readonly IDisposable _simpleOverlayRegistration;
     private readonly IDisposable _nativeTooltipSub;
     private IUiWindow? _overlayWindow;
     private nint _overlayParentHandle;
+    private IUiWindow? _simpleOverlayWindow;
+    private nint _simpleOverlayParentHandle;
     private TooltipContent? _activeCustomTooltip;
+    private TooltipStyle _activeStyle = TooltipStyle.Rich;
     private (float X, float Y) _customTooltipPos;
+    private float _activeOverlayWidth = OverlayWidth;
+    private float _activeOverlayHeight = 48f;
+    private bool _followCursorActive;
+    private float _lastRichWidth = OverlayWidth;
+    private bool _lastRichHasTitle = true;
+    private long _lastZOrderGeneration = -1;
+    private nint _cachedCentreHandle;
+    private float _cachedCentreW;
+    private float _cachedCentreH;
+    private float _cachedCentreViewW;
+    private float _cachedCentreX;
+    private float _cachedCentreY;
+    private bool _hasCachedCentre;
     private string? _activeTooltipOwnerModId;
     private long _activeAttachedEntryId;
     private long _nextId;
@@ -58,10 +82,13 @@ public sealed class TooltipService : ITooltipService, IDisposable
         _hover = hover ?? throw new ArgumentNullException(nameof(hover));
 
         _overlayRegistration = _files.RegisterVirtualTextFileForMod("nativemods.tooltips", OverlayVirtualPath, BuildTooltipOverlayUi(), priority: 100);
+        _simpleOverlayRegistration = _files.RegisterVirtualTextFileForMod("nativemods.tooltips", SimpleOverlayVirtualPath, BuildSimpleTooltipOverlayUi(), priority: 100);
         _nativeTooltipSub = _bridge.RegisterItemTooltipBuildCallback(EvaluateItemTooltipAugmenters);
     }
 
     internal void AttachCameraService(CameraService camera) => _camera = camera;
+
+    internal void AttachInputService(InputService input) => _input = input;
 
     internal void AttachLog(Action<string, string, string> log) => _log = log;
 
@@ -102,7 +129,13 @@ public sealed class TooltipService : ITooltipService, IDisposable
     }
 
     /// <summary>Gets the active custom tooltip overlay window (for diagnostics and tests).</summary>
-    public IUiWindow? OverlayWindow => _overlayWindow;
+    public IUiWindow? OverlayWindow =>
+        _activeStyle == TooltipStyle.Simple && _simpleOverlayWindow is not null
+            ? _simpleOverlayWindow
+            : _overlayWindow;
+
+    /// <summary>Gets the minimal single-line simple tooltip overlay window, if mounted (for diagnostics and tests).</summary>
+    public IUiWindow? SimpleOverlayWindow => _simpleOverlayWindow;
 
     /// <inheritdoc/>
     public IDisposable RegisterItemTooltipAugmenter(Func<ItemTooltipContext, IReadOnlyList<TooltipSection>> augmenter, int priority = 0) =>
@@ -213,21 +246,104 @@ public sealed class TooltipService : ITooltipService, IDisposable
     public void ShowTooltip(TooltipContent content, float screenX, float screenY) =>
         ShowTooltipForMod("host", content, screenX, screenY, attachedEntryId: 0);
 
-    internal void ShowTooltipForMod(string ownerModId, TooltipContent content, float screenX, float screenY, long attachedEntryId = 0)
+    /// <inheritdoc/>
+    public void ShowCursorTooltip(TooltipContent content)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        TooltipContent effective = content.FollowCursor.HasValue ? content : content with { FollowCursor = true };
+        ShowTooltipForMod("host", effective, 0f, 0f, attachedEntryId: 0);
+    }
+
+    internal void ShowTooltipForMod(string ownerModId, TooltipContent content, float screenX, float screenY, long attachedEntryId = 0, bool? followCursorOverride = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(content);
 
+        bool followCursor = followCursorOverride ?? (content.FollowCursor == true);
+
         lock (_gate)
         {
             _activeCustomTooltip = content;
+            _activeStyle = content.Style;
             _customTooltipPos = (screenX, screenY);
             _activeTooltipOwnerModId = ownerModId;
             _activeAttachedEntryId = attachedEntryId;
+            _followCursorActive = followCursor;
         }
 
-        EnsureOverlayMounted();
-        SyncOverlayVisuals(content, screenX, screenY);
+        IUiWindow? activeOverlay = EnsureOverlayMounted(content.Style);
+        if (activeOverlay is null)
+        {
+            return;
+        }
+
+        EnsureOverlayTopmost(activeOverlay);
+        if (content.Style == TooltipStyle.Simple)
+        {
+            SyncSimpleOverlayVisuals(activeOverlay, content, screenX, screenY, followCursor);
+        }
+        else
+        {
+            SyncRichOverlayVisuals(activeOverlay, content, screenX, screenY, followCursor);
+        }
+    }
+
+    /// <summary>
+    /// Advances per-frame custom tooltip tracking on the game thread: maintains topmost Z-order above newly opened
+    /// windows and smoothly tracks the mouse cursor when <see cref="TooltipContent.FollowCursor"/> is active.
+    /// </summary>
+    public void Tick()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        TooltipContent? active;
+        TooltipStyle style;
+        bool followCursor;
+        float width;
+        float height;
+        (float X, float Y) lastPos;
+        lock (_gate)
+        {
+            active = _activeCustomTooltip;
+            style = _activeStyle;
+            followCursor = _followCursorActive;
+            width = _activeOverlayWidth;
+            height = _activeOverlayHeight;
+            lastPos = _customTooltipPos;
+        }
+
+        if (active is null)
+        {
+            return;
+        }
+
+        IUiWindow? overlay = style == TooltipStyle.Simple ? _simpleOverlayWindow : _overlayWindow;
+        if (overlay is not { IsOpen: true })
+        {
+            return;
+        }
+
+        if (_lastZOrderGeneration != _ui.ZOrderGeneration)
+        {
+            EnsureOverlayTopmost(overlay);
+        }
+
+        if (followCursor && TryGetCursorUiPosition(out float cursorUiX, out float cursorUiY))
+        {
+            (float nextX, float nextY) = ComputeCursorTooltipPosition(cursorUiX, cursorUiY, width, height);
+            if (MathF.Abs(nextX - lastPos.X) >= 0.5f || MathF.Abs(nextY - lastPos.Y) >= 0.5f)
+            {
+                lock (_gate)
+                {
+                    _customTooltipPos = (nextX, nextY);
+                }
+
+                PlaceOverlay(overlay, nextX, nextY, width, height, allowCachedCentre: true);
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -238,11 +354,17 @@ public sealed class TooltipService : ITooltipService, IDisposable
             _activeCustomTooltip = null;
             _activeTooltipOwnerModId = null;
             _activeAttachedEntryId = 0;
+            _followCursorActive = false;
         }
 
         if (_overlayWindow is { IsOpen: true })
         {
             _overlayWindow.Visible = false;
+        }
+
+        if (_simpleOverlayWindow is { IsOpen: true })
+        {
+            _simpleOverlayWindow.Visible = false;
         }
     }
 
@@ -384,16 +506,19 @@ public sealed class TooltipService : ITooltipService, IDisposable
             return;
         }
 
+        bool followCursor = content.FollowCursor ?? (anchorX is null && anchorY is null && TryGetCursorUiPosition(out _, out _));
+
         UiRect target = matched.Control.Rect;
+        float estimatedWidth = ResolveTooltipWidth(content);
         float x = anchorX ?? (target.X + target.Width + 8f);
-        if (anchorX is null && x + OverlayWidth > VirtualUiWidth())
+        if (anchorX is null && x + estimatedWidth > VirtualUiWidth())
         {
             // No room on the right: put it left of the control rather than over it.
-            x = target.X - 8f - OverlayWidth;
+            x = target.X - 8f - estimatedWidth;
         }
 
         float y = anchorY ?? target.Y;
-        ShowTooltipForMod(matched.OwnerModId, content, x, y, matched.Id);
+        ShowTooltipForMod(matched.OwnerModId, content, x, y, matched.Id, followCursorOverride: followCursor);
     }
 
     /// <summary>Hides and tears down the tooltip overlay on server disconnect.</summary>
@@ -420,28 +545,60 @@ public sealed class TooltipService : ITooltipService, IDisposable
         return false;
     }
 
-    private void EnsureOverlayMounted()
+    private IUiWindow? EnsureOverlayMounted(TooltipStyle style)
     {
         if (_disposed)
         {
-            return;
+            return null;
         }
 
+        if (style == TooltipStyle.Simple)
+        {
+            if (_overlayWindow is { IsOpen: true })
+            {
+                _overlayWindow.Visible = false;
+            }
+
+            return EnsureOverlayWindowMounted(
+                ref _simpleOverlayWindow,
+                ref _simpleOverlayParentHandle,
+                SimpleOverlayVirtualPath,
+                "nativemods_simple_tooltip");
+        }
+
+        if (_simpleOverlayWindow is { IsOpen: true })
+        {
+            _simpleOverlayWindow.Visible = false;
+        }
+
+        return EnsureOverlayWindowMounted(
+            ref _overlayWindow,
+            ref _overlayParentHandle,
+            OverlayVirtualPath,
+            "nativemods_custom_tooltip");
+    }
+
+    private IUiWindow? EnsureOverlayWindowMounted(
+        ref IUiWindow? slot,
+        ref nint parentHandleSlot,
+        string virtualPath,
+        string windowId)
+    {
         nint liveParent = _bridge.GetInGameUiHandle();
         if (liveParent == nint.Zero)
         {
             liveParent = _bridge.GetNativeUiRoot();
         }
 
-        if (_overlayWindow is { IsOpen: true } existing)
+        if (slot is { IsOpen: true } existing)
         {
-            bool parentChanged = liveParent != nint.Zero && _overlayParentHandle != liveParent;
+            bool parentChanged = liveParent != nint.Zero && parentHandleSlot != liveParent;
             bool missingNative = liveParent != nint.Zero && existing.NativeHandle == nint.Zero;
             if (parentChanged || missingNative)
             {
                 if (existing is UiWindowNode oldNode)
                 {
-                    if (parentChanged && _overlayParentHandle != nint.Zero)
+                    if (parentChanged && parentHandleSlot != nint.Zero)
                     {
                         ScreensService.ForgetNativeWindow(oldNode);
                     }
@@ -455,47 +612,172 @@ public sealed class TooltipService : ITooltipService, IDisposable
                     existing.Close();
                 }
 
-                _overlayWindow = null;
-                _overlayParentHandle = nint.Zero;
+                slot = null;
+                parentHandleSlot = nint.Zero;
+                _hasCachedCentre = false;
             }
         }
 
-        if (_overlayWindow is null || !_overlayWindow.IsOpen)
+        if (slot is null || !slot.IsOpen)
         {
+            _hasCachedCentre = false;
             if (liveParent != nint.Zero && _ui.WrapControl(liveParent) is { } parentCtrl)
             {
-                IUiWindow mounted = _ui.CreateWindowInto(parentCtrl, OverlayVirtualPath, "nativemods_custom_tooltip");
+                IUiWindow mounted = _ui.CreateWindowInto(parentCtrl, virtualPath, windowId);
                 if (mounted.NativeHandle == nint.Zero)
                 {
                     // Avoid caching an unmounted zombie overlay if the native load failed.
                     mounted.Close();
-                    _overlayWindow = null;
-                    _overlayParentHandle = nint.Zero;
-                    return;
+                    slot = null;
+                    parentHandleSlot = nint.Zero;
+                    return null;
                 }
 
-                _overlayWindow = mounted;
-                _overlayParentHandle = liveParent;
+                slot = mounted;
+                parentHandleSlot = liveParent;
+                if (ReferenceEquals(slot, _overlayWindow))
+                {
+                    _lastRichWidth = OverlayWidth;
+                    _lastRichHasTitle = true;
+                }
             }
             else
             {
-                _overlayWindow = _ui.Load(OverlayVirtualPath, "nativemods_custom_tooltip");
-                _overlayParentHandle = nint.Zero;
+                slot = _ui.Load(virtualPath, windowId);
+                parentHandleSlot = nint.Zero;
+                if (ReferenceEquals(slot, _overlayWindow))
+                {
+                    _lastRichWidth = OverlayWidth;
+                    _lastRichHasTitle = true;
+                }
             }
         }
+
+        return slot;
     }
 
-    private void SyncOverlayVisuals(TooltipContent content, float screenX, float screenY)
+    private void EnsureOverlayTopmost(IUiWindow overlay)
     {
-        if (_overlayWindow is not { IsOpen: true })
+        if (!overlay.IsOpen)
         {
             return;
         }
 
-        if (_overlayWindow.Find<ILabel>("tooltip_title") is { } titleLabel)
+        _ = overlay.BringToFront();
+        _lastZOrderGeneration = _ui.ZOrderGeneration;
+    }
+
+    private float ResolveTooltipWidth(TooltipContent content)
+    {
+        float maxAllowed = MathF.Max(120f, VirtualUiWidth() - 16f);
+        if (content.Width is float explicitWidth && explicitWidth >= 80f && float.IsFinite(explicitWidth))
         {
-            titleLabel.Text = FitTooltipTitle(content.Title, LabelWidth);
-            titleLabel.ForegroundColor = content.TitleColor ?? GetRarityColor(content.Rarity);
+            return MathF.Min(explicitWidth, maxAllowed);
+        }
+
+        if (content.Style == TooltipStyle.Simple)
+        {
+            string displayText = ResolveSimpleTooltipText(content);
+            float maxSimple = MathF.Max(120f, MathF.Min(760f, VirtualUiWidth() - 32f));
+            return Math.Clamp(MathF.Ceiling(EstimateTextWidth(displayText) + 36f), 120f, maxSimple);
+        }
+
+        return OverlayWidth;
+    }
+
+    private static TooltipLine? TryGetFirstBodyLine(TooltipContent content)
+    {
+        if (content.Sections is { Count: > 0 } sections)
+        {
+            for (int i = 0; i < sections.Count; i++)
+            {
+                if (sections[i]?.Lines is { Count: > 0 } lines)
+                {
+                    return lines[0];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string ResolveSimpleTooltipText(TooltipContent content)
+    {
+        string raw = !string.IsNullOrEmpty(content.Title)
+            ? content.Title
+            : TryGetFirstBodyLine(content)?.Text ?? string.Empty;
+        return raw.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\n', ' ').Replace('\r', ' ');
+    }
+
+    private void SyncSimpleOverlayVisuals(IUiWindow overlay, TooltipContent content, float screenX, float screenY, bool followCursor)
+    {
+        if (!overlay.IsOpen)
+        {
+            return;
+        }
+
+        string displayText = ResolveSimpleTooltipText(content);
+        string color = !string.IsNullOrWhiteSpace(content.TitleColor)
+            ? content.TitleColor
+            : TryGetFirstBodyLine(content) is { } firstLine
+                ? ResolveLineColor(firstLine)
+                : "Colours.White";
+
+        float width = ResolveTooltipWidth(content);
+        float labelWidth = MathF.Max(60f, width - 24f);
+        const float height = SimpleBarHeight;
+
+        if (overlay.Find<ILabel>("simple_text") is { } label)
+        {
+            label.Visible = true;
+            label.SetSize(labelWidth, 28f);
+            label.Text = displayText;
+            label.ForegroundColor = color;
+        }
+
+        (float placedX, float placedY) = ComputePlacedCoordinates(screenX, screenY, width, height, followCursor);
+        lock (_gate)
+        {
+            _activeOverlayWidth = width;
+            _activeOverlayHeight = height;
+            _customTooltipPos = (placedX, placedY);
+        }
+
+        overlay.SetSize(width, height);
+        PlaceOverlay(overlay, placedX, placedY, width, height, allowCachedCentre: false);
+        overlay.Visible = true;
+    }
+
+    private void SyncRichOverlayVisuals(IUiWindow overlay, TooltipContent content, float screenX, float screenY, bool followCursor)
+    {
+        if (!overlay.IsOpen)
+        {
+            return;
+        }
+
+        float width = ResolveTooltipWidth(content);
+        float labelWidth = MathF.Max(80f, width - 20f);
+        bool hasTitle = !string.IsNullOrEmpty(content.Title);
+        bool widthChanged = MathF.Abs(_lastRichWidth - width) >= 0.5f;
+        bool titleModeChanged = _lastRichHasTitle != hasTitle;
+
+        if (overlay.Find<ILabel>("tooltip_title") is { } titleLabel)
+        {
+            titleLabel.Visible = hasTitle;
+            if (hasTitle)
+            {
+                if (widthChanged)
+                {
+                    titleLabel.SetSize(labelWidth, 26f);
+                }
+
+                titleLabel.Text = FitTooltipTitle(content.Title, labelWidth);
+                titleLabel.ForegroundColor = content.TitleColor ?? GetRarityColor(content.Rarity);
+            }
+            else
+            {
+                titleLabel.Text = string.Empty;
+            }
         }
 
         var flattened = new List<(string Text, string Color)>();
@@ -514,7 +796,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
                 }
 
                 string resolvedColor = ResolveLineColor(line);
-                foreach (string wrapped in WrapTooltipLine(line.Text, LabelWidth))
+                foreach (string wrapped in WrapTooltipLine(line.Text, labelWidth))
                 {
                     if (flattened.Count >= MaxOverlayLines)
                     {
@@ -526,10 +808,21 @@ public sealed class TooltipService : ITooltipService, IDisposable
             }
         }
 
+        float firstLineY = hasTitle ? LineTop : 10f;
         for (int i = 0; i < MaxOverlayLines; i++)
         {
-            if (_overlayWindow.Find<ILabel>($"line_{i}") is { } lineLabel)
+            if (overlay.Find<ILabel>($"line_{i}") is { } lineLabel)
             {
+                if (widthChanged)
+                {
+                    lineLabel.SetSize(labelWidth, LineHeight);
+                }
+
+                if (titleModeChanged)
+                {
+                    lineLabel.SetPosition(10f, firstLineY + (i * LineHeight));
+                }
+
                 if (i < flattened.Count)
                 {
                     lineLabel.Visible = true;
@@ -544,28 +837,115 @@ public sealed class TooltipService : ITooltipService, IDisposable
             }
         }
 
-        float height = Math.Max(48f, LineTop + 4f + (flattened.Count * LineHeight));
-        (float clampedX, float clampedY) = ClampToVirtualViewport(screenX, screenY, OverlayWidth, height);
+        _lastRichWidth = width;
+        _lastRichHasTitle = hasTitle;
+
+        float height = flattened.Count == 0
+            ? 48f
+            : Math.Max(48f, firstLineY + 10f + (flattened.Count * LineHeight));
+
+        (float placedX, float placedY) = ComputePlacedCoordinates(screenX, screenY, width, height, followCursor);
         lock (_gate)
         {
-            _customTooltipPos = (clampedX, clampedY);
+            _activeOverlayWidth = width;
+            _activeOverlayHeight = height;
+            _customTooltipPos = (placedX, placedY);
         }
 
-        _overlayWindow.SetSize(OverlayWidth, height);
-        PlaceOverlay(_overlayWindow, clampedX, clampedY);
-        _overlayWindow.Visible = true;
+        overlay.SetSize(width, height);
+        PlaceOverlay(overlay, placedX, placedY, width, height, allowCachedCentre: false);
+        overlay.Visible = true;
+    }
+
+    private (float X, float Y) ComputePlacedCoordinates(float screenX, float screenY, float width, float height, bool followCursor)
+    {
+        if (followCursor && TryGetCursorUiPosition(out float cursorUiX, out float cursorUiY))
+        {
+            return ComputeCursorTooltipPosition(cursorUiX, cursorUiY, width, height);
+        }
+
+        return ClampToVirtualViewport(screenX, screenY, width, height);
+    }
+
+    private bool TryGetCursorUiPosition(out float uiX, out float uiY)
+    {
+        uiX = 0f;
+        uiY = 0f;
+        if (_input is null || !_input.HasObservedMousePosition)
+        {
+            return false;
+        }
+
+        (int mx, int my) = _input.MousePosition;
+        if (_camera is not null)
+        {
+            CameraState cam = _camera.GetState();
+            if (cam.ViewportHeight > 0f && cam.TryClientPixelsToVirtualUi(mx, my, out uiX, out uiY))
+            {
+                return true;
+            }
+        }
+
+        OverlayState ov = _bridge.OverlayGetState();
+        if (ov.DisplayHeight > 0)
+        {
+            (uiX, uiY) = UiCoordinates.ClientPixelsToVirtualUi(mx, my, ov.DisplayHeight);
+            return true;
+        }
+
+        return false;
+    }
+
+    internal (float X, float Y) ComputeCursorTooltipPosition(float cursorUiX, float cursorUiY, float width, float height)
+    {
+        const float virtualHeight = CameraState.VirtualUiHeight;
+        float virtualWidth = VirtualUiWidth();
+
+        float maxX = Math.Max(0f, virtualWidth - width);
+        float maxY = Math.Max(0f, virtualHeight - height);
+
+        float x = cursorUiX + CursorOffsetX;
+        if (x + width > virtualWidth)
+        {
+            x = cursorUiX - CursorOffsetX - width;
+        }
+
+        x = Math.Clamp(x, 0f, maxX);
+
+        float y = cursorUiY + CursorOffsetY;
+        if (y + height > virtualHeight)
+        {
+            y = cursorUiY - CursorOffsetY - height;
+        }
+
+        y = Math.Clamp(y, 0f, maxY);
+        return (x, y);
     }
 
     // Puts the overlay's top-left corner at (x, y), in the units of IUiControl.Rect. The game takes a root window's
     // SetPosition as an offset from where it centres the window, and that depends on the window's size, so the centred
-    // position is measured on every move, the way ScreensService measures HUD attachments.
-    private void PlaceOverlay(IUiWindow overlay, float x, float y)
+    // position is measured on every size/content change and reused during smooth cursor-follow moves.
+    private void PlaceOverlay(IUiWindow overlay, float x, float y, float width, float height, bool allowCachedCentre)
     {
+        float viewWidth = VirtualUiWidth();
+        if (allowCachedCentre &&
+            _hasCachedCentre &&
+            _cachedCentreHandle == overlay.NativeHandle &&
+            MathF.Abs(_cachedCentreW - width) < 0.5f &&
+            MathF.Abs(_cachedCentreH - height) < 0.5f &&
+            MathF.Abs(_cachedCentreViewW - viewWidth) < 0.5f)
+        {
+            overlay.SetPosition(x - _cachedCentreX, y - _cachedCentreY);
+            overlay.UpdateLayout();
+            return;
+        }
+
         overlay.SetPosition(0f, 0f);
         overlay.UpdateLayout();
         UiRect centred = overlay.Rect;
         if (centred.Width <= 0f)
         {
+            _hasCachedCentre = false;
             if (!_placementMeasureFailed)
             {
                 _placementMeasureFailed = true;
@@ -577,15 +957,31 @@ public sealed class TooltipService : ITooltipService, IDisposable
         }
 
         _placementMeasureFailed = false;
+        _cachedCentreHandle = overlay.NativeHandle;
+        _cachedCentreW = width;
+        _cachedCentreH = height;
+        _cachedCentreViewW = viewWidth;
+        _cachedCentreX = centred.X;
+        _cachedCentreY = centred.Y;
+        _hasCachedCentre = true;
         overlay.SetPosition(x - centred.X, y - centred.Y);
     }
 
     private float VirtualUiWidth()
     {
         CameraState? cam = _camera?.GetState();
-        return cam is { IsValid: true, ViewportWidth: > 0, ViewportHeight: > 0 }
-            ? CameraState.VirtualUiHeight * ((float)cam.ViewportWidth / cam.ViewportHeight)
-            : CameraState.VirtualUiHeight * (16f / 9f);
+        if (cam is { IsValid: true, ViewportWidth: > 0, ViewportHeight: > 0 })
+        {
+            return CameraState.VirtualUiHeight * (cam.ViewportWidth / cam.ViewportHeight);
+        }
+
+        OverlayState ov = _bridge.OverlayGetState();
+        if (ov is { DisplayWidth: > 0, DisplayHeight: > 0 })
+        {
+            return CameraState.VirtualUiHeight * ((float)ov.DisplayWidth / ov.DisplayHeight);
+        }
+
+        return CameraState.VirtualUiHeight * (16f / 9f);
     }
 
     private (float X, float Y) ClampToVirtualViewport(float x, float y, float width, float height)
@@ -751,13 +1147,20 @@ public sealed class TooltipService : ITooltipService, IDisposable
 
     private void TeardownOverlay()
     {
-        if (_overlayWindow is { IsOpen: true } win)
+        TeardownSingleOverlay(ref _overlayWindow, ref _overlayParentHandle);
+        TeardownSingleOverlay(ref _simpleOverlayWindow, ref _simpleOverlayParentHandle);
+        _hasCachedCentre = false;
+    }
+
+    private void TeardownSingleOverlay(ref IUiWindow? slot, ref nint parentHandleSlot)
+    {
+        if (slot is { IsOpen: true } win)
         {
             nint liveHud = _bridge.GetInGameUiHandle();
             nint liveRoot = _bridge.GetNativeUiRoot();
-            bool stillLive = _overlayParentHandle == nint.Zero
-                || _overlayParentHandle == liveHud
-                || _overlayParentHandle == liveRoot;
+            bool stillLive = parentHandleSlot == nint.Zero
+                || parentHandleSlot == liveHud
+                || parentHandleSlot == liveRoot;
             if (!stillLive && win is UiWindowNode node)
             {
                 ScreensService.ForgetNativeWindow(node);
@@ -768,8 +1171,8 @@ public sealed class TooltipService : ITooltipService, IDisposable
             }
         }
 
-        _overlayWindow = null;
-        _overlayParentHandle = nint.Zero;
+        slot = null;
+        parentHandleSlot = nint.Zero;
     }
 
     private static string GetRarityColor(ItemRarity rarity) => rarity switch
@@ -793,6 +1196,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
         sb.AppendLine(CultureInfo.InvariantCulture, $"  size = {OverlayWidth}, 120;");
         sb.AppendLine("  background_colour = argb( 242, 14, 14, 18 );");
         sb.AppendLine("  pixel_border_colour = argb( 230, 155, 130, 88 );");
+        sb.AppendLine("  mouse_enabled = false;");
         sb.AppendLine("  visible = false;");
         sb.AppendLine("  begin Label");
         sb.AppendLine("    id = tooltip_title;");
@@ -802,6 +1206,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
         sb.AppendLine("    text_align = MiddleLeft;");
         sb.AppendLine("    font = Fonts.NormalSC;");
         sb.AppendLine("    foreground_colour = rgb( 255, 224, 130 );");
+        sb.AppendLine("    mouse_enabled = false;");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
         for (int i = 0; i < MaxOverlayLines; i++)
@@ -815,11 +1220,39 @@ public sealed class TooltipService : ITooltipService, IDisposable
             sb.AppendLine("    text_align = MiddleLeft;");
             sb.AppendLine("    font = Fonts.Normal;");
             sb.AppendLine("    foreground_colour = rgb( 232, 230, 224 );");
+            sb.AppendLine("    mouse_enabled = false;");
             sb.AppendLine("    visible = false;");
             sb.AppendLine("    text = \"\";");
             sb.AppendLine("  end");
         }
 
+        sb.AppendLine("end");
+        return sb.ToString();
+    }
+
+    internal static string BuildSimpleTooltipOverlayUi()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("// NativeMods simple HUD tooltip");
+        sb.AppendLine("<DEFINITIONS>");
+        sb.AppendLine();
+        sb.AppendLine("begin Frame");
+        sb.AppendLine("  id = nativemods_simple_tooltip;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"  size = 320, {SimpleBarHeight};");
+        sb.AppendLine("  background_colour = argb( 236, 0, 0, 0 );");
+        sb.AppendLine("  mouse_enabled = false;");
+        sb.AppendLine("  visible = false;");
+        sb.AppendLine("  begin Label");
+        sb.AppendLine("    id = simple_text;");
+        sb.AppendLine("    location = 12, 6;");
+        sb.AppendLine("    size = 296, 28;");
+        sb.AppendLine("    auto_size = false;");
+        sb.AppendLine("    text_align = MiddleCenter;");
+        sb.AppendLine("    font = Fonts.Normal;");
+        sb.AppendLine("    foreground_colour = Colours.White;");
+        sb.AppendLine("    mouse_enabled = false;");
+        sb.AppendLine("    text = \"\";");
+        sb.AppendLine("  end");
         sb.AppendLine("end");
         return sb.ToString();
     }
@@ -837,6 +1270,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
         _nativeTooltipSub.Dispose();
         TeardownOverlay();
         _overlayRegistration.Dispose();
+        _simpleOverlayRegistration.Dispose();
 
         lock (_gate)
         {
@@ -845,6 +1279,7 @@ public sealed class TooltipService : ITooltipService, IDisposable
             _activeCustomTooltip = null;
             _activeTooltipOwnerModId = null;
             _activeAttachedEntryId = 0;
+            _followCursorActive = false;
         }
     }
 }

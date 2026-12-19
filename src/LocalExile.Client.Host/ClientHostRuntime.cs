@@ -340,6 +340,7 @@ public sealed class ClientHostRuntime : IDisposable
         Tooltips = new TooltipService(_bridge, Ui, FileOverlayService, Hover);
         Tooltips.AttachLog(Log);
         Tooltips.AttachCameraService(Camera);
+        Tooltips.AttachInputService(Input);
         Screens.AttachTooltipService(Tooltips);
         Ui.AttachPhase4Services(Tooltips, Input, Camera);
         StashAffinity = new StashAffinityService(_bridge);
@@ -976,6 +977,7 @@ public sealed class ClientHostRuntime : IDisposable
         Lifecycle.RaiseFrame(deltaSeconds);
         Loader.TickAllMods(deltaSeconds);
         Ui.TickCustomControls(deltaSeconds);
+        Tooltips.Tick();
         Rulesets.NotifyFrame(deltaSeconds);
         StartupChatBanner.Tick();
         ModConfigMenu?.Tick();
@@ -1239,6 +1241,7 @@ public sealed class ClientHostRuntime : IDisposable
         Loader.Dispose();
         Overlay.Dispose();
         StackExtension.Dispose();
+        Ui.DisposeDragSubscriptions();
         Ui.ResetCompactSockets();
         StashAffinity.Dispose();
         Tooltips.Dispose();

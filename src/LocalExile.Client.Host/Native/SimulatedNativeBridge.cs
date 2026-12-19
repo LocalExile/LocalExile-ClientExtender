@@ -214,6 +214,12 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         public List<(nint ChildHandle, ulong UserData)> ListBoxItems { get; } = [];
         public Action<int>? ActiveListBoxSelectionChangedHandler { get; set; }
         public uint? LabelColorRgba { get; set; }
+        public Dictionary<NativeTooltipAnchor, (string Markup, float MaxWidth)> NativeTooltips { get; } = [];
+        public Dictionary<NativeTooltipAnchor, (string Title, string? BodyMarkup, NativeTooltipHeaderStyle Style, float MaxWidth)> NativeHeaderTooltips { get; } = [];
+        public Dictionary<NativeTooltipAnchor, (uint InventoryId, uint ItemId)> NativeItemTooltips { get; } = [];
+        public Dictionary<NativeTooltipAnchor, nint> AttachedNativeTooltips { get; } = [];
+        public bool IsFlashing { get; set; }
+        public long ChildOrderSequence { get; set; }
         public bool Destroyed { get; set; }
     }
 
@@ -2217,7 +2223,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         {
             return [.. _nativeUiControls.Values
                 .Where(c => !c.Destroyed && c.ParentHandle == control)
-                .OrderBy(c => c.Handle)
+                .OrderBy(c => c.ChildOrderSequence != 0 ? c.ChildOrderSequence : (long)c.Handle)
+                .ThenBy(c => c.Handle)
                 .Select(c => c.Handle)];
         }
     }

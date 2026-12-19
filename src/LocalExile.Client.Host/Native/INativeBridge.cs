@@ -759,6 +759,47 @@ public interface INativeBridge : IDisposable
     /// <summary>Sets a native <c>Label</c> control's foreground color using a packed <c>0xRRGGBBAA</c> value (SDK 1.6.0+).</summary>
     bool SetNativeUiLabelColor(nint labelControl, uint rgba) => false;
 
+    /// <summary>
+    /// Attaches, updates, or clears a native PoE <c>TextTooltip</c> on <paramref name="control"/> via
+    /// <c>Control::AddTooltip</c> / <c>Control::RemoveTooltip</c>.
+    /// </summary>
+    bool SetNativeUiTextTooltip(nint control, string? poeMarkup, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above, float maxWidth = 0f) => false;
+
+    /// <summary>
+    /// Attaches an arbitrary native PoE <c>UI::Control*</c> as a tooltip on <paramref name="control"/> via
+    /// <c>Control::AddTooltip</c>.
+    /// </summary>
+    bool AttachNativeUiTooltip(nint control, nint tooltipControl, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above) => false;
+
+    /// <summary>
+    /// Attaches, updates, or clears a native PoE <c>HeaderedPopup</c> tooltip (framed three-part header banner
+    /// + dark body, identical to PoE's Passive Skill Tree tooltips) on <paramref name="control"/>.
+    /// </summary>
+    bool SetNativeUiHeaderTooltip(
+        nint control,
+        string? title,
+        string? bodyMarkup,
+        NativeTooltipHeaderStyle style = NativeTooltipHeaderStyle.Passive,
+        NativeTooltipAnchor anchor = NativeTooltipAnchor.Above,
+        float maxWidth = 460f) => false;
+
+    /// <summary>
+    /// Attaches a genuine native PoE <c>ItemPopup</c> tooltip for the live item entity identified by
+    /// (<paramref name="inventoryId"/>, <paramref name="itemId"/>) on <paramref name="control"/> via
+    /// <c>ItemPopup::Create</c> and <c>Control::AddTooltip</c>.
+    /// </summary>
+    bool SetNativeUiItemTooltip(
+        nint control,
+        uint inventoryId,
+        uint itemId,
+        NativeTooltipAnchor anchor = NativeTooltipAnchor.Above) => false;
+
+    /// <summary>Removes and destroys any native PoE tooltip attached to <paramref name="control"/> for <paramref name="anchor"/>.</summary>
+    bool ClearNativeUiTooltip(nint control, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above) => false;
+
+    /// <summary>Enables or disables native PoE button flashing (<c>BasicButton::SetFlashing</c>) on <paramref name="buttonControl"/>.</summary>
+    bool SetNativeUiButtonFlashing(nint buttonControl, bool enabled) => false;
+
     /// <summary>Reads the UTF-8 display text of a native <c>Label</c>, <c>Button</c>, or <c>TextBox</c> control (SDK 1.6.0+).</summary>
     string? GetNativeUiText(nint control) => null;
 
@@ -4855,6 +4896,314 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             {
                 uint invalidated = 0;
                 _ = deferredFn(&invalidated);
+            }
+        });
+    }
+
+    // ── Native PoE TextTooltip & Button::SetFlashing (plain .def exports, ABI 0.9.0 unchanged) ──
+
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte*, byte, float, int> s_uiControlSetTextTooltip = ResolveUiControlSetTextTooltip();
+    private static readonly delegate* unmanaged[Cdecl]<void*, void*, byte, int> s_uiControlAttachTooltip = ResolveUiControlAttachTooltip();
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte*, byte*, byte, byte, float, int> s_uiControlSetHeaderTooltip = ResolveUiControlSetHeaderTooltip();
+    private static readonly delegate* unmanaged[Cdecl]<void*, uint, uint, byte, int> s_uiControlSetItemTooltip = ResolveUiControlSetItemTooltip();
+    private static readonly delegate* unmanaged[Cdecl]<void*, byte, int> s_uiControlRemoveTooltip = ResolveUiControlRemoveTooltip();
+    private static readonly delegate* unmanaged[Cdecl]<void*, int, int> s_uiButtonSetFlashing = ResolveUiButtonSetFlashing();
+
+    internal delegate* unmanaged[Cdecl]<void*, byte*, byte, float, int> UiControlSetTextTooltipOverride { get; set; }
+    internal delegate* unmanaged[Cdecl]<void*, void*, byte, int> UiControlAttachTooltipOverride { get; set; }
+    internal delegate* unmanaged[Cdecl]<void*, byte*, byte*, byte, byte, float, int> UiControlSetHeaderTooltipOverride { get; set; }
+    internal delegate* unmanaged[Cdecl]<void*, uint, uint, byte, int> UiControlSetItemTooltipOverride { get; set; }
+    internal delegate* unmanaged[Cdecl]<void*, byte, int> UiControlRemoveTooltipOverride { get; set; }
+    internal delegate* unmanaged[Cdecl]<void*, int, int> UiButtonSetFlashingOverride { get; set; }
+
+    private static delegate* unmanaged[Cdecl]<void*, byte*, byte, float, int> ResolveUiControlSetTextTooltip() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_ui_control_set_text_tooltip", out nint export)
+            ? (delegate* unmanaged[Cdecl]<void*, byte*, byte, float, int>)export
+            : null;
+
+    private static delegate* unmanaged[Cdecl]<void*, void*, byte, int> ResolveUiControlAttachTooltip() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_ui_control_attach_tooltip", out nint export)
+            ? (delegate* unmanaged[Cdecl]<void*, void*, byte, int>)export
+            : null;
+
+    private static delegate* unmanaged[Cdecl]<void*, byte*, byte*, byte, byte, float, int> ResolveUiControlSetHeaderTooltip() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_ui_control_set_header_tooltip", out nint export)
+            ? (delegate* unmanaged[Cdecl]<void*, byte*, byte*, byte, byte, float, int>)export
+            : null;
+
+    private static delegate* unmanaged[Cdecl]<void*, uint, uint, byte, int> ResolveUiControlSetItemTooltip() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_ui_control_set_item_tooltip", out nint export)
+            ? (delegate* unmanaged[Cdecl]<void*, uint, uint, byte, int>)export
+            : null;
+
+    private static delegate* unmanaged[Cdecl]<void*, byte, int> ResolveUiControlRemoveTooltip() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_ui_control_remove_tooltip", out nint export)
+            ? (delegate* unmanaged[Cdecl]<void*, byte, int>)export
+            : null;
+
+    private static delegate* unmanaged[Cdecl]<void*, int, int> ResolveUiButtonSetFlashing() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_ui_button_set_flashing", out nint export)
+            ? (delegate* unmanaged[Cdecl]<void*, int, int>)export
+            : null;
+
+    /// <inheritdoc/>
+    public bool SetNativeUiTextTooltip(nint control, string? poeMarkup, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above, float maxWidth = 0f)
+    {
+        if (Volatile.Read(ref _disposed) || control == nint.Zero || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        delegate* unmanaged[Cdecl]<void*, byte*, byte, float, int> fn = UiControlSetTextTooltipOverride is not null
+            ? UiControlSetTextTooltipOverride
+            : s_uiControlSetTextTooltip;
+        if (fn is null)
+        {
+            return false;
+        }
+
+        byte[]? utf8 = string.IsNullOrEmpty(poeMarkup) ? null : ToNullTerminatedUtf8(poeMarkup);
+        if (IsOnGameThread)
+        {
+            fixed (byte* pMarkup = utf8)
+            {
+                return fn((void*)control, pMarkup, (byte)anchor, maxWidth) != 0;
+            }
+        }
+
+        return EnqueueGameThread(() =>
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            delegate* unmanaged[Cdecl]<void*, byte*, byte, float, int> deferredFn = UiControlSetTextTooltipOverride is not null
+                ? UiControlSetTextTooltipOverride
+                : s_uiControlSetTextTooltip;
+            if (deferredFn is not null)
+            {
+                fixed (byte* pMarkup = utf8)
+                {
+                    _ = deferredFn((void*)control, pMarkup, (byte)anchor, maxWidth);
+                }
+            }
+        });
+    }
+
+    /// <inheritdoc/>
+    public bool AttachNativeUiTooltip(nint control, nint tooltipControl, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above)
+    {
+        if (Volatile.Read(ref _disposed) || control == nint.Zero || tooltipControl == nint.Zero || control == tooltipControl || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        delegate* unmanaged[Cdecl]<void*, void*, byte, int> fn = UiControlAttachTooltipOverride is not null
+            ? UiControlAttachTooltipOverride
+            : s_uiControlAttachTooltip;
+        if (fn is null)
+        {
+            return false;
+        }
+
+        if (IsOnGameThread)
+        {
+            return fn((void*)control, (void*)tooltipControl, (byte)anchor) != 0;
+        }
+
+        return EnqueueGameThread(() =>
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            delegate* unmanaged[Cdecl]<void*, void*, byte, int> deferredFn = UiControlAttachTooltipOverride is not null
+                ? UiControlAttachTooltipOverride
+                : s_uiControlAttachTooltip;
+            if (deferredFn is not null)
+            {
+                _ = deferredFn((void*)control, (void*)tooltipControl, (byte)anchor);
+            }
+        });
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiHeaderTooltip(
+        nint control,
+        string? title,
+        string? bodyMarkup,
+        NativeTooltipHeaderStyle style = NativeTooltipHeaderStyle.Passive,
+        NativeTooltipAnchor anchor = NativeTooltipAnchor.Above,
+        float maxWidth = 460f)
+    {
+        if (Volatile.Read(ref _disposed) || control == nint.Zero || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        delegate* unmanaged[Cdecl]<void*, byte*, byte*, byte, byte, float, int> fn = UiControlSetHeaderTooltipOverride is not null
+            ? UiControlSetHeaderTooltipOverride
+            : s_uiControlSetHeaderTooltip;
+        if (fn is null)
+        {
+            return false;
+        }
+
+        byte[]? utf8Title = string.IsNullOrEmpty(title) ? null : ToNullTerminatedUtf8(title);
+        byte[]? utf8Body = string.IsNullOrEmpty(bodyMarkup) ? null : ToNullTerminatedUtf8(bodyMarkup);
+        if (IsOnGameThread)
+        {
+            fixed (byte* pTitle = utf8Title)
+            fixed (byte* pBody = utf8Body)
+            {
+                return fn((void*)control, pTitle, pBody, (byte)style, (byte)anchor, maxWidth) != 0;
+            }
+        }
+
+        return EnqueueGameThread(() =>
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            delegate* unmanaged[Cdecl]<void*, byte*, byte*, byte, byte, float, int> deferredFn = UiControlSetHeaderTooltipOverride is not null
+                ? UiControlSetHeaderTooltipOverride
+                : s_uiControlSetHeaderTooltip;
+            if (deferredFn is not null)
+            {
+                fixed (byte* pTitle = utf8Title)
+                fixed (byte* pBody = utf8Body)
+                {
+                    _ = deferredFn((void*)control, pTitle, pBody, (byte)style, (byte)anchor, maxWidth);
+                }
+            }
+        });
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiItemTooltip(
+        nint control,
+        uint inventoryId,
+        uint itemId,
+        NativeTooltipAnchor anchor = NativeTooltipAnchor.Above)
+    {
+        if (Volatile.Read(ref _disposed) || control == nint.Zero || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        delegate* unmanaged[Cdecl]<void*, uint, uint, byte, int> fn = UiControlSetItemTooltipOverride is not null
+            ? UiControlSetItemTooltipOverride
+            : s_uiControlSetItemTooltip;
+        if (fn is null)
+        {
+            return false;
+        }
+
+        if (IsOnGameThread)
+        {
+            return fn((void*)control, inventoryId, itemId, (byte)anchor) != 0;
+        }
+
+        return EnqueueGameThread(() =>
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            delegate* unmanaged[Cdecl]<void*, uint, uint, byte, int> deferredFn = UiControlSetItemTooltipOverride is not null
+                ? UiControlSetItemTooltipOverride
+                : s_uiControlSetItemTooltip;
+            if (deferredFn is not null)
+            {
+                _ = deferredFn((void*)control, inventoryId, itemId, (byte)anchor);
+            }
+        });
+    }
+
+    /// <inheritdoc/>
+    public bool ClearNativeUiTooltip(nint control, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above)
+    {
+        if (Volatile.Read(ref _disposed) || control == nint.Zero || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        delegate* unmanaged[Cdecl]<void*, byte, int> fn = UiControlRemoveTooltipOverride is not null
+            ? UiControlRemoveTooltipOverride
+            : s_uiControlRemoveTooltip;
+        if (fn is null)
+        {
+            return false;
+        }
+
+        if (IsOnGameThread)
+        {
+            return fn((void*)control, (byte)anchor) != 0;
+        }
+
+        return EnqueueGameThread(() =>
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            delegate* unmanaged[Cdecl]<void*, byte, int> deferredFn = UiControlRemoveTooltipOverride is not null
+                ? UiControlRemoveTooltipOverride
+                : s_uiControlRemoveTooltip;
+            if (deferredFn is not null)
+            {
+                _ = deferredFn((void*)control, (byte)anchor);
+            }
+        });
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiButtonFlashing(nint buttonControl, bool enabled)
+    {
+        if (Volatile.Read(ref _disposed) || buttonControl == nint.Zero)
+        {
+            return false;
+        }
+
+        delegate* unmanaged[Cdecl]<void*, int, int> fn = UiButtonSetFlashingOverride is not null
+            ? UiButtonSetFlashingOverride
+            : s_uiButtonSetFlashing;
+        if (fn is null)
+        {
+            return false;
+        }
+
+        int enabledFlag = enabled ? 1 : 0;
+        if (IsOnGameThread)
+        {
+            return fn((void*)buttonControl, enabledFlag) != 0;
+        }
+
+        return EnqueueGameThread(() =>
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            delegate* unmanaged[Cdecl]<void*, int, int> deferredFn = UiButtonSetFlashingOverride is not null
+                ? UiButtonSetFlashingOverride
+                : s_uiButtonSetFlashing;
+            if (deferredFn is not null)
+            {
+                _ = deferredFn((void*)buttonControl, enabledFlag);
             }
         });
     }

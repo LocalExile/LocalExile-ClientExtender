@@ -55,6 +55,22 @@ public:
     nm_status_t ui_ingame_close_all_panels() const;
     nm_status_t ui_split_window_show(uint32_t inv_id, uint32_t item_id, uint32_t max_stack, uint16_t flags, uint16_t extra) const;
     nm_status_t ui_inventory_set_cosmetics(int32_t cosmetics_tab) const;
+    int32_t     ui_control_set_text_tooltip(void* owner_ctrl, const char* utf8_markup, uint8_t anchor_mode, float max_width) const;
+    int32_t     ui_control_attach_tooltip(void* owner_ctrl, void* tooltip_ctrl, uint8_t anchor_mode) const;
+    int32_t     ui_control_set_header_tooltip(
+        void*       owner_ctrl,
+        const char* utf8_title,
+        const char* utf8_body,
+        uint8_t     header_style,
+        uint8_t     anchor_mode,
+        float       max_width) const;
+    int32_t     ui_control_set_item_tooltip(
+        void*    owner_ctrl,
+        uint32_t inv_id,
+        uint32_t item_id,
+        uint8_t  anchor_mode) const;
+    int32_t     ui_control_remove_tooltip(void* owner_ctrl, uint8_t anchor_mode) const;
+    int32_t     ui_button_set_flashing(void* button_ctrl, int32_t enabled) const;
 
     // --- Inventory, Stash & Item Extra ---
     // Resolve an inventory-local item ID using snapshot.inventory_id and grid_x/y inside the hover guard.

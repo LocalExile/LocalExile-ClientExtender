@@ -190,9 +190,9 @@ public interface IComboBox : IUiControl
     /// </summary>
     /// <param name="text">Item display text.</param>
     /// <param name="enabled">Whether the item is selectable.</param>
-    /// <param name="tag">Optional user-defined 32-bit tag.</param>
+    /// <param name="argbColor">Optional packed ARGB text color (<c>0</c> = inherit the combo box's <c>foreground_colour</c>, <c>0xFFFFFFFF</c> = opaque white).</param>
     /// <returns>Zero-based index of the added item.</returns>
-    int AddItem(string text, bool enabled = true, uint tag = 0);
+    int AddItem(string text, bool enabled = true, uint argbColor = 0);
 
     /// <summary>Removes all items and resets <see cref="SelectedIndex"/> to <c>-1</c>.</summary>
     void ClearItems();

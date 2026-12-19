@@ -1023,6 +1023,59 @@ public class UiControlNode : IUiControl
     /// <inheritdoc/>
     public T Require<T>(string idPath) where T : class, IUiControl =>
         Find<T>(idPath) ?? throw new KeyNotFoundException($"UI control '{idPath}' of type {typeof(T).Name} was not found under '{Id}'.");
+
+    /// <inheritdoc/>
+    public bool SetNativeTooltip(string? poeMarkup, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above, float maxWidth = 0f)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle == nint.Zero || NativeBridge is null)
+        {
+            return false;
+        }
+
+        return NativeBridge.SetNativeUiTextTooltip(NativeControlHandle, poeMarkup, anchor, maxWidth);
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeHeaderTooltip(
+        string title,
+        string? bodyMarkup,
+        NativeTooltipHeaderStyle style = NativeTooltipHeaderStyle.Passive,
+        NativeTooltipAnchor anchor = NativeTooltipAnchor.Above,
+        float maxWidth = 460f)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle == nint.Zero || NativeBridge is null)
+        {
+            return false;
+        }
+
+        return NativeBridge.SetNativeUiHeaderTooltip(NativeControlHandle, title, bodyMarkup, style, anchor, maxWidth);
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeItemTooltip(uint inventoryId, uint itemId, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle == nint.Zero || NativeBridge is null)
+        {
+            return false;
+        }
+
+        return NativeBridge.SetNativeUiItemTooltip(NativeControlHandle, inventoryId, itemId, anchor);
+    }
+
+    /// <inheritdoc/>
+    public bool ClearNativeTooltip(NativeTooltipAnchor anchor = NativeTooltipAnchor.Above)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle == nint.Zero || NativeBridge is null)
+        {
+            return false;
+        }
+
+        return NativeBridge.ClearNativeUiTooltip(NativeControlHandle, anchor);
+    }
 }
 
 /// <summary>Managed <see cref="IButton"/> implementation.</summary>
@@ -1047,6 +1100,18 @@ public sealed class UiButtonNode(string id, UiControlNode? parent, string contro
         {
             Clicked?.Invoke();
         }
+    }
+
+    /// <inheritdoc/>
+    public bool SetFlashing(bool enabled)
+    {
+        ThrowIfDestroyed();
+        if (NativeControlHandle == nint.Zero || NativeBridge is null)
+        {
+            return false;
+        }
+
+        return NativeBridge.SetNativeUiButtonFlashing(NativeControlHandle, enabled);
     }
 }
 
@@ -1373,6 +1438,9 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
     private readonly Action<UiWindowNode> _closeAction;
     private readonly Action<UiWindowNode, string>? _subtreeRemovedAction;
     private readonly List<IDisposable> _nativeSubscriptions = [];
+    private bool _isDraggable;
+    private IUiControl? _dragHandle;
+    private bool _isDragging;
 
     internal UiWindowNode(
         string windowId,
@@ -1391,6 +1459,8 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
     }
 
     internal bool IsEmbeddedChildWindow { get; }
+
+    internal long ZOrderSequence { get; set; }
 
     /// <summary>
     /// Runs before <see cref="UiControlNode.Destroy"/> touches native controls on this window or any of its children,
@@ -1423,6 +1493,8 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
     {
         bool wasOpen = IsOpen;
         IsOpen = false;
+        _isDragging = false;
+        OwningUiService?.NotifyWindowDraggabilityChanged(this, enabled: false);
         ReleaseNativeSubscriptions();
         if (wasOpen)
         {
@@ -1436,6 +1508,60 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
 
     /// <inheritdoc/>
     public bool IsOpen { get; internal set; } = true;
+
+    /// <inheritdoc/>
+    public bool IsDraggable
+    {
+        get => _isDraggable;
+        set
+        {
+            if (_isDraggable == value)
+            {
+                return;
+            }
+
+            _isDraggable = value;
+            if (!value)
+            {
+                _isDragging = false;
+            }
+
+            OwningUiService?.NotifyWindowDraggabilityChanged(this, value && IsOpen && !IsDestroyed);
+        }
+    }
+
+    /// <inheritdoc/>
+    public IUiControl? DragHandle
+    {
+        get => _dragHandle;
+        set => _dragHandle = value;
+    }
+
+    /// <inheritdoc/>
+    public bool IsDragging
+    {
+        get => _isDragging;
+        internal set => _isDragging = value;
+    }
+
+    /// <inheritdoc/>
+    public void SetDraggable(bool enabled, IUiControl? dragHandle = null)
+    {
+        _dragHandle = dragHandle;
+        IsDraggable = enabled;
+    }
+
+    /// <inheritdoc/>
+    public bool BringToFront()
+    {
+        ThrowIfDestroyed();
+        if (!IsOpen)
+        {
+            return false;
+        }
+
+        return OwningUiService?.BringWindowToFront(this) ?? false;
+    }
 
     /// <inheritdoc/>
     public event Action? Closed;
@@ -1467,6 +1593,8 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
         }
 
         IsOpen = false;
+        _isDragging = false;
+        OwningUiService?.NotifyWindowDraggabilityChanged(this, enabled: false);
         ReleaseNativeSubscriptions();
         DestroyCustomRecursive();
         _closeAction(this);
@@ -1488,6 +1616,21 @@ public sealed class UiService : IUiService
     private static readonly Regex PropRegex = new(@"^([A-Za-z0-9_]+)\s*=\s*(.+?)\s*;?\s*$", RegexOptions.Compiled);
 
     private const string CompactSocketsHostOwnerKey = "__host__";
+    private const float DefaultDragTitleBarHeight = 44f;
+
+    private sealed class ActiveWindowDrag
+    {
+        public required UiWindowNode Window { get; init; }
+        public required float OffsetX { get; init; }
+        public required float OffsetY { get; init; }
+        public required float InitialWidth { get; init; }
+        public required float InitialHeight { get; init; }
+        public float CurrentUiX { get; set; }
+        public float CurrentUiY { get; set; }
+        public float LastAppliedX { get; set; }
+        public float LastAppliedY { get; set; }
+        public (int X, int Y) LastMousePixels { get; set; }
+    }
 
     private readonly IFileOverlayService _files;
     private readonly UiControlRegistry _controlRegistry;
@@ -1498,15 +1641,23 @@ public sealed class UiService : IUiService
     // Windows mounted with CreateWindowInto and no id: not in _windows, tracked only so the ctl /ui route can reach them.
     // Strong on purpose: often nothing else roots a mounted panel (wrappers are not cached). Freed on Close/Destroy/unload.
     private readonly List<UiWindowNode> _unnamedEmbeddedWindows = [];
+    private readonly HashSet<UiWindowNode> _draggableWindows = [];
     private readonly HashSet<string> _compactSocketsOwners = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
     private TooltipService? _tooltips;
     private InputService? _input;
     private CameraService? _camera;
+    private IDisposable? _dragMouseSub;
+    private ActiveWindowDrag? _activeDrag;
     private long _nextDynamicControlId;
+    private long _zOrderGeneration;
 
     internal event Action<string>? WindowTreeInvalidated;
     internal event Action<string, string>? ControlSubtreeRemoved;
+
+    internal long ZOrderGeneration => Volatile.Read(ref _zOrderGeneration);
+
+    private long NextZOrderSequence() => Interlocked.Increment(ref _zOrderGeneration);
 
     /// <summary>Creates a new <see cref="UiService"/>.</summary>
     public UiService(IFileOverlayService files, UiControlRegistry controlRegistry, Native.INativeBridge? bridge = null)
@@ -1518,9 +1669,25 @@ public sealed class UiService : IUiService
 
     internal void AttachPhase4Services(TooltipService? tooltips, InputService? input, CameraService? camera = null)
     {
+        if (!ReferenceEquals(_input, input))
+        {
+            DetachDragInputSubscription();
+        }
+
         _tooltips = tooltips;
         _input = input;
         _camera = camera;
+        SyncDragInputSubscription();
+    }
+
+    internal void DisposeDragSubscriptions()
+    {
+        EndActiveDrag();
+        DetachDragInputSubscription();
+        lock (_gate)
+        {
+            _draggableWindows.Clear();
+        }
     }
 
     /// <inheritdoc/>
@@ -1646,7 +1813,11 @@ public sealed class UiService : IUiService
                 ? parsedRoot.Id
                 : Path.GetFileNameWithoutExtension(virtualPath);
 
-        var window = new UiWindowNode(resolvedId, virtualPath, ReloadInternal, CloseInternal, OnControlSubtreeRemoved);
+        var window = new UiWindowNode(resolvedId, virtualPath, ReloadInternal, CloseInternal, OnControlSubtreeRemoved)
+        {
+            OwningUiService = this,
+            ZOrderSequence = NextZOrderSequence(),
+        };
         AttachParsedTree(window, parsedRoot);
 
         UiWindowNode? replaced = null;
@@ -1701,7 +1872,11 @@ public sealed class UiService : IUiService
                 ? parsedRoot.Id
                 : Path.GetFileNameWithoutExtension(virtualPath);
 
-        var window = new UiWindowNode(resolvedId, virtualPath, ReloadInternal, CloseInternal, OnControlSubtreeRemoved, isEmbeddedChildWindow: true);
+        var window = new UiWindowNode(resolvedId, virtualPath, ReloadInternal, CloseInternal, OnControlSubtreeRemoved, isEmbeddedChildWindow: true)
+        {
+            OwningUiService = this,
+            ZOrderSequence = NextZOrderSequence(),
+        };
         AttachParsedTree(window, parsedRoot);
         parentNode.AddChild(window);
 
@@ -2083,6 +2258,8 @@ public sealed class UiService : IUiService
     /// <summary>Advances per-frame callbacks on all custom UI controls in open windows and native parser instances.</summary>
     public void TickCustomControls(float deltaSeconds)
     {
+        TickWindowDragging();
+
         UiWindowNode[]? snapshot = null;
         lock (_gate)
         {
@@ -2105,6 +2282,512 @@ public sealed class UiService : IUiService
         }
 
         _controlRegistry.TickNativeInstances(deltaSeconds);
+    }
+
+    internal bool BringWindowToFront(UiWindowNode window)
+    {
+        if (window.IsDestroyed || !window.IsOpen)
+        {
+            return false;
+        }
+
+        window.ZOrderSequence = NextZOrderSequence();
+
+        if (window.Parent is UiControlNode managedParent && !managedParent.IsDestroyed)
+        {
+            List<UiControlNode> list = managedParent.MutableChildren;
+            int idx = list.IndexOf(window);
+            if (idx >= 0 && idx < list.Count - 1)
+            {
+                list.RemoveAt(idx);
+                list.Add(window);
+            }
+        }
+
+        if (window.NativeControlHandle != nint.Zero && _bridge is not null)
+        {
+            nint nativeParent = _bridge.GetNativeUiParent(window.NativeControlHandle);
+            if (nativeParent == nint.Zero && window.Parent is { NativeControlHandle: not 0 } p)
+            {
+                nativeParent = p.NativeControlHandle;
+            }
+
+            if (nativeParent == nint.Zero)
+            {
+                nativeParent = _bridge.GetNativeUiRoot();
+            }
+
+            if (nativeParent == nint.Zero)
+            {
+                return false;
+            }
+
+            IReadOnlyList<nint> siblings = _bridge.GetNativeUiChildren(nativeParent);
+            if (siblings.Count > 0 && siblings[^1] == window.NativeControlHandle)
+            {
+                return true;
+            }
+
+            return _bridge.AddNativeUiChild(nativeParent, window.NativeControlHandle, -1);
+        }
+
+        return true;
+    }
+
+    internal void NotifyWindowDraggabilityChanged(UiWindowNode window, bool enabled)
+    {
+        bool cancelDrag;
+        lock (_gate)
+        {
+            if (enabled)
+            {
+                _draggableWindows.Add(window);
+                cancelDrag = false;
+            }
+            else
+            {
+                _draggableWindows.Remove(window);
+                cancelDrag = _activeDrag is { Window: var active } && ReferenceEquals(active, window);
+            }
+        }
+
+        if (cancelDrag)
+        {
+            EndActiveDrag();
+        }
+
+        SyncDragInputSubscription();
+    }
+
+    private void SyncDragInputSubscription()
+    {
+        bool want;
+        lock (_gate)
+        {
+            want = _input is not null && _draggableWindows.Count > 0;
+        }
+
+        if (want && _dragMouseSub is null && _input is not null)
+        {
+            _dragMouseSub = _input.OnMouse(HandleDragMouse, priority: -100, allowWhenTextInputFocused: true);
+            _input.SuppressedMouseUp += HandleDragSuppressedMouseUp;
+        }
+        else if (!want && _dragMouseSub is not null)
+        {
+            DetachDragInputSubscription();
+        }
+    }
+
+    private void DetachDragInputSubscription()
+    {
+        IDisposable? sub = Interlocked.Exchange(ref _dragMouseSub, null);
+        if (sub is not null)
+        {
+            sub.Dispose();
+        }
+
+        if (_input is not null)
+        {
+            _input.SuppressedMouseUp -= HandleDragSuppressedMouseUp;
+        }
+    }
+
+    private void HandleDragSuppressedMouseUp(MouseButton button)
+    {
+        if (button == MouseButton.Left)
+        {
+            EndActiveDrag();
+        }
+    }
+
+    private void EndActiveDrag()
+    {
+        ActiveWindowDrag? prev;
+        lock (_gate)
+        {
+            prev = _activeDrag;
+            _activeDrag = null;
+        }
+
+        if (prev is not null)
+        {
+            prev.Window.IsDragging = false;
+        }
+    }
+
+    private void HandleDragMouse(MouseEventArgs args)
+    {
+        if (args.Kind == InputEventKind.Move)
+        {
+            ActiveWindowDrag? active;
+            lock (_gate)
+            {
+                active = _activeDrag;
+            }
+
+            if (active is not null)
+            {
+                (float uiX, float uiY) = ClientPixelsToVirtualUi(args.X, args.Y);
+                active.CurrentUiX = uiX;
+                active.CurrentUiY = uiY;
+                active.LastMousePixels = (args.X, args.Y);
+            }
+
+            return;
+        }
+
+        if (args.Kind == InputEventKind.Up && args.Button == MouseButton.Left)
+        {
+            EndActiveDrag();
+            return;
+        }
+
+        if (args.Kind != InputEventKind.Down || args.Button != MouseButton.Left || args.Handled)
+        {
+            return;
+        }
+
+        UiWindowNode[] candidates;
+        lock (_gate)
+        {
+            if (_draggableWindows.Count == 0)
+            {
+                return;
+            }
+
+            var all = new HashSet<UiWindowNode>();
+            foreach (UiWindowNode w in _windows.Values)
+            {
+                all.Add(w);
+            }
+
+            foreach (UiWindowNode w in _unnamedEmbeddedWindows)
+            {
+                all.Add(w);
+            }
+
+            foreach (UiWindowNode w in _draggableWindows)
+            {
+                all.Add(w);
+            }
+
+            candidates = [.. all];
+        }
+
+        (float cursorUiX, float cursorUiY) = ClientPixelsToVirtualUi(args.X, args.Y);
+
+        // Sort topmost-first: compare native sibling index when sharing a parent, otherwise ZOrderSequence descending.
+        List<(UiWindowNode Window, UiRect Rect, int NativeOrder)> ordered = [];
+        Dictionary<nint, Dictionary<nint, int>>? siblingOrderCache = null;
+
+        foreach (UiWindowNode win in candidates)
+        {
+            if (!win.IsOpen || win.IsDestroyed || !win.Visible || IsTooltipOverlayWindow(win))
+            {
+                continue;
+            }
+
+            UiRect winRect = win.Rect;
+            if (winRect.Width <= 0f || winRect.Height <= 0f)
+            {
+                continue;
+            }
+
+            int nativeOrder = -1;
+            if (win.NativeControlHandle != nint.Zero && _bridge is not null)
+            {
+                nint parent = _bridge.GetNativeUiParent(win.NativeControlHandle);
+                if (parent != nint.Zero)
+                {
+                    siblingOrderCache ??= [];
+                    if (!siblingOrderCache.TryGetValue(parent, out Dictionary<nint, int>? map))
+                    {
+                        map = [];
+                        IReadOnlyList<nint> kids = _bridge.GetNativeUiChildren(parent);
+                        for (int i = 0; i < kids.Count; i++)
+                        {
+                            map[kids[i]] = i;
+                        }
+
+                        siblingOrderCache[parent] = map;
+                    }
+
+                    if (map.TryGetValue(win.NativeControlHandle, out int idx))
+                    {
+                        nativeOrder = idx;
+                    }
+                }
+            }
+
+            ordered.Add((win, winRect, nativeOrder));
+        }
+
+        if (ordered.Count == 0)
+        {
+            return;
+        }
+
+        ordered.Sort((a, b) =>
+        {
+            if (a.NativeOrder >= 0 && b.NativeOrder >= 0 && a.NativeOrder != b.NativeOrder)
+            {
+                return b.NativeOrder.CompareTo(a.NativeOrder);
+            }
+
+            return b.Window.ZOrderSequence.CompareTo(a.Window.ZOrderSequence);
+        });
+
+        foreach ((UiWindowNode win, UiRect winRect, _) in ordered)
+        {
+            bool insideWindow = RectContains(winRect, cursorUiX, cursorUiY);
+            UiRect dragRect = default;
+            bool hasDragRect = false;
+
+            if (win.IsDraggable)
+            {
+                if (win.DragHandle is { } handle)
+                {
+                    if (handle is UiControlNode hn && !hn.IsDestroyed && handle.Visible)
+                    {
+                        dragRect = handle.Rect;
+                        hasDragRect = dragRect.Width > 0f && dragRect.Height > 0f;
+                    }
+                }
+                else
+                {
+                    float barH = MathF.Min(DefaultDragTitleBarHeight, winRect.Height);
+                    dragRect = new UiRect(winRect.X, winRect.Y, winRect.Width, barH);
+                    hasDragRect = dragRect.Width > 0f && dragRect.Height > 0f;
+                }
+            }
+
+            bool insideDrag = hasDragRect && RectContains(dragRect, cursorUiX, cursorUiY);
+            if (!insideWindow && !insideDrag)
+            {
+                continue;
+            }
+
+            // The topmost window under the cursor owns this click.
+            if (!win.IsDraggable || !insideDrag)
+            {
+                return;
+            }
+
+            if (IsPointOverInteractiveChild(win, win.DragHandle, cursorUiX, cursorUiY))
+            {
+                return;
+            }
+
+            var drag = new ActiveWindowDrag
+            {
+                Window = win,
+                OffsetX = cursorUiX - winRect.X,
+                OffsetY = cursorUiY - winRect.Y,
+                InitialWidth = winRect.Width,
+                InitialHeight = winRect.Height,
+                CurrentUiX = cursorUiX,
+                CurrentUiY = cursorUiY,
+                LastAppliedX = winRect.X,
+                LastAppliedY = winRect.Y,
+                LastMousePixels = (args.X, args.Y),
+            };
+
+            lock (_gate)
+            {
+                _activeDrag = drag;
+            }
+
+            win.IsDragging = true;
+            BringWindowToFront(win);
+            args.Handled = true;
+            return;
+        }
+    }
+
+    private void TickWindowDragging()
+    {
+        ActiveWindowDrag? drag;
+        lock (_gate)
+        {
+            drag = _activeDrag;
+        }
+
+        if (drag is null)
+        {
+            return;
+        }
+
+        UiWindowNode win = drag.Window;
+        if (!win.IsOpen || win.IsDestroyed || !win.Visible || !win.IsDraggable ||
+            (_input is not null && !_input.IsMouseButtonDown(MouseButton.Left)))
+        {
+            EndActiveDrag();
+            return;
+        }
+
+        if (_input is not null && _input.HasObservedMousePosition)
+        {
+            (int mx, int my) = _input.MousePosition;
+            if ((mx, my) != drag.LastMousePixels)
+            {
+                (float uiX, float uiY) = ClientPixelsToVirtualUi(mx, my);
+                drag.CurrentUiX = uiX;
+                drag.CurrentUiY = uiY;
+                drag.LastMousePixels = (mx, my);
+            }
+        }
+
+        UiRect currentRect = win.Rect;
+        float winW = currentRect.Width > 0f ? currentRect.Width : drag.InitialWidth;
+        float winH = currentRect.Height > 0f ? currentRect.Height : drag.InitialHeight;
+
+        float virtualWidth = GetVirtualUiWidth();
+        float maxX = MathF.Max(0f, virtualWidth - winW);
+        float maxY = MathF.Max(0f, CameraState.VirtualUiHeight - winH);
+        float targetX = Math.Clamp(drag.CurrentUiX - drag.OffsetX, 0f, maxX);
+        float targetY = Math.Clamp(drag.CurrentUiY - drag.OffsetY, 0f, maxY);
+
+        if (MathF.Abs(targetX - drag.LastAppliedX) < 0.5f && MathF.Abs(targetY - drag.LastAppliedY) < 0.5f)
+        {
+            return;
+        }
+
+        ((IUiControl)win).MoveTo(targetX, targetY);
+        drag.LastAppliedX = targetX;
+        drag.LastAppliedY = targetY;
+    }
+
+    private bool IsPointOverInteractiveChild(UiWindowNode window, IUiControl? dragHandle, float uiX, float uiY)
+    {
+        if (HasInteractiveManagedDescendantAt(window, dragHandle, uiX, uiY))
+        {
+            return true;
+        }
+
+        if (_bridge is not null && window.NativeControlHandle != nint.Zero)
+        {
+            nint hovered = _bridge.GetHoveredControlHandle();
+            nint dragHandleNative = dragHandle?.NativeHandle ?? nint.Zero;
+            if (hovered != nint.Zero && hovered != window.NativeControlHandle && hovered != dragHandleNative)
+            {
+                UiControlKind kind = _bridge.ClassifyNativeUiControl(hovered);
+                if (kind is UiControlKind.Button or UiControlKind.TextBox or UiControlKind.CheckBox
+                    or UiControlKind.ComboBox or UiControlKind.TabContainer or UiControlKind.ListBox or UiControlKind.ScrollBar)
+                {
+                    if (IsNativeDescendantOf(hovered, window.NativeControlHandle))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasInteractiveManagedDescendantAt(UiControlNode parent, IUiControl? dragHandle, float uiX, float uiY)
+    {
+        foreach (UiControlNode child in parent.MutableChildren)
+        {
+            if (child.IsDestroyed || !child.Visible)
+            {
+                continue;
+            }
+
+            if (!ReferenceEquals(child, dragHandle) && IsInteractiveControl(child) && child.IsEnabled)
+            {
+                UiRect r = child.Rect;
+                if (r.Width > 0f && r.Height > 0f && RectContains(r, uiX, uiY))
+                {
+                    return true;
+                }
+            }
+
+            if (child.MutableChildren.Count > 0 && HasInteractiveManagedDescendantAt(child, dragHandle, uiX, uiY))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsInteractiveControl(UiControlNode node) =>
+        node is IButton or ITextBox or ICheckBox or IComboBox or ITabContainer or IListBox
+        || UiControlNode.IsClickableButtonControl(node.ControlType);
+
+    private bool IsNativeDescendantOf(nint control, nint ancestor)
+    {
+        if (_bridge is null || control == nint.Zero || ancestor == nint.Zero)
+        {
+            return false;
+        }
+
+        nint cur = control;
+        for (int depth = 0; depth < 16 && cur != nint.Zero; depth++)
+        {
+            if (cur == ancestor)
+            {
+                return true;
+            }
+
+            cur = _bridge.GetNativeUiParent(cur);
+        }
+
+        return false;
+    }
+
+    private static bool IsTooltipOverlayWindow(UiWindowNode win) =>
+        string.Equals(win.Id, "nativemods_custom_tooltip", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(win.Id, "nativemods_simple_tooltip", StringComparison.OrdinalIgnoreCase);
+
+    private static bool RectContains(UiRect rect, float x, float y) =>
+        x >= rect.X && x <= rect.X + rect.Width && y >= rect.Y && y <= rect.Y + rect.Height;
+
+    private (float UiX, float UiY) ClientPixelsToVirtualUi(int clientX, int clientY)
+    {
+        if (_camera is not null)
+        {
+            CameraState state = _camera.GetState();
+            if (state.ViewportHeight > 0f && state.TryClientPixelsToVirtualUi(clientX, clientY, out float uiX, out float uiY))
+            {
+                return (uiX, uiY);
+            }
+        }
+
+        if (_bridge is not null)
+        {
+            OverlayState ov = _bridge.OverlayGetState();
+            if (ov.DisplayHeight > 0)
+            {
+                return UiCoordinates.ClientPixelsToVirtualUi(clientX, clientY, ov.DisplayHeight);
+            }
+        }
+
+        return (clientX, clientY);
+    }
+
+    private float GetVirtualUiWidth()
+    {
+        if (_camera is not null)
+        {
+            CameraState cam = _camera.GetState();
+            if (cam is { ViewportWidth: > 0f, ViewportHeight: > 0f })
+            {
+                return CameraState.VirtualUiHeight * (cam.ViewportWidth / cam.ViewportHeight);
+            }
+        }
+
+        if (_bridge is not null)
+        {
+            OverlayState ov = _bridge.OverlayGetState();
+            if (ov is { DisplayWidth: > 0, DisplayHeight: > 0 })
+            {
+                return CameraState.VirtualUiHeight * ((float)ov.DisplayWidth / ov.DisplayHeight);
+            }
+        }
+
+        return CameraState.VirtualUiHeight * (16f / 9f);
     }
 
     private void ReloadInternal(UiWindowNode window)
@@ -2142,6 +2825,7 @@ public sealed class UiService : IUiService
 
     private void CloseInternal(UiWindowNode window)
     {
+        NotifyWindowDraggabilityChanged(window, enabled: false);
         window.ReleaseNativeSubscriptions();
         DestroyNestedChildWindows(window);
         DetachFromParentIfAttached(window);
@@ -2216,6 +2900,7 @@ public sealed class UiService : IUiService
 
     private void FinalizeReplacedWindow(UiWindowNode replaced, string resolvedId)
     {
+        NotifyWindowDraggabilityChanged(replaced, enabled: false);
         lock (_gate)
         {
             _inGameUiWindows.Remove(replaced);

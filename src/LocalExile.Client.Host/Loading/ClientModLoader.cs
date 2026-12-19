@@ -4446,6 +4446,18 @@ internal sealed class ScopedGameServices : IGameServices
             inner.ShowTooltipForMod(modId, content, screenX, screenY);
         }
 
+        public void ShowCursorTooltip(TooltipContent content)
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            ArgumentNullException.ThrowIfNull(content);
+            TooltipContent effective = content.FollowCursor.HasValue ? content : content with { FollowCursor = true };
+            inner.ShowTooltipForMod(modId, effective, 0f, 0f);
+        }
+
         public void HideTooltip() => inner.HideTooltipForMod(modId);
 
         public IDisposable AttachTooltip(IUiControl control, Func<TooltipContent?> contentProvider)

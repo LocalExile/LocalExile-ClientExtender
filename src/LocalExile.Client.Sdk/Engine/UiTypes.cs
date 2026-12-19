@@ -12,6 +12,61 @@ namespace LocalExile.Client.Sdk.Engine;
 public readonly record struct UiRect(float X, float Y, float Width, float Height);
 
 /// <summary>
+/// Anchor placement mode for PoE's native <c>Control::AddTooltip</c> / <c>TextTooltip</c> system.
+/// </summary>
+public enum NativeTooltipAnchor : byte
+{
+    /// <summary>Follows the mouse cursor.</summary>
+    Mouse = 0,
+
+    /// <summary>Centered above the hovered control (PoE's default; flips left/right if clipped at top).</summary>
+    Above = 1,
+
+    /// <summary>Centered below the hovered control.</summary>
+    Below = 2,
+
+    /// <summary>Aligned to the left of the hovered control.</summary>
+    Left = 3,
+
+    /// <summary>Aligned to the right of the hovered control.</summary>
+    Right = 4,
+
+    /// <summary>Centered over the hovered control.</summary>
+    Center = 5,
+}
+
+/// <summary>
+/// Header art and title-color style for PoE's native <c>HeaderedPopup</c> tooltip system
+/// (matching PoE's Passive Skill Tree and Item popups).
+/// </summary>
+public enum NativeTooltipHeaderStyle : byte
+{
+    /// <summary>Normal item header (<c>ItemsHeaderWhite</c>).</summary>
+    Normal = 0,
+
+    /// <summary>Magic item header (<c>ItemsHeaderMagic</c>).</summary>
+    Magic = 1,
+
+    /// <summary>Rare item header (<c>ItemsHeaderRareSingleLine</c>).</summary>
+    Rare = 2,
+
+    /// <summary>Unique item header (<c>ItemsHeaderUniqueSingleLine</c>).</summary>
+    Unique = 3,
+
+    /// <summary>Skill gem header (<c>ItemsHeaderGem</c>).</summary>
+    Gem = 4,
+
+    /// <summary>Normal passive skill node header (<c>NormalPassiveHeader</c>).</summary>
+    Passive = 5,
+
+    /// <summary>Notable passive skill node header (<c>NotablePassiveHeader</c>).</summary>
+    Notable = 6,
+
+    /// <summary>Keystone passive skill node header (<c>KeystonePassiveHeader</c>).</summary>
+    Keystone = 7,
+}
+
+/// <summary>
 /// Provides UTF-8/UTF-16 clipboard access through the Win32 clipboard (or simulated host buffer).
 /// </summary>
 public interface IClipboardService
@@ -182,6 +237,57 @@ public interface IUiControl
     /// <typeparam name="T">Expected control interface.</typeparam>
     /// <param name="idPath">Dotted id path or descendant id.</param>
     T Require<T>(string idPath) where T : class, IUiControl;
+
+    /// <summary>
+    /// Attaches or updates a native PoE <c>TextTooltip</c> on this control using PoE's native
+    /// <c>Control::AddTooltip</c> system. Passing <c>null</c> or an empty string removes any existing
+    /// native tooltip at <paramref name="anchor"/>.
+    /// </summary>
+    /// <param name="poeMarkup">PoE rich-text markup (for example <c>&lt;title&gt;{...}</c>, <c>&lt;magicitem&gt;{...}</c>, <c>&lt;unmet&gt;{...}</c>), or <c>null</c>/empty to clear.</param>
+    /// <param name="anchor">Placement anchor relative to this control (defaults to <see cref="NativeTooltipAnchor.Above"/>).</param>
+    /// <param name="maxWidth">Optional maximum tooltip width in virtual UI units (<c>0</c> keeps PoE's default).</param>
+    /// <returns><c>true</c> if the native tooltip was attached, updated, or cleared; otherwise <c>false</c>.</returns>
+    bool SetNativeTooltip(string? poeMarkup, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above, float maxWidth = 0f) => false;
+
+    /// <summary>
+    /// Attaches or updates a native PoE <c>HeaderedPopup</c> tooltip (the real Passive Skill Tree / Item
+    /// framed three-part header banner + dark body popup) on this control via PoE's native
+    /// <c>Control::AddTooltip</c> system. Passing an empty <paramref name="title"/> removes any existing
+    /// native tooltip at <paramref name="anchor"/>.
+    /// </summary>
+    /// <param name="title">Header title text (plain text is automatically wrapped in PoE's header size tag).</param>
+    /// <param name="bodyMarkup">Optional PoE rich-text markup rendered in the framed body underneath the header.</param>
+    /// <param name="style">Ornate three-part header art and title-color style (defaults to <see cref="NativeTooltipHeaderStyle.Passive"/>).</param>
+    /// <param name="anchor">Placement anchor relative to this control (defaults to <see cref="NativeTooltipAnchor.Above"/>).</param>
+    /// <param name="maxWidth">Maximum body width in virtual UI units (defaults to <c>460</c>).</param>
+    /// <returns><c>true</c> if the native header tooltip was attached, updated, or cleared; otherwise <c>false</c>.</returns>
+    bool SetNativeHeaderTooltip(
+        string title,
+        string? bodyMarkup,
+        NativeTooltipHeaderStyle style = NativeTooltipHeaderStyle.Passive,
+        NativeTooltipAnchor anchor = NativeTooltipAnchor.Above,
+        float maxWidth = 460f) => false;
+
+    /// <summary>
+    /// Attaches a genuine native PoE <c>ItemPopup</c> tooltip (identical to hovering an item in Inventory,
+    /// Equipment, or Stash) for the live client item entity identified by (<paramref name="inventoryId"/>,
+    /// <paramref name="itemId"/>) on this control via PoE's native <c>Control::AddTooltip</c> system.
+    /// </summary>
+    /// <param name="inventoryId">Live PoE inventory ID containing the item (personal, guild, or trade).</param>
+    /// <param name="itemId">Item ID within <paramref name="inventoryId"/>.</param>
+    /// <param name="anchor">Placement anchor relative to this control (defaults to <see cref="NativeTooltipAnchor.Above"/>).</param>
+    /// <returns><c>true</c> if the native item tooltip was created and attached (or queued onto the game thread); otherwise <c>false</c>.</returns>
+    bool SetNativeItemTooltip(
+        uint inventoryId,
+        uint itemId,
+        NativeTooltipAnchor anchor = NativeTooltipAnchor.Above) => false;
+
+    /// <summary>
+    /// Removes and destroys any native PoE tooltip attached to this control for <paramref name="anchor"/>.
+    /// </summary>
+    /// <param name="anchor">Anchor slot to clear (defaults to <see cref="NativeTooltipAnchor.Above"/>).</param>
+    /// <returns><c>true</c> if the native tooltip removal call succeeded; otherwise <c>false</c>.</returns>
+    bool ClearNativeTooltip(NativeTooltipAnchor anchor = NativeTooltipAnchor.Above) => false;
 }
 
 /// <summary>
@@ -197,6 +303,14 @@ public interface IButton : IUiControl
 
     /// <summary>Programmatically triggers the button's click event if enabled and visible.</summary>
     void Click();
+
+    /// <summary>
+    /// Enables or disables PoE's native button flashing pulse (<c>BasicButton::SetFlashing</c>),
+    /// pulsing opacity between 0.50 and 1.00 identical to stock <c>available_points_button</c>.
+    /// </summary>
+    /// <param name="enabled"><c>true</c> to start flashing; <c>false</c> to stop and restore saved opacity.</param>
+    /// <returns><c>true</c> if the native call succeeded; otherwise <c>false</c>.</returns>
+    bool SetFlashing(bool enabled) => false;
 }
 
 /// <summary>
@@ -267,6 +381,37 @@ public interface IUiWindow : IUiControl, IDisposable
 
     /// <summary>Closes and detaches this window from the UI tree.</summary>
     void Close();
+
+    /// <summary>Gets or sets whether this window can be dragged by the player with the left mouse button (SDK 1.7.0+).</summary>
+    bool IsDraggable { get => false; set { } }
+
+    /// <summary>
+    /// Optional child control defining the draggable handle region when <see cref="IsDraggable"/> is <c>true</c>.
+    /// When <c>null</c>, the top 44 virtual UI units of the window act as the title-bar drag region (SDK 1.7.0+).
+    /// </summary>
+    IUiControl? DragHandle { get => null; set { } }
+
+    /// <summary>Gets whether the player is currently dragging this window (SDK 1.7.0+).</summary>
+    bool IsDragging => false;
+
+    /// <summary>
+    /// Configures whether this window can be dragged with the left mouse button (SDK 1.7.0+).
+    /// When <paramref name="dragHandle"/> is <c>null</c>, the top 44 virtual UI units of the window act as the
+    /// drag title bar while automatically skipping interactive child controls such as Close buttons.
+    /// </summary>
+    /// <param name="enabled"><c>true</c> to enable dragging; <c>false</c> to disable and cancel any active drag.</param>
+    /// <param name="dragHandle">Optional explicit drag-handle control inside the window.</param>
+    void SetDraggable(bool enabled, IUiControl? dragHandle = null)
+    {
+        DragHandle = dragHandle;
+        IsDraggable = enabled;
+    }
+
+    /// <summary>
+    /// Brings this window to the topmost Z-order among its parent's children so it renders in front of sibling windows (SDK 1.7.0+).
+    /// </summary>
+    /// <returns><c>true</c> if the window is now topmost (or was already topmost); otherwise <c>false</c>.</returns>
+    bool BringToFront() => false;
 }
 
 /// <summary>

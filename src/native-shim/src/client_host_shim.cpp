@@ -2030,6 +2030,58 @@ NM_API nm_status_t NM_CALL nm_ui_inventory_set_cosmetics(int32_t cosmetics_tab) 
     return state().phase6.ui_inventory_set_cosmetics(cosmetics_tab);
 }
 
+NM_API int32_t NM_CALL nm_ui_control_set_text_tooltip(
+    void*       owner_ctrl,
+    const char* utf8_markup,
+    uint8_t     anchor_mode,
+    float       max_width) {
+    if (!state().initialized) return 0;
+    return state().phase6.ui_control_set_text_tooltip(owner_ctrl, utf8_markup, anchor_mode, max_width);
+}
+
+NM_API int32_t NM_CALL nm_ui_control_attach_tooltip(
+    void*   owner_ctrl,
+    void*   tooltip_ctrl,
+    uint8_t anchor_mode) {
+    if (!state().initialized) return 0;
+    return state().phase6.ui_control_attach_tooltip(owner_ctrl, tooltip_ctrl, anchor_mode);
+}
+
+NM_API int32_t NM_CALL nm_ui_control_set_header_tooltip(
+    void*       owner_ctrl,
+    const char* utf8_title,
+    const char* utf8_body,
+    uint8_t     header_style,
+    uint8_t     anchor_mode,
+    float       max_width) {
+    if (!state().initialized) return 0;
+    return state().phase6.ui_control_set_header_tooltip(
+        owner_ctrl, utf8_title, utf8_body, header_style, anchor_mode, max_width);
+}
+
+NM_API int32_t NM_CALL nm_ui_control_set_item_tooltip(
+    void*    owner_ctrl,
+    uint32_t inv_id,
+    uint32_t item_id,
+    uint8_t  anchor_mode) {
+    if (!state().initialized) return 0;
+    return state().phase6.ui_control_set_item_tooltip(owner_ctrl, inv_id, item_id, anchor_mode);
+}
+
+NM_API int32_t NM_CALL nm_ui_control_remove_tooltip(
+    void*   owner_ctrl,
+    uint8_t anchor_mode) {
+    if (!state().initialized) return 0;
+    return state().phase6.ui_control_remove_tooltip(owner_ctrl, anchor_mode);
+}
+
+NM_API int32_t NM_CALL nm_ui_button_set_flashing(
+    void*   button_ctrl,
+    int32_t enabled) {
+    if (!state().initialized) return 0;
+    return state().phase6.ui_button_set_flashing(button_ctrl, enabled);
+}
+
 NM_API nm_status_t NM_CALL nm_audio_play_ogg_3d(
     const char* virtual_or_disk_path_utf8,
     float       x,

@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -1176,6 +1177,43 @@ void NM_CALL hook_socket_send_locked_post(nm_hook_context_t* /*ctx*/, void* /*ud
 
 #endif // _WIN32
 
+// Inventory+0x188 is a map keyed by item ID, not by cell. Share the bounded in-order walk
+// between enumeration, item tooltip lookup, and use-mode lookup. A visitor can stop before reading unrelated items.
+template <typename Visitor>
+void visit_inventory_slots(const void* inventory, size_t map_off, Visitor visit) {
+    void* head = nullptr;
+    uint64_t count = 0;
+    if (!read_mem_p6(inventory, map_off, head) || !head ||
+        !read_mem_p6(inventory, map_off + 0x08u, count) || count == 0 || count > 4096u) return;
+    void* cur = nullptr;
+    if (!read_mem_p6(head, 0x08u, cur)) return;
+    void* stack[64];
+    size_t top = 0;
+    for (uint64_t visited = 0; visited < count; ++visited) {
+        while (cur && cur != head) {
+            uint8_t is_nil = 1;
+            if (!read_mem_p6(cur, 0x19u, is_nil) || is_nil) break;
+            if (top == 64u) return;
+            stack[top++] = cur;
+            if (!read_mem_p6(cur, 0x00u, cur)) return;
+        }
+        if (top == 0) return;
+        void* node = stack[--top];
+        uint32_t id = 0;
+        void* slot = nullptr;
+        void* entity = nullptr;
+        if (read_mem_p6(node, 0x20u, id) && read_mem_p6(node, 0x28u, slot) &&
+            read_mem_p6(slot, 0x00u, entity) && entity) {
+            int32_t x = -1;
+            int32_t y = -1;
+            (void)read_mem_p6(slot, 0x08u, x);
+            (void)read_mem_p6(slot, 0x0Cu, y);
+            if (!visit(id, entity, x, y)) return;
+        }
+        if (!read_mem_p6(node, 0x10u, cur)) return;
+    }
+}
+
 } // namespace
 
 Phase6Services::~Phase6Services() {
@@ -1780,6 +1818,922 @@ nm_status_t Phase6Services::ui_inventory_set_cosmetics(int32_t cosmetics_tab) co
 #endif
 }
 
+int32_t Phase6Services::ui_control_set_text_tooltip(
+    void*       owner_ctrl,
+    const char* utf8_markup,
+    uint8_t     anchor_mode,
+    float       max_width) const {
+    if (!owner_ctrl || anchor_mode > 5u) return 0;
+    if (utf8_markup == nullptr || utf8_markup[0] == '\0') {
+        return ui_control_remove_tooltip(owner_ctrl, anchor_mode);
+    }
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return 0;
+    const uint64_t pool_addr        = sym_addr_p6(build_id_, image_base_, "ui.control_pool");
+    const uint64_t tt_create_addr   = sym_addr_p6(build_id_, image_base_, "ui.text_tooltip_create");
+    const uint64_t add_tooltip_addr = sym_addr_p6(build_id_, image_base_, "ui.control_add_tooltip");
+    const uint64_t ws_assign_addr   = sym_addr_p6(build_id_, image_base_, "runtime.wstring_assign");
+    if (pool_addr == 0 || tt_create_addr == 0 || add_tooltip_addr == 0 || ws_assign_addr == 0) {
+        return 0;
+    }
+
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        uint64_t      pool_addr;
+        uint64_t      tt_create_addr;
+        uint64_t      add_tooltip_addr;
+        void*         owner;
+        std::wstring  wide;
+        uint8_t       anchor_mode;
+        float         max_width;
+    } ctx{
+        build_id_,
+        image_base_,
+        pool_addr,
+        tt_create_addr,
+        add_tooltip_addr,
+        owner_ctrl,
+        utf8_to_wide_p6(utf8_markup),
+        anchor_mode,
+        max_width,
+    };
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!ptr_readable_p6(c->owner, 0x208u)) return -1;
+
+        const size_t flags_off = off_or_p6(c->bid, "ui.control.flags", 0x1E8u);
+        uint32_t flags = 0u;
+        if (!read_mem_p6(c->owner, flags_off, flags)) return -1;
+        // Bit 23 (0x800000) is set on tooltip controls themselves; Control::AddTooltip rejects attaching to them.
+        if ((flags & 0x800000u) != 0u) return -2;
+
+        auto apply_text_and_width = [&](void* tip) -> bool {
+            if (!tip || !ptr_readable_p6(tip, 0x2A0u)) return false;
+            if (c->max_width > 0.0f && ptr_readable_p6(static_cast<uint8_t*>(tip) + 0x278u, sizeof(float))) {
+                std::memcpy(static_cast<uint8_t*>(tip) + 0x278u, &c->max_width, sizeof(float));
+            }
+            const size_t text_off = off_or_p6(c->bid, "ui.label.text_interface", 0x298u);
+            void* sub = static_cast<uint8_t*>(tip) + text_off;
+            void** svt = nullptr;
+            if (!read_mem_p6(sub, 0, svt) || !svt || !ptr_readable_p6(svt, 3u * sizeof(void*)) || !svt[2]) {
+                return false;
+            }
+            alignas(16) MsvcWString16 ws{};
+            init_msvc_ws_p6(c->bid, c->base, ws, c->wide);
+            // TextTooltip+0x298 vtable[2] is Label::SetText (0x18c2c10), which takes std::wstring by value
+            // and tail-calls runtime.wstring_destroy (0x134500) on &ws before returning — do NOT double-free ws.
+            using SetTextFn = void(NM_CALL*)(void*, const void*);
+            reinterpret_cast<SetTextFn>(svt[2])(sub, &ws);
+            return true;
+        };
+
+        // Reuse an existing TextTooltip (slab size 0x6B8 at +0x08) attached for this anchor_mode to avoid churn.
+        constexpr size_t   kTooltipEntryStride = 24u;
+        constexpr uint64_t kTextTooltipSize    = 0x6B8ull;
+        const size_t tb_off = off_or_p6(c->bid, "ui.control.tooltips_begin", 0x1F8u);
+        const size_t te_off = off_or_p6(c->bid, "ui.control.tooltips_end", 0x200u);
+        uint8_t* begin = nullptr;
+        uint8_t* end   = nullptr;
+        if (read_mem_p6(c->owner, tb_off, begin) &&
+            read_mem_p6(c->owner, te_off, end) &&
+            begin && end && end >= begin) {
+            const size_t count = std::min<size_t>(
+                static_cast<size_t>(end - begin) / kTooltipEntryStride, 16u);
+            for (size_t i = 0; i < count; ++i) {
+                const uint8_t* entry = begin + i * kTooltipEntryStride;
+                uint8_t entry_anchor = 0xFFu;
+                if (!read_mem_p6(entry, 0x10u, entry_anchor) || entry_anchor != c->anchor_mode) {
+                    continue;
+                }
+                void* existing_tip = nullptr;
+                uint64_t slab_size = 0ull;
+                if (read_mem_p6(entry, 0x00u, existing_tip) &&
+                    existing_tip &&
+                    read_mem_p6(existing_tip, 0x08u, slab_size) &&
+                    slab_size == kTextTooltipSize) {
+                    return apply_text_and_width(existing_tip) ? 0 : -5;
+                }
+            }
+        }
+
+        using PoolFn   = void*(NM_CALL*)();
+        using CreateFn = void*(NM_CALL*)(void*);
+        void* pool = reinterpret_cast<PoolFn>(static_cast<uintptr_t>(c->pool_addr))();
+        if (!pool) return -3;
+        void* tip = reinterpret_cast<CreateFn>(static_cast<uintptr_t>(c->tt_create_addr))(pool);
+        if (!tip) return -4;
+        if (!apply_text_and_width(tip)) return -5;
+
+        // Ensure Control::HitTest mouse hit-testing (bit 19 / 0x80000 in Control+0x1e8) is enabled on owner_ctrl
+        // so hover works even on Labels, Pictures, and Frames that did not set handles_mouse in .ui.
+        if ((flags & 0x80000u) == 0u) {
+            const uint32_t new_flags = flags | 0x80000u;
+            std::memcpy(static_cast<uint8_t*>(c->owner) + flags_off, &new_flags, sizeof(new_flags));
+        }
+
+        const float offset_xy[2] = {0.0f, 0.0f};
+        using AddTooltipFn = void(NM_CALL*)(void*, uint8_t, void*, const float*, uint8_t, uint8_t, uint8_t, uint8_t);
+        reinterpret_cast<AddTooltipFn>(static_cast<uintptr_t>(c->add_tooltip_addr))(
+            c->owner, c->anchor_mode, tip, offset_xy, 1u, 0u, 0u, 0u);
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK || rc != 0) {
+        logger_logf("WARN", "[UI] ui_control_set_text_tooltip(owner=%p, anchor=%u) failed (st=%d, rc=%lld, msg='%s')",
+                    owner_ctrl, static_cast<unsigned>(anchor_mode), static_cast<int>(st),
+                    static_cast<long long>(rc), ex.message);
+        return 0;
+    }
+    return 1;
+#else
+    (void)max_width;
+    return 0;
+#endif
+}
+
+int32_t Phase6Services::ui_control_attach_tooltip(
+    void*   owner_ctrl,
+    void*   tooltip_ctrl,
+    uint8_t anchor_mode) const {
+    if (!owner_ctrl || !tooltip_ctrl || owner_ctrl == tooltip_ctrl || anchor_mode > 5u) return 0;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return 0;
+    const uint64_t add_tooltip_addr = sym_addr_p6(build_id_, image_base_, "ui.control_add_tooltip");
+    if (add_tooltip_addr == 0) return 0;
+
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      add_tooltip_addr;
+        void*         owner;
+        void*         tip;
+        uint8_t       anchor_mode;
+    } ctx{build_id_, add_tooltip_addr, owner_ctrl, tooltip_ctrl, anchor_mode};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!ptr_readable_p6(c->owner, 0x208u) || !ptr_readable_p6(c->tip, 0x208u)) return -1;
+
+        const size_t flags_off = off_or_p6(c->bid, "ui.control.flags", 0x1E8u);
+        uint32_t flags = 0u;
+        if (!read_mem_p6(c->owner, flags_off, flags)) return -1;
+        if ((flags & 0x800000u) != 0u) return -2;
+
+        if ((flags & 0x80000u) == 0u) {
+            const uint32_t new_flags = flags | 0x80000u;
+            std::memcpy(static_cast<uint8_t*>(c->owner) + flags_off, &new_flags, sizeof(new_flags));
+        }
+
+        const float offset_xy[2] = {0.0f, 0.0f};
+        using AddTooltipFn = void(NM_CALL*)(void*, uint8_t, void*, const float*, uint8_t, uint8_t, uint8_t, uint8_t);
+        reinterpret_cast<AddTooltipFn>(static_cast<uintptr_t>(c->add_tooltip_addr))(
+            c->owner, c->anchor_mode, c->tip, offset_xy, 1u, 0u, 0u, 0u);
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK || rc != 0) {
+        logger_logf("WARN", "[UI] ui_control_attach_tooltip(owner=%p, tip=%p, anchor=%u) failed (st=%d, rc=%lld, msg='%s')",
+                    owner_ctrl, tooltip_ctrl, static_cast<unsigned>(anchor_mode), static_cast<int>(st),
+                    static_cast<long long>(rc), ex.message);
+        return 0;
+    }
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int32_t Phase6Services::ui_control_set_header_tooltip(
+    void*       owner_ctrl,
+    const char* utf8_title,
+    const char* utf8_body,
+    uint8_t     header_style,
+    uint8_t     anchor_mode,
+    float       max_width) const {
+    if (!owner_ctrl || anchor_mode > 5u) return 0;
+    if (utf8_title == nullptr || utf8_title[0] == '\0') {
+        return ui_control_remove_tooltip(owner_ctrl, anchor_mode);
+    }
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return 0;
+    const uint64_t pool_addr          = sym_addr_p6(build_id_, image_base_, "ui.control_pool");
+    const uint64_t pool_alloc_addr    = sym_addr_p6(build_id_, image_base_, "ui.control_pool_get_alloc");
+    const uint64_t popup_ctor_addr    = sym_addr_p6(build_id_, image_base_, "ui.headered_popup_ctor");
+    const uint64_t popup_layout_addr  = sym_addr_p6(build_id_, image_base_, "ui.headered_popup_layout");
+    const uint64_t set_images_addr    = sym_addr_p6(build_id_, image_base_, "ui.three_part_header_set_images");
+    const uint64_t img_load_addr      = sym_addr_p6(build_id_, image_base_, "ui.image_handle_from_path");
+    const uint64_t flow_create_addr   = sym_addr_p6(build_id_, image_base_, "ui.flow_layout_create");
+    const uint64_t add_child_addr     = sym_addr_p6(build_id_, image_base_, "ui.add_child");
+    const uint64_t label_create_addr  = sym_addr_p6(build_id_, image_base_, "ui.label_create_and_add");
+    const uint64_t tt_create_addr     = sym_addr_p6(build_id_, image_base_, "ui.text_tooltip_create");
+    const uint64_t set_anchor_addr    = sym_addr_p6(build_id_, image_base_, "ui.control_set_anchor");
+    const uint64_t set_visible_addr   = sym_addr_p6(build_id_, image_base_, "ui.set_visible");
+    const uint64_t style_colour_addr  = sym_addr_p6(build_id_, image_base_, "ui.text_style_colour");
+    const uint64_t add_tooltip_addr   = sym_addr_p6(build_id_, image_base_, "ui.control_add_tooltip");
+    const uint64_t ws_assign_addr     = sym_addr_p6(build_id_, image_base_, "runtime.wstring_assign");
+    if (pool_addr == 0 || pool_alloc_addr == 0 || popup_ctor_addr == 0 || popup_layout_addr == 0 ||
+        set_images_addr == 0 || img_load_addr == 0 || flow_create_addr == 0 || add_child_addr == 0 ||
+        label_create_addr == 0 || tt_create_addr == 0 || set_anchor_addr == 0 || set_visible_addr == 0 ||
+        style_colour_addr == 0 || add_tooltip_addr == 0 || ws_assign_addr == 0) {
+        return 0;
+    }
+
+    const uint8_t clamped_style = (header_style <= 7u) ? header_style : 5u;
+
+    struct UiImageHandleP6 {
+        void* vtable;
+        void* image;
+    };
+    static_assert(sizeof(UiImageHandleP6) == 16u, "UiImageHandleP6 size");
+
+    struct ThreePartHeaderDescP6 {
+        UiImageHandleP6 left;
+        UiImageHandleP6 middle;
+        UiImageHandleP6 right;
+        uint8_t         vertical;
+        uint8_t         pad31[3];
+        float           scale_x;
+        float           scale_y;
+        uint32_t        pad3c;
+    };
+    static_assert(sizeof(ThreePartHeaderDescP6) == 0x40u, "ThreePartHeaderDescP6 size");
+    static_assert(offsetof(ThreePartHeaderDescP6, vertical) == 0x30u, "vertical offset");
+    static_assert(offsetof(ThreePartHeaderDescP6, scale_x) == 0x34u, "scale_x offset");
+    static_assert(offsetof(ThreePartHeaderDescP6, scale_y) == 0x38u, "scale_y offset");
+
+    struct ThreePartVariantDescP6 {
+        ThreePartHeaderDescP6 three;
+        uint8_t               variant_tag;
+        uint8_t               pad41[7];
+    };
+    static_assert(offsetof(ThreePartVariantDescP6, variant_tag) == 0x40u, "variant_tag offset");
+
+    struct WStringViewP6 {
+        const wchar_t* data;
+        size_t         length;
+    };
+
+    struct HeaderStyleSpec {
+        const wchar_t* left_path;
+        const wchar_t* mid_path;
+        const wchar_t* right_path;
+        const wchar_t* colour_style;
+        uint32_t       fallback_argb;
+        float          pad_x;
+    };
+
+    static constexpr HeaderStyleSpec kStyles[8] = {
+        {L"Art/2DArt/UIImages/InGame/ItemsHeaderWhiteLeft",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderWhiteMiddle",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderWhiteRight",
+         L"whiteitem", 0xFFC8C8C8u, 44.0f},
+        {L"Art/2DArt/UIImages/InGame/ItemsHeaderMagicLeft",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderMagicMiddle",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderMagicRight",
+         L"magicitem", 0xFF8888FFu, 44.0f},
+        {L"Art/2DArt/UIImages/InGame/ItemsHeaderRareSingleLineLeft",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderRareSingleLineMiddle",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderRareSingleLineRight",
+         L"rareitem", 0xFFFFFF77u, 44.0f},
+        {L"Art/2DArt/UIImages/InGame/ItemsHeaderUniqueSingleLineLeft",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderUniqueSingleLineMiddle",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderUniqueSingleLineRight",
+         L"uniqueitem", 0xFFAF6025u, 44.0f},
+        {L"Art/2DArt/UIImages/InGame/ItemsHeaderGemLeft",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderGemMiddle",
+         L"Art/2DArt/UIImages/InGame/ItemsHeaderGemRight",
+         L"gemitem", 0xFF1BA29Bu, 44.0f},
+        {L"Art/2DArt/UIImages/InGame/NormalPassiveHeaderLeft",
+         L"Art/2DArt/UIImages/InGame/NormalPassiveHeaderMiddle",
+         L"Art/2DArt/UIImages/InGame/NormalPassiveHeaderRight",
+         L"skillpopuptitle", 0xFFE8D8B0u, 60.0f},
+        {L"Art/2DArt/UIImages/InGame/NotablePassiveHeaderLeft",
+         L"Art/2DArt/UIImages/InGame/NotablePassiveHeaderMiddle",
+         L"Art/2DArt/UIImages/InGame/NotablePassiveHeaderRight",
+         L"skillpopuptitle", 0xFFE8D8B0u, 72.0f},
+        {L"Art/2DArt/UIImages/InGame/KeystonePassiveHeaderLeft",
+         L"Art/2DArt/UIImages/InGame/KeystonePassiveHeaderMiddle",
+         L"Art/2DArt/UIImages/InGame/KeystonePassiveHeaderRight",
+         L"skillpopuptitle", 0xFFE8D8B0u, 82.0f},
+    };
+
+    std::wstring title_wide = utf8_to_wide_p6(utf8_title);
+    if (title_wide.find(L'<') == std::wstring::npos) {
+        for (wchar_t& ch : title_wide) {
+            if (ch == L'{') ch = L'(';
+            else if (ch == L'}') ch = L')';
+        }
+        title_wide = L"<bigger>{" + title_wide + L"}";
+    }
+    const std::wstring body_wide = (utf8_body != nullptr && utf8_body[0] != '\0')
+        ? utf8_to_wide_p6(utf8_body)
+        : std::wstring{};
+
+    struct Ctx {
+        nm_build_id_t         bid;
+        uint64_t              base;
+        uint64_t              pool_addr;
+        uint64_t              pool_alloc_addr;
+        uint64_t              popup_ctor_addr;
+        uint64_t              popup_layout_addr;
+        uint64_t              set_images_addr;
+        uint64_t              img_load_addr;
+        uint64_t              flow_create_addr;
+        uint64_t              add_child_addr;
+        uint64_t              label_create_addr;
+        uint64_t              tt_create_addr;
+        uint64_t              set_anchor_addr;
+        uint64_t              set_visible_addr;
+        uint64_t              style_colour_addr;
+        uint64_t              add_tooltip_addr;
+        const HeaderStyleSpec* spec;
+        void*                 owner;
+        std::wstring          title_wide;
+        std::wstring          body_wide;
+        uint8_t               header_style;
+        uint8_t               anchor_mode;
+        float                 max_width;
+    } ctx{
+        build_id_,
+        image_base_,
+        pool_addr,
+        pool_alloc_addr,
+        popup_ctor_addr,
+        popup_layout_addr,
+        set_images_addr,
+        img_load_addr,
+        flow_create_addr,
+        add_child_addr,
+        label_create_addr,
+        tt_create_addr,
+        set_anchor_addr,
+        set_visible_addr,
+        style_colour_addr,
+        add_tooltip_addr,
+        &kStyles[clamped_style],
+        owner_ctrl,
+        std::move(title_wide),
+        body_wide,
+        clamped_style,
+        anchor_mode,
+        (max_width > 0.0f) ? max_width : 460.0f,
+    };
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!ptr_readable_p6(c->owner, 0x208u)) return -1;
+
+        const size_t flags_off = off_or_p6(c->bid, "ui.control.flags", 0x1E8u);
+        uint32_t flags = 0u;
+        if (!read_mem_p6(c->owner, flags_off, flags)) return -1;
+        if ((flags & 0x800000u) != 0u) return -2;
+
+        using PoolFn           = void*(NM_CALL*)();
+        using PoolGetAllocFn   = void*(NM_CALL*)(void*, size_t);
+        using AllocVtableFn    = void*(NM_CALL*)(void*, size_t);
+        using PopupCtorFn      = void*(NM_CALL*)(void*, ThreePartHeaderDescP6*);
+        using PopupLayoutFn    = void(NM_CALL*)(void*);
+        using SetImagesFn      = void(NM_CALL*)(void*, ThreePartVariantDescP6*);
+        using ImageLoadFn      = void*(NM_CALL*)(UiImageHandleP6*, const wchar_t*);
+        using FlowCreateFn     = void*(NM_CALL*)(void*);
+        using AddChildFn       = void(NM_CALL*)(void*, uint64_t, void*);
+        using LabelCreateAddFn = void*(NM_CALL*)(void*);
+        using TextTipCreateFn  = void*(NM_CALL*)(void*);
+        using SetAnchorFn      = void(NM_CALL*)(void*, uint8_t, float, uint8_t, float);
+        using SetVisibleFn     = void(NM_CALL*)(void*, uint8_t);
+        using StyleColourFn    = uint32_t(NM_CALL*)(const WStringViewP6*);
+        using AddTooltipFn     = void(NM_CALL*)(void*, uint8_t, void*, const float*, uint8_t, uint8_t, uint8_t, uint8_t);
+
+        auto lookup_colour = [&](const wchar_t* name, uint32_t fallback) -> uint32_t {
+            WStringViewP6 sv{name, std::wcslen(name)};
+            const uint32_t col = reinterpret_cast<StyleColourFn>(static_cast<uintptr_t>(c->style_colour_addr))(&sv);
+            return (col != 0u) ? col : fallback;
+        };
+
+        auto load_three_part = [&](ThreePartHeaderDescP6& d) {
+            std::memset(&d, 0, sizeof(d));
+            auto load_fn = reinterpret_cast<ImageLoadFn>(static_cast<uintptr_t>(c->img_load_addr));
+            load_fn(&d.left, c->spec->left_path);
+            load_fn(&d.middle, c->spec->mid_path);
+            load_fn(&d.right, c->spec->right_path);
+            d.vertical = 0u;
+            d.scale_x = 1.0f;
+            d.scale_y = 1.0f;
+        };
+
+        auto set_anchor = [&](void* ctrl, uint8_t xa, float xo, uint8_t ya, float yo) {
+            auto* b = static_cast<uint8_t*>(ctrl);
+            b[0x158u] = xa;
+            std::memcpy(b + 0x15Cu, &xo, sizeof(float));
+            b[0x160u] = ya;
+            std::memcpy(b + 0x164u, &yo, sizeof(float));
+            reinterpret_cast<SetAnchorFn>(static_cast<uintptr_t>(c->set_anchor_addr))(ctrl, xa, xo, ya, yo);
+        };
+
+        auto set_auto_size = [&](void* ctrl, uint8_t enabled) {
+            void* lay = static_cast<uint8_t*>(ctrl) + 0x220u;
+            void** lvt = nullptr;
+            if (read_mem_p6(lay, 0, lvt) && lvt && ptr_readable_p6(lvt, 3u * sizeof(void*)) && lvt[2]) {
+                using SetAutoSizeFn = void(NM_CALL*)(void*, uint8_t);
+                reinterpret_cast<SetAutoSizeFn>(lvt[2])(lay, enabled);
+            }
+        };
+
+        auto set_padding = [&](void* ctrl, float l, float t, float r, float b) {
+            void* lay = static_cast<uint8_t*>(ctrl) + 0x220u;
+            void** lvt = nullptr;
+            if (read_mem_p6(lay, 0, lvt) && lvt && ptr_readable_p6(lvt, 12u * sizeof(void*)) && lvt[11]) {
+                alignas(16) const float pad[4] = {l, t, r, b};
+                using SetPadFn = void(NM_CALL*)(void*, const float*);
+                reinterpret_cast<SetPadFn>(lvt[11])(lay, pad);
+            }
+        };
+
+        auto layout_update = [&](void* ctrl) {
+            void* lay = static_cast<uint8_t*>(ctrl) + 0x220u;
+            void** lvt = nullptr;
+            if (read_mem_p6(lay, 0, lvt) && lvt && ptr_readable_p6(lvt, 9u * sizeof(void*)) && lvt[8]) {
+                using LayUpdFn = void(NM_CALL*)(void*);
+                reinterpret_cast<LayUpdFn>(lvt[8])(lay);
+            }
+        };
+
+        auto set_label_fg = [&](void* label, uint32_t argb) {
+            void* sub = static_cast<uint8_t*>(label) + 0x228u;
+            void** svt = nullptr;
+            if (read_mem_p6(sub, 0, svt) && svt && ptr_readable_p6(svt, 4u * sizeof(void*)) && svt[3]) {
+                using SetFgFn = void(NM_CALL*)(void*, uint32_t);
+                reinterpret_cast<SetFgFn>(svt[3])(sub, argb);
+            }
+        };
+
+        auto set_label_align = [&](void* label, uint8_t align) {
+            const size_t text_off = off_or_p6(c->bid, "ui.label.text_interface", 0x298u);
+            void* sub = static_cast<uint8_t*>(label) + text_off;
+            void** svt = nullptr;
+            if (read_mem_p6(sub, 0, svt) && svt && ptr_readable_p6(svt, 4u * sizeof(void*)) && svt[3]) {
+                using SetAlignFn = void(NM_CALL*)(void*, uint8_t);
+                reinterpret_cast<SetAlignFn>(svt[3])(sub, align);
+            }
+        };
+
+        auto set_label_max_width = [&](void* label, float max_w) {
+            if (!ptr_readable_p6(static_cast<uint8_t*>(label) + 0x268u, 0x18u)) return;
+            float cur_max = 0.0f;
+            std::memcpy(&cur_max, static_cast<uint8_t*>(label) + 0x278u, sizeof(float));
+            if (cur_max != max_w) {
+                std::memcpy(static_cast<uint8_t*>(label) + 0x278u, &max_w, sizeof(float));
+                void** vt = nullptr;
+                if (read_mem_p6(label, 0, vt) && vt && ptr_readable_p6(vt, (0x320u / sizeof(void*)) + 1u) && vt[0x320u / sizeof(void*)]) {
+                    using VoidFn = void(NM_CALL*)(void*);
+                    reinterpret_cast<VoidFn>(vt[0x320u / sizeof(void*)])(label);
+                }
+                float cur_w = 0.0f;
+                std::memcpy(&cur_w, static_cast<uint8_t*>(label) + 0x268u, sizeof(float));
+                if (cur_w > max_w) {
+                    std::memcpy(static_cast<uint8_t*>(label) + 0x268u, &max_w, sizeof(float));
+                    if (vt && ptr_readable_p6(vt, (0x1A0u / sizeof(void*)) + 1u) && vt[0x1A0u / sizeof(void*)]) {
+                        using VoidFn = void(NM_CALL*)(void*);
+                        reinterpret_cast<VoidFn>(vt[0x1A0u / sizeof(void*)])(label);
+                    }
+                }
+            }
+        };
+
+        auto set_label_text = [&](void* label, const std::wstring& text) -> bool {
+            const size_t text_off = off_or_p6(c->bid, "ui.label.text_interface", 0x298u);
+            void* sub = static_cast<uint8_t*>(label) + text_off;
+            void** svt = nullptr;
+            if (!read_mem_p6(sub, 0, svt) || !svt || !ptr_readable_p6(svt, 3u * sizeof(void*)) || !svt[2]) {
+                return false;
+            }
+            alignas(16) MsvcWString16 ws{};
+            init_msvc_ws_p6(c->bid, c->base, ws, text);
+            using SetTextFn = void(NM_CALL*)(void*, const void*);
+            reinterpret_cast<SetTextFn>(svt[2])(sub, &ws);
+            return true;
+        };
+
+        auto first_child = [&](void* parent) -> void* {
+            void** cb = nullptr;
+            void** ce = nullptr;
+            if (!read_mem_p6(parent, 0xC0u, cb) || !read_mem_p6(parent, 0xC8u, ce) || !cb || !ce || ce <= cb) {
+                return nullptr;
+            }
+            void* ch = nullptr;
+            return read_mem_p6(cb, 0, ch) ? ch : nullptr;
+        };
+
+        const uint32_t title_colour = lookup_colour(c->spec->colour_style, c->spec->fallback_argb);
+        const uint32_t body_colour  = lookup_colour(L"default", 0xFF7F7F7Fu);
+
+        constexpr size_t   kTooltipEntryStride = 24u;
+        constexpr uint64_t kHeaderedPopupSize  = 0x258ull;
+        constexpr uint16_t kHeaderedTagMask    = 0xFF00u;
+        constexpr uint16_t kHeaderedTagBase    = 0x7700u;
+
+        // Reuse an existing LECE HeaderedPopup attached at anchor_mode to eliminate churn & hover flicker.
+        const size_t tb_off = off_or_p6(c->bid, "ui.control.tooltips_begin", 0x1F8u);
+        const size_t te_off = off_or_p6(c->bid, "ui.control.tooltips_end", 0x200u);
+        uint8_t* begin = nullptr;
+        uint8_t* end   = nullptr;
+        if (read_mem_p6(c->owner, tb_off, begin) &&
+            read_mem_p6(c->owner, te_off, end) &&
+            begin && end && end >= begin) {
+            const size_t count = std::min<size_t>(
+                static_cast<size_t>(end - begin) / kTooltipEntryStride, 16u);
+            for (size_t i = 0; i < count; ++i) {
+                const uint8_t* entry = begin + i * kTooltipEntryStride;
+                uint8_t entry_anchor = 0xFFu;
+                if (!read_mem_p6(entry, 0x10u, entry_anchor) || entry_anchor != c->anchor_mode) {
+                    continue;
+                }
+                void* existing_tip = nullptr;
+                uint64_t slab_size = 0ull;
+                uint16_t tip_tag   = 0u;
+                if (read_mem_p6(entry, 0x00u, existing_tip) &&
+                    existing_tip &&
+                    ptr_readable_p6(existing_tip, 0x240u) &&
+                    read_mem_p6(existing_tip, 0x08u, slab_size) &&
+                    slab_size == kHeaderedPopupSize &&
+                    read_mem_p6(existing_tip, 0x1D8u, tip_tag) &&
+                    (tip_tag & kHeaderedTagMask) == kHeaderedTagBase) {
+                    void* header_ctrl = nullptr;
+                    void* body_ctrl   = nullptr;
+                    if (read_mem_p6(existing_tip, 0x230u, header_ctrl) &&
+                        read_mem_p6(existing_tip, 0x238u, body_ctrl) &&
+                        header_ctrl && body_ctrl) {
+                        void* title_stack = first_child(header_ctrl);
+                        void* title_label = title_stack ? first_child(title_stack) : nullptr;
+                        void* body_label  = first_child(body_ctrl);
+                        if (title_stack && title_label && body_label) {
+                            if ((tip_tag & 0x0Fu) != c->header_style) {
+                                ThreePartVariantDescP6 vdesc{};
+                                load_three_part(vdesc.three);
+                                vdesc.variant_tag = 0u;
+                                reinterpret_cast<SetImagesFn>(static_cast<uintptr_t>(c->set_images_addr))(
+                                    header_ctrl, &vdesc);
+                                set_padding(title_stack, c->spec->pad_x, 0.0f, c->spec->pad_x, 0.0f);
+                                const uint16_t new_tag = static_cast<uint16_t>(kHeaderedTagBase | c->header_style);
+                                std::memcpy(static_cast<uint8_t*>(existing_tip) + 0x1D8u, &new_tag, sizeof(new_tag));
+                            }
+                            set_label_fg(title_label, title_colour);
+                            if (!set_label_text(title_label, c->title_wide)) return -6;
+                            set_label_max_width(body_label, c->max_width);
+                            if (!set_label_text(body_label, c->body_wide)) return -7;
+                            const uint32_t opaque_bg = 0xFA08090Du;
+                            std::memcpy(static_cast<uint8_t*>(existing_tip) + 0x220u, &opaque_bg, sizeof(opaque_bg));
+                            reinterpret_cast<SetVisibleFn>(static_cast<uintptr_t>(c->set_visible_addr))(
+                                body_ctrl, c->body_wide.empty() ? 0u : 1u);
+                            layout_update(title_stack);
+                            reinterpret_cast<PopupLayoutFn>(static_cast<uintptr_t>(c->popup_layout_addr))(existing_tip);
+                            return 0;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Allocate a fresh 0x258 HeaderedPopup from PoE's ControlPool.
+        void* pool = reinterpret_cast<PoolFn>(static_cast<uintptr_t>(c->pool_addr))();
+        if (!pool) return -3;
+        void* pool_inner = nullptr;
+        if (!read_mem_p6(pool, 0, pool_inner) || !pool_inner) return -3;
+        void* alloc = reinterpret_cast<PoolGetAllocFn>(static_cast<uintptr_t>(c->pool_alloc_addr))(
+            pool_inner, static_cast<size_t>(kHeaderedPopupSize));
+        if (!alloc) return -3;
+        void** alloc_vt = nullptr;
+        if (!read_mem_p6(alloc, 0, alloc_vt) || !alloc_vt || !ptr_readable_p6(alloc_vt, 2u * sizeof(void*)) || !alloc_vt[1]) {
+            return -3;
+        }
+        void* mem = reinterpret_cast<AllocVtableFn>(alloc_vt[1])(alloc, static_cast<size_t>(kHeaderedPopupSize));
+        if (!mem) return -4;
+
+        ThreePartHeaderDescP6 hdesc{};
+        load_three_part(hdesc);
+        void* popup = reinterpret_cast<PopupCtorFn>(static_cast<uintptr_t>(c->popup_ctor_addr))(mem, &hdesc);
+        if (!popup) return -4;
+        std::memcpy(static_cast<uint8_t*>(popup) + 0x08u, &kHeaderedPopupSize, sizeof(kHeaderedPopupSize));
+        const uint16_t popup_tag = static_cast<uint16_t>(kHeaderedTagBase | c->header_style);
+        std::memcpy(static_cast<uint8_t*>(popup) + 0x1D8u, &popup_tag, sizeof(popup_tag));
+        const uint32_t opaque_bg = 0xFA08090Du;
+        std::memcpy(static_cast<uint8_t*>(popup) + 0x220u, &opaque_bg, sizeof(opaque_bg));
+
+        void* header_ctrl = nullptr;
+        void* body_ctrl   = nullptr;
+        if (!read_mem_p6(popup, 0x230u, header_ctrl) || !header_ctrl ||
+            !read_mem_p6(popup, 0x238u, body_ctrl) || !body_ctrl) {
+            return -5;
+        }
+
+        auto set_label_font = [&](void* label, void* font_ptr) {
+            if (!label || !font_ptr) return;
+            void** vt = nullptr;
+            if (read_mem_p6(label, 0, vt) && vt && ptr_readable_p6(vt, (0x138u / sizeof(void*)) + 1u) && vt[0x138u / sizeof(void*)]) {
+                using SetFontFn = void(NM_CALL*)(void*, void*);
+                reinterpret_cast<SetFontFn>(vt[0x138u / sizeof(void*)])(label, font_ptr);
+            }
+        };
+
+        // Build header title container (FlowLayout centered inside ThreePartHeaderFrame, matching 0x1409b7748).
+        static void* s_normal_font_donor = nullptr;
+        if (!s_normal_font_donor) {
+            s_normal_font_donor = reinterpret_cast<TextTipCreateFn>(static_cast<uintptr_t>(c->tt_create_addr))(pool);
+        }
+        void* normal_font = s_normal_font_donor ? (static_cast<uint8_t*>(s_normal_font_donor) + 0x170u) : nullptr;
+
+        void* title_stack = reinterpret_cast<FlowCreateFn>(static_cast<uintptr_t>(c->flow_create_addr))(pool);
+        if (!title_stack) return -5;
+        void** hcb = nullptr;
+        void** hce = nullptr;
+        (void)read_mem_p6(header_ctrl, 0xC0u, hcb);
+        (void)read_mem_p6(header_ctrl, 0xC8u, hce);
+        const uint64_t header_child_count = (hcb && hce && hce >= hcb) ? static_cast<uint64_t>(hce - hcb) : 0ull;
+        reinterpret_cast<AddChildFn>(static_cast<uintptr_t>(c->add_child_addr))(
+            static_cast<uint8_t*>(header_ctrl) + 0xB8u, header_child_count, title_stack);
+        set_padding(title_stack, c->spec->pad_x, 0.0f, c->spec->pad_x, 0.0f);
+        set_auto_size(title_stack, 1u);
+        set_anchor(title_stack, 5u, 0.0f, 5u, 0.0f);
+
+        void* title_label = reinterpret_cast<LabelCreateAddFn>(static_cast<uintptr_t>(c->label_create_addr))(
+            static_cast<uint8_t*>(title_stack) + 0xB8u);
+        if (!title_label) return -6;
+        set_label_font(title_label, normal_font);
+        set_anchor(title_label, 5u, 0.0f, 5u, 0.0f);
+        set_auto_size(title_label, 1u);
+        set_label_align(title_label, 4u);
+        set_label_fg(title_label, title_colour);
+        if (!set_label_text(title_label, c->title_wide)) return -6;
+
+        // Build body Label inside HeaderedPopup's body Frame (+0x238).
+        void* body_label = reinterpret_cast<LabelCreateAddFn>(static_cast<uintptr_t>(c->label_create_addr))(
+            static_cast<uint8_t*>(body_ctrl) + 0xB8u);
+        if (!body_label) return -7;
+        set_label_font(body_label, normal_font);
+        set_auto_size(body_label, 1u);
+        set_padding(body_label, 14.0f, 10.0f, 14.0f, 12.0f);
+        set_label_fg(body_label, body_colour);
+        set_label_max_width(body_label, c->max_width);
+        if (!set_label_text(body_label, c->body_wide)) return -7;
+        reinterpret_cast<SetVisibleFn>(static_cast<uintptr_t>(c->set_visible_addr))(
+            body_ctrl, c->body_wide.empty() ? 0u : 1u);
+
+        layout_update(title_stack);
+        layout_update(body_ctrl);
+        reinterpret_cast<PopupLayoutFn>(static_cast<uintptr_t>(c->popup_layout_addr))(popup);
+
+        // Ensure hit-testing bit (0x80000) is enabled on owner_ctrl so hover always fires.
+        if ((flags & 0x80000u) == 0u) {
+            const uint32_t new_flags = flags | 0x80000u;
+            std::memcpy(static_cast<uint8_t*>(c->owner) + flags_off, &new_flags, sizeof(new_flags));
+        }
+
+        const float offset_xy[2] = {0.0f, 0.0f};
+        reinterpret_cast<AddTooltipFn>(static_cast<uintptr_t>(c->add_tooltip_addr))(
+            c->owner, c->anchor_mode, popup, offset_xy, 1u, 0u, 0u, 0u);
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK || rc != 0) {
+        logger_logf("WARN", "[UI] ui_control_set_header_tooltip(owner=%p, style=%u, anchor=%u) failed (st=%d, rc=%lld, msg='%s')",
+                    owner_ctrl, static_cast<unsigned>(clamped_style), static_cast<unsigned>(anchor_mode),
+                    static_cast<int>(st), static_cast<long long>(rc), ex.message);
+        return 0;
+    }
+    return 1;
+#else
+    (void)utf8_body;
+    (void)header_style;
+    (void)max_width;
+    return 0;
+#endif
+}
+
+int32_t Phase6Services::ui_control_set_item_tooltip(
+    void*    owner_ctrl,
+    uint32_t inv_id,
+    uint32_t item_id,
+    uint8_t  anchor_mode) const {
+    if (!owner_ctrl || anchor_mode > 5u) return 0;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return 0;
+    const uint64_t cfg_init_addr       = sym_addr_p6(build_id_, image_base_, "ui.item_popup_config_init");
+    const uint64_t popup_create_addr   = sym_addr_p6(build_id_, image_base_, "ui.item_popup_create");
+    const uint64_t add_tooltip_addr    = sym_addr_p6(build_id_, image_base_, "ui.control_add_tooltip");
+    const uint64_t remove_tooltip_addr = sym_addr_p6(build_id_, image_base_, "ui.control_remove_tooltip");
+    const uint64_t base_comp_addr      = sym_addr_p6(build_id_, image_base_, "items.get_base_component");
+    if (cfg_init_addr == 0 || popup_create_addr == 0 || add_tooltip_addr == 0) {
+        return 0;
+    }
+
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        uint64_t      cfg_init_addr;
+        uint64_t      popup_create_addr;
+        uint64_t      add_tooltip_addr;
+        uint64_t      remove_tooltip_addr;
+        uint64_t      base_comp_addr;
+        void*         owner;
+        uint32_t      inv_id;
+        uint32_t      item_id;
+        uint8_t       anchor_mode;
+    } ctx{
+        build_id_,
+        image_base_,
+        cfg_init_addr,
+        popup_create_addr,
+        add_tooltip_addr,
+        remove_tooltip_addr,
+        base_comp_addr,
+        owner_ctrl,
+        inv_id,
+        item_id,
+        anchor_mode,
+    };
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!ptr_readable_p6(c->owner, 0x208u)) return -1;
+
+        const size_t flags_off = off_or_p6(c->bid, "ui.control.flags", 0x1E8u);
+        uint32_t flags = 0u;
+        if (!read_mem_p6(c->owner, flags_off, flags)) return -1;
+        // Bit 23 (0x800000) is set on tooltip controls themselves; Control::AddTooltip rejects attaching to them.
+        if ((flags & 0x800000u) != 0u) return -2;
+
+        LivePointersP6 lp = resolve_live_pointers_p6(c->bid, c->base);
+        if (!lp.instance_client) return -3;
+
+        SharedPtrRaw inv_sp{};
+        if (!lookup_inventory_p6(c->bid, c->base, lp.instance_client, c->inv_id, inv_sp) || !inv_sp.ptr) {
+            return -4;
+        }
+
+        void* item_entity = nullptr;
+        const size_t map_off = off_or_p6(c->bid, "items.inventory.slot_map", 0x188u);
+        visit_inventory_slots(inv_sp.ptr, map_off, [&](uint32_t id, void* entity, int32_t /*x*/, int32_t /*y*/) {
+            if (id == c->item_id && entity && ptr_readable_p6(entity, 0x10u)) {
+                item_entity = entity;
+                return false;
+            }
+            return true;
+        });
+        release_shared_ptr_p6(inv_sp);
+
+        if (!item_entity) return -5;
+
+        // ui.item_popup_create dereferences items.get_base_component(item_entity)+0x10 unconditionally.
+        if (c->base_comp_addr != 0) {
+            using GetBaseFn = void*(NM_CALL*)(void*);
+            if (!reinterpret_cast<GetBaseFn>(static_cast<uintptr_t>(c->base_comp_addr))(item_entity)) {
+                return -6;
+            }
+        }
+
+        // Construct ItemPopupConfig (0xA8 bytes) on stack matching 0x1401f7c94..0x1401f7d0e.
+        // MSVC x64 ABI passes structs > 8 bytes by value as a hidden pointer in R9, and the callee
+        // (ui.item_popup_create at 0x1416bbe10) calls ItemPopupConfig::~ItemPopupConfig (0x14016c850)
+        // on R9 at 0x1416bbfda before returning. Do NOT destroy cfg after item_popup_create returns.
+        alignas(16) uint8_t cfg[0xA8] = {};
+        using CfgInitFn = void*(NM_CALL*)(void*);
+        reinterpret_cast<CfgInitFn>(static_cast<uintptr_t>(c->cfg_init_addr))(cfg);
+        cfg[0] |= 0x02u; // bit 1 set (matches stock caller at 0x1401f7cd5)
+
+        using ItemPopupCreateFn = void*(NM_CALL*)(void*, void*, void*, void*);
+        void* popup = reinterpret_cast<ItemPopupCreateFn>(static_cast<uintptr_t>(c->popup_create_addr))(
+            lp.instance_client, item_entity, nullptr, cfg);
+        if (!popup) return -7;
+
+        // Ensure Control::HitTest mouse hit-testing (bit 19 / 0x80000 in Control+0x1e8) is enabled on owner_ctrl
+        // so hover works even on Labels, Pictures, and Frames that did not set handles_mouse in .ui.
+        if ((flags & 0x80000u) == 0u) {
+            const uint32_t new_flags = flags | 0x80000u;
+            std::memcpy(static_cast<uint8_t*>(c->owner) + flags_off, &new_flags, sizeof(new_flags));
+        }
+
+        if (c->remove_tooltip_addr != 0) {
+            using RemoveTooltipFn = void(NM_CALL*)(void*, uint8_t, uint8_t);
+            reinterpret_cast<RemoveTooltipFn>(static_cast<uintptr_t>(c->remove_tooltip_addr))(
+                c->owner, c->anchor_mode, 1u);
+        }
+
+        const float offset_xy[2] = {0.0f, 0.0f};
+        using AddTooltipFn = void(NM_CALL*)(void*, uint8_t, void*, const float*, uint8_t, uint8_t, uint8_t, uint8_t);
+        reinterpret_cast<AddTooltipFn>(static_cast<uintptr_t>(c->add_tooltip_addr))(
+            c->owner, c->anchor_mode, popup, offset_xy, 1u, 0u, 0u, 0u);
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK || rc != 0) {
+        logger_logf("WARN", "[UI] ui_control_set_item_tooltip(owner=%p, inv=%u, item=%u, anchor=%u) failed (st=%d, rc=%lld, msg='%s')",
+                    owner_ctrl, inv_id, item_id, static_cast<unsigned>(anchor_mode),
+                    static_cast<int>(st), static_cast<long long>(rc), ex.message);
+        return 0;
+    }
+    return 1;
+#else
+    (void)inv_id;
+    (void)item_id;
+    return 0;
+#endif
+}
+
+int32_t Phase6Services::ui_control_remove_tooltip(void* owner_ctrl, uint8_t anchor_mode) const {
+    if (!owner_ctrl || anchor_mode > 5u) return 0;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return 0;
+    const uint64_t fn_remove = sym_addr_p6(build_id_, image_base_, "ui.control_remove_tooltip");
+    if (fn_remove == 0) return 0;
+
+    struct Ctx {
+        uint64_t fn_remove;
+        void*    owner;
+        uint8_t  anchor_mode;
+    } ctx{fn_remove, owner_ctrl, anchor_mode};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!ptr_readable_p6(c->owner, 0x208u)) return -1;
+        using RemoveTooltipFn = void(NM_CALL*)(void*, uint8_t, uint8_t);
+        reinterpret_cast<RemoveTooltipFn>(static_cast<uintptr_t>(c->fn_remove))(c->owner, c->anchor_mode, 1u);
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK || rc != 0) {
+        logger_logf("WARN", "[UI] ui_control_remove_tooltip(owner=%p, anchor=%u) failed (st=%d, rc=%lld, msg='%s')",
+                    owner_ctrl, static_cast<unsigned>(anchor_mode), static_cast<int>(st),
+                    static_cast<long long>(rc), ex.message);
+        return 0;
+    }
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int32_t Phase6Services::ui_button_set_flashing(void* button_ctrl, int32_t enabled) const {
+    if (!button_ctrl) return 0;
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return 0;
+    const uint64_t fn_flash = sym_addr_p6(build_id_, image_base_, "ui.button_set_flashing");
+    if (fn_flash == 0) return 0;
+
+    struct Ctx {
+        uint64_t base;
+        uint64_t fn_flash;
+        void*    ctrl;
+        uint8_t  enabled;
+    } ctx{image_base_, fn_flash, button_ctrl, static_cast<uint8_t>(enabled ? 1u : 0u)};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!ptr_readable_p6(c->ctrl, 0x2C8u)) return -1;
+        uint64_t vt = 0ull;
+        if (!read_mem_p6(c->ctrl, 0x00u, vt) || vt < c->base ||
+            !ptr_readable_p6(reinterpret_cast<const void*>(static_cast<uintptr_t>(vt)), 0x180u)) {
+            return -2;
+        }
+        uint64_t slab_size = 0ull;
+        if (read_mem_p6(c->ctrl, 0x08u, slab_size) && slab_size != 0ull && slab_size < 0x2C8ull) {
+            return -2;
+        }
+        using SetFlashingFn = void(NM_CALL*)(void*, uint8_t);
+        reinterpret_cast<SetFlashingFn>(static_cast<uintptr_t>(c->fn_flash))(c->ctrl, c->enabled);
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK || rc != 0) {
+        logger_logf("WARN", "[UI] ui_button_set_flashing(btn=%p, enabled=%d) failed (st=%d, rc=%lld, msg='%s')",
+                    button_ctrl, enabled, static_cast<int>(st), static_cast<long long>(rc), ex.message);
+        return 0;
+    }
+    return 1;
+#else
+    (void)enabled;
+    return 0;
+#endif
+}
+
 // ============================================================================
 // Inventory, Stash & Enriched Item Snapshot
 // ============================================================================
@@ -1825,43 +2779,6 @@ nm_status_t Phase6Services::inv_get_info(uint32_t inv_id, nm_inventory_info_t* o
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
-}
-
-// Inventory+0x188 is a map keyed by item ID, not by cell. Share the bounded in-order walk
-// between enumeration and use-mode lookup. A visitor can stop before reading unrelated items.
-template <typename Visitor>
-static void visit_inventory_slots(const void* inventory, size_t map_off, Visitor visit) {
-    void* head = nullptr;
-    uint64_t count = 0;
-    if (!read_mem_p6(inventory, map_off, head) || !head ||
-        !read_mem_p6(inventory, map_off + 0x08u, count) || count == 0 || count > 4096u) return;
-    void* cur = nullptr;
-    if (!read_mem_p6(head, 0x08u, cur)) return;
-    void* stack[64];
-    size_t top = 0;
-    for (uint64_t visited = 0; visited < count; ++visited) {
-        while (cur && cur != head) {
-            uint8_t is_nil = 1;
-            if (!read_mem_p6(cur, 0x19u, is_nil) || is_nil) break;
-            if (top == 64u) return;
-            stack[top++] = cur;
-            if (!read_mem_p6(cur, 0x00u, cur)) return;
-        }
-        if (top == 0) return;
-        void* node = stack[--top];
-        uint32_t id = 0;
-        void* slot = nullptr;
-        void* entity = nullptr;
-        if (read_mem_p6(node, 0x20u, id) && read_mem_p6(node, 0x28u, slot) &&
-            read_mem_p6(slot, 0x00u, entity) && entity) {
-            int32_t x = -1;
-            int32_t y = -1;
-            (void)read_mem_p6(slot, 0x08u, x);
-            (void)read_mem_p6(slot, 0x0Cu, y);
-            if (!visit(id, entity, x, y)) return;
-        }
-        if (!read_mem_p6(node, 0x10u, cur)) return;
-    }
 }
 
 void* Phase6Services::find_source_cell(const void* inventory, size_t map_offset, nm_item_snapshot_t& item) noexcept {

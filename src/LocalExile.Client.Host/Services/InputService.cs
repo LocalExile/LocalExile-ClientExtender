@@ -774,7 +774,10 @@ public sealed class InputService : IInputService, IDisposable
     private long _nextHandlerId;
     private KeyModifiers _activeModifiers;
     private (int X, int Y) _mousePosition;
+    private bool _hasObservedMousePosition;
     private bool _disposed;
+
+    internal event Action<MouseButton>? SuppressedMouseUp;
 
     /// <summary>Creates a new <see cref="InputService"/>.</summary>
     public InputService(INativeBridge bridge, KeybindRegistry keybinds)
@@ -794,6 +797,8 @@ public sealed class InputService : IInputService, IDisposable
 
     /// <inheritdoc/>
     public (int X, int Y) MousePosition => _mousePosition;
+
+    internal bool HasObservedMousePosition => Volatile.Read(ref _hasObservedMousePosition);
 
     /// <inheritdoc/>
     public IKeybindRegistry Keybinds => _keybinds;
@@ -998,6 +1003,7 @@ public sealed class InputService : IInputService, IDisposable
 
         _activeModifiers = args.Modifiers;
         _mousePosition = (args.X, args.Y);
+        Volatile.Write(ref _hasObservedMousePosition, true);
         bool textFocused = args.IsTextInputFocused || _bridge.IsTextInputFocused();
 
         if (args.Button != MouseButton.None)
@@ -1027,6 +1033,9 @@ public sealed class InputService : IInputService, IDisposable
 
             if (wasSuppressed)
             {
+                try { SuppressedMouseUp?.Invoke(args.Button); }
+                catch { }
+
                 _keybinds.TryDispatchMouseUp(args.Button, args.Modifiers, textFocused);
                 args.Handled = true;
                 return true;

@@ -46,9 +46,25 @@ public sealed record TooltipSection(
 }
 
 /// <summary>
-/// Complete custom tooltip payload displayed by <see cref="ITooltipService.ShowTooltip"/> or <see cref="ITooltipService.AttachTooltip"/>.
+/// Visual presentation style for a custom tooltip rendered by <see cref="ITooltipService"/> (SDK 1.7.0+).
 /// </summary>
-/// <param name="Title">Header title line displayed at the top of the tooltip.</param>
+public enum TooltipStyle
+{
+    /// <summary>Rich framed tooltip with header title, gold border, and multi-line body sections (default).</summary>
+    Rich = 0,
+
+    /// <summary>
+    /// Minimal translucent black PoE HUD tooltip bar (<c>argb(236, 0, 0, 0)</c>, no border, centered single line),
+    /// matching stock Path of Exile HUD tooltips such as <c>"11 Passive Skill Points available"</c>.
+    /// </summary>
+    Simple = 1,
+}
+
+/// <summary>
+/// Complete custom tooltip payload displayed by <see cref="ITooltipService.ShowTooltip"/>,
+/// <see cref="ITooltipService.ShowCursorTooltip"/>, or <see cref="ITooltipService.AttachTooltip"/>.
+/// </summary>
+/// <param name="Title">Header title line displayed at the top of the tooltip (or the single line in <see cref="TooltipStyle.Simple"/> mode).</param>
 /// <param name="Sections">Ordered body sections rendered beneath the title.</param>
 /// <param name="TitleColor">Optional explicit color expression for the header title.</param>
 /// <param name="Rarity">Item rarity tier controlling default header color when <paramref name="TitleColor"/> is omitted.</param>
@@ -58,6 +74,21 @@ public sealed record TooltipContent(
     string? TitleColor = null,
     ItemRarity Rarity = ItemRarity.Normal)
 {
+    /// <summary>
+    /// Whether the tooltip follows the live mouse cursor every frame at offset <c>(+18, +18)</c> VU,
+    /// automatically flipping left or above the cursor near viewport edges (SDK 1.7.0+).
+    /// When <c>null</c>, <see cref="ITooltipService.AttachTooltip"/> and <see cref="ITooltipService.ShowCursorTooltip"/>
+    /// follow the cursor whenever live cursor coordinates are available, while
+    /// <see cref="ITooltipService.ShowTooltip"/> remains anchored at the supplied coordinates.
+    /// </summary>
+    public bool? FollowCursor { get; init; }
+
+    /// <summary>Visual presentation style (<see cref="TooltipStyle.Rich"/> or <see cref="TooltipStyle.Simple"/>) (SDK 1.7.0+).</summary>
+    public TooltipStyle Style { get; init; } = TooltipStyle.Rich;
+
+    /// <summary>Optional explicit tooltip width in virtual UI units (<c>null</c> uses the style default or auto-fitted width) (SDK 1.7.0+).</summary>
+    public float? Width { get; init; }
+
     /// <summary>Creates a <see cref="TooltipContent"/> with a single body section built from <paramref name="lines"/>.</summary>
     public static TooltipContent FromLines(
         string title,
@@ -72,6 +103,20 @@ public sealed record TooltipContent(
             : [];
         return new TooltipContent(title ?? string.Empty, sections, titleColor, rarity);
     }
+
+    /// <summary>
+    /// Creates a minimal PoE HUD-style single-line tooltip (<see cref="TooltipStyle.Simple"/>) with a pure
+    /// translucent black backdrop (<c>argb(236, 0, 0, 0)</c>), no border, and centered text (SDK 1.7.0+).
+    /// </summary>
+    /// <param name="text">Single-line text to display.</param>
+    /// <param name="color">Optional color expression (defaults to <c>Colours.White</c>).</param>
+    /// <param name="followCursor">Optional cursor-following override (<c>null</c> uses the caller's default).</param>
+    public static TooltipContent Simple(string text, string? color = null, bool? followCursor = null) =>
+        new(text ?? string.Empty, [], color ?? "Colours.White", ItemRarity.Normal)
+        {
+            Style = TooltipStyle.Simple,
+            FollowCursor = followCursor,
+        };
 }
 
 /// <summary>
@@ -140,13 +185,25 @@ public interface ITooltipService
 
     /// <summary>
     /// Displays a custom anchored tooltip with its top-left corner at <c>(screenX, screenY)</c>, moved inside the
-    /// screen if it would not fit there.
+    /// screen if it would not fit there. If <see cref="TooltipContent.FollowCursor"/> is <c>true</c>, the tooltip
+    /// tracks the mouse cursor smoothly every frame instead.
     /// </summary>
     /// <param name="content">Tooltip title and sections to render. Lines too wide for the tooltip wrap at words; a
     /// title too wide is shortened with "...".</param>
     /// <param name="screenX">X in UI units, the same units as <see cref="IUiControl.Rect"/>.</param>
     /// <param name="screenY">Y in UI units, the same units as <see cref="IUiControl.Rect"/>.</param>
     void ShowTooltip(TooltipContent content, float screenX, float screenY);
+
+    /// <summary>
+    /// Displays a cursor-following custom tooltip at the current mouse cursor position (offset <c>(+18, +18)</c> VU,
+    /// flipping cleanly near viewport edges) and tracks the cursor every frame until hidden (SDK 1.7.0+).
+    /// </summary>
+    /// <param name="content">Tooltip payload to render.</param>
+    void ShowCursorTooltip(TooltipContent content)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        ShowTooltip(content.FollowCursor.HasValue ? content : content with { FollowCursor = true }, 0f, 0f);
+    }
 
     /// <summary>Hides the currently visible custom anchored tooltip overlay.</summary>
     void HideTooltip();

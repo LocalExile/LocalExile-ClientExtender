@@ -190,6 +190,7 @@ end
         {
             (typeof(LocalExile.Client.Host.Services.ToastService), "BuildToastOverlayUi"),
             (typeof(LocalExile.Client.Host.Services.TooltipService), "BuildTooltipOverlayUi"),
+            (typeof(LocalExile.Client.Host.Services.TooltipService), "BuildSimpleTooltipOverlayUi"),
             (typeof(LocalExile.Client.Host.Services.ModConfigMenuService), "BuildNativeFallbackUi"),
             (typeof(LocalExile.Client.Host.Services.ModConfigMenuService), "BuildFallbackModsButtonUi"),
         })

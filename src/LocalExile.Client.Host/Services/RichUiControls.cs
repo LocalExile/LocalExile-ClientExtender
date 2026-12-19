@@ -457,7 +457,7 @@ public sealed class UiComboBoxNode(string id, UiControlNode? parent) : UiControl
     }
 
     /// <inheritdoc/>
-    public int AddItem(string text, bool enabled = true, uint tag = 0)
+    public int AddItem(string text, bool enabled = true, uint argbColor = 0)
     {
         ThrowIfDestroyed();
         ArgumentNullException.ThrowIfNull(text);
@@ -465,7 +465,7 @@ public sealed class UiComboBoxNode(string id, UiControlNode? parent) : UiControl
         int idx = _items.Count;
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
-            int nativeIdx = NativeBridge.AddNativeUiComboBoxItem(NativeControlHandle, text, enabled, tag);
+            int nativeIdx = NativeBridge.AddNativeUiComboBoxItem(NativeControlHandle, text, enabled, argbColor);
             if (nativeIdx >= 0)
             {
                 idx = nativeIdx;

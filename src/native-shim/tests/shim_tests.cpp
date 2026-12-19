@@ -351,7 +351,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 541u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -520,7 +520,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 541u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -571,7 +571,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 541u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -580,7 +580,7 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 528u);
+        CHECK(tbl != nullptr && cnt == 541u);
         for (uint32_t i = 0; i < cnt; ++i) {
             if (tbl[i].kind == NM_SYM_CODE) {
                 CHECK(tbl[i].status != NM_SYM_STATUS_UNVERIFIED && tbl[i].rva != 0ull);
@@ -5337,7 +5337,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 541u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -5437,7 +5437,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 528u);
+    CHECK(host.symbol_count == 541u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -8019,16 +8019,40 @@ int test_tooltip_rebuild_identity_and_invalidation() {
     CHECK(Phase4Services::collect_and_invalidate_item_popups_raw(
               empty_uimgr.data(), inv_tip_lay, destroy_ws_cb, &tracker) == 0u);
 
-    // 4. Verify nm_tooltip_invalidate_hovered exported API contract.
+    // 4. Verify nm_tooltip_invalidate_hovered & native TextTooltip / Button::SetFlashing exported API contracts.
     uint32_t out_cnt = 99u;
     CHECK(nm_tooltip_invalidate_hovered(&out_cnt) == NM_ERR_NOT_INITIALIZED);
     CHECK(out_cnt == 0u);
     CHECK(nm_tooltip_invalidate_hovered(nullptr) == NM_ERR_NOT_INITIALIZED);
 
+    void* dummy_ctrl = reinterpret_cast<void*>(static_cast<uintptr_t>(0x12340000ull));
+    CHECK(nm_ui_control_set_text_tooltip(dummy_ctrl, "<title>{Test}", 1u, 0.0f) == 0);
+    CHECK(nm_ui_control_remove_tooltip(dummy_ctrl, 1u) == 0);
+    CHECK(nm_ui_button_set_flashing(dummy_ctrl, 1) == 0);
+
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
     out_cnt = 99u;
     CHECK(nm_tooltip_invalidate_hovered(&out_cnt) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(out_cnt == 0u);
+
+    // Verify all 5 native tooltip + flashing symbols resolve in the embedded address table.
+    nm_symbol_info_t tt_sym{};
+    CHECK(nm_lookup_symbol("ui.control_add_tooltip", &tt_sym) == NM_OK && tt_sym.rva == 0x18b2280ull);
+    CHECK(nm_lookup_symbol("ui.control_remove_tooltip", &tt_sym) == NM_OK && tt_sym.rva == 0x18b2760ull);
+    CHECK(nm_lookup_symbol("ui.text_tooltip_create", &tt_sym) == NM_OK && tt_sym.rva == 0x14b220ull);
+    CHECK(nm_lookup_symbol("ui.text_tooltip_ctor", &tt_sym) == NM_OK && tt_sym.rva == 0x18c8c20ull);
+    CHECK(nm_lookup_symbol("ui.button_set_flashing", &tt_sym) == NM_OK && tt_sym.rva == 0x18f33f0ull);
+
+    // Null / invalid anchor / synthetic build safely return 0.
+    CHECK(nm_ui_control_set_text_tooltip(nullptr, "<title>{Test}", 1u, 0.0f) == 0);
+    CHECK(nm_ui_control_set_text_tooltip(dummy_ctrl, "<title>{Test}", 6u, 0.0f) == 0);
+    CHECK(nm_ui_control_set_text_tooltip(dummy_ctrl, "<title>{Test}", 1u, 420.0f) == 0);
+    CHECK(nm_ui_control_set_text_tooltip(dummy_ctrl, "", 1u, 0.0f) == 0);
+    CHECK(nm_ui_control_remove_tooltip(nullptr, 1u) == 0);
+    CHECK(nm_ui_control_remove_tooltip(dummy_ctrl, 6u) == 0);
+    CHECK(nm_ui_control_remove_tooltip(dummy_ctrl, 1u) == 0);
+    CHECK(nm_ui_button_set_flashing(nullptr, 1) == 0);
+    CHECK(nm_ui_button_set_flashing(dummy_ctrl, 1) == 0);
     CHECK(nm_shutdown() == NM_OK);
 
     ++g_tests_passed;

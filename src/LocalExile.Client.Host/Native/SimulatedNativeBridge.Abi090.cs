@@ -444,6 +444,154 @@ public sealed partial class SimulatedNativeBridge
     }
 
     /// <inheritdoc/>
+    public bool SetNativeUiTextTooltip(nint control, string? poeMarkup, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above, float maxWidth = 0f)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(poeMarkup))
+        {
+            return ClearNativeUiTooltip(control, anchor);
+        }
+
+        lock (_gate)
+        {
+            if (_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) && !ctrl.Destroyed)
+            {
+                ctrl.NativeTooltips[anchor] = (poeMarkup, maxWidth);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool AttachNativeUiTooltip(nint control, nint tooltipControl, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero || tooltipControl == nint.Zero || control == tooltipControl || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) && !ctrl.Destroyed)
+            {
+                ctrl.AttachedNativeTooltips[anchor] = tooltipControl;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiHeaderTooltip(
+        nint control,
+        string? title,
+        string? bodyMarkup,
+        NativeTooltipHeaderStyle style = NativeTooltipHeaderStyle.Passive,
+        NativeTooltipAnchor anchor = NativeTooltipAnchor.Above,
+        float maxWidth = 460f)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(title))
+        {
+            return ClearNativeUiTooltip(control, anchor);
+        }
+
+        lock (_gate)
+        {
+            if (_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) && !ctrl.Destroyed)
+            {
+                ctrl.NativeHeaderTooltips[anchor] = (title, bodyMarkup, style, maxWidth);
+                ctrl.NativeTooltips.Remove(anchor);
+                ctrl.NativeItemTooltips.Remove(anchor);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiItemTooltip(
+        nint control,
+        uint inventoryId,
+        uint itemId,
+        NativeTooltipAnchor anchor = NativeTooltipAnchor.Above)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) && !ctrl.Destroyed)
+            {
+                ctrl.NativeItemTooltips[anchor] = (inventoryId, itemId);
+                ctrl.NativeTooltips.Remove(anchor);
+                ctrl.NativeHeaderTooltips.Remove(anchor);
+                ctrl.AttachedNativeTooltips.Remove(anchor);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool ClearNativeUiTooltip(nint control, NativeTooltipAnchor anchor = NativeTooltipAnchor.Above)
+    {
+        if (!EnableSimulatedNativeUi || control == nint.Zero || (byte)anchor > (byte)NativeTooltipAnchor.Center)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (_nativeUiControls.TryGetValue(control, out SimulatedNativeUiControl? ctrl) && !ctrl.Destroyed)
+            {
+                ctrl.NativeTooltips.Remove(anchor);
+                ctrl.NativeHeaderTooltips.Remove(anchor);
+                ctrl.NativeItemTooltips.Remove(anchor);
+                ctrl.AttachedNativeTooltips.Remove(anchor);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public bool SetNativeUiButtonFlashing(nint buttonControl, bool enabled)
+    {
+        if (!EnableSimulatedNativeUi || buttonControl == nint.Zero)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (_nativeUiControls.TryGetValue(buttonControl, out SimulatedNativeUiControl? ctrl) && !ctrl.Destroyed)
+            {
+                ctrl.IsFlashing = enabled;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc/>
     public string? GetNativeUiText(nint control)
     {
         if (!EnableSimulatedNativeUi || control == nint.Zero)
@@ -490,7 +638,24 @@ public sealed partial class SimulatedNativeBridge
         {
             if (_nativeUiControls.TryGetValue(childControl, out SimulatedNativeUiControl? ctrl) && !ctrl.Destroyed)
             {
+                List<SimulatedNativeUiControl> siblings =
+                [
+                    .. _nativeUiControls.Values
+                        .Where(c => !c.Destroyed && c.ParentHandle == parentControl && c.Handle != childControl)
+                        .OrderBy(c => c.ChildOrderSequence != 0 ? c.ChildOrderSequence : (long)c.Handle)
+                        .ThenBy(c => c.Handle),
+                ];
+
                 ctrl.ParentHandle = parentControl;
+                int insertIdx = index < 0 || index > siblings.Count ? siblings.Count : index;
+                siblings.Insert(insertIdx, ctrl);
+
+                long seq = 1;
+                foreach (SimulatedNativeUiControl sibling in siblings)
+                {
+                    sibling.ChildOrderSequence = seq++;
+                }
+
                 return true;
             }
         }
