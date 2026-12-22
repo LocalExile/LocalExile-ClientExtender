@@ -2574,6 +2574,7 @@ internal sealed class ScopedGameServices : IGameServices
         Player = player;
         PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
         AtlasWidgets = new TrackedAtlasWidgetService(runtime.AtlasWidgets, loader, mod, track);
+        LeagueCategory = new TrackedLeagueCategoryService(runtime.LeagueCategory, track);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -2650,6 +2651,7 @@ internal sealed class ScopedGameServices : IGameServices
     public ITerrainService Terrain => _runtime.Terrain;
     public IPassiveTreeService PassiveTree => _runtime.PassiveTree;
     public IAtlasWidgetService AtlasWidgets { get; }
+    public ILeagueCategoryService LeagueCategory { get; }
     public IPacketObserverService PacketObserver { get; }
 
     public event Action<float>? Frame
@@ -2667,6 +2669,18 @@ internal sealed class ScopedGameServices : IGameServices
             {
                 _loader.UnregisterFrameCallback(_mod, value);
             }
+        }
+    }
+
+    internal sealed class TrackedLeagueCategoryService(ILeagueCategoryService inner, Action<IDisposable> track) : ILeagueCategoryService
+    {
+        public bool IsAvailable => inner.IsAvailable;
+
+        public IDisposable Override(LeagueCategoryUse use, int category)
+        {
+            IDisposable handle = inner.Override(use, category);
+            track(handle);
+            return handle;
         }
     }
 

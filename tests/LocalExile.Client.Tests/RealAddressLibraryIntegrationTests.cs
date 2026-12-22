@@ -80,7 +80,7 @@ public sealed class RealAddressLibraryIntegrationTests
             Assert.True(lib.MatchesExecutableSha256(expectedSha));
             Assert.False(lib.MatchesExecutableSha256(otherSha));
 
-            Assert.Equal(559, lib.Entries.Count);
+            Assert.Equal(570, lib.Entries.Count);
             AddressEntry[] unverified = lib.Entries.Where(static e => !e.IsVerified).ToArray();
             Assert.Equal(27, unverified.Length);
             Assert.Equal(14, unverified.Count(e => e.Kind == "code"));
@@ -103,7 +103,7 @@ public sealed class RealAddressLibraryIntegrationTests
                 Assert.True(lib.TryResolveRva(entry.Name, out ulong rva));
                 Assert.True(rva > 0);
             }
-            Assert.Equal(532, lib.Entries.Count(static e => e.IsVerified));
+            Assert.Equal(543, lib.Entries.Count(static e => e.IsVerified));
         }
 
         Assert.True(lib327984.TryResolveRva("rulesets.creator_table", out ulong rt79));
@@ -238,8 +238,8 @@ public sealed class RealAddressLibraryIntegrationTests
             }
             else
             {
-                // 3.29.3c verifies 532/559 symbols; 14 candidate action code sites + 13 unresolved data/vtable entries remain unverified.
-                Assert.Equal(532, loaded.Entries.Count(static e => e.IsVerified));
+                // 3.29.3c verifies 543/570 symbols; 14 candidate action code sites + 13 unresolved data/vtable entries remain unverified.
+                Assert.Equal(543, loaded.Entries.Count(static e => e.IsVerified));
                 Assert.All(loaded.Entries.Where(static e => !e.IsVerified && e.Kind != "code"), static e =>
                 {
                     Assert.Equal("unverified_3_29_3c", e.Status);

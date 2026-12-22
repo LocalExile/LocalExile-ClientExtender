@@ -360,7 +360,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         };
     }
 
-    private static void WriteCode(byte* address, byte[] bytes)
+    internal static void WriteCode(byte* address, byte[] bytes)
     {
         if (!VirtualProtect((nint)address, (nuint)bytes.Length, 0x40, out uint old))
         {
@@ -387,7 +387,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         }
     }
 
-    private static bool IsExecutableImage(byte* address, int length)
+    internal static bool IsExecutableImage(byte* address, int length)
     {
         const uint MemCommit = 0x1000, MemImage = 0x1000000;
         const uint ExecuteAny = 0x10 | 0x20 | 0x40 | 0x80; // PAGE_EXECUTE, _READ, _READWRITE, _WRITECOPY
