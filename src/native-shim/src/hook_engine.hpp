@@ -112,6 +112,7 @@ namespace hook_test {
 inline void (*before_widget_mutation)() = nullptr;
 #endif
 inline std::atomic<int>      fail_protect{0};        // VirtualProtect(RWX) on the target
+inline std::atomic<int>      fail_protect_check{0};  // the page is no longer writable once threads are frozen
 inline std::atomic<int>      fail_enumeration{0};    // NtGetNextThread ends with an error status
 inline std::atomic<int>      fail_thread_context{0}; // GetThreadContext on a frozen thread
 inline std::atomic<int>      fail_move_after{-1};    // moving a thread fails once this many were moved (-1: never)

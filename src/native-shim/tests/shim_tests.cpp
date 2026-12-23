@@ -8668,6 +8668,10 @@ int test_files_oodle_decompress() {
 // crosses a cache line, where a plain write can be seen half done. Every failure leaves both as they were.
 int test_patch_code() {
 #if defined(_WIN32)
+    // How a host asks for support: only Wine/Proton refuses before looking at the arguments.
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const bool is_wine = ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr;
+    CHECK(nm_patch_code(nullptr, 0) == (is_wine ? NM_ERR_NOT_SUPPORTED_ON_PLATFORM : NM_ERR_INVALID_ARG));
     ScopedForceThreadFreeze force_freeze;
     namespace ht = nativemods::hook_test;
     using nativemods::HookEngine;
@@ -8709,7 +8713,7 @@ int test_patch_code() {
         ok = nm_patch_code(redirect, 2) == NM_OK && call(world) == (51 << 8 | 51) && ht::last_frozen_threads.load() >= 1;
         ok = ok && nm_patch_code(restore, 2) == NM_OK && call(world) == (60 << 8 | 60);
     }
-    for (std::atomic<int>* fault : {&ht::fail_protect, &ht::fail_enumeration, &ht::fail_thread_context}) {
+    for (std::atomic<int>* fault : {&ht::fail_protect, &ht::fail_protect_check, &ht::fail_enumeration, &ht::fail_thread_context}) {
         fault->store(1);
         ok = ok && nm_patch_code(redirect, 2) == NM_ERR_ALLOC_FAILED && fault->load() == 0;
         fault->store(0);

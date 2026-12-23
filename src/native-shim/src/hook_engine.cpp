@@ -1631,6 +1631,15 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
 }
 
 nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t count) noexcept {
+#if defined(_WIN32)
+    // Never without the freeze: under Wine/Proton, where patch_prologue does without it, a write across a cache line could
+    // be run half done.
+    const NtApi& nt = nt_api();
+    if (!nt.next_thread || !nt.query_system ||
+        (nt.is_wine && !hook_test::force_thread_freeze.load(std::memory_order_relaxed))) {
+        return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    }
+#endif
     if (!patches || count == 0 || count > kMaxCodePatches) return NM_ERR_INVALID_ARG;
     for (uint32_t i = 0; i < count; ++i) {
         const nm_code_patch_t& p = patches[i];
@@ -1644,10 +1653,17 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
             }
         }
     }
+    // The caller's buffers are read here, so a bad pointer cannot fault while the threads are suspended.
+    uint8_t expected[kMaxCodePatches][kMaxCodePatchLength];
+    uint8_t bytes[kMaxCodePatches][kMaxCodePatchLength];
+    for (uint32_t i = 0; i < count; ++i) {
+        std::memcpy(expected[i], patches[i].expected, patches[i].length);
+        std::memcpy(bytes[i], patches[i].bytes, patches[i].length);
+    }
     auto at = [](const nm_code_patch_t& p) { return reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(p.address)); };
     auto all_expected = [&] {
         for (uint32_t i = 0; i < count; ++i) {
-            if (std::memcmp(at(patches[i]), patches[i].expected, patches[i].length) != 0) return false;
+            if (std::memcmp(at(patches[i]), expected[i], patches[i].length) != 0) return false;
         }
         return true;
     };
@@ -1664,15 +1680,9 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
     try {
         std::lock_guard<std::mutex> freeze_lock(g_freeze_mutex);
         g_freeze_failure = FreezeFailure{};
-        const NtApi& nt = nt_api();
-        // Without a freeze under Wine/Proton, for the reason given in patch_prologue.
-        const bool freeze = nt.next_thread && nt.query_system &&
-                            (!nt.is_wine || hook_test::force_thread_freeze.load(std::memory_order_relaxed));
-        if (freeze) {
-            const size_t want = count_other_threads(nt.next_thread) * 2 + 64;
-            if (g_freeze_threads.size() < want) g_freeze_threads.resize(want);
-            if (g_freeze_info.empty()) g_freeze_info.resize(64 * 1024);
-        }
+        const size_t want = count_other_threads(nt.next_thread) * 2 + 64;
+        if (g_freeze_threads.size() < want) g_freeze_threads.resize(want);
+        if (g_freeze_info.empty()) g_freeze_info.resize(64 * 1024);
 
         // Put back in reverse order: patches can share a page.
         struct Protections {
@@ -1704,7 +1714,7 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
         }
 
         size_t frozen = 0;
-        while (freeze) {
+        for (;;) {
             const FreezeResult r = freeze_other_threads(nt, g_freeze_threads.data(), g_freeze_threads.size(), frozen,
                                                         reinterpret_cast<uint8_t*>(g_freeze_info.data()),
                                                         g_freeze_info.size() * sizeof(uint64_t));
@@ -1716,12 +1726,25 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
         // Other threads are suspended from here to thaw_threads: no allocation, no logging, no throwing call.
         const auto frozen_at = std::chrono::steady_clock::now();
         auto thaw = [&] {
-            if (freeze) thaw_threads(g_freeze_threads.data(), frozen);
-            hook_test::last_freeze_ns.store(freeze ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                std::chrono::steady_clock::now() - frozen_at).count()) : 0u,
+            thaw_threads(g_freeze_threads.data(), frozen);
+            hook_test::last_freeze_ns.store(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - frozen_at).count()),
                                             std::memory_order_relaxed);
             hook_test::last_frozen_threads.store(static_cast<uint32_t>(frozen), std::memory_order_relaxed);
         };
+        // Another thread may have put a page's protection back before it was suspended.
+        for (uint32_t i = 0; i < count; ++i) {
+            for (uint64_t from = patches[i].address, end = from + patches[i].length; from < end;) {
+                MEMORY_BASIC_INFORMATION info;
+                if (take_injected_failure(hook_test::fail_protect_check) ||
+                    VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(from)), &info, sizeof(info)) == 0 ||
+                    (info.Protect != PAGE_EXECUTE_READWRITE && info.Protect != PAGE_EXECUTE_WRITECOPY)) {
+                    thaw();
+                    return failed("a page lost its write access", patches[i].address, 0, 0);
+                }
+                from = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info.BaseAddress)) + info.RegionSize;
+            }
+        }
         if (!all_expected()) {
             thaw();
             return NM_ERR_BYTE_MISMATCH;
@@ -1747,7 +1770,7 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
             }
         }
         for (uint32_t i = 0; i < count; ++i) {
-            std::memcpy(at(patches[i]), patches[i].bytes, patches[i].length);
+            std::memcpy(at(patches[i]), bytes[i], patches[i].length);
             FlushInstructionCache(GetCurrentProcess(), at(patches[i]), patches[i].length);
         }
         thaw();
@@ -1759,8 +1782,8 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
     // shortcut: no thread freeze off Windows (tests only; the shim ships on Windows).
     if (!all_expected()) return NM_ERR_BYTE_MISMATCH;
     for (uint32_t i = 0; i < count; ++i) {
-        if (write_protected_memory(at(patches[i]), patches[i].bytes, patches[i].length)) continue;
-        while (i-- > 0) write_protected_memory(at(patches[i]), patches[i].expected, patches[i].length);
+        if (write_protected_memory(at(patches[i]), bytes[i], patches[i].length)) continue;
+        while (i-- > 0) write_protected_memory(at(patches[i]), expected[i], patches[i].length);
         return NM_ERR_ALLOC_FAILED;
     }
     return NM_OK;

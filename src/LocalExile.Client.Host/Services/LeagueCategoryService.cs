@@ -60,7 +60,7 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
 
         if (!bridge.SupportsCodePatches)
         {
-            log("INFO", "league", "League category overrides are off: the native shim is older than this host.");
+            log("INFO", "league", "League category overrides are off: the native shim is older than this host, or this is Wine/Proton.");
             return;
         }
 
@@ -199,16 +199,22 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
             return true;
         }
 
-        try
+        for (int attempt = 1; ; attempt++) // suspending the client's threads can fail once and work the next time
         {
-            _patch(redirect ? use.Redirect : use.Restore);
-            use.Redirected = redirect;
-            return true;
-        }
-        catch (InvalidOperationException ex)
-        {
-            _log("ERROR", "league", $"The client's league category checks were not {(redirect ? "redirected" : "restored")}: {ex.Message}");
-            return false;
+            try
+            {
+                _patch(redirect ? use.Redirect : use.Restore);
+                use.Redirected = redirect;
+                return true;
+            }
+            catch (InvalidOperationException) when (attempt < 3)
+            {
+            }
+            catch (InvalidOperationException ex)
+            {
+                _log("ERROR", "league", $"The client's league category checks were not {(redirect ? "redirected" : "restored")}: {ex.Message}");
+                return false;
+            }
         }
     }
 

@@ -1555,7 +1555,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             : null;
 
     /// <inheritdoc/>
-    public bool SupportsCodePatches => s_patchCode is not null;
+    public bool SupportsCodePatches => s_patchCode is not null && s_patchCode(null, 0) != NmStatus.ErrNotSupportedOnPlatform;
 
     /// <inheritdoc/>
     public void PatchCode(IReadOnlyList<CodePatch> patches)

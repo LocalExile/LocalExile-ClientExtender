@@ -372,7 +372,7 @@ public interface ILeagueCategoryService
 
 | Property | Summary |
 |---|---|
-| `bool IsAvailable { get; }` | `true` when this client build supports the overrides and none failed to apply. After a failure every override, also one that was live, stops applying. |
+| `bool IsAvailable { get; }` | `true` when this client build supports the overrides (never under Wine or Proton) and no change to the client failed. After a failure every override, also one that was live, stops applying until the client restarts; a part that cannot be put back keeps its last category, which is tried again when another override ends. |
 
 **Methods:**
 

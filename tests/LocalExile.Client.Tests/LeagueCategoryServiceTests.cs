@@ -134,6 +134,23 @@ public sealed class LeagueCategoryServiceTests
     }
 
     [Fact]
+    public void AFailureThatPassesIsNotSeen()
+    {
+        using var code = new FakeCode();
+        using LeagueCategoryService service = code.Service();
+        int failures = 2;
+        code.Fails = (_, _) => failures-- > 0;
+
+        IDisposable handle = service.Override(LeagueCategoryUse.LeagueContent, 59);
+        Assert.Equal(59, code.CategoryAt(FakeCode.PinSite));
+        failures = 2;
+        handle.Dispose();
+        Assert.True(code.IsOriginal);
+        Assert.True(service.IsAvailable);
+        Assert.Empty(code.Errors);
+    }
+
+    [Fact]
     public void AFailedRestoreIsTriedAgain()
     {
         using var code = new FakeCode();
@@ -175,11 +192,40 @@ public sealed class LeagueCategoryServiceTests
         var scoped = new ScopedGameServices.TrackedLeagueCategoryService(service, owner);
 
         scoped.Override(LeagueCategoryUse.SentinelPanel, 51);
+        scoped.Override(LeagueCategoryUse.LeagueContent, 59);
         Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite));
+        Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite));
         await host.Loader.UnloadModAsync("league");
         Assert.True(code.IsOriginal);
 
         scoped.Override(LeagueCategoryUse.SentinelPanel, 51); // a late call of the unloaded mod
+        Assert.True(code.IsOriginal);
+        Assert.Empty(owner.TrackedDisposables);
+    }
+
+    [Fact]
+    public void AnOverrideStartedWhileTheModUnloadsEnds()
+    {
+        using var code = new FakeCode();
+        using LeagueCategoryService service = code.Service();
+        using var host = new ClientHostRuntime(code.Bridge);
+        host.Start();
+        LoadedClientMod owner = Load(host, "league");
+        var scoped = new ScopedGameServices.TrackedLeagueCategoryService(service, owner);
+        bool unloaded = false;
+        code.Fails = (_, redirect) =>
+        {
+            if (redirect && !unloaded)
+            {
+                unloaded = true;
+                OnAnotherThread(() => host.Loader.UnloadModAsync("league").GetAwaiter().GetResult());
+            }
+
+            return false;
+        };
+
+        scoped.Override(LeagueCategoryUse.SentinelPanel, 51); // the whole unload runs between its check and its tracking
+        Assert.True(unloaded);
         Assert.True(code.IsOriginal);
         Assert.Empty(owner.TrackedDisposables);
     }

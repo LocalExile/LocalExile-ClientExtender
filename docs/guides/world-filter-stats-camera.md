@@ -208,7 +208,8 @@ The newest live override of a use applies, at once and from any thread: the nati
 the other threads suspended (`nm_patch_code`). The host ends a mod's overrides on unload. Every handle stays live until then,
 so dispose the old one before asking for another category. When two mods override one use, the host logs a warning once.
 `IsAvailable` is `false`, and overrides do nothing, on a client build without all eleven verified patch sites (today every
-build but 3.29.3d), with an older native shim, or after a change failed; a failure also ends the overrides that were live.
+build but 3.29.3d), with an older native shim, under Wine or Proton (the shim does not suspend threads there), or after a
+change failed three times in a row. Such a failure also ends the overrides that were live, until the client restarts.
 
 ```csharp
 if (context.Game.LeagueCategory is { IsAvailable: true } categories)
