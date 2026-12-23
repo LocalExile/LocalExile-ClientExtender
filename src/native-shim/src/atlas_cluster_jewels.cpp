@@ -328,6 +328,7 @@ std::atomic<void*>                     g_main_psg{nullptr};
 std::atomic<NotifyUnspentPointsFn>     g_notify_unspent_points{nullptr};
 std::atomic<void*>                     g_active_atlas{nullptr};
 std::atomic<void*>                     g_atlas_renderer{nullptr};
+std::atomic<uint64_t>                  g_renderer_skip_vtable{0}; // host setting; survives a hook reset
 AtlasAttachment                        g_attachment;
 std::atomic<void*>                     g_last_built_atlas_cg{nullptr};
 
@@ -620,8 +621,12 @@ void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
         return;
     }
     uint64_t vt = 0;
+    uint64_t renderer_vt = 0;
     bool have_vt = false;
     guarded_access([&] {
+        if (ptr_readable(renderer, sizeof(uint64_t))) {
+            renderer_vt = *reinterpret_cast<const uint64_t*>(renderer);
+        }
         if (ptr_readable(graph, sizeof(uint64_t))) {
             vt = *reinterpret_cast<const uint64_t*>(graph);
             have_vt = true;
@@ -629,6 +634,9 @@ void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
     });
     if (have_vt) {
         if (vt == g_vtable_atlas.load(std::memory_order_relaxed)) {
+            if (!atlas_tracks_renderer(renderer_vt, g_renderer_skip_vtable.load(std::memory_order_acquire))) {
+                return;
+            }
             void* prev_atlas    = g_active_atlas.exchange(graph, std::memory_order_acq_rel);
             void* prev_renderer = g_atlas_renderer.exchange(renderer, std::memory_order_acq_rel);
             if (prev_atlas != graph || prev_renderer != renderer) {
@@ -1624,6 +1632,14 @@ bool uninstall_atlas_cluster_hooks(HookEngine* hooks) noexcept {
 #else
     (void)hooks;
     return true;
+#endif
+}
+
+void atlas_set_renderer_skip_vtable(uint64_t vtable) noexcept {
+#if defined(_WIN32)
+    g_renderer_skip_vtable.store(vtable, std::memory_order_release);
+#else
+    (void)vtable;
 #endif
 }
 

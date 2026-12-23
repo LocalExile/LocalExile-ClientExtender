@@ -2574,6 +2574,9 @@ internal sealed class ScopedGameServices : IGameServices
         Player = player;
         PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
         AtlasWidgets = new TrackedAtlasWidgetService(runtime.AtlasWidgets, loader, mod, track);
+        var atlasAscendancy = new TrackedAtlasAscendancyService(runtime.AtlasAscendancy, loader, mod, track);
+        track(atlasAscendancy);
+        AtlasAscendancy = atlasAscendancy;
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -2650,6 +2653,8 @@ internal sealed class ScopedGameServices : IGameServices
     public ITerrainService Terrain => _runtime.Terrain;
     public IPassiveTreeService PassiveTree => _runtime.PassiveTree;
     public IAtlasWidgetService AtlasWidgets { get; }
+
+    public IAtlasAscendancyService AtlasAscendancy { get; }
     public IPacketObserverService PacketObserver { get; }
 
     public event Action<float>? Frame
@@ -2743,6 +2748,356 @@ internal sealed class ScopedGameServices : IGameServices
             }
 
             public void Dispose() => Unregister();
+        }
+    }
+
+    /// <summary>
+    /// Per-mod view of the Atlas ascendancy service: handles are disposed with the mod, and every event handler runs
+    /// through <see cref="ClientModLoader.ExecuteWidgetCallback"/> so a throwing mod is faulted, not the host.
+    /// </summary>
+    internal sealed class TrackedAtlasAscendancyService(
+        IAtlasAscendancyService inner,
+        ClientModLoader loader,
+        LoadedClientMod mod,
+        Action<IDisposable> track) : IAtlasAscendancyService, IDisposable
+    {
+        private readonly object _gate = new();
+        private Action? _availabilityChanged;
+        private bool _subscribed;
+        private bool _disposed;
+
+        public bool IsAvailable => inner.IsAvailable;
+
+        public AtlasAscendancyUnavailable Reason => inner.Reason;
+
+        public bool SupportsNativeUi => inner.SupportsNativeUi;
+
+        public event Action? AvailabilityChanged
+        {
+            add
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    _availabilityChanged += value;
+                    if (!_subscribed)
+                    {
+                        inner.AvailabilityChanged += OnAvailabilityChanged;
+                        _subscribed = true;
+                    }
+                }
+            }
+            remove
+            {
+                lock (_gate)
+                {
+                    _availabilityChanged -= value;
+                }
+            }
+        }
+
+        private void OnAvailabilityChanged()
+        {
+            Action? handlers;
+            lock (_gate)
+            {
+                handlers = _disposed ? null : _availabilityChanged;
+            }
+
+            if (handlers is not null)
+            {
+                loader.ExecuteWidgetCallback(mod, handlers);
+            }
+        }
+
+        public IAtlasAscendancyWheel Register(AtlasAscendancyDefinition definition)
+        {
+            IAtlasAscendancyWheel handle = inner.Register(definition);
+            TrackedWheel tracked = new(handle, loader, mod);
+            track(tracked);
+            return tracked;
+        }
+
+        public bool SupportsNativeChooser => inner.SupportsNativeChooser;
+
+        public IAtlasAscendancyChooser ShowChooser(AtlasAscendancyChooserRequest request)
+        {
+            IAtlasAscendancyChooser handle = inner.ShowChooser(request);
+            TrackedChooser tracked = new(handle, loader, mod);
+            track(tracked);
+            return tracked;
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                _availabilityChanged = null;
+                if (_subscribed)
+                {
+                    inner.AvailabilityChanged -= OnAvailabilityChanged;
+                    _subscribed = false;
+                }
+            }
+        }
+
+        private sealed class TrackedWheel : IAtlasAscendancyWheel
+        {
+            private readonly IAtlasAscendancyWheel _inner;
+            private readonly ClientModLoader _loader;
+            private readonly LoadedClientMod _mod;
+            private readonly object _gate = new();
+            private Action<AtlasAscendancyNodeClick>? _nodeClicked;
+            private Action? _attached;
+            private Action<AtlasAscendancyDetachReason>? _detached;
+            private Action<bool>? _visibleChanged;
+            private bool _disposed;
+
+            public TrackedWheel(IAtlasAscendancyWheel inner, ClientModLoader loader, LoadedClientMod mod)
+            {
+                _inner = inner;
+                _loader = loader;
+                _mod = mod;
+                _inner.NodeClicked += OnNodeClicked;
+                _inner.Attached += OnAttached;
+                _inner.Detached += OnDetached;
+                _inner.VisibleChanged += OnVisibleChanged;
+            }
+
+            public AtlasAscendancyDefinition Definition => _inner.Definition;
+            public bool IsShown => _inner.IsShown;
+            public bool IsAttached => _inner.IsAttached;
+            public string? LastError => _inner.LastError;
+            public IReadOnlyList<AtlasAscendancyNode> Nodes => _inner.Nodes;
+
+            public bool Visible
+            {
+                get => _inner.Visible;
+                set => _inner.Visible = value;
+            }
+
+            public bool Show(AtlasAscendancyWheelState state) => _inner.Show(state);
+
+            public void Hide() => _inner.Hide();
+
+            public event Action<AtlasAscendancyNodeClick>? NodeClicked
+            {
+                add { lock (_gate) _nodeClicked += value; }
+                remove { lock (_gate) _nodeClicked -= value; }
+            }
+
+            public event Action? Attached
+            {
+                add { lock (_gate) _attached += value; }
+                remove { lock (_gate) _attached -= value; }
+            }
+
+            public event Action<AtlasAscendancyDetachReason>? Detached
+            {
+                add { lock (_gate) _detached += value; }
+                remove { lock (_gate) _detached -= value; }
+            }
+
+            public event Action<bool>? VisibleChanged
+            {
+                add { lock (_gate) _visibleChanged += value; }
+                remove { lock (_gate) _visibleChanged -= value; }
+            }
+
+            private void OnVisibleChanged(bool visible)
+            {
+                Action<bool>? handlers;
+                lock (_gate) handlers = _visibleChanged;
+                if (handlers is not null)
+                {
+                    _loader.ExecuteWidgetCallback(_mod, () => handlers(visible));
+                }
+            }
+
+            private void OnNodeClicked(AtlasAscendancyNodeClick click)
+            {
+                Action<AtlasAscendancyNodeClick>? handlers;
+                lock (_gate) handlers = _nodeClicked;
+                if (handlers is not null)
+                {
+                    _loader.ExecuteWidgetCallback(_mod, () => handlers(click));
+                }
+            }
+
+            private void OnAttached()
+            {
+                Action? handlers;
+                lock (_gate) handlers = _attached;
+                if (handlers is not null)
+                {
+                    _loader.ExecuteWidgetCallback(_mod, handlers);
+                }
+            }
+
+            private void OnDetached(AtlasAscendancyDetachReason reason)
+            {
+                Action<AtlasAscendancyDetachReason>? handlers;
+                bool disposed;
+                lock (_gate)
+                {
+                    handlers = _detached;
+                    disposed = _disposed;
+                }
+
+                if (handlers is not null)
+                {
+                    _loader.ExecuteWidgetCallback(_mod, () => handlers(reason));
+                }
+
+                if (disposed)
+                {
+                    // The last event a disposed handle gets is Detached(Hidden); drop the handlers after it.
+                    DropHandlers();
+                }
+            }
+
+            private void DropHandlers()
+            {
+                lock (_gate)
+                {
+                    _nodeClicked = null;
+                    _attached = null;
+                    _detached = null;
+                    _visibleChanged = null;
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    _disposed = true;
+                }
+
+                if (_mod.IsUnloading || _mod.IsDisabled)
+                {
+                    // No callback of this mod runs any more, and the service keeps an attached wheel until the next frame:
+                    // handlers left until then would keep the mod's load context alive during the unload.
+                    DropHandlers();
+                }
+
+                _inner.Dispose();
+                lock (_mod.SyncRoot) _mod.TrackedDisposables.Remove(this);
+            }
+        }
+
+        private sealed class TrackedChooser : IAtlasAscendancyChooser
+        {
+            private readonly IAtlasAscendancyChooser _inner;
+            private readonly ClientModLoader _loader;
+            private readonly LoadedClientMod _mod;
+            private readonly object _gate = new();
+            private Action<AtlasAscendancyChoice>? _confirmed;
+            private Action<AtlasAscendancyChooserCloseReason>? _closed;
+            private bool _disposed;
+
+            public TrackedChooser(IAtlasAscendancyChooser inner, ClientModLoader loader, LoadedClientMod mod)
+            {
+                _inner = inner;
+                _loader = loader;
+                _mod = mod;
+                _inner.Confirmed += OnConfirmed;
+                _inner.Closed += OnClosed;
+            }
+
+            public AtlasAscendancyChooserRequest Request => _inner.Request;
+            public bool IsActive => _inner.IsActive;
+            public bool IsOpen => _inner.IsOpen;
+            public string? LastError => _inner.LastError;
+
+            public event Action<AtlasAscendancyChoice>? Confirmed
+            {
+                add { lock (_gate) _confirmed += value; }
+                remove { lock (_gate) _confirmed -= value; }
+            }
+
+            public event Action<AtlasAscendancyChooserCloseReason>? Closed
+            {
+                add { lock (_gate) _closed += value; }
+                remove { lock (_gate) _closed -= value; }
+            }
+
+            private void OnConfirmed(AtlasAscendancyChoice choice)
+            {
+                Action<AtlasAscendancyChoice>? handlers;
+                lock (_gate) handlers = _disposed ? null : _confirmed;
+                if (handlers is not null)
+                {
+                    _loader.ExecuteWidgetCallback(_mod, () => handlers(choice));
+                }
+            }
+
+            private void OnClosed(AtlasAscendancyChooserCloseReason reason)
+            {
+                Action<AtlasAscendancyChooserCloseReason>? handlers;
+                bool disposed;
+                lock (_gate)
+                {
+                    handlers = _closed;
+                    disposed = _disposed;
+                }
+
+                // A disposed handle gets only Closed(Hidden), its last event.
+                if (handlers is not null && (!disposed || reason == AtlasAscendancyChooserCloseReason.Hidden))
+                {
+                    _loader.ExecuteWidgetCallback(_mod, () => handlers(reason));
+                }
+
+                if (disposed)
+                {
+                    DropHandlers();
+                }
+            }
+
+            private void DropHandlers()
+            {
+                lock (_gate)
+                {
+                    _confirmed = null;
+                    _closed = null;
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    _disposed = true;
+                }
+
+                if (_mod.IsUnloading || _mod.IsDisabled)
+                {
+                    DropHandlers(); // as in TrackedWheel: Closed(Hidden) would come after the unload
+                }
+
+                _inner.Dispose();
+                lock (_mod.SyncRoot) _mod.TrackedDisposables.Remove(this);
+            }
         }
     }
 

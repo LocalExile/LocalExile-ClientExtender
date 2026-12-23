@@ -668,6 +668,9 @@ public interface IGameServices
     /// <summary>Custom Central Atlas beacons and counter plaques service (unreleased, requires matching SDK, host and shim).</summary>
     IAtlasWidgetService AtlasWidgets => NullAtlasWidgetService.Instance;
 
+    /// <summary>Native Atlas ascendancy wheels in the Atlas passive tree (unreleased, requires matching SDK, host and shim; 3.29.3d).</summary>
+    IAtlasAscendancyService AtlasAscendancy => NullAtlasAscendancyService.Instance;
+
     /// <summary>Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+).</summary>
     IPacketObserverService PacketObserver => NullPacketObserverService.Instance;
 

@@ -11030,6 +11030,11 @@ static int test_passive_tree_find_connected_nodes_patch() {
 int test_atlas_cluster_jewels() {
     using namespace nativemods;
 
+    // An ascendancy wheel bound to the Atlas graph does not take the cluster renderer over; every other control does.
+    CHECK(atlas_tracks_renderer(0x1000u, 0u) && atlas_tracks_renderer(0u, 0u));
+    CHECK(atlas_tracks_renderer(0x1000u, 0x2000u) && !atlas_tracks_renderer(0x2000u, 0x2000u));
+    CHECK(nm_atlas_set_renderer_skip_vtable(nullptr) == NM_ERR_NOT_INITIALIZED);
+
     {
         int a = 0, b = 0;
         AtlasPendingSync sync;

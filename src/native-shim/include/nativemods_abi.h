@@ -3279,6 +3279,10 @@ NM_API nm_status_t NM_CALL nm_atlas_widget_set_click_callback(
     void*                    user_data);
 NM_API uint8_t NM_CALL nm_atlas_widgets_is_ready(void);
 
+/* Graph controls with this vtable are not tracked as the Atlas tree's renderer when they are bound to the Atlas graph
+ * (an ascendancy wheel placed on the tree). NULL clears it. Optional export: resolve it by name. */
+NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable);
+
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,

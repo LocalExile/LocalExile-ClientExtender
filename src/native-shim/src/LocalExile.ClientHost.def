@@ -279,6 +279,7 @@ EXPORTS
     nm_atlas_widget_clear_all
     nm_atlas_widget_set_click_callback
     nm_atlas_widgets_is_ready
+    nm_atlas_set_renderer_skip_vtable
     nm_ui_create_window_with_ids
     nm_bootstrap_managed_host
     nm_initialize_for_build

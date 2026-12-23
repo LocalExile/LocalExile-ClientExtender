@@ -2660,6 +2660,12 @@ NM_API uint8_t NM_CALL nm_atlas_widgets_is_ready(void) {
     return atlas_widgets_is_ready() ? 1u : 0u;
 }
 
+NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    atlas_set_renderer_skip_vtable(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(vtable)));
+    return NM_OK;
+}
+
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,
     const char* runtimeconfig_path_utf8,
