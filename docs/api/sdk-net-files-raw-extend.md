@@ -353,7 +353,7 @@ public enum LeagueCategoryUse
 
 | Value | Summary |
 |---|---|
-| `SentinelPanel` | The inventory's Sentinel section, the Sentinel panel and their keys. Stock requires category 51. |
+| `SentinelPanel` | The inventory's Sentinel section, the Sentinel panel and their keys. Stock requires category 51; the panel's own key also works in 44. |
 | `LeagueContent` | League quests, the World panel's league pins and the party member's travel button. |
 
 ---
@@ -372,7 +372,7 @@ public interface ILeagueCategoryService
 
 | Property | Summary |
 |---|---|
-| `bool IsAvailable { get; }` | `true` when this client build supports the overrides and none failed to apply. |
+| `bool IsAvailable { get; }` | `true` when this client build supports the overrides and none failed to apply. After a failure every override, also one that was live, stops applying. |
 
 **Methods:**
 

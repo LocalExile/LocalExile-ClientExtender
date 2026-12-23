@@ -34,6 +34,9 @@ public sealed class LeagueCategoryServiceTests
     [InlineData("8b41d0909090")]     // 8-bit displacement
     [InlineData("8b84d0d0000000")]   // SIB byte
     [InlineData("458b80d00000")]     // cut short after a REX prefix
+    [InlineData("8981d0000000")]     // another opcode: mov [rcx+0xd0], eax
+    [InlineData("8380d000000001")]   // another operation of opcode 83: add
+    [InlineData("8b81d000000090")]   // a byte too many
     public void RedirectRefusesOtherOperands(string original) =>
         Assert.Throws<InvalidOperationException>(() =>
             LeagueCategoryService.Redirect(Convert.FromHexString(original), (nint)Address, (nint)Cell));
@@ -49,17 +52,12 @@ public sealed class LeagueCategoryServiceTests
     [InlineData("3.29.3d.json")]
     public void EveryBuildPinsRedirectableSites(string file)
     {
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "NativeMods.slnx")))
-            root = root.Parent;
-        Assert.NotNull(root);
-        JsonAddressLibrary library = JsonAddressLibrary.LoadFromFile(Path.Combine(root.FullName, "data", "addresses", file));
+        JsonAddressLibrary library = Library(file);
         foreach (string symbol in LeagueCategoryService.Symbols.Values.SelectMany(names => names))
         {
             Assert.True(library.TryGetEntry(symbol, out AddressEntry? entry), symbol);
             byte[] original = Convert.FromHexString(entry!.ExpectedBytes!);
-            nint address = library.ResolveAddress(symbol);
-            byte[] redirected = LeagueCategoryService.Redirect(original, address, (nint)Cell);
+            byte[] redirected = LeagueCategoryService.Redirect(original, library.ImageBase + (nint)entry.Rva!.Value, (nint)Cell);
             Assert.Equal(original.Length, redirected.Length);
             Assert.Equal(0xD0, BitConverter.ToInt32(original, original[0] >> 4 == 4 ? 3 : 2));
         }
@@ -180,17 +178,177 @@ public sealed class LeagueCategoryServiceTests
     [Fact]
     public async Task UnloadEndsTheModsOverrides()
     {
-        using var bridge = new SimulatedNativeBridge();
-        using var host = new ClientHostRuntime(bridge);
+        using var code = new FakeCode();
+        code.Bridge.DrainGameThreadQueue();
+        using LeagueCategoryService service = code.Service();
+        using var host = new ClientHostRuntime(code.Bridge);
         host.Start();
-        var owner = host.Loader.LoadInProcessMod(new ClientModManifest("league", "League", "1.0.0"), new EmptyMod());
-        var service = new RecordingService();
-        var scoped = new ScopedGameServices.TrackedLeagueCategoryService(service, handle => ClientModLoader.TrackModDisposable(owner, handle));
+        LoadedClientMod owner = Load(host, "league");
+        var scoped = new ScopedGameServices.TrackedLeagueCategoryService(service, owner);
 
         scoped.Override(LeagueCategoryUse.SentinelPanel, 51);
-        Assert.Equal(1, service.Live);
+        Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite));
         await host.Loader.UnloadModAsync("league");
-        Assert.Equal(0, service.Live);
+        code.Bridge.DrainGameThreadQueue();
+        Assert.True(code.IsOriginal);
+
+        scoped.Override(LeagueCategoryUse.SentinelPanel, 51); // a late call of the unloaded mod
+        code.Bridge.DrainGameThreadQueue();
+        Assert.True(code.IsOriginal);
+        Assert.Empty(owner.TrackedDisposables);
+    }
+
+    [Fact]
+    public void EndedAndRefusedOverridesAreNotTracked()
+    {
+        using var code = new FakeCode();
+        code.Bridge.DrainGameThreadQueue();
+        LeagueCategoryService service = code.Service();
+        using var host = new ClientHostRuntime(code.Bridge);
+        host.Start();
+        LoadedClientMod owner = Load(host, "league");
+        var scoped = new ScopedGameServices.TrackedLeagueCategoryService(service, owner);
+        int before = owner.TrackedDisposables.Count;
+
+        for (int i = 0; i < 100; i++)
+        {
+            IDisposable handle = scoped.Override(LeagueCategoryUse.LeagueContent, 59);
+            Assert.Equal(before + 1, owner.TrackedDisposables.Count);
+            handle.Dispose();
+            handle.Dispose();
+        }
+
+        Assert.Equal(before, owner.TrackedDisposables.Count);
+        service.Dispose();
+        scoped.Override(LeagueCategoryUse.LeagueContent, 59);
+        Assert.Equal(before, owner.TrackedDisposables.Count);
+        Assert.Throws<ArgumentOutOfRangeException>(() => scoped.Override(LeagueCategoryUse.LeagueContent, 0));
+    }
+
+    [Fact]
+    public async Task TheNewestOfTwoModsAppliesInAnyUnloadOrder()
+    {
+        using var code = new FakeCode();
+        code.Bridge.DrainGameThreadQueue();
+        using LeagueCategoryService service = code.Service();
+        using var host = new ClientHostRuntime(code.Bridge);
+        host.Start();
+        var first = new ScopedGameServices.TrackedLeagueCategoryService(service, Load(host, "first"));
+        var second = new ScopedGameServices.TrackedLeagueCategoryService(service, Load(host, "second"));
+
+        first.Override(LeagueCategoryUse.LeagueContent, 59);
+        Assert.Empty(code.Warnings);
+        second.Override(LeagueCategoryUse.LeagueContent, 42).Dispose();
+        second.Override(LeagueCategoryUse.LeagueContent, 42);
+        Assert.Equal(42, code.CategoryAt(FakeCode.QuestSite));
+        string warning = Assert.Single(code.Warnings); // once for the pair
+        Assert.Contains("first", warning);
+        Assert.Contains("second", warning);
+
+        await host.Loader.UnloadModAsync("first");
+        code.Bridge.DrainGameThreadQueue();
+        Assert.Equal(42, code.CategoryAt(FakeCode.QuestSite));
+        await host.Loader.UnloadModAsync("second");
+        code.Bridge.DrainGameThreadQueue();
+        Assert.True(code.IsOriginal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DisposeSurvivesAGameThreadThatTakesNoWork(bool throws)
+    {
+        using var code = new FakeCode();
+        code.Bridge.DrainGameThreadQueue();
+        INativeBridge bridge = System.Reflection.DispatchProxy.Create<INativeBridge, StoppedBridge>();
+        ((StoppedBridge)(object)bridge).Inner = code.Bridge;
+        LeagueCategoryService service = code.Service(bridge);
+        service.Override(LeagueCategoryUse.SentinelPanel, 51);
+        service.Override(LeagueCategoryUse.LeagueContent, 59);
+
+        ((StoppedBridge)(object)bridge).Stop(throws);
+        OnAnotherThread(service.Dispose);
+
+        Assert.False(service.IsAvailable);
+        Assert.Equal(2, code.Warnings.Count); // both uses were tried
+        Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite)); // still a valid value
+        Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite));
+    }
+
+    [Fact]
+    public void AFailedUseTurnsTheOtherOffToo()
+    {
+        using var code = new FakeCode();
+        code.Bridge.DrainGameThreadQueue();
+        using LeagueCategoryService service = code.Service();
+        service.Override(LeagueCategoryUse.SentinelPanel, 51);
+        code.Fails = (address, redirect) => address == code.Address(FakeCode.PinSite) && redirect;
+
+        service.Override(LeagueCategoryUse.LeagueContent, 59);
+        Assert.True(code.IsOriginal);
+        Assert.False(service.IsAvailable);
+        int writes = code.Writes;
+        service.Override(LeagueCategoryUse.SentinelPanel, 51).Dispose();
+        Assert.Equal(writes, code.Writes);
+    }
+
+    [Fact]
+    public void AFailedRollbackKeepsAValidValueAndIsTriedAgain()
+    {
+        using var code = new FakeCode();
+        code.Bridge.DrainGameThreadQueue();
+        LeagueCategoryService service = code.Service();
+        // The second site cannot be redirected, and then the first cannot be restored.
+        code.Fails = (address, redirect) => address == code.Address(redirect ? FakeCode.PinSite : FakeCode.QuestSite);
+
+        service.Override(LeagueCategoryUse.LeagueContent, 59);
+        Assert.False(service.IsAvailable);
+        Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite));
+        Assert.Null(code.CategoryAt(FakeCode.PinSite));
+
+        code.Fails = null;
+        service.Dispose();
+        Assert.True(code.IsOriginal);
+    }
+
+    [Fact]
+    public void InstructionsNeedTheirPinnedBytes()
+    {
+        const string Symbol = "patch.league_category_map_pins";
+        JsonAddressLibrary library = Library("3.29.3d.json");
+        byte[] pinned = Convert.FromHexString("3991d0000000");
+
+        LeagueCategoryService.Instruction code = LeagueCategoryService.ReadInstruction(library, Symbol, (_, _) => [.. pinned]);
+        Assert.Equal(library.ResolveAddress(Symbol), code.Address);
+        Assert.Equal(pinned, code.Original);
+        Assert.Throws<InvalidOperationException>(() =>
+            LeagueCategoryService.ReadInstruction(library, Symbol, (_, _) => Convert.FromHexString("3991d4000000")));
+        Assert.Throws<InvalidOperationException>(() => LeagueCategoryService.ReadInstruction(library, Symbol, (_, _) => null));
+
+        AddressEntry unpinned = library.Entries.First(e => e.IsVerified && e.ExpectedBytes is null);
+        Assert.Throws<InvalidOperationException>(() => LeagueCategoryService.ReadInstruction(library, unpinned.Name, (_, _) => [.. pinned]));
+    }
+
+    [Theory]
+    [InlineData("3.29.3c.json")]
+    [InlineData("3.29.3c-328126.json")]
+    public void UncheckedBuildsDoNotResolveTheSites(string file)
+    {
+        JsonAddressLibrary library = Library(file);
+        Assert.All(LeagueCategoryService.Symbols.Values.SelectMany(names => names),
+            name => Assert.False(library.TryResolveAddress(name, out _)));
+    }
+
+    private static LoadedClientMod Load(ClientHostRuntime host, string id) =>
+        host.Loader.LoadInProcessMod(new ClientModManifest(id, id, "1.0.0"), new EmptyMod());
+
+    private static JsonAddressLibrary Library(string file)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "NativeMods.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        return JsonAddressLibrary.LoadFromFile(Path.Combine(root.FullName, "data", "addresses", file));
     }
 
     private static void OnAnotherThread(Action action)
@@ -216,22 +374,24 @@ public sealed class LeagueCategoryServiceTests
 
         public SimulatedNativeBridge Bridge { get; } = new();
         public List<string> Errors { get; } = [];
+        public List<string> Warnings { get; } = [];
         public int Writes { get; private set; }
         public Func<nint, bool, bool>? Fails { get; set; }
         public bool IsOriginal => Enumerable.Range(0, Original.Length).All(site => CategoryAt(site) is null);
 
         public nint Address(int site) => _cells + 0x1000 + site * 0x10;
 
-        public LeagueCategoryService Service()
+        public LeagueCategoryService Service(INativeBridge? bridge = null)
         {
             LeagueCategoryService.Instruction Code(int site) => new(Address(site), Convert.FromHexString(Original[site]));
-            return new LeagueCategoryService(Bridge, new Dictionary<LeagueCategoryUse, LeagueCategoryService.Instruction[]>
+            return new LeagueCategoryService(bridge ?? Bridge, new Dictionary<LeagueCategoryUse, LeagueCategoryService.Instruction[]>
             {
                 [LeagueCategoryUse.SentinelPanel] = [Code(PanelSite)],
                 [LeagueCategoryUse.LeagueContent] = [Code(QuestSite), Code(PinSite)],
             }, _cells, Write, (level, _, message) =>
             {
                 if (level == "ERROR") Errors.Add(message);
+                if (level == "WARN") Warnings.Add(message);
             });
         }
 
@@ -268,20 +428,18 @@ public sealed class LeagueCategoryServiceTests
         public void Unload() { }
     }
 
-    private sealed class RecordingService : ILeagueCategoryService
+    // A bridge whose native host stopped: off the game thread, and it refuses work or throws as the shim does.
+    public class StoppedBridge : System.Reflection.DispatchProxy
     {
-        public int Live { get; private set; }
-        public bool IsAvailable => true;
-        public IDisposable Override(LeagueCategoryUse use, int category)
-        {
-            Live++;
-            return new Ending(() => Live--);
-        }
+        private bool _stopped, _throws;
+        internal INativeBridge Inner { get; set; } = null!;
+        internal void Stop(bool throws) => (_stopped, _throws) = (true, throws);
 
-        private sealed class Ending(Action end) : IDisposable
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
         {
-            private Action? _end = end;
-            public void Dispose() => Interlocked.Exchange(ref _end, null)?.Invoke();
+            if (_stopped && targetMethod!.Name == nameof(INativeBridge.EnqueueGameThread))
+                return _throws ? throw new InvalidOperationException("EnqueueMainThread failed: ErrNotInitialized") : false;
+            return targetMethod!.Invoke(Inner, args);
         }
     }
 }

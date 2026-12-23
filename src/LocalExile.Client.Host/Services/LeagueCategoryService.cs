@@ -11,12 +11,10 @@ namespace LocalExile.Client.Host.Services;
 /// instance (world +0xd0, set by S→C 0x1d) and compares it in place, so the comparing instructions of a use are pointed at a
 /// private value while an override is live, and get their own bytes back when the last one ends. Those instructions run on
 /// the game thread, so their bytes change only there: a change asked for elsewhere (a mod unloading off the game thread)
-/// waits for its next drain.
+/// waits for its next drain. After a write that fails the service is off and every use reads the instance's category again.
 /// </summary>
 public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisposable
 {
-    private const int MinCategory = 1, MaxCategory = 60;
-
     internal static readonly IReadOnlyDictionary<LeagueCategoryUse, string[]> Symbols =
         new Dictionary<LeagueCategoryUse, string[]>
         {
@@ -56,13 +54,26 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
     private readonly INativeBridge _bridge;
     private readonly Action<nint, byte[]> _write;
     private readonly Action<string, string, string> _log;
-    private bool _failed, _disposed;
+    private readonly HashSet<(LeagueCategoryUse, string, string)> _conflicts = [];
+    private volatile bool _failed, _disposed;
 
     public LeagueCategoryService(INativeBridge bridge, IAddressLibrary addresses, Action<string, string, string> log)
-        : this(bridge, static (address, bytes) => InputOptionsKeybindRows.WriteCode((byte*)address, bytes), log)
+        : this(bridge, (address, bytes) =>
+        {
+            if (!InputOptionsKeybindRows.WriteCode((byte*)address, bytes))
+            {
+                log("WARN", "league", $"The code at 0x{address:X} was changed, but its page stays writable.");
+            }
+        }, log)
     {
         if (bridge is not NativeShimBridge || addresses.ImageBase == 0)
         {
+            return;
+        }
+
+        if (addresses.ImageBase != bridge.ImageBase)
+        {
+            log("WARN", "league", "League category overrides are off: the address library is for another image base.");
             return;
         }
 
@@ -72,15 +83,22 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
             return;
         }
 
+        nint page = 0;
         try
         {
             Dictionary<LeagueCategoryUse, Instruction[]> code = Symbols.ToDictionary(
-                pair => pair.Key, pair => pair.Value.Select(name => ReadInstruction(addresses, name)).ToArray());
-            // The page is never freed: a redirected instruction must not outlive the value it reads.
-            Add(code, AllocateNear(addresses.ImageBase));
+                pair => pair.Key, pair => pair.Value.Select(name => ReadInstruction(addresses, name, ReadCode)).ToArray());
+            // Once in use the page is never freed: a redirected instruction must not outlive the value it reads.
+            page = AllocateNear(addresses.ImageBase);
+            Add(code, page);
         }
         catch (Exception ex)
         {
+            if (page != 0)
+            {
+                VirtualFree(page, 0, 0x8000); // MEM_RELEASE; no instruction reads it yet
+            }
+
             log("WARN", "league", $"League category overrides are off: {ex.Message}");
         }
     }
@@ -116,22 +134,30 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
 
     public IDisposable Override(LeagueCategoryUse use, int category)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(category, MinCategory);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(category, MaxCategory);
-        if (!Enum.IsDefined(use))
-        {
-            throw new ArgumentOutOfRangeException(nameof(use));
-        }
+        IDisposable nothing = NullLeagueCategoryService.Instance.Override(use, category); // checks the arguments
+        return TryOverride(use, category, "host") ?? nothing;
+    }
 
+    /// <summary>An override of valid arguments for the mod <paramref name="owner"/>; null while the service is off.</summary>
+    internal IDisposable? TryOverride(LeagueCategoryUse use, int category, string owner)
+    {
         lock (_sync)
         {
             if (!IsAvailable)
             {
-                return NullLeagueCategoryService.Instance.Override(use, category);
+                return null;
             }
 
-            Handle handle = new(this, use, category);
-            _uses[use].Live.Add(handle);
+            List<Handle> live = _uses[use].Live;
+            if (live.LastOrDefault(other => other.Owner != owner && other.Category != category) is { } replaced &&
+                _conflicts.Add((use, owner, replaced.Owner)))
+            {
+                _log("WARN", "league", $"{owner} overrides the league category of {use} with {category} while {replaced.Owner} " +
+                    $"has it at {replaced.Category}: the newest override applies.");
+            }
+
+            Handle handle = new(this, use, category, owner);
+            live.Add(handle);
             Request(use);
             return handle;
         }
@@ -148,17 +174,32 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
         }
     }
 
-    // Brings the client's code in line with the live overrides, on the game thread.
+    // Brings the client's code in line with the live overrides, on the game thread. Never throws: it also runs at shutdown.
     private void Request(LeagueCategoryUse key)
     {
         if (_bridge.IsOnGameThread)
         {
             Apply(key);
+            return;
         }
-        else if (!_bridge.EnqueueGameThread(() => { lock (_sync) { Apply(key); } }))
+
+        string? refused = null;
+        try
         {
-            // Nothing is written from another thread; the redirected instructions keep reading a valid value.
-            _log("WARN", "league", $"League category override of {key} was not updated: the game thread takes no more work.");
+            if (!_bridge.EnqueueGameThread(() => { lock (_sync) { Apply(key); } }))
+            {
+                refused = "the game thread takes no more work";
+            }
+        }
+        catch (Exception ex)
+        {
+            refused = ex.Message; // the native host already stopped
+        }
+
+        if (refused is not null)
+        {
+            // Nothing is written from another thread; redirected instructions keep reading the last value, which stays valid.
+            _log("WARN", "league", $"League category override of {key} was not updated: {refused}.");
         }
     }
 
@@ -171,10 +212,15 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
             Volatile.Write(ref *(int*)use.Cell, use.Live[^1].Category);
         }
 
-        if (!Write(use, redirect) && redirect)
+        if (!Write(use, redirect))
         {
-            _failed = true; // all of a use's instructions or none
-            Write(use, redirect: false);
+            // Off as a whole, so no use is left with some of its instructions redirected. A site that cannot be restored
+            // keeps reading the last value and is tried again when another override ends and in Dispose.
+            _failed = true;
+            foreach (Use each in _uses.Values)
+            {
+                Write(each, redirect: false);
+            }
         }
 
         bool Write(Use target, bool redirect)
@@ -189,8 +235,8 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
                 }
                 catch (InvalidOperationException ex)
                 {
-                    // Unwritten, so the site still counts as it was and the next change tries again.
-                    _log("ERROR", "league", $"League category override of {key} failed at 0x{site.Address:X}: {ex.Message}");
+                    // Unwritten, so the site still counts as it was.
+                    _log("ERROR", "league", $"League category override failed at 0x{site.Address:X}: {ex.Message}");
                     done = false;
                 }
             }
@@ -208,6 +254,7 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
                 return;
             }
 
+            _disposed = true;
             foreach ((LeagueCategoryUse key, Use use) in _uses)
             {
                 use.Live.Clear();
@@ -216,19 +263,17 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
                     Request(key);
                 }
             }
-
-            _disposed = true;
         }
     }
 
-    private static Instruction ReadInstruction(IAddressLibrary addresses, string name)
+    /// <summary>The instruction at a symbol, when <paramref name="read"/> finds the pinned bytes there.</summary>
+    internal static Instruction ReadInstruction(IAddressLibrary addresses, string name, Func<nint, int, byte[]?> read)
     {
         nint address = addresses.ResolveAddress(name);
         byte[] original = addresses.TryGetEntry(name, out AddressEntry? entry) && entry?.ExpectedBytes is { Length: > 0 } hex
             ? Convert.FromHexString(hex)
             : throw new InvalidOperationException($"{name} has no pinned bytes");
-        if (!InputOptionsKeybindRows.IsExecutableImage((byte*)address, original.Length) ||
-            !new ReadOnlySpan<byte>((void*)address, original.Length).SequenceEqual(original))
+        if (read(address, original.Length) is not { } now || !now.AsSpan().SequenceEqual(original))
         {
             throw new InvalidOperationException($"unexpected bytes at {name}");
         }
@@ -236,15 +281,28 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
         return new Instruction(address, original);
     }
 
+    private static byte[]? ReadCode(nint address, int length) =>
+        InputOptionsKeybindRows.IsExecutableImage((byte*)address, length)
+            ? new ReadOnlySpan<byte>((void*)address, length).ToArray()
+            : null;
+
     /// <summary>
-    /// The instruction <c>op ..., [reg+disp32]</c> (one opcode byte, an optional REX prefix and immediate) reading
+    /// The instruction <c>op ..., [reg+disp32]</c> (a 32-bit <c>cmp</c> or <c>mov</c>, with an optional REX prefix) reading
     /// <paramref name="cell"/> through <c>[rip+disp32]</c> instead: same length, operation, register and immediate.
     /// </summary>
     internal static byte[] Redirect(ReadOnlySpan<byte> original, nint address, nint cell)
     {
         const int OpcodeAndOperand = 6;
         int opcode = original.Length > 0 && original[0] >> 4 == 4 ? 1 : 0; // after a REX prefix
-        if (original.Length < opcode + OpcodeAndOperand || original[opcode + 1] >> 6 != 2 || (original[opcode + 1] & 7) == 4)
+        int immediate = original.Length > opcode ? original[opcode] switch
+        {
+            0x39 or 0x3B or 0x8B => 0, // cmp [m], r; cmp r, [m]; mov r, [m]
+            0x83 => 1,                 // cmp [m], imm8 (reg field 7, checked below)
+            _ => -1,
+        } : -1;
+        if (immediate < 0 || original.Length != opcode + OpcodeAndOperand + immediate ||
+            original[opcode + 1] >> 6 != 2 || (original[opcode + 1] & 7) == 4 ||
+            (immediate == 1 && (original[opcode + 1] >> 3 & 7) != 7))
         {
             throw new InvalidOperationException("not an instruction with a [reg+disp32] operand");
         }
@@ -266,30 +324,37 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
         return redirected;
     }
 
-    // A page below the image, close enough for a 32-bit displacement from anywhere in it.
+    // A page next to the image, close enough for a 32-bit displacement from anywhere in it (Redirect checks each one).
     private static nint AllocateNear(nint imageBase)
     {
         const long Granularity = 0x10000, Reach = 0x60000000;
         const uint CommitReserve = 0x3000, ReadWrite = 0x04;
-        for (long at = (long)imageBase - Granularity; at > Granularity && at > (long)imageBase - Reach; at -= Granularity)
+        foreach (long step in new[] { -Granularity, Granularity })
         {
-            nint page = VirtualAlloc((nint)at, 0x1000, CommitReserve, ReadWrite);
-            if (page != 0)
+            for (long away = step; Math.Abs(away) < Reach && (long)imageBase + away > Granularity; away += step)
             {
-                return page;
+                nint page = VirtualAlloc((nint)((long)imageBase + away), 0x1000, CommitReserve, ReadWrite);
+                if (page != 0)
+                {
+                    return page;
+                }
             }
         }
 
         throw new InvalidOperationException("no free memory near the game's image");
     }
 
-    private sealed class Handle(LeagueCategoryService owner, LeagueCategoryUse use, int category) : IDisposable
+    private sealed class Handle(LeagueCategoryService service, LeagueCategoryUse use, int category, string owner) : IDisposable
     {
         public LeagueCategoryUse Use { get; } = use;
         public int Category { get; } = category;
-        public void Dispose() => owner.End(this);
+        public string Owner { get; } = owner;
+        public void Dispose() => service.End(this);
     }
 
     [DllImport("kernel32")]
     private static extern nint VirtualAlloc(nint address, nuint size, uint type, uint protect);
+
+    [DllImport("kernel32")]
+    private static extern bool VirtualFree(nint address, nuint size, uint type);
 }

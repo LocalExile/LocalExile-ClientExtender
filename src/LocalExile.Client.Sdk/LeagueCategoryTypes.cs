@@ -3,7 +3,7 @@ namespace LocalExile.Client.Sdk;
 /// <summary>A part of the client that compares its data with the current instance's league category.</summary>
 public enum LeagueCategoryUse
 {
-    /// <summary>The inventory's Sentinel section, the Sentinel panel and their keys. Stock requires category 51.</summary>
+    /// <summary>The inventory's Sentinel section, the Sentinel panel and their keys. Stock requires category 51; the panel's own key also works in 44.</summary>
     SentinelPanel,
 
     /// <summary>League quests, the World panel's league pins and the party member's travel button.</summary>
@@ -17,7 +17,10 @@ public enum LeagueCategoryUse
 /// </summary>
 public interface ILeagueCategoryService
 {
-    /// <summary><see langword="true"/> when this client build supports the overrides and none failed to apply.</summary>
+    /// <summary>
+    /// <see langword="true"/> when this client build supports the overrides and none failed to apply. After a failure every
+    /// override, also one that was live, stops applying.
+    /// </summary>
     bool IsAvailable { get; }
 
     /// <summary>
@@ -25,8 +28,13 @@ public interface ILeagueCategoryService
     /// override of a use applies. From another thread than the game's, starting or ending one takes effect with the game
     /// thread's next queued work. Does nothing when <see cref="IsAvailable"/> is <see langword="false"/>.
     /// </summary>
+    /// <remarks>
+    /// Keep the handle and dispose it before asking for another category: every handle stays live until it is disposed or
+    /// the mod unloads. When two mods override the same use, the newest one applies and the host logs a warning.
+    /// </remarks>
     /// <param name="use">The part of the client to change.</param>
     /// <param name="category">The league category, 1 to 60 (60 is no league).</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="use"/> or <paramref name="category"/> is out of range.</exception>
     IDisposable Override(LeagueCategoryUse use, int category);
 }
 
@@ -42,7 +50,13 @@ public sealed class NullLeagueCategoryService : ILeagueCategoryService
     public bool IsAvailable => false;
 
     /// <inheritdoc />
-    public IDisposable Override(LeagueCategoryUse use, int category) => Handle.Instance;
+    public IDisposable Override(LeagueCategoryUse use, int category)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(category, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(category, 60);
+        if (!Enum.IsDefined(use)) throw new ArgumentOutOfRangeException(nameof(use));
+        return Handle.Instance;
+    }
 
     private sealed class Handle : IDisposable
     {

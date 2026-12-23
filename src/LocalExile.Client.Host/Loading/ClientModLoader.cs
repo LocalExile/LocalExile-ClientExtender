@@ -2574,7 +2574,7 @@ internal sealed class ScopedGameServices : IGameServices
         Player = player;
         PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
         AtlasWidgets = new TrackedAtlasWidgetService(runtime.AtlasWidgets, loader, mod, track);
-        LeagueCategory = new TrackedLeagueCategoryService(runtime.LeagueCategory, track);
+        LeagueCategory = new TrackedLeagueCategoryService(runtime.LeagueCategory, mod);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -2672,15 +2672,31 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    internal sealed class TrackedLeagueCategoryService(ILeagueCategoryService inner, Action<IDisposable> track) : ILeagueCategoryService
+    internal sealed class TrackedLeagueCategoryService(LeagueCategoryService inner, LoadedClientMod mod) : ILeagueCategoryService
     {
         public bool IsAvailable => inner.IsAvailable;
 
         public IDisposable Override(LeagueCategoryUse use, int category)
         {
-            IDisposable handle = inner.Override(use, category);
-            track(handle);
-            return handle;
+            IDisposable nothing = NullLeagueCategoryService.Instance.Override(use, category); // checks the arguments
+            lock (mod.SyncRoot)
+            {
+                if (mod.IsUnloading || mod.IsDisabled || mod.ResourcesDisposed) return nothing;
+            }
+
+            if (inner.TryOverride(use, category, mod.Manifest.Id) is not { } handle) return nothing;
+            var tracked = new TrackedHandle(handle, mod);
+            ClientModLoader.TrackModDisposable(mod, tracked); // ends it at once when the mod began to unload meanwhile
+            return tracked;
+        }
+
+        private sealed class TrackedHandle(IDisposable handle, LoadedClientMod mod) : IDisposable
+        {
+            public void Dispose()
+            {
+                handle.Dispose();
+                lock (mod.SyncRoot) mod.TrackedDisposables.Remove(this);
+            }
         }
     }
 

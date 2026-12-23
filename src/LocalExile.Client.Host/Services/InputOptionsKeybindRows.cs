@@ -145,7 +145,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         _hooks.Add(HookCode(ResetDefaultsSymbol, HookPhase.Pre, BeforeResetDefaults));
         _hooks.Add(_bridge.InstallVtableHookChain(_addresses.ResolveAddress(RowVtableSymbol), RowVtableSetEnabled, HookPhase.Pre, 0, BeforeRowSetEnabled));
 
-        WriteCode(site, BoundsCheckPatched);
+        Patch(BoundsCheckPatched);
         _patched = true;
     }
 
@@ -360,7 +360,19 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         };
     }
 
-    internal static void WriteCode(byte* address, byte[] bytes)
+    private void Patch(byte[] bytes)
+    {
+        if (!WriteCode((byte*)_boundsCheck, bytes))
+        {
+            _log("WARN", "keybinds", "The Input panel row check was changed, but its page stays writable.");
+        }
+    }
+
+    /// <summary>
+    /// Changes code bytes; throws before writing when the page cannot be made writable. False when the bytes are written but
+    /// the page's protection could not be put back.
+    /// </summary>
+    internal static bool WriteCode(byte* address, byte[] bytes)
     {
         if (!VirtualProtect((nint)address, (nuint)bytes.Length, 0x40, out uint old))
         {
@@ -368,8 +380,9 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         }
 
         bytes.CopyTo(new Span<byte>(address, bytes.Length));
-        VirtualProtect((nint)address, (nuint)bytes.Length, old, out _);
+        bool restored = VirtualProtect((nint)address, (nuint)bytes.Length, old, out _);
         FlushInstructionCache(GetCurrentProcess(), (nint)address, (nuint)bytes.Length);
+        return restored;
     }
 
     public void Dispose()
@@ -382,7 +395,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         _hooks.Clear();
         if (_patched)
         {
-            WriteCode((byte*)_boundsCheck, _boundsCheckOriginal);
+            Patch(_boundsCheckOriginal);
             _patched = false;
         }
     }
@@ -391,12 +404,14 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
     {
         const uint MemCommit = 0x1000, MemImage = 0x1000000;
         const uint ExecuteAny = 0x10 | 0x20 | 0x40 | 0x80; // PAGE_EXECUTE, _READ, _READWRITE, _WRITECOPY
+        const uint PageGuard = 0x100;
         if (VirtualQuery((nint)address, out MemoryBasicInformation info, (nuint)sizeof(MemoryBasicInformation)) == 0)
         {
             return false;
         }
 
         return info.State == MemCommit && info.Type == MemImage && (info.Protect & ExecuteAny) != 0
+            && (info.Protect & PageGuard) == 0
             && (nuint)address + (nuint)length <= (nuint)info.BaseAddress + info.RegionSize;
     }
 
