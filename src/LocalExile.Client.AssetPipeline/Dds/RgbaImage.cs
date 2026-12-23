@@ -341,7 +341,14 @@ public sealed class RgbaImage
     /// High-quality premultiplied-alpha area-averaged resize (ideal for downsampling 512x512 icons to 78x78
     /// without shimmer or dark transparent-background fringe bleeding).
     /// </summary>
-    public RgbaImage ResizePremultipliedArea(int targetWidth, int targetHeight)
+    public RgbaImage ResizePremultipliedArea(int targetWidth, int targetHeight) =>
+        ResizeArea(targetWidth, targetHeight, weightByAlpha: true);
+
+    /// <summary>
+    /// Area-averaged downscale. With <paramref name="weightByAlpha"/> false every channel is averaged on its own, for
+    /// data textures whose alpha is not opacity (a packed normal keeps roughness there).
+    /// </summary>
+    internal RgbaImage ResizeArea(int targetWidth, int targetHeight, bool weightByAlpha)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetWidth);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetHeight);
@@ -389,7 +396,7 @@ public sealed class RgbaImage
                         double area = wx * wy;
                         int p = ((sy * Width) + sx) * 4;
                         double a = Pixels[p + 3] / 255.0;
-                        double wa = area * a;
+                        double wa = weightByAlpha ? area * a : area;
 
                         sumR += Pixels[p] * wa;
                         sumG += Pixels[p + 1] * wa;
@@ -400,7 +407,8 @@ public sealed class RgbaImage
                 }
 
                 int di = ((ty * targetWidth) + tx) * 4;
-                if (sumA <= 1e-6 || sumArea <= 0)
+                double colorWeight = weightByAlpha ? sumA : sumArea;
+                if (colorWeight <= 1e-6 || sumArea <= 0)
                 {
                     dst[di] = 0;
                     dst[di + 1] = 0;
@@ -409,9 +417,9 @@ public sealed class RgbaImage
                 }
                 else
                 {
-                    dst[di] = (byte)Math.Clamp((int)Math.Round(sumR / sumA), 0, 255);
-                    dst[di + 1] = (byte)Math.Clamp((int)Math.Round(sumG / sumA), 0, 255);
-                    dst[di + 2] = (byte)Math.Clamp((int)Math.Round(sumB / sumA), 0, 255);
+                    dst[di] = (byte)Math.Clamp((int)Math.Round(sumR / colorWeight), 0, 255);
+                    dst[di + 1] = (byte)Math.Clamp((int)Math.Round(sumG / colorWeight), 0, 255);
+                    dst[di + 2] = (byte)Math.Clamp((int)Math.Round(sumB / colorWeight), 0, 255);
                     dst[di + 3] = (byte)Math.Clamp((int)Math.Round((sumA / sumArea) * 255.0), 0, 255);
                 }
             }

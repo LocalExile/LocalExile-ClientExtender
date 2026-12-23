@@ -55,7 +55,7 @@ public sealed record DdsValidationInfo(
 ///   <item><c>.dds.header</c>: 28-byte PoE header (<c>[version=3, w, h, mips, poeFormat, embeddedLen, fullLen]</c>) + embedded small RGBA8 DDS mip-tail (&lt;= 19px).</item>
 /// </list>
 /// </summary>
-public static class DdsTextureConverter
+public static partial class DdsTextureConverter
 {
     private const uint DdsMagic = 0x20534444u; // "DDS "
     private const uint Dx10FourCc = 0x30315844u; // "DX10"
@@ -67,12 +67,16 @@ public static class DdsTextureConverter
     public static DdsOutput ConvertFromRgba(RgbaImage image, PoeDdsFormat format, bool generateMipmaps = true) =>
         ConvertFromRgba(image, format, generateMipmaps, weightByAlpha: true);
 
-    internal static DdsOutput ConvertFromRgba(RgbaImage image, PoeDdsFormat format, bool generateMipmaps, bool weightByAlpha)
+    /// <param name="bc7Mode5">
+    /// BC7 only: also try mode 5 per block, for data maps whose channels vary independently (normals, roughness).
+    /// </param>
+    internal static DdsOutput ConvertFromRgba(
+        RgbaImage image, PoeDdsFormat format, bool generateMipmaps, bool weightByAlpha, bool bc7Mode5 = false)
     {
         ArgumentNullException.ThrowIfNull(image);
 
         IReadOnlyList<RgbaImage> mips = generateMipmaps ? image.GenerateMipChain(weightByAlpha) : [image];
-        byte[] ddsBytes = BuildDx10Dds(mips, format);
+        byte[] ddsBytes = BuildDx10Dds(mips, format, bc7Mode5);
         byte[] headerBytes = BuildPoeDdsHeader(mips, format, ddsBytes.Length);
         return new DdsOutput(ddsBytes, headerBytes, image.Width, image.Height, mips.Count, format);
     }
@@ -292,7 +296,7 @@ public static class DdsTextureConverter
             (format is PoeDdsFormat.Bc1 or PoeDdsFormat.Bc1Srgb or PoeDdsFormat.Bc4 ? 8 : 16),
     });
 
-    private static byte[] BuildDx10Dds(IReadOnlyList<RgbaImage> mips, PoeDdsFormat format)
+    private static byte[] BuildDx10Dds(IReadOnlyList<RgbaImage> mips, PoeDdsFormat format, bool bc7Mode5)
     {
         RgbaImage mip0 = mips[0];
         int size = checked(Dx10HeaderSize + mips.Sum(m => EncodedBytes(m.Width, m.Height, format)));
@@ -331,7 +335,7 @@ public static class DdsTextureConverter
                 PoeDdsFormat.Bc3 or PoeDdsFormat.Bc3Srgb => CompressBc3(mip),
                 PoeDdsFormat.Bc4 => CompressBc4(mip),
                 PoeDdsFormat.Bc5 => CompressBc5(mip),
-                PoeDdsFormat.Bc7 or PoeDdsFormat.Bc7Srgb => CompressBc7(mip),
+                PoeDdsFormat.Bc7 or PoeDdsFormat.Bc7Srgb => CompressBc7(mip, bc7Mode5),
                 _ => throw new ArgumentOutOfRangeException(nameof(format)),
             };
             ms.Write(encoded);
@@ -517,7 +521,7 @@ public static class DdsTextureConverter
 
     private static readonly int[] Bc7Mode6Weights = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
 
-    private static byte[] CompressBc7(RgbaImage image)
+    private static byte[] CompressBc7(RgbaImage image, bool tryMode5)
     {
         int blocksX = (image.Width + 3) / 4;
         int blocksY = (image.Height + 3) / 4;
@@ -530,7 +534,12 @@ public static class DdsTextureConverter
             for (int bx = 0; bx < blocksX; bx++)
             {
                 ExtractBlock(image, bx * 4, by * 4, blockRgba);
-                CompressBc7Mode6Block(blockRgba, output.AsSpan(outOffset, 16));
+                long error = CompressBc7Mode6Block(blockRgba, output.AsSpan(outOffset, 16));
+                if (tryMode5 && error > 0)
+                {
+                    TryCompressBc7Mode5Block(blockRgba, error, output.AsSpan(outOffset, 16));
+                }
+
                 outOffset += 16;
             }
         }
@@ -538,7 +547,7 @@ public static class DdsTextureConverter
         return output;
     }
 
-    private static void CompressBc7Mode6Block(ReadOnlySpan<byte> rgba64, Span<byte> dst16)
+    private static long CompressBc7Mode6Block(ReadOnlySpan<byte> rgba64, Span<byte> dst16)
     {
         // Compute RGBA bounding box and select endpoints along the dominant axis in 4D RGBA space.
         int minR = 255, minG = 255, minB = 255, minA = 255;
@@ -767,6 +776,7 @@ public static class DdsTextureConverter
 
         BinaryPrimitives.WriteUInt64LittleEndian(dst16[..8], lo);
         BinaryPrimitives.WriteUInt64LittleEndian(dst16.Slice(8, 8), hi);
+        return bestTotalErr;
     }
 
     private static int QuantizeBc7Channel7(float val, int pBit)
