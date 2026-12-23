@@ -92,6 +92,7 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 
 ### Node Types & Required Fields
 - **Normal / Notable / Keystone:** Standard `PassiveSkills` rows with `SkillType = 1` and unique `PassiveSkillGraphId` in `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg`.
+- **Atlas ascendancy nodes:** Rows with `AscendancyKey` pointing at a mod `Ascendancy` row form an ascendancy wheel in the Atlas tree. This is the only `PassiveSkills` patch that reaches the runtime cache; see [Atlas ascendancy nodes](content-and-assets.md#atlas-ascendancy-nodes-passiveskills) for the rules (`DAT038`).
 - **Gateways & Stat Descriptions:**
   - Gateway nodes link distant sectors of the Atlas tree via `PassiveSkills` + `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg` edges; stat descriptions resolve through `StatDescriptions` (`atlas_stat_descriptions.txt`) and `Stats`.
 - **Atlas Mastery / `IsJustIcon = 1` Nodes (Defensive Null-Guard):**
@@ -105,6 +106,35 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
     - Enforces adjacency & point-budget allocation checks (`atlas_can_allocate_cluster_node`).
     - Enforces connectivity-preserving refund validation (`atlas_can_refund_cluster_node`) and blocks refunding a socket while child cluster nodes remain allocated (`atlas_should_block_socket_refund`).
     - Scopes cluster graph filtering strictly to the active Atlas tree view (`atlas_cluster_filter_matches_view`).
+
+### Atlas Ascendancy Wheels (`IGameServices.AtlasAscendancy`)
+
+**Unreleased.** Build against the matching development SDK, host and shim. Released SDK 1.8.1 (and earlier) lacks this API. For distribution, set the manifest `sdkVersionRange` lower bound to the first release containing all three components once available.
+
+The service draws a mod's own ascendancy wheel on the Atlas passive tree with the game's controls: nodes, frames, tooltips and connections come from the merged client data, so the mod draws nothing itself.
+
+- **Data first:** the ascendancy is an appended `Ascendancy` row, its nodes are `PassiveSkills` rows plus groups in `AtlasSkillGraph.psg`, and its frames are an optional `PassiveSkillTreeUIArtAscendancy` row with the same `Id`. See [Atlas ascendancy nodes](content-and-assets.md#atlas-ascendancy-nodes-passiveskills).
+- **The server decides:** the host holds no allocation rules. `Show` takes the sets of allocated, allocatable and refundable node graph ids (include the start node to draw it allocated), and `NodeClicked` only reports what the player clicked. Send the click to the server half and call `Show` again with its answer. Clicks on the wheel never reach the stock Atlas tree.
+- **Position:** `CentreX` / `CentreY` are Atlas tree units; the default is 1500 units below the origin. `ShowButton` puts the game's ascendancy button on the wheel's edge facing the origin; it opens and closes the wheel. Without it, or when `SupportsNativeUi` is `false`, open the wheel through `Visible`. One wheel is shown at a time across all mods.
+- **Choice window:** `ShowChooser` opens the game's ascendancy window with 1 to 3 ascendancies. On 3.29.3d the ids must be exactly the Atlas ascendancy rows of the client data. Check `SupportsNativeChooser` first and keep another way to choose, such as a chat command.
+- **Life cycle:** events arrive on the game thread. Wheels are detached when the tree view closes or the session ends, and are removed when the mod unloads; the state is cleared at the end of a session, so call `Show` again after joining. A reconnect within 1.5 seconds, such as a quick character change, is treated as an area change: the wheel keeps its old state and stays open, and a choice window request that was waiting stays active. An open choice window ends with `Cancelled`, as if the player had closed it, so do not read that as a refusal after an area change. Ask the server half for the state on every `AreaEntered`, and call `Hide` or ignore clicks until it answers.
+- **Availability:** 3.29.3d only. Elsewhere, or when a byte check fails or the shim is older than the host, `IsAvailable` is `false` and `Reason` says why; the calls stay safe and do nothing.
+
+```csharp
+using LocalExile.Client.Sdk;
+
+IAtlasAscendancyService atlas = services.AtlasAscendancy;
+if (!atlas.IsAvailable)
+{
+    return; // atlas.Reason; AvailabilityChanged fires when this changes
+}
+
+IAtlasAscendancyWheel wheel = atlas.Register(new AtlasAscendancyDefinition("MyMod_Navigator") { ShowButton = true });
+wheel.NodeClicked += click => SendToServer(click.Node.RowId, click.WasAllocated, click.Mode);
+
+// With each state the server half sends:
+wheel.Show(new AtlasAscendancyWheelState(allocated, allocatable, refundable) { PointsLeft = 2 });
+```
 
 ### Client vs. Server & Known Limits
 - **Server:** Atlas point pools, presets, and map-generation hooks (`MapAreaStats` / `MapOpening`) are server-authoritative in LocalExile.

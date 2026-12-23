@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `205`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `208`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -43,6 +43,9 @@
 | [`AnimationDatReader`](#animationdatreader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Reads valid `.act` animation action keys from Path of Exile's `Data/Animation.datc64` table. |
 | [`AreaRow`](#arearow) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | One appended `WorldAreas` row as the area digest sees it. |
 | [`AreaRowsDigest`](#arearowsdigest) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | SHA-256 over the appended `WorldAreas` rows (row index, Id, HASH16, the stock area it copies, sorted overrides). A server computes the same digest from its mod areas, so a client whose new areas differ is told apart from one whose other mod content differs. The server side must keep `CanonicalText` byte for byte the same. |
+| [`AscendancyAppendRules`](#ascendancyappendrules) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Rules for mod rows appended to the 3.29.3d `Ascendancy` table, reported as `DAT037`. |
+| [`AscendancyArtAppendRules`](#ascendancyartappendrules) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Rules for mod rows appended to the 3.29.3d `PassiveSkillTreeUIArtAscendancy` table, reported as `DAT039`. |
+| [`AscendancyNodeAppendRules`](#ascendancynodeappendrules) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Rules for Atlas ascendancy nodes: `PassiveSkills` rows appended for an `Ascendancy` row that a mod appends under `AscendancyAppendRules`. Violations are reported as `DAT038`. |
 | [`Bundles2Reader`](#bundles2reader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Read-only Path of Exile 3.29 Steam `Bundles2/` file reader implementing `IGameArchiveReader`. Uses pure-managed `Kraken` (OozSharp) for Kraken/Mermaid chunks and automatically falls back to LocalExile's persistent `ooz_worker.mjs` (WASM ooz) for Selkie/Leviathan chunks when present. Supports bounded thread-safe LRU bundle-file + chunk caching and full virtual path enumeration via `Bundles2/_.index.bin`'s embedded path representation table. |
 | [`CurrencyItemPatchSpec`](#currencyitempatchspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Specification for appending a brand-new custom Currency item across the three PoE 3.29.3d tables: `Data/BaseItemTypes.datc64`, `Data/ItemVisualIdentity.datc64`, and `Data/CurrencyItems.datc64`, together with its `Metadata/Items/Currency/....it` metadata file. |
 | [`PatchedCurrencyEntry`](#patchedcurrencyentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Metadata and generated `.it` payload for a single appended currency item. |
@@ -112,7 +115,7 @@
 | [`GlbScene`](#glbscene) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbParser`](#glbparser) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Pure-C# glTF 2.0 binary (`.glb`) parser supporting JSON + BIN chunks, hierarchical node transforms (both `matrix` and `translation`/`rotation`/`scale`), meshes, materials, embedded images, skeletal `skins` (`JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`), and keyframe `animations`. |
 | [`GlbTextureSet`](#glbtextureset) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Result of `BuildMaterialTextures`. |
-| [`GlbTextureWriter`](#glbtexturewriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything. The GLB parser supplies PNG images from BIN buffer views, not file or data URIs. Decoding runs in process after checking the PNG header. See `Warnings` for skipped images, including partial packs that use default channels, and for materials whose texture mapping (another UV set, `KHR_texture_transform`) or `baseColorFactor` is not applied. Only unwritten paths appear in `Missing`. |
+| [`GlbTextureWriter`](#glbtexturewriter) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). A binding with `UseBc7` gets BC7 where this list says RGBA8. Formats match the ones the `.mat` declares. Nothing is written to disk, so a caller can convert everything before writing anything. The GLB parser supplies PNG images from BIN buffer views, not file or data URIs. Decoding runs in process after checking the PNG header. See `Warnings` for skipped images, including partial packs that use default channels, and for materials whose texture mapping (another UV set, `KHR_texture_transform`) or `baseColorFactor` is not applied. Only unwritten paths appear in `Missing`. |
 | [`GlbToAstOptions`](#glbtoastoptions) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbClipSettings`](#glbclipsettings) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | Settings for one glTF animation clip. |
 | [`GlbClipEvent`](#glbclipevent) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | One timed event of a glTF animation clip, for `GlbClipSettings`. |
@@ -893,6 +896,94 @@ public static class AreaRowsDigest
 
 ---
 
+### `AscendancyAppendRules`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/AscendancyAppendRules.cs`
+
+Rules for mod rows appended to the 3.29.3d `Ascendancy` table, reported as `DAT037`.
+
+> The client draws an ascendancy wheel for every row. A row whose `Character` and `ClassNo` match a class also joins that class's Labyrinth choices, so appended rows stay detached: `Character` null, `ClassNo` 0. Mods append only; stock rows keep the class mapping that the server relies on. Every appended row clones a stock template, sets its own `Name` and `BackgroundImage`, and uses its append key as `Id`, so `$ref:Ascendancy:<Id>` finds the row whatever index the merge gives it.
+
+```csharp
+public static class AscendancyAppendRules
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string TableName = "Ascendancy"` | — |
+| `public const string DiagnosticCode = "DAT037"` | — |
+| `public const int MaxTotalRows = 255` | Total rows including stock: the server's 0x39 ascendancy reply carries the row index in one byte. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool IsAscendancyTable(string tableName)` | — |
+| `public static IReadOnlyList<string> Validate(DatTablePatch patch, Dat64TableSchema schema)` | Checks an `Ascendancy` table patch without stock data. Returns one message per violation. |
+
+---
+
+### `AscendancyArtAppendRules`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/AscendancyArtAppendRules.cs`
+
+Rules for mod rows appended to the 3.29.3d `PassiveSkillTreeUIArtAscendancy` table, reported as `DAT039`.
+
+> A row holds the start node and frame art of an ascendancy wheel: sprite names for the frames, `.dds` paths for the masks. The client draws every ascendancy with the stock `Default` row; the host gives a mod's Atlas ascendancy the row whose `Id` equals its ascendancy id. Mods append only, so stock ascendancies keep their art. Every appended row clones a stock template and uses its append key as `Id`. Stock rows leave some masks and the socket columns empty, so only `StartNode` and the passive and notable frames have to be set.
+
+```csharp
+public static class AscendancyArtAppendRules
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string TableName = "PassiveSkillTreeUIArtAscendancy"` | — |
+| `public const string DiagnosticCode = "DAT039"` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool IsAscendancyArtTable(string tableName)` | — |
+| `public static IReadOnlyList<string> Validate(DatTablePatch patch, Dat64TableSchema schema)` | Checks a table patch without stock data. Returns one message per violation. |
+
+---
+
+### `AscendancyNodeAppendRules`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/AscendancyNodeAppendRules.cs`
+
+Rules for Atlas ascendancy nodes: `PassiveSkills` rows appended for an `Ascendancy` row that a mod appends under `AscendancyAppendRules`. Violations are reported as `DAT038`.
+
+> `PassiveSkills` is otherwise an offline-only node table. A patch opts into these rules when one of its appended rows sets `AscendancyKey` to `$ref:Ascendancy:<key>`. The whole patch must then follow them, and the merged table may go to the runtime cache. Every row clones a stock Atlas node, keeps the Atlas skill type and adds no client-side gameplay of its own: no keystone, jewel socket, mastery, Atlas group, buff, granted skill, skill points, class or expansion data. Each row belongs to a class-less `Ascendancy` row appended by the same mod or by one it depends on, which keeps it out of the character tree, the Labyrinth and the stock Atlas tree. `PassiveSkillGraphId` links the row to the separately shipped `.psg`; the merger checks that no stock row or other mod uses it.
+
+```csharp
+public static class AscendancyNodeAppendRules
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string TableName = "PassiveSkills"` | — |
+| `public const string DiagnosticCode = "DAT038"` | — |
+| `public const int MaxNodesPerAscendancy = 128` | Most nodes one appended ascendancy may have. The largest 3.29.3d ascendancy (Ascendant) has 104. |
+| `public const int AtlasSkillType = 1` | `PassiveSkillTypes` row of the Atlas tree. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool IsPassiveSkillsTable(string tableName)` | — |
+| `public static bool IsAscendancyNodePatch(string tableName, DatTablePatch? patch)` | Whether a table patch adds Atlas ascendancy nodes: a `PassiveSkills` patch with at least one appended row whose `AscendancyKey` is a `$ref:Ascendancy:` reference. |
+| `public static IReadOnlyList<string> Validate(DatTablePatch patch, Dat64TableSchema schema)` | Checks an Atlas ascendancy node patch without stock data. Returns one message per violation. |
+
+---
+
 ### `Bundles2Reader`
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/Bundles2Reader.cs`
@@ -1273,6 +1364,7 @@ public sealed class Dat64SchemaRegistry
 | `public static int GetMaxTotalRows(string tableName)` | — |
 | `public static bool CanAppend(Dat64TableSchema schema)` | — |
 | `public static bool IsOfflineOnlyTable(string tableName)` | Whether a table is available for offline node-data tooling only. |
+| `public static bool IsOfflineOnlyPatch(string tableName, DatTablePatch? patch)` | Whether a table patch is available for offline node-data tooling only. Atlas ascendancy nodes (`AscendancyNodeAppendRules`) are the one `PassiveSkills` patch that may reach the runtime cache. |
 | `public string ComputeFingerprint()` | Deterministic SHA-256 fingerprint of this registry's table schemas and policies. |
 | `public static Dat64SchemaRegistry LoadDefault329()` | — |
 | `public static Dat64SchemaRegistry LoadFromFile(string path)` | — |
@@ -1569,6 +1661,8 @@ public sealed record Dat64TablePolicy
 | Property | Summary |
 |---|---|
 | `public Dat64RowIndexWidth RowIndexWidth { get; }` | — |
+| `public int? RowCap { get; }` | Total row limit below the index width, set when another consumer stores the row index in fewer bits. |
+| `public string? RowCapReason { get; }` | Why `RowCap` applies; shown in merge errors. |
 | `public int MaxTotalRows { get; }` | — |
 | `public Dat64Hash32Policy Hash32 { get; }` | — |
 | `public bool IsUniqueHash32 { get; }` | — |
@@ -2572,7 +2666,7 @@ public sealed record DdsValidationInfo(int Width, int Height, int MipCount, uint
 Pure-C# Path of Exile 3.29.3d `.dds` (DX10) + `.dds.header` encoder and verifier. Matches stock 3.29.3d streaming texture layout: `.dds`: 148-byte DX10 DDS header + complete mipmap chain down to 1x1. `.dds.header`: 28-byte PoE header (`[version=3, w, h, mips, poeFormat, embeddedLen, fullLen]`) + embedded small RGBA8 DDS mip-tail (<= 19px).
 
 ```csharp
-public static class DdsTextureConverter
+public static partial class DdsTextureConverter
 ```
 
 **Methods:**
@@ -2949,7 +3043,7 @@ public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Mesh` · **Source:** `LocalExile.Client.AssetPipeline/Mesh/GlbTextureWriter.cs`
 
-Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). Formats match the ones the `.mat` declares (`PoePbrMaterialSpec` defaults). Nothing is written to disk, so a caller can convert everything before writing anything. The GLB parser supplies PNG images from BIN buffer views, not file or data URIs. Decoding runs in process after checking the PNG header. See `Warnings` for skipped images, including partial packs that use default channels, and for materials whose texture mapping (another UV set, `KHR_texture_transform`) or `baseColorFactor` is not applied. Only unwritten paths appear in `Missing`.
+Builds, in memory, the textures that the `.mat` files of a `GlbToFmtConverter` / `GlbToSmdConverter` bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND materials), the packed `NormalGlossAO_TEX` (normal + roughness + occlusion via `PackNormalRoughnessAo`, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4) and emissive (BC1). A binding with `UseBc7` gets BC7 where this list says RGBA8. Formats match the ones the `.mat` declares. Nothing is written to disk, so a caller can convert everything before writing anything. The GLB parser supplies PNG images from BIN buffer views, not file or data URIs. Decoding runs in process after checking the PNG header. See `Warnings` for skipped images, including partial packs that use default channels, and for materials whose texture mapping (another UV set, `KHR_texture_transform`) or `baseColorFactor` is not applied. Only unwritten paths appear in `Missing`.
 
 ```csharp
 public static class GlbTextureWriter
@@ -2967,6 +3061,7 @@ public static class GlbTextureWriter
 | Method | Summary |
 |---|---|
 | `public static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding> bindings, string flatNormalPath, long maxTotalPixels = 0)` | — |
+| `public static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding> bindings, string flatNormalPath, long maxTotalPixels, int maxTextureSize)` | `BuildMaterialTextures(GlbScene, IReadOnlyList<PoeMaterialTextureBinding>, string, long)` with a limit on the size of the written textures. |
 
 ---
 
@@ -3099,6 +3194,7 @@ public sealed record PoeFmtMeshOptions
 | `public bool CenterBase { get; init; }` | Centers the mesh horizontally at X/Y=0 with its base at Z=0 when true (default true when scaling, false otherwise unless set). |
 | `public bool EmitAoWrapper { get; init; }` | — |
 | `public bool DoubleSidedAlphaBackFaces { get; init; }` | — |
+| `public bool Bc7Textures { get; init; }` | Declares BC7 instead of uncompressed RGBA8 for the normal, metallic-roughness and MASK/BLEND albedo textures (a quarter of the size, slightly lossy). The `.mat` files and material bindings carry it, so `GlbTextureWriter` writes the matching data; hand-made textures must be BC7 too. |
 
 ---
 
@@ -3132,6 +3228,12 @@ public sealed record PoeMaterialTextureBinding(string MaterialPath, string Albed
 | `float RoughnessFactor` | — |
 | `float OcclusionStrength` | — |
 | `Vector3 EmissiveFactor` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool UseBc7 { get; init; }` | The `.mat` declares BC7 for this material's normal, metallic-roughness and MASK/BLEND albedo textures. |
 
 ---
 
@@ -3251,7 +3353,7 @@ public static class PoeMeshHelpers
 | `public static byte[] WriteUtf16LeWithBom(string text)` | Encodes text as UTF-16LE with BOM (`FF FE`). |
 | `public static byte[] WriteUtf16LeNoBom(string text)` | Encodes text as BOM-less UTF-16LE (required for `.sm`, `.mat`, and `.amd`). |
 | `public static byte[] BuildMatJson(string albedoPath, string normalPath, string albedoFormat, bool alphaBlend)` | Builds a PoE 3.29 v4 `.mat` JSON file with albedo + normal maps and optional alpha blend. |
-| `public static byte[] BuildMatJson(PoePbrMaterialSpec spec)` | Builds a PoE 3.29 v4 `.mat` JSON file (BOM-less UTF-16LE CRLF) with full PBR channels: albedo, tangent-space normal/roughness/AO, metallic-roughness, occlusion, emissive, and `MASK` alpha cutoff. |
+| `public static byte[] BuildMatJson(PoePbrMaterialSpec spec)` | Builds a PoE 3.29 v4 `.mat` JSON file (BOM-less UTF-16LE CRLF) with full PBR channels: albedo, tangent-space normal/roughness/AO, metallic-roughness, occlusion, emissive, and `MASK` alpha cutoff. The emissive map of an `OPAQUE` or `MASK` material becomes the `Glow_TEX` of the stock `GlowAdd.fxgraph`, scaled by the strongest channel of the emissive factor (the graph takes no tint). A `BLEND` material gets no glow. |
 | `public static (Vector3[] Tangents, float[] Handedness) ComputeTangents(Vector3[] positions, Vector3[] normals, Vector2[] uvs, uint[] indices)` | — |
 | `public static string SanitizeIdentifier(string name, string fallback)` | — |
 | `public static string SanitizeAsciiName(string name, string fallback)` | — |
@@ -3350,6 +3452,7 @@ public sealed record PoeSmdMeshOptions
 | `public bool CenterBase { get; init; }` | — |
 | `public bool EmitAoWrapper { get; init; }` | — |
 | `public bool DoubleSidedAlphaBackFaces { get; init; }` | — |
+| `public bool Bc7Textures { get; init; }` | Declares BC7 instead of uncompressed RGBA8 for the normal, metallic-roughness and MASK/BLEND albedo textures (a quarter of the size, slightly lossy). The `.mat` files and material bindings carry it, so `GlbTextureWriter` writes the matching data; hand-made textures must be BC7 too. |
 | `public AstSkeleton? BindSkeleton { get; init; }` | A stock skeleton to bind the mesh to (for example a stock `.ast` read with `Read` and `skipTracks: true`), so an edited stock mesh keeps the stock animations. When set, each glTF joint is matched to the stock bone of the same name, which must have the same parent and the same bind pose (within `BindTolerance`); no `.ast`/`.amd` is written and the `.ao` points at `BindAstPath` and `BindAmdPath`. Cannot be combined with `TargetLongestHorizontalSpan` or `CenterBase`, which would move the mesh off the skeleton. The GLB's own animations are ignored: the monster keeps the stock clips. |
 | `public string? BindAstPath { get; init; }` | Game path of the stock `.ast` given in `BindSkeleton` (required with it; relative, ending in `.ast`). |
 | `public string? BindAmdPath { get; init; }` | Game path of the stock `.amd` that goes with `BindAstPath` (required with it; relative, ending in `.amd`). |
