@@ -378,7 +378,7 @@ public interface ILeagueCategoryService
 
 | Method | Summary |
 |---|---|
-| `IDisposable Override(LeagueCategoryUse use, int category)` | Makes `use` see `category` until the returned handle is disposed. The newest live override of a use applies. From another thread than the game's, starting or ending one takes effect with the game thread's next queued work. Does nothing when `IsAvailable` is `false`. |
+| `IDisposable Override(LeagueCategoryUse use, int category)` | Makes `use` see `category` until the returned handle is disposed. The newest live override of a use applies. Starting and ending one works from any thread and applies at once. Does nothing when `IsAvailable` is `false`. |
 
 ---
 

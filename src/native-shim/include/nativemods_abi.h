@@ -2255,6 +2255,21 @@ NM_API nm_status_t NM_CALL nm_verify_bytes(uint64_t address, const char* expecte
  * back to a live read when it is missing. */
 NM_API nm_status_t NM_CALL nm_read_original_code(uint64_t address, void* buffer, size_t length);
 
+/* One run of code bytes for nm_patch_code: length bytes (1 to 16) at address, expected there now, and their replacement. */
+typedef struct nm_code_patch_t {
+    uint64_t       address;
+    const uint8_t* expected;
+    const uint8_t* bytes;
+    uint32_t       length;
+} nm_code_patch_t;
+
+/* Replaces code bytes in place, all count patches (1 to 32) or none, with the process's other threads suspended, so no
+ * thread runs a mix of old and new bytes (Wine/Proton: not suspended, as for inline hooks). Replace whole instructions.
+ * NM_ERR_BYTE_MISMATCH when any expected bytes are not there; NM_ERR_ALLOC_FAILED when the pages cannot be made writable,
+ * the threads cannot be suspended, or one stands inside a patched range. Callable from any thread, also after
+ * nm_shutdown. Export only, not an ABI table slot: hosts resolve it by name. */
+NM_API nm_status_t NM_CALL nm_patch_code(const nm_code_patch_t* patches, uint32_t count);
+
 /* Raw hooks: *out_trampoline / *out_original_fn is written before the detour becomes reachable, because a game thread
  * can enter the detour as soon as it is linked, before this call returns. Pass the exact storage your detour reads the
  * original from (e.g. a global), not a local you copy afterwards. The slot is written only on success. */

@@ -25,8 +25,8 @@ public interface ILeagueCategoryService
 
     /// <summary>
     /// Makes <paramref name="use"/> see <paramref name="category"/> until the returned handle is disposed. The newest live
-    /// override of a use applies. From another thread than the game's, starting or ending one takes effect with the game
-    /// thread's next queued work. Does nothing when <see cref="IsAvailable"/> is <see langword="false"/>.
+    /// override of a use applies. Starting and ending one works from any thread and applies at once. Does nothing when
+    /// <see cref="IsAvailable"/> is <see langword="false"/>.
     /// </summary>
     /// <remarks>
     /// Keep the handle and dispose it before asking for another category: every handle stays live until it is disposed or

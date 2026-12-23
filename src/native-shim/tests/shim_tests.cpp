@@ -600,7 +600,8 @@ int test_address_table_3293d_and_3293c() {
         for (uint32_t i = 0; i < cnt; ++i) {
             CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
             if (tbl[i].kind == NM_SYM_CODE && !tbl[i].rva)
-                CHECK(std::strncmp(tbl[i].name, "skills.action_", 14) == 0);
+                CHECK(std::strncmp(tbl[i].name, "skills.action_", 14) == 0 ||
+                      std::strncmp(tbl[i].name, "patch.league_category_", 22) == 0);
             if (tbl[i].kind == NM_SYM_VTABLE || tbl[i].kind == NM_SYM_DATA) {
                 CHECK(tbl[i].expected_bytes_hex == nullptr);
             }
@@ -8663,6 +8664,114 @@ int test_files_oodle_decompress() {
 
 } // namespace
 
+// nm_patch_code: a thread keeps running two instructions while both are redirected and restored together. The first
+// crosses a cache line, where a plain write can be seen half done. Every failure leaves both as they were.
+int test_patch_code() {
+#if defined(_WIN32)
+    ScopedForceThreadFreeze force_freeze;
+    namespace ht = nativemods::hook_test;
+    using nativemods::HookEngine;
+    auto* page = static_cast<uint8_t*>(HookEngine::alloc_exec_page(4096));
+    CHECK(page != nullptr);
+    std::memset(page, 0xCC, 4096);
+    // mov eax,[rcx+0xd0] ; mov edx,[rcx+0xd0] ; shl edx,8 ; or eax,edx ; ret
+    const uint8_t code[] = {0x8B, 0x81, 0xD0, 0, 0, 0, 0x8B, 0x91, 0xD0, 0, 0, 0, 0xC1, 0xE2, 0x08, 0x09, 0xD0, 0xC3};
+    uint8_t* const fn = page + 61;
+    std::memcpy(fn, code, sizeof(code));
+    int32_t world[0x40] = {};
+    world[0xD0 / 4] = 60;
+    auto* cell = reinterpret_cast<int32_t*>(page + 0x800);
+    *cell = 51;
+
+    uint8_t redirected[2][6] = {{0x8B, 0x05}, {0x8B, 0x15}}; // the same registers from [rip+disp32]
+    for (int i = 0; i < 2; ++i) {
+        const auto disp = static_cast<int32_t>(reinterpret_cast<uint8_t*>(cell) - (fn + i * 6 + 6));
+        std::memcpy(redirected[i] + 2, &disp, sizeof(disp));
+    }
+    const auto address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fn));
+    const nm_code_patch_t redirect[2] = {{address, code, redirected[0], 6}, {address + 6, code + 6, redirected[1], 6}};
+    const nm_code_patch_t restore[2] = {{address, redirected[0], code, 6}, {address + 6, redirected[1], code + 6, 6}};
+
+    auto call = reinterpret_cast<int(NM_CALL*)(const int32_t*)>(fn);
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> calls{0}, bad{0};
+    std::thread runner([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            const int v = call(world);
+            const int first = v & 0xFF, second = v >> 8;
+            if ((first != 60 && first != 51) || (second != 60 && second != 51)) bad.fetch_add(1);
+            calls.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    while (calls.load() == 0) std::this_thread::yield();
+    bool ok = true;
+    for (int i = 0; i < 500 && ok; ++i) {
+        ok = nm_patch_code(redirect, 2) == NM_OK && call(world) == (51 << 8 | 51) && ht::last_frozen_threads.load() >= 1;
+        ok = ok && nm_patch_code(restore, 2) == NM_OK && call(world) == (60 << 8 | 60);
+    }
+    for (std::atomic<int>* fault : {&ht::fail_protect, &ht::fail_enumeration, &ht::fail_thread_context}) {
+        fault->store(1);
+        ok = ok && nm_patch_code(redirect, 2) == NM_ERR_ALLOC_FAILED && fault->load() == 0;
+        fault->store(0);
+        const uint64_t before = calls.load();
+        while (calls.load() == before) std::this_thread::yield(); // the runner was resumed
+        ok = ok && std::memcmp(fn, code, sizeof(code)) == 0;
+    }
+    stop.store(true);
+    runner.join();
+    CHECK(ok);
+    CHECK(bad.load() == 0);
+
+    const nm_code_patch_t second_differs[2] = {redirect[0], restore[1]};
+    CHECK(nm_patch_code(second_differs, 2) == NM_ERR_BYTE_MISMATCH);
+    CHECK(std::memcmp(fn, code, sizeof(code)) == 0);
+
+    // A thread between two instructions of one range: refused.
+    HANDLE parked = CreateThread(nullptr, 0, &wait_event_thread, nullptr, CREATE_SUSPENDED, nullptr);
+    CHECK(parked != nullptr);
+    alignas(16) CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_CONTROL;
+    CHECK(GetThreadContext(parked, &ctx));
+    const DWORD64 start = ctx.Rip;
+    ctx.Rip = address + 6;
+    CHECK(SetThreadContext(parked, &ctx));
+    uint8_t both[12];
+    std::memcpy(both, redirected[0], 6);
+    std::memcpy(both + 6, redirected[1], 6);
+    const nm_code_patch_t wide{address, code, both, 12};
+    CHECK(nm_patch_code(&wide, 1) == NM_ERR_ALLOC_FAILED);
+    CHECK(std::memcmp(fn, code, sizeof(code)) == 0);
+    CHECK(nm_patch_code(redirect, 2) == NM_OK); // at the start of the second range
+    CHECK(nm_patch_code(restore, 2) == NM_OK);
+    ctx.Rip = start;
+    CHECK(SetThreadContext(parked, &ctx));
+    ResumeThread(parked);
+    WaitForSingleObject(parked, INFINITE);
+    CloseHandle(parked);
+
+    // The page gets its protection back, and one that cannot be made writable is an error, not a fault.
+    DWORD old = 0;
+    CHECK(VirtualProtect(page, 4096, PAGE_EXECUTE_READ, &old));
+    CHECK(nm_patch_code(redirect, 2) == NM_OK);
+    MEMORY_BASIC_INFORMATION info{};
+    CHECK(VirtualQuery(page, &info, sizeof(info)) != 0 && info.Protect == PAGE_EXECUTE_READ);
+    CHECK(nm_patch_code(restore, 2) == NM_OK);
+    const nm_code_patch_t unmapped{0x10, code, redirected[0], 6};
+    CHECK(nm_patch_code(&unmapped, 1) == NM_ERR_ALLOC_FAILED);
+
+    const nm_code_patch_t overlapping[2] = {redirect[0], {address + 5, code + 5, redirected[1], 6}};
+    const nm_code_patch_t too_long{address, code, code, 17};
+    CHECK(nm_patch_code(nullptr, 1) == NM_ERR_INVALID_ARG);
+    CHECK(nm_patch_code(redirect, 0) == NM_ERR_INVALID_ARG);
+    CHECK(nm_patch_code(redirect, HookEngine::kMaxCodePatches + 1) == NM_ERR_INVALID_ARG);
+    CHECK(nm_patch_code(overlapping, 2) == NM_ERR_INVALID_ARG);
+    CHECK(nm_patch_code(&too_long, 1) == NM_ERR_INVALID_ARG);
+    HookEngine::free_exec_page(page, 4096);
+#endif
+    ++g_tests_passed;
+    return 0;
+}
+
 // nm_read_original_code: hooked prologues read as their pre-patch bytes, everything else live.
 int test_read_original_code_under_hooks() {
     using nativemods::HookEngine;
@@ -11715,6 +11824,7 @@ int main(int argc, char** argv) {
     if (test_abi_090_stage1_services() != 0) return 1;
     if (test_abi_090_stage2_gamestate() != 0) return 1;
     if (test_read_original_code_under_hooks() != 0) return 1;
+    if (test_patch_code() != 0) return 1;
     if (test_files_oodle_decompress() != 0) return 1;
     if (test_action_services() != 0) return 1;
     if (test_action_detours() != 0) return 1;

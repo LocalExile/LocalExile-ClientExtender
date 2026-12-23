@@ -204,11 +204,11 @@ leagues' interfaces work together. The instance's category and the generated lev
 | `SentinelPanel` | The inventory's Sentinel section, the Sentinel panel and their keys (stock: 51; the panel's own key also works in 44) |
 | `LeagueContent` | League quests, the World panel's league pins and the party member's travel button |
 
-The newest live override of a use applies. The client's code changes only on the game thread: from another thread, starting or
-ending an override waits for the next queued work there. The host ends a mod's overrides on unload. Every handle
-stays live until then, so dispose the old one before asking for another category. When two mods override one use, the host logs
-a warning once. `IsAvailable` is `false`, and overrides do nothing, on a client build without all eleven verified patch sites
-(today every build but 3.29.3d) or after one could not be written; a failed write also ends the overrides that were live.
+The newest live override of a use applies, at once and from any thread: the native shim changes the client's instructions with
+the other threads suspended (`nm_patch_code`). The host ends a mod's overrides on unload. Every handle stays live until then,
+so dispose the old one before asking for another category. When two mods override one use, the host logs a warning once.
+`IsAvailable` is `false`, and overrides do nothing, on a client build without all eleven verified patch sites (today every
+build but 3.29.3d), with an older native shim, or after a change failed; a failure also ends the overrides that were live.
 
 ```csharp
 if (context.Game.LeagueCategory is { IsAvailable: true } categories)

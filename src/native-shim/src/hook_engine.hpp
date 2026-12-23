@@ -199,6 +199,10 @@ public:
     // the range is readable and does not wrap.
     void read_original_bytes(uint64_t address, uint8_t* buf, size_t len) const;
 
+    // nm_patch_code: replaces code bytes in place, every patch or none, with the other threads suspended.
+    static constexpr uint32_t kMaxCodePatches = 32, kMaxCodePatchLength = 16;
+    static nm_status_t patch_code(const nm_code_patch_t* patches, uint32_t count) noexcept;
+
     // Diagnostic/test helpers for verifying quiescent reclamation & active_calls tracking.
     uint32_t chain_active_calls(nm_hook_kind_t kind, uint64_t target_address) const;
     size_t   retired_chain_count() const;

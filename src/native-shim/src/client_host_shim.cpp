@@ -785,6 +785,10 @@ NM_API nm_status_t NM_CALL nm_read_original_code(uint64_t address, void* buffer,
     return NM_OK;
 }
 
+NM_API nm_status_t NM_CALL nm_patch_code(const nm_code_patch_t* patches, uint32_t count) {
+    return nativemods::HookEngine::patch_code(patches, count);
+}
+
 NM_API nm_status_t NM_CALL nm_install_inline_hook(
     const char*       symbol_name,
     void*             detour_fn,

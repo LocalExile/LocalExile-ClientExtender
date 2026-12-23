@@ -145,7 +145,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         _hooks.Add(HookCode(ResetDefaultsSymbol, HookPhase.Pre, BeforeResetDefaults));
         _hooks.Add(_bridge.InstallVtableHookChain(_addresses.ResolveAddress(RowVtableSymbol), RowVtableSetEnabled, HookPhase.Pre, 0, BeforeRowSetEnabled));
 
-        Patch(BoundsCheckPatched);
+        WriteCode(site, BoundsCheckPatched);
         _patched = true;
     }
 
@@ -360,19 +360,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         };
     }
 
-    private void Patch(byte[] bytes)
-    {
-        if (!WriteCode((byte*)_boundsCheck, bytes))
-        {
-            _log("WARN", "keybinds", "The Input panel row check was changed, but its page stays writable.");
-        }
-    }
-
-    /// <summary>
-    /// Changes code bytes; throws before writing when the page cannot be made writable. False when the bytes are written but
-    /// the page's protection could not be put back.
-    /// </summary>
-    internal static bool WriteCode(byte* address, byte[] bytes)
+    private static void WriteCode(byte* address, byte[] bytes)
     {
         if (!VirtualProtect((nint)address, (nuint)bytes.Length, 0x40, out uint old))
         {
@@ -380,9 +368,8 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         }
 
         bytes.CopyTo(new Span<byte>(address, bytes.Length));
-        bool restored = VirtualProtect((nint)address, (nuint)bytes.Length, old, out _);
+        VirtualProtect((nint)address, (nuint)bytes.Length, old, out _);
         FlushInstructionCache(GetCurrentProcess(), (nint)address, (nuint)bytes.Length);
-        return restored;
     }
 
     public void Dispose()
@@ -395,7 +382,7 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         _hooks.Clear();
         if (_patched)
         {
-            Patch(_boundsCheckOriginal);
+            WriteCode((byte*)_boundsCheck, _boundsCheckOriginal);
             _patched = false;
         }
     }

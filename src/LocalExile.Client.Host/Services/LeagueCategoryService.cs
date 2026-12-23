@@ -9,9 +9,9 @@ namespace LocalExile.Client.Host.Services;
 /// <summary>
 /// Gives single parts of the client another league category than the instance's. The client keeps one category per
 /// instance (world +0xd0, set by S→C 0x1d) and compares it in place, so the comparing instructions of a use are pointed at a
-/// private value while an override is live, and get their own bytes back when the last one ends. Those instructions run on
-/// the game thread, so their bytes change only there: a change asked for elsewhere (a mod unloading off the game thread)
-/// waits for its next drain. After a write that fails the service is off and every use reads the instance's category again.
+/// private value while an override is live, and get their own bytes back when the last one ends. The game runs its frame as
+/// jobs on several threads, so <see cref="INativeBridge.PatchCode"/> changes a use's instructions together with the other
+/// threads suspended; any thread may ask for it. After a change that fails the service is off.
 /// </summary>
 public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisposable
 {
@@ -34,40 +34,33 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
 
     internal readonly record struct Instruction(nint Address, byte[] Original);
 
-    private sealed class Site(Instruction code, byte[] redirected)
-    {
-        public nint Address { get; } = code.Address;
-        public byte[] Original { get; } = code.Original;
-        public byte[] Redirected { get; } = redirected;
-        public bool Patched { get; set; }
-    }
-
-    private sealed class Use(nint cell, Site[] sites)
+    private sealed class Use(nint cell, CodePatch[] redirect)
     {
         public nint Cell { get; } = cell;
-        public Site[] Sites { get; } = sites;
+        public CodePatch[] Redirect { get; } = redirect;
+        public CodePatch[] Restore { get; } = [.. redirect.Select(p => new CodePatch(p.Address, p.Bytes, p.Expected))];
+        public bool Redirected { get; set; }
         public List<Handle> Live { get; } = [];
     }
 
     private readonly object _sync = new();
     private readonly Dictionary<LeagueCategoryUse, Use> _uses = [];
-    private readonly INativeBridge _bridge;
-    private readonly Action<nint, byte[]> _write;
+    private readonly Action<IReadOnlyList<CodePatch>> _patch;
     private readonly Action<string, string, string> _log;
     private readonly HashSet<(LeagueCategoryUse, string, string)> _conflicts = [];
     private volatile bool _failed, _disposed;
 
     public LeagueCategoryService(INativeBridge bridge, IAddressLibrary addresses, Action<string, string, string> log)
-        : this(bridge, (address, bytes) =>
-        {
-            if (!InputOptionsKeybindRows.WriteCode((byte*)address, bytes))
-            {
-                log("WARN", "league", $"The code at 0x{address:X} was changed, but its page stays writable.");
-            }
-        }, log)
+        : this(bridge.PatchCode, log)
     {
         if (bridge is not NativeShimBridge || addresses.ImageBase == 0)
         {
+            return;
+        }
+
+        if (!bridge.SupportsCodePatches)
+        {
+            log("INFO", "league", "League category overrides are off: the native shim is older than this host.");
             return;
         }
 
@@ -103,15 +96,14 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
         }
     }
 
-    /// <summary>For tests: the instructions, the memory for one value per use and the code writer are the caller's.</summary>
-    internal LeagueCategoryService(INativeBridge bridge, IReadOnlyDictionary<LeagueCategoryUse, Instruction[]> code, nint cells,
-        Action<nint, byte[]> write, Action<string, string, string> log)
-        : this(bridge, write, log) => Add(code, cells);
+    /// <summary>For tests: the instructions, the memory for one value per use and the code patcher are the caller's.</summary>
+    internal LeagueCategoryService(IReadOnlyDictionary<LeagueCategoryUse, Instruction[]> code, nint cells,
+        Action<IReadOnlyList<CodePatch>> patch, Action<string, string, string> log)
+        : this(patch, log) => Add(code, cells);
 
-    private LeagueCategoryService(INativeBridge bridge, Action<nint, byte[]> write, Action<string, string, string> log)
+    private LeagueCategoryService(Action<IReadOnlyList<CodePatch>> patch, Action<string, string, string> log)
     {
-        _bridge = bridge;
-        _write = write;
+        _patch = patch;
         _log = log;
     }
 
@@ -121,7 +113,7 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
         foreach ((LeagueCategoryUse use, Instruction[] instructions) in code)
         {
             nint cell = cells + uses.Count * sizeof(int);
-            uses[use] = new Use(cell, [.. instructions.Select(i => new Site(i, Redirect(i.Original, i.Address, cell)))]);
+            uses[use] = new Use(cell, [.. instructions.Select(i => new CodePatch(i.Address, i.Original, Redirect(i.Original, i.Address, cell)))]);
         }
 
         foreach ((LeagueCategoryUse use, Use value) in uses)
@@ -158,7 +150,7 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
 
             Handle handle = new(this, use, category, owner);
             live.Add(handle);
-            Request(use);
+            Apply(_uses[use]);
             return handle;
         }
     }
@@ -169,79 +161,54 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
         {
             if (_uses.TryGetValue(handle.Use, out Use? use) && use.Live.Remove(handle))
             {
-                Request(handle.Use);
+                Apply(use);
             }
         }
     }
 
-    // Brings the client's code in line with the live overrides, on the game thread. Never throws: it also runs at shutdown.
-    private void Request(LeagueCategoryUse key)
+    // Brings the client's code in line with a use's live overrides.
+    private void Apply(Use use)
     {
-        if (_bridge.IsOnGameThread)
-        {
-            Apply(key);
-            return;
-        }
-
-        string? refused = null;
-        try
-        {
-            if (!_bridge.EnqueueGameThread(() => { lock (_sync) { Apply(key); } }))
-            {
-                refused = "the game thread takes no more work";
-            }
-        }
-        catch (Exception ex)
-        {
-            refused = ex.Message; // the native host already stopped
-        }
-
-        if (refused is not null)
-        {
-            // Nothing is written from another thread; redirected instructions keep reading the last value, which stays valid.
-            _log("WARN", "league", $"League category override of {key} was not updated: {refused}.");
-        }
-    }
-
-    private void Apply(LeagueCategoryUse key)
-    {
-        Use use = _uses[key];
         bool redirect = use.Live.Count > 0 && !_failed;
         if (redirect)
         {
             Volatile.Write(ref *(int*)use.Cell, use.Live[^1].Category);
         }
 
-        if (!Write(use, redirect))
+        if (_failed || !Patch(use, redirect))
         {
-            // Off as a whole, so no use is left with some of its instructions redirected. A site that cannot be restored
-            // keeps reading the last value and is tried again when another override ends and in Dispose.
+            // Off as a whole. A use that cannot be restored keeps reading its last value, which stays valid, and is tried
+            // again when another override ends and in Dispose.
             _failed = true;
-            foreach (Use each in _uses.Values)
-            {
-                Write(each, redirect: false);
-            }
+            RestoreAll();
+        }
+    }
+
+    private void RestoreAll()
+    {
+        foreach (Use use in _uses.Values)
+        {
+            Patch(use, redirect: false);
+        }
+    }
+
+    private bool Patch(Use use, bool redirect)
+    {
+        if (use.Redirected == redirect)
+        {
+            return true;
         }
 
-        bool Write(Use target, bool redirect)
+        try
         {
-            bool done = true;
-            foreach (Site site in target.Sites.Where(site => site.Patched != redirect))
-            {
-                try
-                {
-                    _write(site.Address, redirect ? site.Redirected : site.Original);
-                    site.Patched = redirect;
-                }
-                catch (InvalidOperationException ex)
-                {
-                    // Unwritten, so the site still counts as it was.
-                    _log("ERROR", "league", $"League category override failed at 0x{site.Address:X}: {ex.Message}");
-                    done = false;
-                }
-            }
-
-            return done;
+            _patch(redirect ? use.Redirect : use.Restore);
+            use.Redirected = redirect;
+            return true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            _log("ERROR", "league", $"The client's league category checks were not {(redirect ? "redirected" : "restored")}: {ex.Message}");
+            return false;
         }
     }
 
@@ -255,14 +222,12 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
             }
 
             _disposed = true;
-            foreach ((LeagueCategoryUse key, Use use) in _uses)
+            foreach (Use use in _uses.Values)
             {
                 use.Live.Clear();
-                if (use.Sites.Any(site => site.Patched))
-                {
-                    Request(key);
-                }
             }
+
+            RestoreAll();
         }
     }
 

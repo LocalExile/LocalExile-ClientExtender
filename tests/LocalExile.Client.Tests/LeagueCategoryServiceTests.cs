@@ -67,7 +67,6 @@ public sealed class LeagueCategoryServiceTests
     public void OverridesRedirectTheirOwnSitesAndTheLastOneRestoresThem()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue(); // this thread is the game's from here on
         using LeagueCategoryService service = code.Service();
 
         IDisposable first = service.Override(LeagueCategoryUse.LeagueContent, 59);
@@ -83,14 +82,13 @@ public sealed class LeagueCategoryServiceTests
 
         first.Dispose();
         Assert.True(code.IsOriginal);
-        Assert.Equal(4, code.Writes); // two sites there and back; a new category alone writes no code
+        Assert.Equal(2, code.Writes); // both sites at once, there and back; a new category alone writes no code
     }
 
     [Fact]
     public void DisposeRestoresEverySite()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
         LeagueCategoryService service = code.Service();
         IDisposable panel = service.Override(LeagueCategoryUse.SentinelPanel, 51);
         service.Override(LeagueCategoryUse.LeagueContent, 59);
@@ -104,27 +102,19 @@ public sealed class LeagueCategoryServiceTests
     }
 
     [Fact]
-    public void OtherThreadsLeaveTheCodeToTheGameThread()
+    public void AnyThreadMayStartAndEndAnOverride()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
         LeagueCategoryService service = code.Service();
 
         IDisposable? handle = null;
         OnAnotherThread(() => handle = service.Override(LeagueCategoryUse.SentinelPanel, 51));
-        Assert.True(code.IsOriginal);
-        code.Bridge.DrainGameThreadQueue();
         Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite));
-
         OnAnotherThread(handle!.Dispose);
-        Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite));
-        code.Bridge.DrainGameThreadQueue();
         Assert.True(code.IsOriginal);
 
         service.Override(LeagueCategoryUse.SentinelPanel, 51);
         OnAnotherThread(service.Dispose);
-        Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite));
-        code.Bridge.DrainGameThreadQueue();
         Assert.True(code.IsOriginal);
     }
 
@@ -132,7 +122,6 @@ public sealed class LeagueCategoryServiceTests
     public void AFailedWriteRestoresTheUseAndTurnsTheServiceOff()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
         using LeagueCategoryService service = code.Service();
         code.Fails = (address, redirect) => address == code.Address(FakeCode.PinSite) && redirect;
 
@@ -148,14 +137,14 @@ public sealed class LeagueCategoryServiceTests
     public void AFailedRestoreIsTriedAgain()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
         LeagueCategoryService service = code.Service();
         IDisposable handle = service.Override(LeagueCategoryUse.LeagueContent, 59);
 
         code.Fails = (address, redirect) => address == code.Address(FakeCode.QuestSite) && !redirect;
         handle.Dispose();
         Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite)); // still reads a valid value
-        Assert.Null(code.CategoryAt(FakeCode.PinSite));
+        Assert.Equal(59, code.CategoryAt(FakeCode.PinSite));   // and so does the rest of the use
+        Assert.False(service.IsAvailable);
 
         code.Fails = null;
         service.Dispose();
@@ -179,7 +168,6 @@ public sealed class LeagueCategoryServiceTests
     public async Task UnloadEndsTheModsOverrides()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
         using LeagueCategoryService service = code.Service();
         using var host = new ClientHostRuntime(code.Bridge);
         host.Start();
@@ -189,11 +177,9 @@ public sealed class LeagueCategoryServiceTests
         scoped.Override(LeagueCategoryUse.SentinelPanel, 51);
         Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite));
         await host.Loader.UnloadModAsync("league");
-        code.Bridge.DrainGameThreadQueue();
         Assert.True(code.IsOriginal);
 
         scoped.Override(LeagueCategoryUse.SentinelPanel, 51); // a late call of the unloaded mod
-        code.Bridge.DrainGameThreadQueue();
         Assert.True(code.IsOriginal);
         Assert.Empty(owner.TrackedDisposables);
     }
@@ -202,7 +188,6 @@ public sealed class LeagueCategoryServiceTests
     public void EndedAndRefusedOverridesAreNotTracked()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
         LeagueCategoryService service = code.Service();
         using var host = new ClientHostRuntime(code.Bridge);
         host.Start();
@@ -229,7 +214,6 @@ public sealed class LeagueCategoryServiceTests
     public async Task TheNewestOfTwoModsAppliesInAnyUnloadOrder()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
         using LeagueCategoryService service = code.Service();
         using var host = new ClientHostRuntime(code.Bridge);
         host.Start();
@@ -246,31 +230,24 @@ public sealed class LeagueCategoryServiceTests
         Assert.Contains("second", warning);
 
         await host.Loader.UnloadModAsync("first");
-        code.Bridge.DrainGameThreadQueue();
         Assert.Equal(42, code.CategoryAt(FakeCode.QuestSite));
         await host.Loader.UnloadModAsync("second");
-        code.Bridge.DrainGameThreadQueue();
         Assert.True(code.IsOriginal);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void DisposeSurvivesAGameThreadThatTakesNoWork(bool throws)
+    [Fact]
+    public void DisposeTriesEveryUseAndDoesNotThrow()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
-        INativeBridge bridge = System.Reflection.DispatchProxy.Create<INativeBridge, StoppedBridge>();
-        ((StoppedBridge)(object)bridge).Inner = code.Bridge;
-        LeagueCategoryService service = code.Service(bridge);
+        LeagueCategoryService service = code.Service();
         service.Override(LeagueCategoryUse.SentinelPanel, 51);
         service.Override(LeagueCategoryUse.LeagueContent, 59);
 
-        ((StoppedBridge)(object)bridge).Stop(throws);
-        OnAnotherThread(service.Dispose);
+        code.Fails = (_, _) => true;
+        service.Dispose();
 
         Assert.False(service.IsAvailable);
-        Assert.Equal(2, code.Warnings.Count); // both uses were tried
+        Assert.Equal(2, code.Errors.Count);
         Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite)); // still a valid value
         Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite));
     }
@@ -279,7 +256,6 @@ public sealed class LeagueCategoryServiceTests
     public void AFailedUseTurnsTheOtherOffToo()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
         using LeagueCategoryService service = code.Service();
         service.Override(LeagueCategoryUse.SentinelPanel, 51);
         code.Fails = (address, redirect) => address == code.Address(FakeCode.PinSite) && redirect;
@@ -296,15 +272,15 @@ public sealed class LeagueCategoryServiceTests
     public void AFailedRollbackKeepsAValidValueAndIsTriedAgain()
     {
         using var code = new FakeCode();
-        code.Bridge.DrainGameThreadQueue();
         LeagueCategoryService service = code.Service();
-        // The second site cannot be redirected, and then the first cannot be restored.
-        code.Fails = (address, redirect) => address == code.Address(redirect ? FakeCode.PinSite : FakeCode.QuestSite);
+        service.Override(LeagueCategoryUse.SentinelPanel, 51);
+        // The league content cannot be redirected, and then the panel cannot be restored.
+        code.Fails = (address, redirect) => address == code.Address(redirect ? FakeCode.PinSite : FakeCode.PanelSite);
 
         service.Override(LeagueCategoryUse.LeagueContent, 59);
         Assert.False(service.IsAvailable);
-        Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite));
-        Assert.Null(code.CategoryAt(FakeCode.PinSite));
+        Assert.Null(code.CategoryAt(FakeCode.QuestSite));
+        Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite));
 
         code.Fails = null;
         service.Dispose();
@@ -381,14 +357,14 @@ public sealed class LeagueCategoryServiceTests
 
         public nint Address(int site) => _cells + 0x1000 + site * 0x10;
 
-        public LeagueCategoryService Service(INativeBridge? bridge = null)
+        public LeagueCategoryService Service()
         {
             LeagueCategoryService.Instruction Code(int site) => new(Address(site), Convert.FromHexString(Original[site]));
-            return new LeagueCategoryService(bridge ?? Bridge, new Dictionary<LeagueCategoryUse, LeagueCategoryService.Instruction[]>
+            return new LeagueCategoryService(new Dictionary<LeagueCategoryUse, LeagueCategoryService.Instruction[]>
             {
                 [LeagueCategoryUse.SentinelPanel] = [Code(PanelSite)],
                 [LeagueCategoryUse.LeagueContent] = [Code(QuestSite), Code(PinSite)],
-            }, _cells, Write, (level, _, message) =>
+            }, _cells, Patch, (level, _, message) =>
             {
                 if (level == "ERROR") Errors.Add(message);
                 if (level == "WARN") Warnings.Add(message);
@@ -406,12 +382,17 @@ public sealed class LeagueCategoryServiceTests
             return System.Runtime.InteropServices.Marshal.ReadInt32(read);
         }
 
-        private void Write(nint address, byte[] bytes)
+        // All or none, as INativeBridge.PatchCode.
+        private void Patch(IReadOnlyList<CodePatch> patches)
         {
-            bool redirect = !Original.Contains(Convert.ToHexString(bytes).ToLowerInvariant());
-            if (Fails?.Invoke(address, redirect) == true) throw new InvalidOperationException("no access");
-            Assert.True(Bridge.IsOnGameThread);
-            _code[address] = bytes;
+            foreach (CodePatch patch in patches)
+            {
+                Assert.Equal(patch.Expected, _code[patch.Address]);
+                bool redirect = !Original.Contains(Convert.ToHexString(patch.Bytes).ToLowerInvariant());
+                if (Fails?.Invoke(patch.Address, redirect) == true) throw new InvalidOperationException("no access");
+            }
+
+            foreach (CodePatch patch in patches) _code[patch.Address] = patch.Bytes;
             Writes++;
         }
 
@@ -426,20 +407,5 @@ public sealed class LeagueCategoryServiceTests
     {
         public void Load(IClientContext context) { }
         public void Unload() { }
-    }
-
-    // A bridge whose native host stopped: off the game thread, and it refuses work or throws as the shim does.
-    public class StoppedBridge : System.Reflection.DispatchProxy
-    {
-        private bool _stopped, _throws;
-        internal INativeBridge Inner { get; set; } = null!;
-        internal void Stop(bool throws) => (_stopped, _throws) = (true, throws);
-
-        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
-        {
-            if (_stopped && targetMethod!.Name == nameof(INativeBridge.EnqueueGameThread))
-                return _throws ? throw new InvalidOperationException("EnqueueMainThread failed: ErrNotInitialized") : false;
-            return targetMethod!.Invoke(Inner, args);
-        }
     }
 }
