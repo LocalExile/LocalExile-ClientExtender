@@ -244,6 +244,33 @@ public static class DatPatchValidator
 
                 string canonicalName = schema.Name;
 
+                if (isPrimary && AscendancyAppendRules.IsAscendancyTable(canonicalName))
+                {
+                    foreach (string error in AscendancyAppendRules.Validate(tablePatch, schema))
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, AscendancyAppendRules.DiagnosticCode,
+                            $"Mod '{doc.ModId}': {error}", filePath));
+                    }
+                }
+
+                if (isPrimary && AscendancyArtAppendRules.IsAscendancyArtTable(canonicalName))
+                {
+                    foreach (string error in AscendancyArtAppendRules.Validate(tablePatch, schema))
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, AscendancyArtAppendRules.DiagnosticCode,
+                            $"Mod '{doc.ModId}': {error}", filePath));
+                    }
+                }
+
+                if (isPrimary && AscendancyNodeAppendRules.IsAscendancyNodePatch(canonicalName, tablePatch))
+                {
+                    foreach (string error in AscendancyNodeAppendRules.Validate(tablePatch, schema))
+                    {
+                        diagnostics.Add(new(DiagnosticSeverity.Error, AscendancyNodeAppendRules.DiagnosticCode,
+                            $"Mod '{doc.ModId}': {error}", filePath));
+                    }
+                }
+
                 if (tablePatch.Append.Count > 0 && !restrictedAppend)
                 {
                     if (!Dat64SchemaRegistry.CanAppend(schema) && isPrimary)

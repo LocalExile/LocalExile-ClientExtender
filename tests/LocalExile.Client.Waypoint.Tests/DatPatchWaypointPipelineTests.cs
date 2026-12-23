@@ -382,7 +382,7 @@ public sealed class DatPatchWaypointPipelineTests
             }
 
             // Raw node DATs are refused in the flat and the localized layout; other localized tables still install.
-            foreach (string rawDat in new[] { "Data/PassiveSkills.datc64", "Data/English/PassiveSkills.datc64", "Data/French/mappins.datc64" })
+            foreach (string rawDat in new[] { "Data/PassiveSkills.datc64", "Data/English/PassiveSkills.datc64", "Data/French/mappins.datc64", "Data/French/passiveskills.datcl64" })
             {
                 string rawPackage = Path.Combine(tempRoot, "pkg-raw-" + Guid.NewGuid().ToString("N"));
                 CreateModPackage(rawPackage, "mod-alpha", File.ReadAllText(Path.Combine(pkgAlphaDir, "client", "Mods", "mod-alpha", "content.datpatch.json")));
