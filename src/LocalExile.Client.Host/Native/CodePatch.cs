@@ -7,9 +7,9 @@ public sealed record CodePatch(nint Address, byte[] Expected, byte[] Bytes);
 internal sealed class CodePatchException(NmStatus status) : InvalidOperationException($"nm_patch_code failed: {status}")
 {
     /// <summary>
-    /// Whether the same call can work later: the pages could not be made writable, the threads could not be suspended, or
-    /// one stood inside a patched range. Unexpected code bytes, wrong arguments and a platform without thread suspension
-    /// stay as they are.
+    /// Whether the same call can work later: the pages could not be made or kept writable, the threads could not be
+    /// suspended or their registers read, one stood inside a patched range, or memory ran out. Unexpected code bytes, wrong
+    /// arguments and a platform without thread suspension stay as they are.
     /// </summary>
     public bool CanPass { get; } = status == NmStatus.ErrAllocFailed;
 }

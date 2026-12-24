@@ -302,6 +302,34 @@ public sealed class LeagueCategoryServiceTests
     }
 
     [Fact]
+    public void EveryPairOfModsWithDifferentCategoriesIsWarnedAboutOnce()
+    {
+        using var code = new FakeCode();
+        using LeagueCategoryService service = code.Service();
+        void Start(string mod, int category) => service.TryOverride(LeagueCategoryUse.SentinelPanel, category, mod);
+
+        Start("a", 51);
+        Start("b", 44);
+        Start("c", 42);
+        Start("d", 44); // agrees with b
+        Start("a", 51);
+        Start("c", 42);
+        (string, string)[] pairs = [("a", "b"), ("a", "c"), ("b", "c"), ("a", "d"), ("c", "d")];
+        Assert.Equal(pairs.Length, code.Warnings.Count);
+        Assert.All(pairs, pair => Assert.Single(code.Warnings, warning =>
+            (warning.StartsWith($"{pair.Item1} ", StringComparison.Ordinal) && warning.Contains($" while {pair.Item2} ")) ||
+            (warning.StartsWith($"{pair.Item2} ", StringComparison.Ordinal) && warning.Contains($" while {pair.Item1} "))));
+
+        // What counts is a mod's newest override: e moves from 40 to 42, which c has too.
+        code.Warnings.Clear();
+        using LeagueCategoryService other = code.Service();
+        other.TryOverride(LeagueCategoryUse.LeagueContent, 40, "e");
+        other.TryOverride(LeagueCategoryUse.LeagueContent, 42, "e");
+        other.TryOverride(LeagueCategoryUse.LeagueContent, 42, "c");
+        Assert.Empty(code.Warnings);
+    }
+
+    [Fact]
     public void DisposeTriesEveryUseAndDoesNotThrow()
     {
         using var code = new FakeCode();

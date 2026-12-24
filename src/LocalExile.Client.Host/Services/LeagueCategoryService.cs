@@ -141,11 +141,14 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
             }
 
             List<Handle> live = _uses[use].Live;
-            if (live.LastOrDefault(other => other.Owner != owner && other.Category != category) is { } replaced &&
-                _conflicts.Add(string.CompareOrdinal(owner, replaced.Owner) < 0 ? (use, owner, replaced.Owner) : (use, replaced.Owner, owner)))
+            foreach (Handle other in live.Where(other => other.Owner != owner).GroupBy(other => other.Owner).Select(mod => mod.Last()))
             {
-                _log("WARN", "league", $"{owner} overrides the league category of {use} with {category} while {replaced.Owner} " +
-                    $"has it at {replaced.Category}: the newest override applies.");
+                if (other.Category != category &&
+                    _conflicts.Add(string.CompareOrdinal(owner, other.Owner) < 0 ? (use, owner, other.Owner) : (use, other.Owner, owner)))
+                {
+                    _log("WARN", "league", $"{owner} overrides the league category of {use} with {category} while {other.Owner} " +
+                        $"has it at {other.Category}: the newest override applies.");
+                }
             }
 
             Handle handle = new(this, use, category, owner);

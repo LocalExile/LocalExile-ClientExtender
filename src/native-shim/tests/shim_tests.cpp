@@ -3767,6 +3767,12 @@ struct ScopedForceThreadFreeze {
     ScopedForceThreadFreeze() : prev(nativemods::hook_test::force_thread_freeze.exchange(true, std::memory_order_relaxed)) {}
     ~ScopedForceThreadFreeze() { nativemods::hook_test::force_thread_freeze.store(prev, std::memory_order_relaxed); }
 };
+
+struct ScopedAssumeWine {
+    bool prev = false;
+    ScopedAssumeWine() : prev(nativemods::hook_test::assume_wine.exchange(true, std::memory_order_relaxed)) {}
+    ~ScopedAssumeWine() { nativemods::hook_test::assume_wine.store(prev, std::memory_order_relaxed); }
+};
 } // namespace
 #endif
 
@@ -4558,11 +4564,7 @@ int test_wine_skips_thread_freeze_by_default() {
     // (b) foreign byte (neither original nor pending_patch) is rejected,
     // (c) target == original_bytes with target_bytes_touched succeeds without error.
     {
-        struct AssumeWineGuard {
-            bool prev;
-            AssumeWineGuard() : prev(ht::assume_wine.exchange(true, std::memory_order_relaxed)) {}
-            ~AssumeWineGuard() { ht::assume_wine.store(prev, std::memory_order_relaxed); }
-        } guard;
+        ScopedAssumeWine assume_wine;
 
         auto* code = static_cast<uint8_t*>(f.code_page);
         std::vector<uint8_t> orig_full(code, code + 65);
@@ -9119,10 +9121,10 @@ int test_patch_code() {
     const bool is_wine = ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr;
     CHECK(nm_patch_code(nullptr, 0) == (is_wine ? NM_ERR_NOT_SUPPORTED_ON_PLATFORM : NM_ERR_INVALID_ARG));
     namespace ht = nativemods::hook_test;
-    ht::assume_wine.store(true);
-    const nm_status_t under_wine = nm_patch_code(nullptr, 0);
-    ht::assume_wine.store(false);
-    CHECK(under_wine == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    {
+        ScopedAssumeWine assume_wine;
+        CHECK(nm_patch_code(nullptr, 0) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    }
     ScopedForceThreadFreeze force_freeze;
     using nativemods::HookEngine;
     auto* page = static_cast<uint8_t*>(HookEngine::alloc_exec_page(4096));

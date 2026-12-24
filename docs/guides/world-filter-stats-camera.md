@@ -210,9 +210,10 @@ To change the category, start the new override first and then dispose the old ha
 instance's category in between. The host logs a warning once for each pair of mods that give one use different categories.
 `IsAvailable` is `false`, and overrides do nothing, on a client build without all eleven verified patch sites (today every
 build but 3.29.3d), with an older native shim, under Wine or Proton (the shim does not suspend threads there), or after a
-change failed. A failure that can pass (the pages cannot be made writable, the threads cannot be suspended, or one stands
-inside a patched instruction) counts after three attempts in a row, any other (unexpected code bytes, wrong arguments, no
-thread suspension on this platform) at once. It also ends the overrides that were live, until the client restarts.
+change failed. A failure that can pass (the pages cannot be made or kept writable, the threads cannot be suspended or their
+registers read, one stands inside a patched instruction, or memory runs out) counts after three attempts in a row, any other
+(unexpected code bytes, wrong arguments, no thread suspension on this platform) at once. It also ends the overrides that were
+live, until the client restarts.
 
 ```csharp
 if (context.Game.LeagueCategory is { IsAvailable: true } categories)

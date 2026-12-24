@@ -2267,9 +2267,10 @@ typedef struct nm_code_patch_t {
  * thread runs a mix of old and new bytes. Replace whole instructions; a call may only be the last one of a range, because
  * return addresses are not checked. NM_ERR_NOT_SUPPORTED_ON_PLATFORM, whatever the arguments, where threads are not
  * suspended (Wine/Proton, and builds for other systems than Windows).
- * NM_ERR_BYTE_MISMATCH when any expected bytes are not there; NM_ERR_ALLOC_FAILED when the pages cannot be made writable,
- * the threads cannot be suspended, or one stands inside a patched range. Callable from any thread, also after
- * nm_shutdown. Export only, not an ABI table slot: hosts resolve it by name. */
+ * NM_ERR_BYTE_MISMATCH when any expected bytes are not there; NM_ERR_ALLOC_FAILED for what can pass: the pages cannot be
+ * made or kept writable, the threads cannot be suspended or their registers read, one stands inside a patched range, or
+ * memory runs out. Callable from any thread, also after nm_shutdown. Export only, not an ABI table slot: hosts resolve it
+ * by name. */
 NM_API nm_status_t NM_CALL nm_patch_code(const nm_code_patch_t* patches, uint32_t count);
 
 /* Raw hooks: *out_trampoline / *out_original_fn is written before the detour becomes reachable, because a game thread
