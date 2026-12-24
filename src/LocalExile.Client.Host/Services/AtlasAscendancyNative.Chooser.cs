@@ -74,7 +74,8 @@ internal sealed unsafe partial class AtlasAscendancyNative
 
         lock (_installGate)
         {
-            if (_chooserHooksInstalled || _disposed)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_chooserHooksInstalled)
             {
                 return;
             }

@@ -356,42 +356,50 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             return null;
         }
 
-        native._hideStartArt = native.SlotMatches(VtableImageElement, ImageMoveBySlot, ImageMoveBy, out nint moveBy);
-        if (!native._hideStartArt)
+        try
         {
-            log("WARN", Category, $"image element vtable slot {ImageMoveBySlot} is 0x{(ulong)moveBy:x}, expected 0x{(ulong)native.At(ImageMoveBy):x}; the wheels keep their copy of the Atlas start art");
-        }
-
-        string? nativeUiProblem = native.CheckNativeUi();
-        native._nativeUi = nativeUiProblem is null;
-        string nativeUiDetail = nativeUiProblem is null ? "native UI on" : "native UI off";
-        if (nativeUiProblem is not null)
-        {
-            log("WARN", Category, $"native UI (button, points box) disabled: {nativeUiProblem}");
-        }
-        else
-        {
-            string? soundProblem = native.CheckButtonSounds();
-            native._buttonSounds = soundProblem is null;
-            nativeUiDetail += soundProblem is null ? " (button sounds)" : " (button silent)";
-            if (soundProblem is not null)
+            native._hideStartArt = native.SlotMatches(VtableImageElement, ImageMoveBySlot, ImageMoveBy, out nint moveBy);
+            if (!native._hideStartArt)
             {
-                log("WARN", Category, $"stock button click sounds disabled: {soundProblem}");
+                log("WARN", Category, $"image element vtable slot {ImageMoveBySlot} is 0x{(ulong)moveBy:x}, expected 0x{(ulong)native.At(ImageMoveBy):x}; the wheels keep their copy of the Atlas start art");
             }
+
+            string? nativeUiProblem = native.CheckNativeUi();
+            native._nativeUi = nativeUiProblem is null;
+            string nativeUiDetail = nativeUiProblem is null ? "native UI on" : "native UI off";
+            if (nativeUiProblem is not null)
+            {
+                log("WARN", Category, $"native UI (button, points box) disabled: {nativeUiProblem}");
+            }
+            else
+            {
+                string? soundProblem = native.CheckButtonSounds();
+                native._buttonSounds = soundProblem is null;
+                nativeUiDetail += soundProblem is null ? " (button sounds)" : " (button silent)";
+                if (soundProblem is not null)
+                {
+                    log("WARN", Category, $"stock button click sounds disabled: {soundProblem}");
+                }
+            }
+
+            native.CheckFrameRows();
+
+            string? chooserProblem = native.CheckChooser();
+            native._chooserOn = chooserProblem is null;
+            if (chooserProblem is not null)
+            {
+                log("WARN", Category, $"native chooser disabled: {chooserProblem}");
+            }
+
+            reason = AtlasAscendancyUnavailable.None;
+            detail = $"3.29.3d, image 0x{(ulong)addresses.ImageBase:x}, {nativeUiDetail}, chooser {(native._chooserOn ? "on" : "off")}";
+            return native;
         }
-
-        native.CheckFrameRows();
-
-        string? chooserProblem = native.CheckChooser();
-        native._chooserOn = chooserProblem is null;
-        if (chooserProblem is not null)
+        catch
         {
-            log("WARN", Category, $"native chooser disabled: {chooserProblem}");
+            shim.SetAtlasRendererSkipVtable(0);
+            throw;
         }
-
-        reason = AtlasAscendancyUnavailable.None;
-        detail = $"3.29.3d, image 0x{(ulong)addresses.ImageBase:x}, {nativeUiDetail}, chooser {(native._chooserOn ? "on" : "off")}";
-        return native;
     }
 
     /// <summary>Checks the native UI functions and data; returns the first mismatch or <see langword="null"/>.</summary>
@@ -486,7 +494,8 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
         lock (_installGate)
         {
-            if (_clickHooksInstalled || _disposed)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_clickHooksInstalled)
             {
                 return;
             }
@@ -517,7 +526,8 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
         lock (_installGate)
         {
-            if (_wheelHooksInstalled || _disposed)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_wheelHooksInstalled)
             {
                 return;
             }
@@ -935,6 +945,10 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         try
         {
             BindWheel(view, wheel, centreX, centreY, visible);
+        }
+        catch (ObjectDisposedException)
+        {
+            throw;
         }
         catch
         {
@@ -1635,7 +1649,10 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         if (IsMainAtlasView(view, out _, out _) && TryReadPtr(view + ViewWheel, out nint slot) && slot == wheel)
         {
             Call(RemoveWheel, view);
-            ClearWheelRemaining(wheel);
+            if (!TryReadPtr(view + ViewWheel, out nint remaining) || remaining != wheel)
+            {
+                ClearWheelRemaining(wheel);
+            }
         }
         else
         {

@@ -24,7 +24,7 @@ constexpr std::array<BuildDescriptor, 3> kKnownBuilds = {{
     {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228, 0x6af26d5eu, 0x45d6fe8ull},
 }};
 
-constexpr std::array<EmbeddedSymbol, 601> kSymbols3293d = {{
+constexpr std::array<EmbeddedSymbol, 612> kSymbols3293d = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -285,6 +285,17 @@ constexpr std::array<EmbeddedSymbol, 601> kSymbols3293d = {{
     {"items.input_action_label",           "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x190aaa0ull,  "4c8bdc534881ec90"},
     {"ui.input_panel_build_rows",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095ba50ull,  "488bc44889501055"},
     {"patch.input_panel_row_bounds_check", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095c1bfull,  "0f8321010000"},
+    {"patch.league_category_party_travel", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x020a35bull,  "3b91d0000000"},
+    {"patch.league_category_quest_list_a", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0246cf7ull,  "3b91d0000000"},
+    {"patch.league_category_quest_list_b", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d6c658ull,  "3b91d0000000"},
+    {"patch.league_category_quest_list_c", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0db95c8ull,  "3b91d0000000"},
+    {"patch.league_category_map_pins",     "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0aa766full,  "3991d0000000"},
+    {"patch.league_category_quest_strip_a", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0aafb3cull,  "458b80d0000000"},
+    {"patch.league_category_quest_strip_b", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0ab23f7ull,  "458b80d0000000"},
+    {"patch.league_category_sentinel_open_panel", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0162237ull,  "83b8d000000033"},
+    {"patch.league_category_sentinel_open_quick_menu", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0162293ull,  "83b8d000000033"},
+    {"patch.league_category_sentinel_inventory", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0660ff7ull,  "83b8d000000033"},
+    {"patch.league_category_sentinel_panel_key", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0dcc2b4ull,  "8b81d0000000"},
     {"ui.input_panel_capture_key",         "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095c3c0ull,  "48895c241048896c"},
     {"ui.input_panel_reset_defaults",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x096d2d0ull,  "4883ec28e807d9f9"},
     {"ui.input_panel_refresh_rows",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095ac40ull,  "48895c2408574883"},
@@ -628,7 +639,7 @@ constexpr std::array<EmbeddedSymbol, 601> kSymbols3293d = {{
     {"ui.dat_ref_state",                   "ui",           NM_SYM_DATA,         NM_SYM_STATUS_LIVE_VERIFIED,    0x3a6b028ull,  nullptr},
 }};
 
-constexpr std::array<EmbeddedSymbol, 601> kSymbols3293c327984 = {{
+constexpr std::array<EmbeddedSymbol, 612> kSymbols3293c327984 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -889,6 +900,17 @@ constexpr std::array<EmbeddedSymbol, 601> kSymbols3293c327984 = {{
     {"items.input_action_label",           "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x190aaa0ull,  "4c8bdc534881ec90"},
     {"ui.input_panel_build_rows",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095ba50ull,  "488bc44889501055"},
     {"patch.input_panel_row_bounds_check", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095c1bfull,  "0f8321010000"},
+    {"patch.league_category_party_travel", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3b91d0000000"},
+    {"patch.league_category_quest_list_a", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3b91d0000000"},
+    {"patch.league_category_quest_list_b", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3b91d0000000"},
+    {"patch.league_category_quest_list_c", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3b91d0000000"},
+    {"patch.league_category_map_pins",     "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3991d0000000"},
+    {"patch.league_category_quest_strip_a", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "458b80d0000000"},
+    {"patch.league_category_quest_strip_b", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "458b80d0000000"},
+    {"patch.league_category_sentinel_open_panel", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "83b8d000000033"},
+    {"patch.league_category_sentinel_open_quick_menu", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "83b8d000000033"},
+    {"patch.league_category_sentinel_inventory", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "83b8d000000033"},
+    {"patch.league_category_sentinel_panel_key", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "8b81d0000000"},
     {"ui.input_panel_capture_key",         "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095c3c0ull,  "48895c241048896c"},
     {"ui.input_panel_reset_defaults",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x096d2d0ull,  "4883ec28e807d9f9"},
     {"ui.input_panel_refresh_rows",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095ac40ull,  "48895c2408574883"},
@@ -1232,7 +1254,7 @@ constexpr std::array<EmbeddedSymbol, 601> kSymbols3293c327984 = {{
     {"ui.dat_ref_state",                   "ui",           NM_SYM_DATA,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
 }};
 
-constexpr std::array<EmbeddedSymbol, 601> kSymbols3293c328126 = {{
+constexpr std::array<EmbeddedSymbol, 612> kSymbols3293c328126 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -1493,6 +1515,17 @@ constexpr std::array<EmbeddedSymbol, 601> kSymbols3293c328126 = {{
     {"items.input_action_label",           "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x190aaa0ull,  "4c8bdc534881ec90"},
     {"ui.input_panel_build_rows",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095ba50ull,  "488bc44889501055"},
     {"patch.input_panel_row_bounds_check", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095c1bfull,  "0f8321010000"},
+    {"patch.league_category_party_travel", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3b91d0000000"},
+    {"patch.league_category_quest_list_a", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3b91d0000000"},
+    {"patch.league_category_quest_list_b", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3b91d0000000"},
+    {"patch.league_category_quest_list_c", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3b91d0000000"},
+    {"patch.league_category_map_pins",     "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "3991d0000000"},
+    {"patch.league_category_quest_strip_a", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "458b80d0000000"},
+    {"patch.league_category_quest_strip_b", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "458b80d0000000"},
+    {"patch.league_category_sentinel_open_panel", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "83b8d000000033"},
+    {"patch.league_category_sentinel_open_quick_menu", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "83b8d000000033"},
+    {"patch.league_category_sentinel_inventory", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "83b8d000000033"},
+    {"patch.league_category_sentinel_panel_key", "patch",        NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "8b81d0000000"},
     {"ui.input_panel_capture_key",         "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095c3c0ull,  "48895c241048896c"},
     {"ui.input_panel_reset_defaults",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x096d2d0ull,  "4883ec28e807d9f9"},
     {"ui.input_panel_refresh_rows",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x095ac40ull,  "48895c2408574883"},

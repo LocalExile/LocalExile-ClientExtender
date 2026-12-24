@@ -180,6 +180,7 @@ namespace hook_test {
 inline void (*before_widget_mutation)() = nullptr;
 #endif
 inline std::atomic<int>      fail_protect{0};        // VirtualProtect(RWX) on the target
+inline std::atomic<int>      fail_protect_check{0};  // the page is no longer writable once threads are frozen
 inline std::atomic<int>      fail_enumeration{0};    // NtGetNextThread ends with an error status
 inline std::atomic<int>      fail_thread_context{0}; // GetThreadContext on a frozen thread
 inline std::atomic<int>      fail_move_after{-1};    // moving a thread fails once this many were moved (-1: never)
@@ -267,6 +268,10 @@ public:
     // live bytes, with the pre-patch bytes of every overlapping hooked prologue. The caller guarantees
     // the range is readable and does not wrap.
     void read_original_bytes(uint64_t address, uint8_t* buf, size_t len) const;
+
+    // nm_patch_code: replaces code bytes in place, every patch or none, with the other threads suspended.
+    static constexpr uint32_t kMaxCodePatches = 32, kMaxCodePatchLength = 16;
+    static nm_status_t patch_code(const nm_code_patch_t* patches, uint32_t count) noexcept;
 
     // Diagnostic/test helpers for verifying quiescent reclamation & active_calls tracking.
     uint32_t chain_active_calls(nm_hook_kind_t kind, uint64_t target_address) const;

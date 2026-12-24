@@ -546,9 +546,18 @@ public sealed partial class AtlasAscendancyService : IAtlasAscendancyService, ID
 
     private void EnterFault(AtlasAscendancyNative native, string message)
     {
+        lock (_gate)
+        {
+            if (_disposed || _reason == AtlasAscendancyUnavailable.Disposed)
+            {
+                return;
+            }
+
+            _detail = message;
+            _reason = AtlasAscendancyUnavailable.Faulted;
+        }
+
         _log("ERROR", Category, $"faulted, wheels disabled: {message}");
-        _detail = message;
-        _reason = AtlasAscendancyUnavailable.Faulted;
 
         // Hide without touching the view further; the click hooks stay and keep swallowing wheel ids.
         Handle? attached = _attached;

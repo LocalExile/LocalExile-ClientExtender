@@ -79,6 +79,16 @@ public interface INativeBridge : IDisposable
     /// </summary>
     void ReadOriginalCode(nint address, Span<byte> destination) => ReadMemory(address, destination);
 
+    /// <summary>Whether <see cref="PatchCode"/> works on this bridge.</summary>
+    bool SupportsCodePatches => false;
+
+    /// <summary>
+    /// Replaces instructions in place, all or none, with the process's other threads suspended (not under Wine/Proton).
+    /// Callable from any thread. Throws <see cref="InvalidOperationException"/> with nothing changed when it fails.
+    /// </summary>
+    void PatchCode(IReadOnlyList<CodePatch> patches) =>
+        throw new NotSupportedException("Code patches are not supported by this bridge.");
+
     /// <summary>
     /// Reads raw bytes only if the whole range is committed, readable memory; returns <c>false</c> instead of faulting.
     /// Bridges that cannot check readability return <c>false</c>.
@@ -1551,6 +1561,77 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         }
 
         new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NmCodePatch
+    {
+        public ulong Address;
+        public byte* Expected;
+        public byte* Bytes;
+        public uint Length;
+    }
+
+    // nm_patch_code is a plain export (no ABI table slot), so an older shim simply lacks it.
+    private static readonly delegate* unmanaged[Cdecl]<NmCodePatch*, uint, NmStatus> s_patchCode = ResolvePatchCode();
+
+    private static delegate* unmanaged[Cdecl]<NmCodePatch*, uint, NmStatus> ResolvePatchCode() =>
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_patch_code", out nint export)
+            ? (delegate* unmanaged[Cdecl]<NmCodePatch*, uint, NmStatus>)export
+            : null;
+
+    /// <inheritdoc/>
+    public bool SupportsCodePatches => s_patchCode is not null && s_patchCode(null, 0) == NmStatus.ErrInvalidArg;
+
+    /// <inheritdoc/>
+    public void PatchCode(IReadOnlyList<CodePatch> patches)
+    {
+        ArgumentNullException.ThrowIfNull(patches);
+        if (s_patchCode is null)
+        {
+            throw new NotSupportedException("The native shim has no nm_patch_code.");
+        }
+
+        int size = 0;
+        foreach (CodePatch patch in patches)
+        {
+            if (patch.Expected.Length != patch.Bytes.Length)
+            {
+                throw new ArgumentException("A code patch keeps its length.", nameof(patches));
+            }
+
+            size = checked(size + 2 * patch.Bytes.Length);
+        }
+
+        var native = new NmCodePatch[patches.Count];
+        byte[] code = new byte[size];
+        fixed (NmCodePatch* pNative = native)
+        fixed (byte* pCode = code)
+        {
+            int at = 0;
+            for (int i = 0; i < native.Length; i++)
+            {
+                CodePatch patch = patches[i];
+                int length = patch.Bytes.Length;
+                patch.Expected.CopyTo(code, at);
+                patch.Bytes.CopyTo(code, at + length);
+                native[i] = new NmCodePatch
+                {
+                    Address = unchecked((ulong)patch.Address),
+                    Expected = pCode + at,
+                    Bytes = pCode + at + length,
+                    Length = (uint)length,
+                };
+                at += 2 * length;
+            }
+
+            NmStatus status = s_patchCode(pNative, (uint)native.Length);
+            if (status != NmStatus.Ok)
+            {
+                throw new CodePatchException(status);
+            }
+        }
     }
 
     // nm_read_original_code is a plain export (no ABI table slot), so an older shim simply lacks it.

@@ -295,6 +295,9 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Native Atlas ascendancy wheels (unreleased; 3.29.3d).</summary>
     public AtlasAscendancyService AtlasAscendancy { get; }
 
+    /// <summary>League category overrides for single parts of the client (unreleased).</summary>
+    public LeagueCategoryService LeagueCategory { get; }
+
     /// <summary>Read-only stock packet and ruleset observer service (SDK 1.6.0+).</summary>
     public PacketObserverService PacketObserver { get; }
 
@@ -370,6 +373,7 @@ public sealed class ClientHostRuntime : IDisposable
         Terrain = new TerrainService(_bridge, Lifecycle);
         PassiveTree = new PassiveTreeService(_bridge);
         AtlasWidgets = new AtlasWidgetService(_bridge, Log);
+        LeagueCategory = new LeagueCategoryService(_bridge, Addresses, Log);
         PacketObserver = new PacketObserverService(_bridge, Log);
         Rulesets = new RulesetRegistry(_bridge);
         Opcodes = new OpcodeRegistry(_bridge);
@@ -1399,6 +1403,7 @@ public sealed class ClientHostRuntime : IDisposable
         Buffs.Dispose();
         AtlasWidgets.Dispose();
         AtlasAscendancy.Dispose();
+        LeagueCategory.Dispose();
         World.Dispose();
         Stats.Dispose();
         Toasts.Dispose();

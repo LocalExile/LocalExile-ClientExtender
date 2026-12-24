@@ -554,6 +554,45 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     }
 
     [Fact]
+    public void ShutdownAfterRemoveLeavesWheelInView_KeepsClicksForThatWheel()
+    {
+        Attach();
+        nint liveWheel = Marshal.ReadIntPtr(_view + 0x1650);
+        On("ui.passive_graph_remove_ascendancy_wheel", _ => 0); // leaves view + 0x1650 pointing at liveWheel
+
+        _native.Remove(_view, liveWheel);
+        _service.Dispose();
+
+        Assert.True(Click(_view, OtherNode).SkipOriginal);
+    }
+
+    [Fact]
+    public void ShutdownAfterRemoveWheelThrows_KeepsClicksForThatWheel()
+    {
+        Attach();
+        nint liveWheel = Marshal.ReadIntPtr(_view + 0x1650);
+        On("ui.passive_graph_remove_ascendancy_wheel", _ => throw new InvalidOperationException("remove failed"));
+
+        Assert.Throws<InvalidOperationException>(() => _native.Remove(_view, liveWheel));
+        _service.Dispose();
+
+        Assert.True(Click(_view, OtherNode).SkipOriginal);
+    }
+
+    [Fact]
+    public void EnterFault_DoesNotOverwriteDisposedReason()
+    {
+        _service.Dispose();
+        System.Reflection.MethodInfo enterFault = typeof(AtlasAscendancyService).GetMethod(
+            "EnterFault",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        enterFault.Invoke(_service, [_native, "late fault after dispose"]);
+
+        Assert.Equal(AtlasAscendancyUnavailable.Disposed, _service.Reason);
+    }
+
+    [Fact]
     public void FirstChoice_ClicksOnAPreviewNeverReachTheStockAtlas()
     {
         IAtlasAscendancyChooser chooser = OpenChooser(); // no wheel was registered or attached before
