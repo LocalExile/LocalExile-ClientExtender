@@ -1409,6 +1409,11 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop)
     {
+        if (FailPlayAudio)
+        {
+            return 0;
+        }
+
         lock (_gate)
         {
             int handle = _nextAudioChannel++;
@@ -1420,7 +1425,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public void SetAudioVolume(int channelHandle, float volume)
     {
-        float clamped = Math.Clamp(volume, 0f, 1f);
+        float clamped = Services.AudioService.ClampVolume(volume);
+        OnBeforeSetAudioVolume?.Invoke(channelHandle, clamped);
         lock (_gate)
         {
             if (_audioChannels.TryGetValue(channelHandle, out var entry))
@@ -3775,6 +3781,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public CameraState GetCameraState()
     {
+        Interlocked.Increment(ref _getCameraStateCalls);
+        OnBeforeGetCameraState?.Invoke();
         lock (_gate)
         {
             return _simulatedCameraState;
