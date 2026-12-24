@@ -772,7 +772,14 @@ uint8_t detour_passive_tree_state_is_allocated(void* tree_state, const void* nod
         PassiveTreeStateIsAllocatedFn base_is_alloc =
             g_base_passive_tree_state_is_allocated.load(std::memory_order_acquire);
         if (base_is_alloc) {
-            return base_is_alloc(redirected, node_ref);
+            const uint8_t res = base_is_alloc(redirected, node_ref);
+            if (!res) {
+                uint8_t atlas_allocated = 0;
+                if (atlas_cluster_try_redirect_is_allocated(node_ref, atlas_allocated)) {
+                    return atlas_allocated;
+                }
+            }
+            return res;
         }
     }
     uint8_t atlas_allocated = 0;

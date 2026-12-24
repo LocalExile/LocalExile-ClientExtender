@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Atlas Cluster Jewel support (`3.29.3d`):** expanded `atlas_cluster_jewels` to 29 fail-closed inline hooks plus an inline `ClusterGraph_Build` small-cluster mastery-skip patch managed through `HookEngine::InlineBody` (restored on uninstall). Added generic registration exports (`nm_atlas_cluster_*`), `INativeBridge` / `SimulatedNativeBridge`, and `NativeShimBridge` bindings for data-driven also-grant stat remappings, empty-node prefix rewrites, and an opt-in Atlas jewel marker stat ID (default `0` / disabled so stock stats are never misclassified).
 - **Per-tab colours in `ITabContainer.AddTab`:** added an `AddTab(title, iconPath, hidden, backgroundColor, foregroundColor)` overload (optional packed `0xAARRGGBB` colours) and `ITabContainer.TrySetTabColors(index, backgroundColor, foregroundColor)`. Colours reach the game through the guarded native-shim export `nm_ui_tab_container_set_colors`, which validates the `TabContainer` vector and writes both the `TabButton` background tint (`+0x330`) and caption foreground override (`+0x334`) and their entry copies (`+0x20`/`+0x24`) inside `invoke_guarded`; the five layout offsets are registered in the versioned address tables. Existing 3-argument `AddTab` calls are unchanged, and `SimulatedNativeBridge` records the colours for tests.
 
 ### Fixed
