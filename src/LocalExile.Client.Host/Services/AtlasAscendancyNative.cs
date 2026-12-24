@@ -277,7 +277,11 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     }
 
     /// <summary>Whether the stock button and the header points box are enabled (bytes checked, no fault).</summary>
-    internal bool NativeUi => _nativeUi;
+    internal bool NativeUi
+    {
+        get => _nativeUi;
+        set => _nativeUi = value; // for tests; TryCreate sets it from the byte checks
+    }
 
     /// <summary>Checks build, bytes and slots; returns the backend or <see langword="null"/> with the reason.</summary>
     internal static AtlasAscendancyNative? TryCreate(
@@ -1356,7 +1360,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     {
         if (!_nativeUi)
         {
-            return;
+            text = null; // off since a button failed: only remove a box made before
         }
 
         nint panel = text is null && _box == 0 ? 0 : FindAtlasPanel(view);
@@ -1892,11 +1896,18 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
         StringBuilder builder = new();
         Span<byte> chunk = stackalloc byte[64];
-        for (int offset = 0; offset < 512; offset += chunk.Length)
+        int offset = 0;
+        while (offset < 512)
         {
             if (!_bridge.TryReadMemory(address + offset, chunk))
             {
-                return false;
+                if (chunk.Length == sizeof(char))
+                {
+                    return false;
+                }
+
+                chunk = chunk[..sizeof(char)]; // the text can end right before memory that is not readable
+                continue;
             }
 
             for (int i = 0; i < chunk.Length; i += 2)
@@ -1910,6 +1921,8 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
                 builder.Append(c);
             }
+
+            offset += chunk.Length;
         }
 
         return false;

@@ -282,7 +282,7 @@ internal sealed unsafe partial class AtlasAscendancyNative
     /// <summary>Hides the window if it still shows LECE's entries (game thread).</summary>
     internal void HideChooser(ChooserWindow window)
     {
-        if (ReadVisible(window.Window) == true && OwnsEntries(window))
+        if (IsChooserOpen(window))
         {
             _bridge.SetNativeUiVisible(window.Window, false);
         }

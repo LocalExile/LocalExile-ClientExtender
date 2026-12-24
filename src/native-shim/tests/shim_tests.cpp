@@ -11809,6 +11809,7 @@ int test_atlas_cluster_jewels() {
             CHECK(atlas_should_unbind_on_set_graph(&rend, &atlas2, &atlas1_clone, state.snapshot()));
             CHECK(atlas_should_unbind_on_set_graph(&rend, nullptr, rend_bound, state.snapshot()));
             CHECK(!atlas_should_unbind_on_set_graph(&other_rend, &atlas2, rend_bound, state.snapshot()));
+            CHECK(!atlas_should_unbind_on_set_graph(&other_rend, nullptr, rend_bound, state.snapshot()));
             CHECK(state.is_cg_attached(&rend, &cg1));
             CHECK(!state.is_cg_attached(&other_rend, &cg1));
             CHECK(!state.mark_cg_attached(&other_rend, &cg2));

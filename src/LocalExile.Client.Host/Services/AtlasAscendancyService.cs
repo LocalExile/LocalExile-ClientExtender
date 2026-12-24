@@ -254,6 +254,10 @@ public sealed partial class AtlasAscendancyService : IAtlasAscendancyService, ID
         {
             SyncNativeUi(native, view.View);
         }
+        else
+        {
+            native.UpdatePointsBox(view.View, null); // the box made before a button failure turned the native UI off
+        }
 
         DrainClicks(native);
         TickChooser(native, view);

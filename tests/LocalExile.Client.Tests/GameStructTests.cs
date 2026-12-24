@@ -587,6 +587,7 @@ public sealed class GameStructTests : IDisposable
         Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8], read);
         Assert.False(bridge.TryWriteMemory(0x1000, [1]));
         Assert.False(bridge.TryWriteMemory(nint.Zero, [1]));
+        Assert.False(bridge.TryWriteMemory(memory, []));
     }
 
     private static int s_guardedCalls;

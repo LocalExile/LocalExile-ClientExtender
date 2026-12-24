@@ -60,7 +60,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
 
         nint graph = Memory(0x10);
         Marshal.WriteInt32(graph, 1);
-        nint panel = Memory(0x300);
+        nint panel = Memory(0x500);
         Write(panel, Address(VtableAtlasPanel));
         nint allocation = Memory(0x10);
         Write(allocation, Address(VtableAtlasAllocation));
@@ -480,6 +480,100 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
 
         Assert.Equal([AscendancyId], chooser.Request.AscendancyIds);
         Assert.NotSame(ids, chooser.Request.AscendancyIds);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)] // the in-game UI was rebuilt: the old window can be freed memory now
+    public void EndedRequest_HidesOnlyTheWindowOfTheCurrentUi(bool replaced, bool visible)
+    {
+        IAtlasAscendancyChooser chooser = OpenChooser();
+        Assert.True(chooser.IsOpen);
+        _bridge.EnableSimulatedNativeUi = true;
+        _bridge.SimulatedActiveUiRoot = _chooserWindow; // makes the window a control of the simulated UI
+        if (replaced)
+        {
+            Write(_bridge.SimulatedInGameUiHandle + 0x7f0, Memory(0x300));
+        }
+
+        chooser.Dispose();
+        _service.Tick();
+
+        Assert.False(chooser.IsOpen);
+        Assert.True(_bridge.TryGetNativeUiVisible(_chooserWindow, out bool shown));
+        Assert.Equal(visible, shown);
+    }
+
+    [Fact]
+    public void FailedButton_AlsoRemovesThePointsBoxOfTheWheelBefore()
+    {
+        nint panel = Marshal.ReadIntPtr(_view + 0x1e0);
+        nint row = Memory(0x300);
+        nint box = HeaderElement(row);
+        nint label = HeaderElement(box);
+        Write(panel + 0x4c8, _view);
+        Write(panel + 0x400, row);
+        Write(panel + 0x408, box);
+        Write(panel + 0x410, label);
+        On("ui.add_child", args =>
+        {
+            nint parent = args[0] - 0xb8;
+            nint begin = Marshal.ReadIntPtr(parent + 0xc0);
+            nint count = begin == 0 ? 0 : (Marshal.ReadIntPtr(parent + 0xc8) - begin) / 8;
+            nint children = Memory((int)(count + 1) * 8);
+            for (int i = 0; i < count; i++)
+            {
+                Write(children + i * 8, Marshal.ReadIntPtr(begin + i * 8));
+            }
+
+            Write(children + count * 8, args[2]);
+            Write(parent + 0xc0, children);
+            Write(parent + 0xc8, children + (count + 1) * 8);
+            Write(args[2] + 0x1e0, parent);
+            return 0;
+        });
+        List<nint> removed = [];
+        On("ui.remove_child", args =>
+        {
+            Assert.Equal(row + 0xb8, args[0]);
+            removed.Add(args[1]);
+            return 0;
+        });
+        On("ui.element_centre_vertically", _ => 0);
+
+        _native.NativeUi = true;
+        IAtlasAscendancyWheel first = _service.Register(new AtlasAscendancyDefinition(AscendancyId));
+        Assert.True(first.Show(State() with { PointsLeft = 3 }));
+        TickUntilAttached(first);
+        Assert.True(_native.NativeUi);
+        Assert.Empty(removed);
+        nint clone = Marshal.ReadIntPtr(Marshal.ReadIntPtr(row + 0xc0));
+
+        // No stub for the button constructor, so the button of the next wheel fails.
+        first.Dispose();
+        IAtlasAscendancyWheel second = _service.Register(new AtlasAscendancyDefinition(AscendancyId) { ShowButton = true });
+        Assert.True(second.Show(State() with { PointsLeft = 3 }));
+        TickUntilAttached(second);
+
+        Assert.False(_native.NativeUi);
+        Assert.Equal([clone], removed);
+    }
+
+    // An element of the Atlas header; its clone slot makes an empty element with the same vtable.
+    private nint HeaderElement(nint parent)
+    {
+        nint vtable = Memory(0x300);
+        nint element = Memory(0x300);
+        Write(vtable + 0xc0, Stub(_ =>
+        {
+            nint clone = Memory(0x300);
+            Write(clone, vtable);
+            return clone;
+        }));
+        Write(vtable + 0x2a8, Stub(_ => 0));
+        Write(element, vtable);
+        Write(element + 0x1e0, parent);
+        return element;
     }
 
     [Fact]
@@ -924,7 +1018,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     private nint Text(string value)
     {
         byte[] bytes = Encoding.Unicode.GetBytes(value + '\0');
-        nint memory = Memory((bytes.Length + 63) / 64 * 64); // the host reads 64 bytes at a time
+        nint memory = Memory(bytes.Length); // nothing is readable after the terminator
         Marshal.Copy(bytes, 0, memory, bytes.Length);
         return memory;
     }

@@ -1061,12 +1061,12 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         }
     }
 
-    /// <summary>Writes under the same rule as <see cref="TryReadMemory"/>.</summary>
+    /// <summary>Writes under the same rule as <see cref="TryReadMemory"/>; refuses empty data like the native bridge.</summary>
     public unsafe bool TryWriteMemory(nint address, ReadOnlySpan<byte> data)
     {
         lock (_gate)
         {
-            if (!IsMappedLocked(address, data.Length))
+            if (data.IsEmpty || !IsMappedLocked(address, data.Length))
             {
                 return false;
             }
