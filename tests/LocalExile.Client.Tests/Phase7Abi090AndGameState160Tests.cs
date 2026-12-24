@@ -1244,4 +1244,875 @@ public sealed class Phase7Abi090AndGameState160Tests
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static NmStatus MockRulesetUnregisterNative(ulong handle) => NmStatus.Ok;
+
+    [Fact]
+    public void AudioService_TickSpatialChannels_TracksListenerMovementAndSkipsUnchanged()
+    {
+        static CameraState MakeCam(WorldPosition3D pos, WorldPosition3D target) =>
+            new(true, pos, target, 1f, -1f, 1f, 1f, 1920f, 1080f, CameraState.Invalid.ViewProjectionMatrix);
+
+        var sim = new SimulatedNativeBridge();
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(0f, -100f, 100f), new WorldPosition3D(0f, 0f, 0f));
+        var audio = new AudioService(sim);
+
+        // No active 3D channels: zero camera reads and zero native listener updates.
+        audio.TickSpatialChannels();
+        Assert.Equal(0, sim.GetCameraStateCalls);
+        Assert.Equal(0, sim.SetAudioListener3dCalls);
+
+        // Starting a 3D sound pushes the initial listener attributes.
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/ping.ogg", 50f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.Equal(1, sim.SetAudioListener3dCalls);
+        Assert.NotNull(sim.LastAudioListener3d);
+        Assert.Equal(0f, sim.LastAudioListener3d!.Value.PosX, 3);
+        Assert.Equal(0f, sim.LastAudioListener3d.Value.PosY, 3);
+
+        // Unchanged camera: TickSpatialChannels reads camera once and skips redundant SetAudioListener3d.
+        int camBefore = sim.GetCameraStateCalls;
+        audio.TickSpatialChannels();
+        Assert.Equal(camBefore + 1, sim.GetCameraStateCalls);
+        Assert.Equal(1, sim.SetAudioListener3dCalls);
+
+        // Moving the player/camera target pushes the updated listener position.
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(120f, -100f, 100f), new WorldPosition3D(120f, 0f, 0f));
+        audio.TickSpatialChannels();
+        Assert.Equal(2, sim.SetAudioListener3dCalls);
+        Assert.Equal(120f, sim.LastAudioListener3d.Value.PosX, 3);
+        Assert.Equal(0f, sim.LastAudioListener3d.Value.PosY, 3);
+
+        // Rotating camera orientation (same target, different eye position) pushes updated forward vector.
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(20f, 0f, 100f), new WorldPosition3D(120f, 0f, 0f));
+        audio.TickSpatialChannels();
+        Assert.Equal(3, sim.SetAudioListener3dCalls);
+        Assert.True(sim.LastAudioListener3d.Value.FwdX > 0.5f);
+
+        // Stopping the channel clears the cached listener and stops listener updates on subsequent ticks.
+        Assert.True(audio.HasLastListenerForTests);
+        audio.StopChannel(ch.Value);
+        Assert.False(audio.HasLastListenerForTests);
+        int camAfterStop = sim.GetCameraStateCalls;
+        audio.TickSpatialChannels();
+        Assert.Equal(camAfterStop, sim.GetCameraStateCalls);
+        Assert.Equal(3, sim.SetAudioListener3dCalls);
+
+        // force: true re-pushes even when camera is unchanged.
+        AudioChannelHandle ch2 = audio.PlaySoundAtPosition("Audio/Mods/Test/ping2.ogg", 50f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.Equal(4, sim.SetAudioListener3dCalls);
+        AudioChannelHandle ch3 = audio.PlaySoundAtPosition("Audio/Mods/Test/ping3.ogg", 60f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.Equal(5, sim.SetAudioListener3dCalls);
+
+        // Channel expiry in TickSpatialChannels clears the cached listener.
+        sim.StopAudio(ch2.Value);
+        sim.StopAudio(ch3.Value);
+        audio.TickSpatialChannels();
+        Assert.Equal(0, audio.SpatialChannelCount);
+        Assert.False(audio.HasLastListenerForTests);
+    }
+
+    [Fact]
+    public void AudioService_PushNativeListener3d_HandlesLargeFiniteDeltaWithoutZeroForward()
+    {
+        static CameraState MakeCam(WorldPosition3D pos, WorldPosition3D target) =>
+            new(true, pos, target, 1f, -1f, 1f, 1f, 1920f, 1080f, CameraState.Invalid.ViewProjectionMatrix);
+
+        var sim = new SimulatedNativeBridge();
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(-1e20f, 0f, 0f), new WorldPosition3D(1e20f, 0f, 0f));
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/far.ogg", 0f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.Equal(1, sim.SetAudioListener3dCalls);
+        Assert.NotNull(sim.LastAudioListener3d);
+        var l = sim.LastAudioListener3d!.Value;
+        Assert.True(float.IsFinite(l.FwdX) && float.IsFinite(l.FwdY) && float.IsFinite(l.FwdZ));
+        Assert.Equal(1f, l.FwdX, 3);
+        Assert.Equal(0f, l.FwdY, 3);
+        Assert.Equal(0f, l.FwdZ, 3);
+    }
+
+    [Fact]
+    public void AudioService_PlaySoundAtPosition_FailedPlayClearsCacheAndReadsCameraOnce()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+            FailPlayAudio = true,
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/fail.ogg", 50f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: false);
+        Assert.Equal(0, ch.Value);
+        Assert.Equal(0, audio.SpatialChannelCount);
+        Assert.False(audio.HasLastListenerForTests);
+        Assert.Equal(1, sim.GetCameraStateCalls);
+    }
+
+    [Fact]
+    public void AudioService_PushNativeListener3d_IgnoresNonFiniteCoordinatesWithoutPoisoningCache()
+    {
+        static CameraState MakeCam(WorldPosition3D pos, WorldPosition3D target) =>
+            new(true, pos, target, 1f, -1f, 1f, 1f, 1920f, 1080f, CameraState.Invalid.ViewProjectionMatrix);
+
+        var sim = new SimulatedNativeBridge();
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(float.NaN, 0f, 100f), new WorldPosition3D(0f, 0f, 0f));
+
+        var audio = new AudioService(sim);
+
+        // NaN position on initial play must not invoke SetAudioListener3d or poison cache.
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/ping.ogg", 50f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.Equal(0, sim.SetAudioListener3dCalls);
+
+        // Infinity target must also be ignored.
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(0f, -100f, 100f), new WorldPosition3D(float.PositiveInfinity, 0f, 0f));
+        audio.TickSpatialChannels();
+        Assert.Equal(0, sim.SetAudioListener3dCalls);
+
+        // First valid camera must push immediately.
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(0f, -100f, 100f), new WorldPosition3D(10f, 20f, 0f));
+        audio.TickSpatialChannels();
+        Assert.Equal(1, sim.SetAudioListener3dCalls);
+        Assert.NotNull(sim.LastAudioListener3d);
+        Assert.Equal(10f, sim.LastAudioListener3d!.Value.PosX, 3);
+
+        // Non-finite tick after a valid push must neither call native nor corrupt the cached listener.
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(0f, float.NegativeInfinity, 100f), new WorldPosition3D(10f, 20f, 0f));
+        audio.TickSpatialChannels();
+        Assert.Equal(1, sim.SetAudioListener3dCalls);
+
+        // Returning to the same valid camera skips the redundant push.
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(0f, -100f, 100f), new WorldPosition3D(10f, 20f, 0f));
+        audio.TickSpatialChannels();
+        Assert.Equal(1, sim.SetAudioListener3dCalls);
+    }
+
+    [Fact]
+    public void AudioService_PushNativeListener3d_RetriesOnNextStationaryTickAfterNativeFailure()
+    {
+        static CameraState MakeCam(WorldPosition3D pos, WorldPosition3D target) =>
+            new(true, pos, target, 1f, -1f, 1f, 1f, 1920f, 1080f, CameraState.Invalid.ViewProjectionMatrix);
+
+        var sim = new SimulatedNativeBridge();
+        sim.SimulatedCameraState = MakeCam(new WorldPosition3D(0f, -100f, 100f), new WorldPosition3D(42f, 0f, 0f));
+        sim.FailNextSetAudioListener3d = true;
+
+        var audio = new AudioService(sim);
+
+        // First call returns false -> must not cache coordinates.
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/ping.ogg", 50f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.Equal(1, sim.SetAudioListener3dCalls);
+        Assert.Null(sim.LastAudioListener3d);
+
+        // Next stationary tick retries and succeeds.
+        audio.TickSpatialChannels();
+        Assert.Equal(2, sim.SetAudioListener3dCalls);
+        Assert.NotNull(sim.LastAudioListener3d);
+        Assert.Equal(42f, sim.LastAudioListener3d!.Value.PosX, 3);
+
+        // Following stationary tick now sees the cached listener and skips.
+        audio.TickSpatialChannels();
+        Assert.Equal(2, sim.SetAudioListener3dCalls);
+    }
+
+    [Fact]
+    public async Task AudioService_PushNativeListener3d_OutOfOrderCompletionInvalidatesCacheAndResyncs()
+    {
+        static CameraState MakeCam(WorldPosition3D pos, WorldPosition3D target) =>
+            new(true, pos, target, 1f, -1f, 1f, 1f, 1920f, 1080f, CameraState.Invalid.ViewProjectionMatrix);
+
+        var sim = new SimulatedNativeBridge();
+        var camA = MakeCam(new WorldPosition3D(0f, -100f, 100f), new WorldPosition3D(10f, 0f, 0f));
+        var camB = MakeCam(new WorldPosition3D(0f, -100f, 100f), new WorldPosition3D(200f, 0f, 0f));
+        sim.SimulatedCameraState = camA;
+
+        var audio = new AudioService(sim);
+
+        using var threadAEntered = new ManualResetEventSlim(false);
+        using var allowThreadAToFinish = new ManualResetEventSlim(false);
+        int pausedOnce = 0;
+        bool threadAReleased = false;
+
+        sim.OnBeforeSetAudioListener3d = (px, _, _) =>
+        {
+            if (MathF.Abs(px - 10f) < 1e-3f && Interlocked.Exchange(ref pausedOnce, 1) == 0)
+            {
+                threadAEntered.Set();
+                threadAReleased = allowThreadAToFinish.Wait(TimeSpan.FromSeconds(5));
+            }
+        };
+
+        var taskA = Task.Run(() =>
+            audio.PlaySoundAtPosition("Audio/Mods/Test/a.ogg", 0f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true));
+
+        Assert.True(threadAEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Thread B runs with newer camB while Thread A is stalled before SetAudioListener3d(camA).
+        sim.SimulatedCameraState = camB;
+        AudioChannelHandle chB = audio.PlaySoundAtPosition("Audio/Mods/Test/b.ogg", 0f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.True(chB.Value > 0);
+        Assert.Equal(200f, sim.LastAudioListener3d!.Value.PosX, 3);
+
+        // Now let stale Thread A write camA to native.
+        allowThreadAToFinish.Set();
+        AudioChannelHandle chA = await taskA;
+        Assert.True(threadAReleased);
+        Assert.True(chA.Value > 0);
+
+        // Cache must be invalidated so the next stationary tick resyncs native FMOD back to camB.
+        Assert.False(audio.HasLastListenerForTests);
+        int callsBeforeResync = sim.SetAudioListener3dCalls;
+        audio.TickSpatialChannels();
+        Assert.Equal(callsBeforeResync + 1, sim.SetAudioListener3dCalls);
+        Assert.Equal(200f, sim.LastAudioListener3d!.Value.PosX, 3);
+        Assert.True(audio.HasLastListenerForTests);
+    }
+
+    [Fact]
+    public void AudioService_PlaySoundAtPosition_2DFallbackWithNaNCameraTargetReturnsFiniteBaseVolume()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(float.NaN, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+            FailPlayAudio3d = true,
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/fallback.ogg", 50f, 0f, 0f, volume: 0.65f, maxDistance: 500f, loop: false);
+        Assert.True(ch.Value > 0);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float volume, out _, out _));
+        Assert.True(float.IsFinite(volume));
+        Assert.Equal(0.65f, volume, 4);
+    }
+
+    [Fact]
+    public void AudioService_PlaySoundAtPosition_FailPlayAudio3dOnlyClearsCachedListener()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(25f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+            FailPlayAudio3d = true,
+            FailPlayAudio = false,
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/only3dfail.ogg", 25f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.False(audio.HasLastListenerForTests);
+        int callsBeforeTick = sim.SetAudioListener3dCalls;
+        audio.TickSpatialChannels();
+        Assert.Equal(callsBeforeTick, sim.SetAudioListener3dCalls);
+        Assert.False(audio.HasLastListenerForTests);
+    }
+
+    [Fact]
+    public void AudioService_PushNativeListener3d_ExtremeFinitePositionsSubtractAndNormalizeInDouble()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(-3e38f, 0f, 0f),
+                new WorldPosition3D(3e38f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/extreme.ogg", 3e38f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.NotNull(sim.LastAudioListener3d);
+        var listener = sim.LastAudioListener3d!.Value;
+        Assert.Equal(1f, listener.FwdX, 4);
+        Assert.Equal(0f, listener.FwdY, 4);
+        Assert.Equal(0f, listener.FwdZ, 4);
+    }
+
+    [Fact]
+    public void AudioService_PushNativeListener3d_LeftHandedListenerMatchesAllThreeLiveVpMatrixAxes()
+    {
+        // Live PoE 3.29.3d VP_MATRIX (Z-down, Eye=(-462,-462,-981.75), LookAt=(0,0,0)).
+        var eye = new WorldPosition3D(-462f, -462f, -981.75f);
+        var target = new WorldPosition3D(0f, 0f, 0f);
+        float[] vp =
+        [
+            1004.225281f, 1.421155f, 0.425902f, 0.391762f,
+            1000.811096f, 1.421155f, 0.425902f, 0.391762f,
+            2130.351074f, -1.337558f, 0.905042f, 0.832494f,
+            3017798.750000f, 0.000000f, 1064.629272f, 1179.288330f,
+        ];
+
+        var col0 = new Vector3(vp[0], vp[4], vp[8]);
+        var col1 = new Vector3(vp[1], vp[5], vp[9]);
+        var col3 = new Vector3(vp[3], vp[7], vp[11]);
+        float cxLook = vp[12] / vp[15];
+        Vector3 screenRight = Vector3.Normalize(col0 - (cxLook * col3));
+        Vector3 screenUp = Vector3.Normalize(col1);
+        Vector3 eyeToLook = Vector3.Normalize(new Vector3(target.X - eye.X, target.Y - eye.Y, target.Z - eye.Z));
+
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(true, eye, target, 1f, -1f, 1f, 0.7854f, 1920f, 1080f, vp),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/basis.ogg", 0f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.NotNull(sim.LastAudioListener3d);
+        var l = sim.LastAudioListener3d!.Value;
+
+        // With FMOD Core 2.03 default LH (FMOD_INIT_NORMAL = 0x0) and world_up = (0, 0, -1):
+        // right = normalize(up x fwd), up_ortho = normalize(fwd x right).
+        var fwd = new Vector3(l.FwdX, l.FwdY, l.FwdZ);
+        var up = new Vector3(l.UpX, l.UpY, l.UpZ);
+        Vector3 rightFmod = Vector3.Normalize(Vector3.Cross(up, fwd));
+        Vector3 upFmodOrtho = Vector3.Normalize(Vector3.Cross(fwd, rightFmod));
+
+        Assert.True(Vector3.Dot(fwd, eyeToLook) > 0.9999f);
+        Assert.True(Vector3.Dot(rightFmod, screenRight) > 0.9999f);
+        Assert.True(Vector3.Dot(upFmodOrtho, screenUp) > 0.9999f);
+        Assert.True(upFmodOrtho.Z < 0f);
+    }
+
+    [Fact]
+    public void AudioService_ComputeNativeMinDistance_FloatEpsilonNeverUnderflowsToZero()
+    {
+        float minDist = AudioService.ComputeNativeMinDistance(float.Epsilon);
+        Assert.True(minDist > 0f);
+        Assert.Equal(float.Epsilon, minDist);
+
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/eps.ogg", 0f, 0f, 0f, volume: 0.7f, maxDistance: float.Epsilon, loop: false);
+        Assert.True(ch.Value > 0);
+        // Must take the primary native 3D path (not silent 2D fallback).
+        Assert.Equal(1, sim.SetAudioListener3dCalls);
+        Assert.True(audio.HasLastListenerForTests);
+        Assert.True(sim.IsSimulatedAudioChannel3d(ch.Value));
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float volAtOrigin, out _, out _));
+        Assert.Equal(0.7f, volAtOrigin, 4);
+        Assert.True(audio.TryGetSpatialChannelStateForTests(ch.Value, out _, out _, out _, out _, out float storedMax));
+        Assert.Equal(AudioService.NormalizeNativeMaxDistance(float.Epsilon), storedMax);
+    }
+
+    [Fact]
+    public void AudioService_StopChannel_ClearsCachedListenerWhenLastNative3dStopsDespiteFallback2d()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(10f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+
+        // Start a 2D fallback channel (FMOD event path is never native 3D) and a native 3D .ogg channel.
+        AudioChannelHandle ch2d = audio.PlaySoundAtPosition("event:/UI/test", 10f, 0f, 0f, volume: 0.5f, maxDistance: 500f, loop: true);
+        AudioChannelHandle ch3d = audio.PlaySoundAtPosition("Audio/Mods/Test/native.ogg", 10f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch2d.Value > 0);
+        Assert.True(ch3d.Value > 0);
+        Assert.True(audio.HasLastListenerForTests);
+
+        // Stopping the last native 3D channel must clear _hasLastListener even though ch2d remains active.
+        audio.StopChannel(ch3d.Value);
+        Assert.Equal(1, audio.SpatialChannelCount);
+        Assert.False(audio.HasLastListenerForTests);
+    }
+
+    [Fact]
+    public void AudioService_SetChannelPosition_DoesNotResurrectConcurrentlyStoppedHandle()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(10f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/race.ogg", 0f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+
+        // Move listener so PushNativeListener3d invokes bridge.SetAudioListener3d, and simulate
+        // StopChannel completing after SetChannelPosition drops _gate and before it re-inserts.
+        sim.SimulatedCameraState = sim.SimulatedCameraState with { Target = new WorldPosition3D(25f, 0f, 0f) };
+        sim.OnBeforeSetAudioListener3d = (_, _, _) => audio.StopChannel(ch.Value);
+        audio.SetChannelPosition(ch, 50f, 0f, 0f, maxDistance: 500f);
+        Assert.Equal(0, audio.SpatialChannelCount);
+        Assert.False(audio.HasLastListenerForTests);
+    }
+
+    [Fact]
+    public void AudioService_PushNativeListener3d_RetriesForceFalseFailureOnNextTick()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(10f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/seed.ogg", 10f, 0f, 0f, volume: 1f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.Equal(1, sim.SetAudioListener3dCalls);
+
+        // Move camera and fail the force: false push on TickSpatialChannels.
+        sim.SimulatedCameraState = sim.SimulatedCameraState with { Target = new WorldPosition3D(50f, 0f, 0f) };
+        sim.FailNextSetAudioListener3d = true;
+        audio.TickSpatialChannels();
+        Assert.Equal(2, sim.SetAudioListener3dCalls);
+        Assert.Equal(10f, sim.LastAudioListener3d!.Value.PosX, 3);
+
+        // Next stationary TickSpatialChannels (force: false) must retry and push 50f.
+        audio.TickSpatialChannels();
+        Assert.Equal(3, sim.SetAudioListener3dCalls);
+        Assert.Equal(50f, sim.LastAudioListener3d!.Value.PosX, 3);
+    }
+
+    [Fact]
+    public void SimulatedNativeBridge_SetAudioListener3d_RejectsNonFiniteFloats()
+    {
+        var sim = new SimulatedNativeBridge();
+        Assert.False(sim.SetAudioListener3d(float.NaN, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f));
+        Assert.False(sim.SetAudioListener3d(0f, 0f, 0f, float.PositiveInfinity, 1f, 0f, 0f, 0f, 1f));
+        Assert.False(sim.SetAudioListener3d(0f, 0f, 0f, 0f, 1f, 0f, 0f, float.NegativeInfinity, 1f));
+        Assert.Null(sim.LastAudioListener3d);
+    }
+
+    [Fact]
+    public void AudioService_PlaySoundAtPosition_ForceFailureClearsCachedListenerAndInfVolumeClampsToZero()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(10f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch1 = audio.PlaySoundAtPosition("Audio/Mods/Test/seed.ogg", 10f, 0f, 0f, volume: float.PositiveInfinity, maxDistance: 500f, loop: true);
+        Assert.True(ch1.Value > 0);
+        Assert.True(audio.HasLastListenerForTests);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch1.Value, out _, out _, out float infVol, out _, out _));
+        Assert.Equal(0f, infVol, 4);
+
+        sim.FailNextSetAudioListener3d = true;
+        AudioChannelHandle ch2 = audio.PlaySoundAtPosition("Audio/Mods/Test/fail.ogg", 10f, 0f, 0f, volume: 0.5f, maxDistance: 500f, loop: true);
+        Assert.True(ch2.Value > 0);
+        Assert.False(audio.HasLastListenerForTests);
+    }
+
+    [Fact]
+    public void SimulatedNativeBridge_PlayAudio3d_LargeFiniteDistanceReturnsZeroVolume()
+    {
+        var sim = new SimulatedNativeBridge();
+        Assert.True(sim.SetAudioListener3d(-3e38f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f));
+        int ch = sim.PlayAudio3d("Audio/Mods/test.ogg", 3e38f, 0f, 0f, 1.0f, 10f, 1200f, false);
+        Assert.True(ch > 0);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch, out _, out _, out float effVol, out _, out _));
+        Assert.Equal(0f, effVol, 4);
+    }
+
+    [Fact]
+    public void AudioService_SetChannelPosition_PreservesConcurrentSetChannelVolume()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(10f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/vol.ogg", 10f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+
+        // Move camera so SetChannelPosition pushes the listener, and mutate volume concurrently mid-call.
+        sim.SimulatedCameraState = sim.SimulatedCameraState with { Target = new WorldPosition3D(25f, 0f, 0f) };
+        sim.OnBeforeSetAudioListener3d = (_, _, _) => audio.SetChannelVolume(ch.Value, 0.25f);
+        audio.SetChannelPosition(ch, 50f, 0f, 0f, maxDistance: 500f);
+
+        Assert.True(audio.TryGetSpatialChannelBaseVolumeForTests(ch.Value, out float baseVol));
+        Assert.Equal(0.25f, baseVol, 4);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        // listener moved to x=25, source at x=50, min=10, max=500 => attenuated base volume 0.25.
+        float expectedSimVol = 0.25f * (1f - ((50f - 25f) - 10f) / (500f - 10f));
+        Assert.Equal(expectedSimVol, simVol, 4);
+    }
+
+    [Fact]
+    public void AudioService_SetChannelVolume_PreservesConcurrentSetChannelPosition()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/vol2d.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 200f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.False(sim.IsSimulatedAudioChannel3d(ch.Value));
+
+        // Concurrently move the channel between the two _gate acquisitions in SetChannelVolume.
+        sim.OnBeforeGetCameraState = () =>
+        {
+            sim.OnBeforeGetCameraState = null;
+            audio.SetChannelPosition(ch, 250f, 0f, 0f, maxDistance: 500f);
+        };
+        audio.SetChannelVolume(ch.Value, 0.4f);
+
+        Assert.True(audio.TryGetSpatialChannelStateForTests(ch.Value, out float x, out float y, out float z, out float baseVol, out float maxDist));
+        Assert.Equal(250f, x, 4);
+        Assert.Equal(0f, y, 4);
+        Assert.Equal(0f, z, 4);
+        Assert.Equal(500f, maxDist, 4);
+        Assert.Equal(0.4f, baseVol, 4);
+
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        // Distance from listener (0,0,0) to (250,0,0) with max=500 => 0.4 * (1 - 250/500) = 0.2.
+        Assert.Equal(0.2f, simVol, 4);
+    }
+
+    [Fact]
+    public void AudioService_TickSpatialChannels_PreservesConcurrentSetChannelPositionAndVolume()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/tick2d.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 200f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.False(sim.IsSimulatedAudioChannel3d(ch.Value));
+
+        // Move listener and concurrently mutate position + base volume before TickSpatialChannels commits.
+        sim.SimulatedCameraState = sim.SimulatedCameraState with { Target = new WorldPosition3D(100f, 0f, 0f) };
+        sim.OnBeforeGetCameraState = () =>
+        {
+            sim.OnBeforeGetCameraState = null;
+            audio.SetChannelPosition(ch, 200f, 0f, 0f, maxDistance: 500f);
+            audio.SetChannelVolume(ch.Value, 0.5f);
+        };
+        audio.TickSpatialChannels();
+
+        Assert.True(audio.TryGetSpatialChannelStateForTests(ch.Value, out float x, out float y, out float z, out float baseVol, out float maxDist));
+        Assert.Equal(200f, x, 4);
+        Assert.Equal(0f, y, 4);
+        Assert.Equal(0f, z, 4);
+        Assert.Equal(500f, maxDist, 4);
+        Assert.Equal(0.5f, baseVol, 4);
+
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        // Distance from listener (100,0,0) to (200,0,0) with max=500 => 0.5 * (1 - 100/500) = 0.4.
+        Assert.Equal(0.4f, simVol, 4);
+    }
+
+    [Fact]
+    public async Task AudioService_SetChannelVolume_RunsOutsideGateAndConvergesConcurrently()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/lockfree.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.False(sim.IsSimulatedAudioChannel3d(ch.Value));
+
+        using var enteredSetVol = new ManualResetEventSlim(false);
+        using var concurrentUpdated = new ManualResetEventSlim(false);
+        int callCount = 0;
+
+        sim.OnBeforeSetAudioVolume = (_, _) =>
+        {
+            if (Interlocked.Increment(ref callCount) == 1)
+            {
+                enteredSetVol.Set();
+                // Wait for the other thread to acquire _gate and enqueue a newer volume while this P/Invoke is in flight.
+                Assert.True(concurrentUpdated.Wait(TimeSpan.FromSeconds(5)), "SetAudioVolume was called while holding _gate");
+            }
+        };
+
+        Task posTask = Task.Run(() => audio.SetChannelPosition(ch, 250f, 0f, 0f, maxDistance: 500f));
+        Assert.True(enteredSetVol.Wait(TimeSpan.FromSeconds(5)));
+
+        // If _gate were held during bridge.SetAudioVolume, this would deadlock.
+        audio.SetChannelVolume(ch.Value, 0.2f);
+        concurrentUpdated.Set();
+
+        await posTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, callCount);
+        Assert.True(audio.TryGetSpatialChannelStateForTests(ch.Value, out float x, out _, out _, out float baseVol, out float maxDist));
+        Assert.Equal(250f, x, 4);
+        Assert.Equal(500f, maxDist, 4);
+        Assert.Equal(0.2f, baseVol, 4);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        // Distance from listener (0,0,0) to (250,0,0) with max=500 => 0.2 * (1 - 250/500) = 0.1.
+        Assert.Equal(0.1f, simVol, 4);
+    }
+
+    [Fact]
+    public async Task AudioService_SetChannelVolume_ExceptionDoesNotStrandConcurrentlyQueuedUpdate()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/throw-drain.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+
+        using var enteredSetVol = new ManualResetEventSlim(false);
+        using var concurrentUpdated = new ManualResetEventSlim(false);
+        int callCount = 0;
+
+        sim.OnBeforeSetAudioVolume = (_, _) =>
+        {
+            if (Interlocked.Increment(ref callCount) == 1)
+            {
+                enteredSetVol.Set();
+                Assert.True(concurrentUpdated.Wait(TimeSpan.FromSeconds(5)));
+                throw new InvalidOperationException("transient bridge failure");
+            }
+        };
+
+        Task posTask = Task.Run(() => audio.SetChannelPosition(ch, 250f, 0f, 0f, maxDistance: 500f));
+        Assert.True(enteredSetVol.Wait(TimeSpan.FromSeconds(5)));
+
+        audio.SetChannelVolume(ch.Value, 0.2f);
+        concurrentUpdated.Set();
+
+        InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => posTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("transient bridge failure", ex.Message);
+
+        Assert.Equal(2, callCount);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        Assert.Equal(0.1f, simVol, 4);
+    }
+
+    [Fact]
+    public void AudioService_TickSpatialChannels_TransientThrowRetriesOnNextStationaryTick()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/retry-after-throw.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+
+        int callCount = 0;
+        sim.OnBeforeSetAudioVolume = (_, _) =>
+        {
+            if (Interlocked.Increment(ref callCount) == 1)
+            {
+                throw new InvalidOperationException("transient bridge failure");
+            }
+        };
+
+        Assert.Throws<InvalidOperationException>(() => audio.SetChannelPosition(ch, 250f, 0f, 0f, maxDistance: 500f));
+        Assert.Equal(1, callCount);
+
+        // Next stationary tick must retry because LastAppliedVolume was invalidated on throw rather than pre-committed.
+        audio.TickSpatialChannels();
+        Assert.Equal(2, callCount);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        // Distance from listener (0,0,0) to (250,0,0) with max=500 => 0.8 * (1 - 250/500) = 0.4.
+        Assert.Equal(0.4f, simVol, 4);
+    }
+
+    [Fact]
+    public async Task AudioService_DrainChannelVolume_DoesNotClobberRecycledHandle()
+    {
+        await AssertDrainChannelVolumeDoesNotClobberRecycledHandle(throwOnOldDrain: false);
+    }
+
+    [Fact]
+    public async Task AudioService_DrainChannelVolume_DoesNotInvalidateRecycledHandleOnThrow()
+    {
+        await AssertDrainChannelVolumeDoesNotClobberRecycledHandle(throwOnOldDrain: true);
+    }
+
+    private static async Task AssertDrainChannelVolumeDoesNotClobberRecycledHandle(bool throwOnOldDrain)
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch1 = audio.PlaySoundAtPosition("Audio/Mods/Test/old.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch1.Value > 0);
+
+        using var enteredOldDrain = new ManualResetEventSlim(false);
+        using var allowOldDrainToFinish = new ManualResetEventSlim(false);
+        using var enteredNewDrain = new ManualResetEventSlim(false);
+        using var allowNewDrainToFinish = new ManualResetEventSlim(false);
+        int oldCalls = 0;
+        int stalePendingCalls = 0;
+        int newVolCalls = 0;
+
+        sim.OnBeforeSetAudioVolume = (handle, vol) =>
+        {
+            if (handle == ch1.Value && MathF.Abs(vol - 0.1f) < 1e-4f && Interlocked.Increment(ref oldCalls) == 1)
+            {
+                enteredOldDrain.Set();
+                Assert.True(allowOldDrainToFinish.Wait(TimeSpan.FromSeconds(5)));
+                if (throwOnOldDrain)
+                {
+                    throw new InvalidOperationException("stale drain failure");
+                }
+            }
+            else if (handle == ch1.Value && MathF.Abs(vol - 0.2f) < 1e-4f)
+            {
+                Interlocked.Increment(ref stalePendingCalls);
+            }
+            else if (handle == ch1.Value && MathF.Abs(vol - 0.9f) < 1e-4f)
+            {
+                if (Interlocked.Increment(ref newVolCalls) == 1)
+                {
+                    enteredNewDrain.Set();
+                    Assert.True(allowNewDrainToFinish.Wait(TimeSpan.FromSeconds(5)));
+                }
+            }
+        };
+
+        // Start a drain on ch1 that will block inside bridge.SetAudioVolume(ch1, 0.1f).
+        Task oldDrain = Task.Run(() => audio.SetChannelVolume(ch1.Value, 0.1f));
+        Assert.True(enteredOldDrain.Wait(TimeSpan.FromSeconds(5)));
+
+        // Queue a pending update (0.2f) onto ch1's in-flight sync so oldSync.HasPending == true.
+        audio.SetChannelVolume(ch1.Value, 0.2f);
+
+        // Stop ch1 and recycle the exact same handle id for a new channel with volume 0.9f.
+        audio.StopChannel(ch1.Value);
+        System.Reflection.FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField(
+            "_nextAudioChannel",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(nextChField);
+        nextChField!.SetValue(sim, ch1.Value);
+
+        AudioChannelHandle ch2 = audio.PlaySoundAtPosition("Audio/Mods/Test/new.ogg", 0f, 0f, 0f, volume: 0.9f, maxDistance: 500f, loop: true);
+        Assert.Equal(ch1.Value, ch2.Value);
+
+        // Hold an active newSync entry in _volumeSync[ch2.Value] while oldDrain finishes,
+        // so removing ReferenceEquals(cur, sync) in try/catch would still match TryGetValue.
+        Task newDrain = Task.Run(() => audio.SetChannelVolume(ch2.Value, 0.9f));
+        Assert.True(enteredNewDrain.Wait(TimeSpan.FromSeconds(5)));
+
+        // Release oldDrain: it must neither loop to apply stale pending (0.2f) nor overwrite
+        // ch2.LastAppliedVolume (to 0.1f on success or NaN on throw).
+        allowOldDrainToFinish.Set();
+        if (throwOnOldDrain)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => oldDrain.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        else
+        {
+            await oldDrain.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.Equal(0, stalePendingCalls);
+
+        // Verify ch2.LastAppliedVolume stayed 0.9f before releasing newDrain.
+        System.Reflection.FieldInfo? spatialField = typeof(AudioService).GetField(
+            "_spatialChannels",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(spatialField);
+        var spatialDict = (System.Collections.IDictionary)spatialField!.GetValue(audio)!;
+        object? ch2State = spatialDict[ch2.Value];
+        Assert.NotNull(ch2State);
+        System.Reflection.PropertyInfo? lastAppliedProp = ch2State!.GetType().GetProperty("LastAppliedVolume");
+        Assert.NotNull(lastAppliedProp);
+        float lastApplied = (float)lastAppliedProp!.GetValue(ch2State)!;
+        Assert.Equal(0.9f, lastApplied);
+
+        // Stationary tick must not see a dirty/NaN LastAppliedVolume or queue a spurious SetAudioVolume call.
+        audio.TickSpatialChannels();
+        allowNewDrainToFinish.Set();
+        await newDrain.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, newVolCalls);
+    }
 }
