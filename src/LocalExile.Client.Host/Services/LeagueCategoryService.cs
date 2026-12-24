@@ -163,7 +163,13 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
         {
             foreach (string warning in warnings)
             {
-                _log("WARN", "league", warning);
+                try
+                {
+                    _log("WARN", "league", warning);
+                }
+                catch
+                {
+                }
             }
         }
 

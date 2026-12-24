@@ -193,7 +193,7 @@ public sealed class LeagueCategoryServiceTests
     public void AFailedRestoreCountsOnceAndStillEndsTheOtherUse(NmStatus status, int attempts)
     {
         using var code = new FakeCode { Failure = status };
-        LeagueCategoryService service = code.Service();
+        using LeagueCategoryService service = code.Service();
         service.Override(LeagueCategoryUse.SentinelPanel, 51);
         IDisposable content = service.Override(LeagueCategoryUse.LeagueContent, 59);
         int calls = 0;
@@ -210,6 +210,9 @@ public sealed class LeagueCategoryServiceTests
         service.Dispose(); // the next try
         Assert.Equal(2 * attempts, calls);
         Assert.Equal(2, code.Errors.Count);
+        Assert.Null(code.CategoryAt(FakeCode.PanelSite));
+        Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite));
+        Assert.Equal(59, code.CategoryAt(FakeCode.PinSite));
     }
 
     [Fact]
@@ -356,6 +359,61 @@ public sealed class LeagueCategoryServiceTests
     }
 
     [Fact]
+    public void ConflictWarningsRunWithoutHoldingTheLock()
+    {
+        using var code = new FakeCode();
+        LeagueCategoryService? service = null;
+        int entered = 0;
+        bool otherThreadSucceeded = false;
+        service = code.Service((level, _, _) =>
+        {
+            if (level == "WARN" && Interlocked.Exchange(ref entered, 1) == 0)
+            {
+                otherThreadSucceeded = Task.Run(() =>
+                {
+                    using IDisposable? nested = service!.TryOverride(LeagueCategoryUse.LeagueContent, 59, "c");
+                    Assert.NotNull(nested);
+                }).Wait(TimeSpan.FromSeconds(5));
+            }
+        });
+        using LeagueCategoryService _ = service;
+
+        using IDisposable? first = service.TryOverride(LeagueCategoryUse.SentinelPanel, 51, "a");
+        using IDisposable? second = service.TryOverride(LeagueCategoryUse.SentinelPanel, 44, "b");
+
+        Assert.Equal(1, entered);
+        Assert.True(otherThreadSucceeded);
+    }
+
+    [Fact]
+    public void ThrowingConflictWarningStillLogsRemainingWarningsAndReturnsUsableHandle()
+    {
+        using var code = new FakeCode();
+        int thrown = 0;
+        using LeagueCategoryService service = code.Service((level, _, _) =>
+        {
+            if (level == "WARN" && code.Warnings.Count >= 2 && Interlocked.Exchange(ref thrown, 1) == 0)
+            {
+                throw new InvalidOperationException("log sink failure");
+            }
+        });
+
+        using IDisposable? first = service.TryOverride(LeagueCategoryUse.SentinelPanel, 51, "a");
+        using IDisposable? second = service.TryOverride(LeagueCategoryUse.SentinelPanel, 44, "b");
+        Assert.Single(code.Warnings);
+
+        IDisposable? third = service.TryOverride(LeagueCategoryUse.SentinelPanel, 42, "c");
+
+        Assert.NotNull(third);
+        Assert.Equal(1, thrown);
+        Assert.Equal(3, code.Warnings.Count);
+        Assert.Equal(42, code.CategoryAt(FakeCode.PanelSite));
+
+        third.Dispose();
+        Assert.Equal(44, code.CategoryAt(FakeCode.PanelSite));
+    }
+
+    [Fact]
     public void DisposeTriesEveryUseAndDoesNotThrow()
     {
         using var code = new FakeCode();
@@ -478,17 +536,18 @@ public sealed class LeagueCategoryServiceTests
 
         public nint Address(int site) => _cells + 0x1000 + site * 0x10;
 
-        public LeagueCategoryService Service()
+        public LeagueCategoryService Service(Action<string, string, string>? onLog = null)
         {
             LeagueCategoryService.Instruction Code(int site) => new(Address(site), Convert.FromHexString(Original[site]));
             return new LeagueCategoryService(new Dictionary<LeagueCategoryUse, LeagueCategoryService.Instruction[]>
             {
                 [LeagueCategoryUse.SentinelPanel] = [Code(PanelSite)],
                 [LeagueCategoryUse.LeagueContent] = [Code(QuestSite), Code(PinSite)],
-            }, _cells, Patch, (level, _, message) =>
+            }, _cells, Patch, (level, category, message) =>
             {
                 if (level == "ERROR") Errors.Add(message);
                 if (level == "WARN") Warnings.Add(message);
+                onLog?.Invoke(level, category, message);
             });
         }
 
