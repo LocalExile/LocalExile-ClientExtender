@@ -668,6 +668,9 @@ public interface IGameServices
     /// <summary>Custom Central Atlas beacons and counter plaques service (unreleased, requires matching SDK, host and shim).</summary>
     IAtlasWidgetService AtlasWidgets => NullAtlasWidgetService.Instance;
 
+    /// <summary>League category overrides for single parts of the client (unreleased, requires matching SDK, host and shim).</summary>
+    ILeagueCategoryService LeagueCategory => NullLeagueCategoryService.Instance;
+
     /// <summary>Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+).</summary>
     IPacketObserverService PacketObserver => NullPacketObserverService.Instance;
 

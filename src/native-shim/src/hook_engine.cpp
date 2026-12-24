@@ -1705,6 +1705,176 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
 #endif
 }
 
+nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t count) noexcept {
+#if defined(_WIN32)
+    // Never without the freeze: under Wine/Proton, where patch_prologue does without it, a write across a cache line could
+    // be run half done.
+    const NtApi& nt = nt_api();
+    if (!nt.next_thread || !nt.query_system ||
+        ((nt.is_wine || hook_test::assume_wine.load(std::memory_order_relaxed)) &&
+         !hook_test::force_thread_freeze.load(std::memory_order_relaxed))) {
+        return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    }
+    if (!patches || count == 0 || count > kMaxCodePatches) return NM_ERR_INVALID_ARG;
+    // The caller's memory is read only here, so a bad pointer cannot fault while the threads are suspended.
+    nm_code_patch_t own[kMaxCodePatches];
+    std::copy_n(patches, count, own);
+    patches = own;
+    for (uint32_t i = 0; i < count; ++i) {
+        const nm_code_patch_t& p = patches[i];
+        if (p.address == 0 || !p.expected || !p.bytes || p.length == 0 || p.length > kMaxCodePatchLength ||
+            p.length > UINT64_MAX - p.address) {
+            return NM_ERR_INVALID_ARG;
+        }
+        for (uint32_t j = 0; j < i; ++j) {
+            if (p.address < patches[j].address + patches[j].length && patches[j].address < p.address + p.length) {
+                return NM_ERR_INVALID_ARG; // overlapping
+            }
+        }
+    }
+    uint8_t expected[kMaxCodePatches][kMaxCodePatchLength];
+    uint8_t bytes[kMaxCodePatches][kMaxCodePatchLength];
+    for (uint32_t i = 0; i < count; ++i) {
+        std::memcpy(expected[i], patches[i].expected, patches[i].length);
+        std::memcpy(bytes[i], patches[i].bytes, patches[i].length);
+    }
+    auto at = [](const nm_code_patch_t& p) { return reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(p.address)); };
+    auto all_expected = [&] {
+        for (uint32_t i = 0; i < count; ++i) {
+            if (std::memcmp(at(patches[i]), expected[i], patches[i].length) != 0) return false;
+        }
+        return true;
+    };
+    auto failed = [&](const char* what, uint64_t address, DWORD tid, DWORD code) {
+        try {
+            logger_logf("ERROR", "[HOOK] Patching %u code range(s) failed, all left as they were: %s (0x%llX, thread %lu, code 0x%lX)",
+                        count, what ? what : "unknown", static_cast<unsigned long long>(address),
+                        static_cast<unsigned long>(tid), static_cast<unsigned long>(code));
+        } catch (...) {
+        }
+        return NM_ERR_ALLOC_FAILED;
+    };
+    try {
+        std::lock_guard<std::mutex> freeze_lock(g_freeze_mutex);
+        g_freeze_failure = FreezeFailure{};
+        const size_t want = count_other_threads(nt.next_thread) * 2 + 64;
+        if (g_freeze_threads.size() < want) g_freeze_threads.resize(want);
+        if (g_freeze_info.empty()) g_freeze_info.resize(64 * 1024);
+
+        // Page by page: VirtualProtect reports only the first page's old protection, and patches can share or cross pages.
+        struct Protections {
+            uint64_t page[kMaxCodePatches * 2]; // a patch is shorter than a page, so it touches two at most
+            DWORD    old[kMaxCodePatches * 2];
+            uint32_t done = 0;
+            ~Protections() {
+                bool restored = true;
+                DWORD code = 0;
+                while (done > 0) {
+                    --done;
+                    DWORD ignored = 0;
+                    if (!VirtualProtect(reinterpret_cast<void*>(static_cast<uintptr_t>(page[done])), 1, old[done], &ignored)) {
+                        code = GetLastError();
+                        restored = false;
+                    }
+                }
+                if (restored) return;
+                try {
+                    logger_logf("WARN", "[HOOK] A patched code page keeps its write access (code 0x%lX)",
+                                static_cast<unsigned long>(code));
+                } catch (...) {
+                }
+            }
+        } protections;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t last = (patches[i].address + patches[i].length - 1) & ~uint64_t{0xFFF};
+            for (uint64_t page = patches[i].address & ~uint64_t{0xFFF};; page += 0x1000) {
+                const uint32_t n = protections.done;
+                if (std::find(protections.page, protections.page + n, page) == protections.page + n) {
+                    if (take_injected_failure(hook_test::fail_protect) ||
+                        !VirtualProtect(reinterpret_cast<void*>(static_cast<uintptr_t>(page)), 1, PAGE_EXECUTE_READWRITE,
+                                        &protections.old[n])) {
+                        return failed("VirtualProtect failed", patches[i].address, 0, GetLastError());
+                    }
+                    protections.page[n] = page;
+                    ++protections.done;
+                }
+                if (page == last) break;
+            }
+        }
+
+        size_t frozen = 0;
+        for (;;) {
+            const FreezeResult r = freeze_other_threads(nt, g_freeze_threads.data(), g_freeze_threads.size(), frozen,
+                                                        reinterpret_cast<uint8_t*>(g_freeze_info.data()),
+                                                        g_freeze_info.size() * sizeof(uint64_t));
+            if (r == FreezeResult::Ok) break;
+            if (r == FreezeResult::Failed) return failed(g_freeze_failure.what, 0, g_freeze_failure.tid, g_freeze_failure.code);
+            if (r == FreezeResult::ThreadsTooSmall) g_freeze_threads.resize(g_freeze_threads.size() * 2);
+            if (r == FreezeResult::InfoTooSmall) g_freeze_info.resize(g_freeze_info.size() * 2);
+        }
+        // Other threads are suspended from here to thaw_threads: no allocation, no logging, no throwing call.
+        const auto frozen_at = std::chrono::steady_clock::now();
+        auto thaw = [&] {
+            thaw_threads(g_freeze_threads.data(), frozen);
+            hook_test::last_freeze_ns.store(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - frozen_at).count()),
+                                            std::memory_order_relaxed);
+            hook_test::last_frozen_threads.store(static_cast<uint32_t>(frozen), std::memory_order_relaxed);
+        };
+        // First the registers: reading them waits until a thread really stands still.
+        alignas(16) CONTEXT ctx;
+        for (size_t i = 0; i < frozen; ++i) {
+            const FrozenThread& t = g_freeze_threads[i];
+            if (!t.suspended) continue;
+            std::memset(&ctx, 0, sizeof(ctx));
+            ctx.ContextFlags = CONTEXT_CONTROL;
+            if (take_injected_failure(hook_test::fail_thread_context) || !GetThreadContext(t.handle, &ctx)) {
+                const DWORD err = GetLastError(), tid = t.tid;
+                thaw();
+                return failed("GetThreadContext failed on a suspended thread", 0, tid, err);
+            }
+            // A thread at the first byte runs the new instruction; one further in stands between two replaced ones.
+            for (uint32_t j = 0; j < count; ++j) {
+                if (ctx.Rip > patches[j].address && ctx.Rip < patches[j].address + patches[j].length) {
+                    const DWORD tid = t.tid;
+                    thaw();
+                    return failed("a thread stands inside a range", patches[j].address, tid, 0);
+                }
+            }
+        }
+        // Another thread may have put a page's protection back before it was suspended.
+        for (uint32_t i = 0; i < count; ++i) {
+            for (uint64_t from = patches[i].address, end = from + patches[i].length; from < end;) {
+                MEMORY_BASIC_INFORMATION info;
+                if (take_injected_failure(hook_test::fail_protect_check) ||
+                    VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(from)), &info, sizeof(info)) == 0 ||
+                    (info.Protect != PAGE_EXECUTE_READWRITE && info.Protect != PAGE_EXECUTE_WRITECOPY)) {
+                    thaw();
+                    return failed("a page lost its write access", patches[i].address, 0, 0);
+                }
+                from = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info.BaseAddress)) + info.RegionSize;
+            }
+        }
+        if (!all_expected()) {
+            thaw();
+            return NM_ERR_BYTE_MISMATCH;
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            std::memcpy(at(patches[i]), bytes[i], patches[i].length);
+            FlushInstructionCache(GetCurrentProcess(), at(patches[i]), patches[i].length);
+        }
+        thaw();
+        return NM_OK;
+    } catch (...) {
+        return failed("lock or allocation failed", 0, 0, 0); // nothing was suspended or changed
+    }
+#else
+    (void)patches;
+    (void)count;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM; // no thread freeze off Windows (tests only; the shim ships on Windows)
+#endif
+}
+
 void HookEngine::emit_abs_jmp_x64(uint8_t* dst, uint64_t target) {
     dst[0] = 0xFF;
     dst[1] = 0x25;

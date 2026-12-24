@@ -252,7 +252,13 @@ public sealed class LoadedClientMod
     public int Generation { get; }
 
     /// <summary>Whether the mod has been disabled due to repeated unhandled exceptions.</summary>
-    public bool IsDisabled { get; internal set; }
+    public bool IsDisabled
+    {
+        get => _isDisabled;
+        internal set => _isDisabled = value;
+    }
+
+    private volatile bool _isDisabled;
 
     /// <summary>Reason the mod was disabled, if <see cref="IsDisabled"/> is <c>true</c>.</summary>
     public string? DisabledReason { get; internal set; }
@@ -1786,8 +1792,9 @@ public sealed class ClientModLoader : IDisposable
                 mod.LastFault = ex;
                 if (mod.FaultCount >= _maxFaultsBeforeDisable && !mod.IsDisabled)
                 {
-                    mod.IsDisabled = true;
+                    // The reason first: IsDisabled is read without the lock.
                     mod.DisabledReason = $"Disabled after {mod.FaultCount} unhandled exception(s): {ex.GetType().Name}: {ex.Message}";
+                    mod.IsDisabled = true;
                     disabledNow = true;
                 }
 
@@ -2574,6 +2581,7 @@ internal sealed class ScopedGameServices : IGameServices
         Player = player;
         PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
         AtlasWidgets = new TrackedAtlasWidgetService(runtime.AtlasWidgets, loader, mod, track);
+        LeagueCategory = new TrackedLeagueCategoryService(runtime.LeagueCategory, mod);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -2650,6 +2658,7 @@ internal sealed class ScopedGameServices : IGameServices
     public ITerrainService Terrain => _runtime.Terrain;
     public IPassiveTreeService PassiveTree => _runtime.PassiveTree;
     public IAtlasWidgetService AtlasWidgets { get; }
+    public ILeagueCategoryService LeagueCategory { get; }
     public IPacketObserverService PacketObserver { get; }
 
     public event Action<float>? Frame
@@ -2666,6 +2675,34 @@ internal sealed class ScopedGameServices : IGameServices
             if (value is not null)
             {
                 _loader.UnregisterFrameCallback(_mod, value);
+            }
+        }
+    }
+
+    internal sealed class TrackedLeagueCategoryService(LeagueCategoryService inner, LoadedClientMod mod) : ILeagueCategoryService
+    {
+        public bool IsAvailable => inner.IsAvailable;
+
+        public IDisposable Override(LeagueCategoryUse use, int category)
+        {
+            IDisposable nothing = NullLeagueCategoryService.Instance.Override(use, category); // checks the arguments
+            lock (mod.SyncRoot)
+            {
+                if (mod.IsUnloading || mod.IsDisabled || mod.ResourcesDisposed) return nothing;
+            }
+
+            if (inner.TryOverride(use, category, mod.Manifest.Id) is not { } handle) return nothing;
+            var tracked = new TrackedHandle(handle, mod);
+            ClientModLoader.TrackModDisposable(mod, tracked); // ends it at once when the mod began to unload meanwhile
+            return tracked;
+        }
+
+        private sealed class TrackedHandle(IDisposable handle, LoadedClientMod mod) : IDisposable
+        {
+            public void Dispose()
+            {
+                handle.Dispose();
+                lock (mod.SyncRoot) mod.TrackedDisposables.Remove(this);
             }
         }
     }

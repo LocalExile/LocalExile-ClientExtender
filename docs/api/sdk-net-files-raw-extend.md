@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `170`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `173`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -19,6 +19,9 @@
 | [`IAtlasWidgetHandle`](#iatlaswidgethandle) | `interface` | `LocalExile.Client.Sdk` | Live handle to a registered Central Atlas widget (beacon or counter plaque). |
 | [`IAtlasWidgetService`](#iatlaswidgetservice) | `interface` | `LocalExile.Client.Sdk` | Service for registering custom Central Atlas beacons and counter plaques alongside the stock primordial boss trackers. Zero widgets are registered by default. |
 | [`NullAtlasWidgetService`](#nullatlaswidgetservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback implementation of `IAtlasWidgetService`. |
+| [`LeagueCategoryUse`](#leaguecategoryuse) | `enum` | `LocalExile.Client.Sdk` | A part of the client that compares its data with the current instance's league category. |
+| [`ILeagueCategoryService`](#ileaguecategoryservice) | `interface` | `LocalExile.Client.Sdk` | Lets a mod give single parts of the client another league category than the one the server sent for the instance, so the interfaces of two leagues can be used together. The instance's own category, and with it the level the client builds, never changes. |
+| [`NullLeagueCategoryService`](#nullleaguecategoryservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback implementation of `ILeagueCategoryService`. |
 | [`ModSettingKind`](#modsettingkind) | `enum` | `LocalExile.Client.Sdk` | Control/value kind of a declarative mod setting field rendered in the ImGui Mod Settings tab and MCM. |
 | [`ModSettingField`](#modsettingfield) | `record` | `LocalExile.Client.Sdk` | Metadata describing a single user-configurable setting declared in a mod's `settings.json` or inferred from its settings POCO/record type. |
 | [`ModSettingsSchema`](#modsettingsschema) | `record` | `LocalExile.Client.Sdk` | Parsed settings schema and default JSON payload for a client mod. |
@@ -333,6 +336,79 @@ public sealed class NullAtlasWidgetService: IAtlasWidgetService
 |---|---|
 | `public IAtlasWidgetHandle RegisterBeacon(AtlasBeaconOptions options)` | — |
 | `public IAtlasWidgetHandle RegisterCounter(AtlasCounterOptions options)` | — |
+
+---
+
+### `LeagueCategoryUse`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/LeagueCategoryTypes.cs`
+
+A part of the client that compares its data with the current instance's league category.
+
+```csharp
+public enum LeagueCategoryUse
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `SentinelPanel` | The inventory's Sentinel section, the Sentinel panel and their keys. Stock requires category 51; the panel's own key also works in 44. |
+| `LeagueContent` | League quests, the World panel's league pins and the party member's travel button. |
+
+---
+
+### `ILeagueCategoryService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/LeagueCategoryTypes.cs`
+
+Lets a mod give single parts of the client another league category than the one the server sent for the instance, so the interfaces of two leagues can be used together. The instance's own category, and with it the level the client builds, never changes.
+
+```csharp
+public interface ILeagueCategoryService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool IsAvailable { get; }` | `true` when this client build supports the overrides (never under Wine or Proton) and no change to the client failed (one that can pass is tried three times). After a failure every override, also one that was live, stops applying until the client restarts; a part that cannot be put back keeps its last valid value, which is tried again on later handle disposals and on host disposal. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IDisposable Override(LeagueCategoryUse use, int category)` | Makes `use` see `category` until the returned handle is disposed. The newest live override of a use applies. Starting and ending one works from any thread and applies at once. Does nothing when `IsAvailable` is `false`. |
+
+---
+
+### `NullLeagueCategoryService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/LeagueCategoryTypes.cs`
+
+No-op fallback implementation of `ILeagueCategoryService`.
+
+```csharp
+public sealed class NullLeagueCategoryService: ILeagueCategoryService
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public static readonly NullLeagueCategoryService Instance` | Singleton instance. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsAvailable { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IDisposable Override(LeagueCategoryUse use, int category)` | — |
 
 ---
 

@@ -387,16 +387,18 @@ internal sealed unsafe class InputOptionsKeybindRows : IDisposable
         }
     }
 
-    private static bool IsExecutableImage(byte* address, int length)
+    internal static bool IsExecutableImage(byte* address, int length)
     {
         const uint MemCommit = 0x1000, MemImage = 0x1000000;
         const uint ExecuteAny = 0x10 | 0x20 | 0x40 | 0x80; // PAGE_EXECUTE, _READ, _READWRITE, _WRITECOPY
+        const uint PageGuard = 0x100;
         if (VirtualQuery((nint)address, out MemoryBasicInformation info, (nuint)sizeof(MemoryBasicInformation)) == 0)
         {
             return false;
         }
 
         return info.State == MemCommit && info.Type == MemImage && (info.Protect & ExecuteAny) != 0
+            && (info.Protect & PageGuard) == 0
             && (nuint)address + (nuint)length <= (nuint)info.BaseAddress + info.RegionSize;
     }
 

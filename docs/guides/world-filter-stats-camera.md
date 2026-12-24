@@ -190,6 +190,40 @@ context.Game.Lifecycle.AreaLeft += prevAreaId =>
 
 ---
 
+### 4.1 League Category Overrides (`IGameServices.LeagueCategory`)
+
+**Unreleased.** Released SDK 1.8.1 and earlier lack this API: a mod that still supports them must call it from its own
+`[MethodImpl(MethodImplOptions.NoInlining)]` method and catch `MissingMethodException` and `TypeLoadException`.
+
+The server gives each instance one league category (SC `0x1d`), and the client shows a league's interface only in its
+own. `Override(use, category)` gives one part of the client another category until the returned handle is disposed, so two
+leagues' interfaces work together. The instance's category and the generated level do not change.
+
+| `LeagueCategoryUse` | Part of the client |
+|---|---|
+| `SentinelPanel` | The inventory's Sentinel section, the Sentinel panel and their keys (stock: 51; the panel's own key also works in 44) |
+| `LeagueContent` | League quests, the World panel's league pins and the party member's travel button |
+
+The newest live override of a use applies, at once and from any thread: the native shim changes the client's instructions with
+the other threads suspended (`nm_patch_code`). The host ends a mod's overrides on unload. Every handle stays live until then.
+To change the category, start the new override first and then dispose the old handle, so the use never falls back to the
+instance's category in between. The host logs a warning once for each pair of mods that give one use different categories.
+`IsAvailable` is `false`, and overrides do nothing, on a client build without all eleven verified patch sites (today every
+build but 3.29.3d), with an older native shim, under Wine or Proton (the shim does not suspend threads there), or after a
+change failed. A failure that can pass (the pages cannot be made or kept writable, the threads cannot be suspended or their
+registers read, one stands inside a patched instruction, or memory runs out) counts after three attempts in a row, any other
+(unexpected code bytes, wrong arguments, no thread suspension on this platform) at once. It then disables further overrides
+until the client restarts and tries to restore every other live use; a use whose restore fails keeps reading its last valid
+value and is retried on later handle disposals and on host disposal (so if it held the last live override, it stays patched
+until disposal).
+
+```csharp
+if (context.Game.LeagueCategory is { IsAvailable: true } categories)
+    _panel = categories.Override(LeagueCategoryUse.SentinelPanel, 51);
+```
+
+---
+
 ## 5. Camera Projection & Collectible-ALC-Safe Zoom Override (`ICameraService`)
 
 `context.Game.Camera` reads `FollowCamera + 0x100` (16-float row-major DirectX view-projection matrix, `v_row * M`, matching `Camera::WorldToScreen` bit-for-bit with `int32_t` viewport offsets) and `CameraController` (`+0x4a8` zoom, `+0x4ac` zoom override, `+0x4b0` zoom target):

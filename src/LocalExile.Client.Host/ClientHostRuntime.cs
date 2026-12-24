@@ -292,6 +292,9 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Custom Central Atlas beacons and counter plaques service (unreleased).</summary>
     public AtlasWidgetService AtlasWidgets { get; }
 
+    /// <summary>League category overrides for single parts of the client (unreleased).</summary>
+    public LeagueCategoryService LeagueCategory { get; }
+
     /// <summary>Read-only stock packet and ruleset observer service (SDK 1.6.0+).</summary>
     public PacketObserverService PacketObserver { get; }
 
@@ -366,6 +369,7 @@ public sealed class ClientHostRuntime : IDisposable
         Terrain = new TerrainService(_bridge, Lifecycle);
         PassiveTree = new PassiveTreeService(_bridge);
         AtlasWidgets = new AtlasWidgetService(_bridge, Log);
+        LeagueCategory = new LeagueCategoryService(_bridge, Addresses, Log);
         PacketObserver = new PacketObserverService(_bridge, Log);
         Rulesets = new RulesetRegistry(_bridge);
         Opcodes = new OpcodeRegistry(_bridge);
@@ -1392,6 +1396,7 @@ public sealed class ClientHostRuntime : IDisposable
         Player.Dispose();
         Buffs.Dispose();
         AtlasWidgets.Dispose();
+        LeagueCategory.Dispose();
         World.Dispose();
         Stats.Dispose();
         Toasts.Dispose();
