@@ -560,21 +560,25 @@ public sealed partial class AtlasAscendancyService : IAtlasAscendancyService, ID
                 {
                     native.SetVisible(_attachedWheel, false);
                 }
-
-                native.UpdatePointsBox(_attachedView, null);
             }
             catch (Exception ex)
             {
                 _log("WARN", Category, $"hiding the wheel after the fault failed: {ex.Message}");
             }
 
-            native.Forget();
             ClearAttached();
         }
-        else
+
+        try
         {
-            native.Forget();
+            native.RemovePointsBox(); // also without a wheel: the next one can fail before the box of the last one is gone
         }
+        catch (Exception ex)
+        {
+            _log("WARN", Category, $"removing the points box after the fault failed: {ex.Message}");
+        }
+
+        native.Forget();
 
         Handle? shown;
         lock (_gate)

@@ -26,7 +26,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     private const string VtableAtlasAllocation = "world.vtable_passive_atlas_allocation";
     private const string VtableAtlasPanel = "ui.vtable_atlas_passive_panel";
     private const uint IsAllocatedSlot = 11;
-    private const int ImageSize = 0x35c2000;
+    private const int ImageSize = 0x3a70000; // past ui.dat_ref_state, the last symbol the wheels use
     private const int PassiveRowSize = 0x162;
 
     private readonly nint _image = (nint)NativeMemory.AllocZeroed(ImageSize);
@@ -281,6 +281,47 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     }
 
     [Fact]
+    public void PassiveSkillsRowsThatCannotBeRead_AreRefused()
+    {
+        nint table = Marshal.ReadIntPtr(Marshal.ReadIntPtr(_view + 0x670) + 8);
+        Write(Marshal.ReadIntPtr(table + 0x28) + 8, _passives + 3 * PassiveRowSize); // a valid header, one row too many
+
+        IAtlasAscendancyWheel wheel = ShowWheel();
+        _service.Tick(); // installs the tracking hooks
+        SeeView("ui.passive_graph_update_ascendancy_wheel");
+        _service.Tick();
+
+        Assert.False(wheel.IsAttached);
+        Assert.Contains("unexpected layout", wheel.LastError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AscendancyKeyThatCannotBeRead_IsSkipped()
+    {
+        Write(_passives + 0x66, 0x1000); // the start row names a row in memory that is not readable
+
+        IAtlasAscendancyWheel wheel = ShowWheel();
+        _service.Tick(); // installs the tracking hooks
+        SeeView("ui.passive_graph_update_ascendancy_wheel");
+        _service.Tick();
+
+        Assert.False(wheel.IsAttached);
+        Assert.Contains("no PassiveSkills row", wheel.LastError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AscendancyRowsThatCannotBeRead_KeepTheChoiceWindowClosed()
+    {
+        nint table = Marshal.ReadIntPtr(_passives + 0x6e);
+        Write(Marshal.ReadIntPtr(table + 0x28) + 8, _ascendancy + 2 * 0x8d); // a valid header, one row too many
+
+        IAtlasAscendancyChooser chooser = OpenChooser();
+
+        Assert.False(chooser.IsOpen);
+        Assert.Contains("the Ascendancy table", chooser.LastError, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SessionEndBeforeTheFirstRegistration_DoesNotClearTheFirstShow()
     {
         _service.HandleDisconnected();
@@ -507,6 +548,37 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     [Fact]
     public void FailedButton_AlsoRemovesThePointsBoxOfTheWheelBefore()
     {
+        List<nint> removed = [];
+        nint box = AttachWithPointsBox(removed, out IAtlasAscendancyWheel first);
+
+        // No stub for the button constructor, so the button of the next wheel fails.
+        first.Dispose();
+        IAtlasAscendancyWheel second = _service.Register(new AtlasAscendancyDefinition(AscendancyId) { ShowButton = true });
+        Assert.True(second.Show(State() with { PointsLeft = 3 }));
+        TickUntilAttached(second);
+
+        Assert.False(_native.NativeUi);
+        Assert.Equal([box], removed);
+    }
+
+    [Fact]
+    public void FaultBeforeTheNextWheelIsAttached_RemovesThePointsBox()
+    {
+        List<nint> removed = [];
+        nint box = AttachWithPointsBox(removed, out IAtlasAscendancyWheel first);
+
+        first.Dispose();
+        On("ui.passive_ascendancy_control_ctor", _ => 0);
+        ShowWheel();
+        _service.Tick(); // removes the first wheel, then the second one fails
+
+        Assert.Equal(AtlasAscendancyUnavailable.Faulted, _service.Reason);
+        Assert.Equal([box], removed);
+    }
+
+    // Attaches a wheel with three points left under a stand-in for the Atlas header; returns the points box in it.
+    private nint AttachWithPointsBox(List<nint> removed, out IAtlasAscendancyWheel wheel)
+    {
         nint panel = Marshal.ReadIntPtr(_view + 0x1e0);
         nint row = Memory(0x300);
         nint box = HeaderElement(row);
@@ -532,7 +604,6 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
             Write(args[2] + 0x1e0, parent);
             return 0;
         });
-        List<nint> removed = [];
         On("ui.remove_child", args =>
         {
             Assert.Equal(row + 0xb8, args[0]);
@@ -542,21 +613,12 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         On("ui.element_centre_vertically", _ => 0);
 
         _native.NativeUi = true;
-        IAtlasAscendancyWheel first = _service.Register(new AtlasAscendancyDefinition(AscendancyId));
-        Assert.True(first.Show(State() with { PointsLeft = 3 }));
-        TickUntilAttached(first);
+        wheel = _service.Register(new AtlasAscendancyDefinition(AscendancyId));
+        Assert.True(wheel.Show(State() with { PointsLeft = 3 }));
+        TickUntilAttached(wheel);
         Assert.True(_native.NativeUi);
         Assert.Empty(removed);
-        nint clone = Marshal.ReadIntPtr(Marshal.ReadIntPtr(row + 0xc0));
-
-        // No stub for the button constructor, so the button of the next wheel fails.
-        first.Dispose();
-        IAtlasAscendancyWheel second = _service.Register(new AtlasAscendancyDefinition(AscendancyId) { ShowButton = true });
-        Assert.True(second.Show(State() with { PointsLeft = 3 }));
-        TickUntilAttached(second);
-
-        Assert.False(_native.NativeUi);
-        Assert.Equal([clone], removed);
+        return Marshal.ReadIntPtr(Marshal.ReadIntPtr(row + 0xc0));
     }
 
     // An element of the Atlas header; its clone slot makes an empty element with the same vtable.

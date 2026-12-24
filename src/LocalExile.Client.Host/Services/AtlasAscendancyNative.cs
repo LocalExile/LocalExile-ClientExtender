@@ -580,11 +580,11 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             }
         }
 
-        if (_box != 0 && _bridge.IsOnGameThread)
+        if (_bridge.IsOnGameThread)
         {
             try
             {
-                UpdatePointsBox(_boxPanel != 0 && TryReadPtr(_boxPanel + PanelView, out nint boxView) ? boxView : 0, null);
+                RemovePointsBox();
             }
             catch (Exception ex)
             {
@@ -790,7 +790,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     internal ResolveResult Resolve(in AtlasView view, string ascendancyId)
     {
         nint rowsBegin = ReadPtr(view.View + ViewNodeRows);
-        if (!TryReadPtr(rowsBegin + 8, out nint table) || !TryReadRows(_bridge, table, PassiveRowSize, MaxPassiveRows, out nint begin, out nint end))
+        if (!TryReadPtr(rowsBegin + 8, out nint table) || !TryCopyRows(table, PassiveRowSize, MaxPassiveRows, out nint begin, out byte[] rows))
         {
             return ResolveResult.Fail("the PassiveSkills table of the Atlas view has an unexpected layout");
         }
@@ -798,14 +798,14 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         Dictionary<nint, bool> matches = [];
         nint ascRow = 0, startRow = 0;
         bool sawStart = false;
-        for (nint row = begin; row < end; row += PassiveRowSize)
+        for (int at = 0; at < rows.Length; at += PassiveRowSize)
         {
-            if (*(byte*)(row + PassiveIsAscStart) == 0)
+            if (rows[at + PassiveIsAscStart] == 0)
             {
                 continue;
             }
 
-            nint candidate = *(nint*)(row + PassiveAscendancyRow);
+            nint candidate = Field<nint>(rows, at + PassiveAscendancyRow);
             if (candidate == 0)
             {
                 continue;
@@ -813,7 +813,8 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
             if (!matches.TryGetValue(candidate, out bool match))
             {
-                match = TryReadString(*(nint*)(candidate + AscendancyId), out string id) && string.Equals(id, ascendancyId, StringComparison.Ordinal);
+                match = TryReadPtr(candidate + AscendancyId, out nint text) && TryReadString(text, out string id)
+                    && string.Equals(id, ascendancyId, StringComparison.Ordinal);
                 matches[candidate] = match;
             }
 
@@ -823,10 +824,10 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             }
 
             sawStart = true;
-            if (FindNode(view.Graph, row, table) != 0)
+            if (FindNode(view.Graph, begin + at, table) != 0)
             {
                 ascRow = candidate;
-                startRow = row;
+                startRow = begin + at;
                 break;
             }
         }
@@ -863,21 +864,22 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
         List<AtlasAscendancyNode> nodes = [];
         HashSet<ushort> seen = [];
-        for (nint row = begin; row < end; row += PassiveRowSize)
+        for (int at = 0; at < rows.Length; at += PassiveRowSize)
         {
-            if (*(nint*)(row + PassiveAscendancyRow) != ascRow || FindNode(view.Graph, row, table) == 0)
+            nint row = begin + at;
+            if (Field<nint>(rows, at + PassiveAscendancyRow) != ascRow || FindNode(view.Graph, row, table) == 0)
             {
                 continue;
             }
 
-            ushort graphId = *(ushort*)(row + PassiveGraphId);
+            ushort graphId = Field<ushort>(rows, at + PassiveGraphId);
             if (!seen.Add(graphId))
             {
                 return ResolveResult.Fail($"graph id {graphId} appears twice in '{ascendancyId}'");
             }
 
-            TryReadString(*(nint*)(row + PassiveId), out string rowId);
-            nodes.Add(new AtlasAscendancyNode(graphId, rowId, row == startRow || *(byte*)(row + PassiveIsAscStart) != 0));
+            TryReadString(Field<nint>(rows, at + PassiveId), out string rowId);
+            nodes.Add(new AtlasAscendancyNode(graphId, rowId, row == startRow || rows[at + PassiveIsAscStart] != 0));
         }
 
         nodes.Sort((a, b) => a.GraphId.CompareTo(b.GraphId));
@@ -1416,6 +1418,15 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         }
 
         SetPosition(_box, any ? right + HeaderGap : 0f, *(float*)(_box + ElemPosY));
+    }
+
+    /// <summary>Removes the points box, if there is one, when the caller has no view at hand.</summary>
+    internal void RemovePointsBox()
+    {
+        if (_box != 0)
+        {
+            UpdatePointsBox(TryReadPtr(_boxPanel + PanelView, out nint view) ? view : 0, null);
+        }
     }
 
     private bool CreateBox(nint panel, nint row)
@@ -1992,6 +2003,24 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         ulong first = (ulong)begin, last = (ulong)end;
         return last > first && (last - first) % (uint)rowSize == 0 && (last - first) / (uint)rowSize <= (uint)maxRows;
     }
+
+    /// <summary>
+    /// Copies the rows <see cref="TryReadRows"/> finds with one guarded read: a range that is not readable fails instead of
+    /// crashing the game, and thousands of rows cost one native call.
+    /// </summary>
+    private bool TryCopyRows(nint table, int rowSize, int maxRows, out nint begin, out byte[] rows)
+    {
+        rows = [];
+        if (!TryReadRows(_bridge, table, rowSize, maxRows, out begin, out nint end))
+        {
+            return false;
+        }
+
+        rows = GC.AllocateUninitializedArray<byte>((int)(end - begin));
+        return _bridge.TryReadMemory(begin, rows);
+    }
+
+    private static T Field<T>(byte[] rows, int offset) where T : unmanaged => MemoryMarshal.Read<T>(rows.AsSpan(offset));
 
     private static bool TryRead<T>(INativeBridge bridge, nint address, out T value) where T : unmanaged
     {

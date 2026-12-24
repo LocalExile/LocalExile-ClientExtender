@@ -116,9 +116,9 @@ public static partial class DatPatchMerger
     /// <summary>Atlas ascendancy nodes of one merge, counted per appended <c>Ascendancy</c> row.</summary>
     private sealed class AscendancyNodeTally(IReadOnlyList<DatPatchDocument> mods)
     {
-        private readonly Dictionary<string, IReadOnlyList<string>> _depends = mods
-            .GroupBy(mod => mod.ModId, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => group.First().Depends, StringComparer.OrdinalIgnoreCase);
+        // One document per ModId: the merge refuses duplicates, and an install joins the files of a mod before it.
+        private readonly Dictionary<string, IReadOnlyList<string>> _depends =
+            mods.ToDictionary(mod => mod.ModId, mod => mod.Depends, StringComparer.OrdinalIgnoreCase);
 
         private readonly SortedDictionary<string, (string ModId, int Count, int Starts)> _nodes =
             new(StringComparer.OrdinalIgnoreCase);

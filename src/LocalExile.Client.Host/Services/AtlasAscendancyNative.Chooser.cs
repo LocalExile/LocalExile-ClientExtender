@@ -333,7 +333,7 @@ internal sealed unsafe partial class AtlasAscendancyNative
         error = null;
         nint rowsBegin = ReadPtr(view.View + ViewNodeRows);
         if (!TryReadPtr(rowsBegin + 8, out nint passives)
-            || !TryReadRows(_bridge, passives, PassiveRowSize, MaxPassiveRows, out nint pBegin, out nint pEnd))
+            || !TryCopyRows(passives, PassiveRowSize, MaxPassiveRows, out nint passivesBegin, out byte[] passiveRows))
         {
             error = "the PassiveSkills table of the Atlas view has an unexpected layout";
             return false;
@@ -341,42 +341,42 @@ internal sealed unsafe partial class AtlasAscendancyNative
 
         // Any row with an AscendancyKey leads to the Ascendancy table.
         nint ascTable = 0;
-        for (nint row = pBegin; row < pEnd && ascTable == 0; row += PassiveRowSize)
+        for (int at = 0; at < passiveRows.Length && ascTable == 0; at += PassiveRowSize)
         {
-            nint ascRow = *(nint*)(row + PassiveAscendancyRow);
+            nint ascRow = Field<nint>(passiveRows, at + PassiveAscendancyRow);
             if (ascRow != 0)
             {
-                ascTable = AscendancyTableOf(row, ascRow);
+                ascTable = AscendancyTableOf(passivesBegin + at, ascRow);
             }
         }
 
-        if (!TryReadRows(_bridge, ascTable, AscendancyRowSize, MaxTableRows, out nint begin, out nint end))
+        if (!TryCopyRows(ascTable, AscendancyRowSize, MaxTableRows, out nint begin, out byte[] ascendancyRows))
         {
             error = "the Ascendancy table was not found or has an unexpected layout";
             return false;
         }
 
         List<AtlasAscRow> found = [];
-        for (nint row = begin; row < end; row += AscendancyRowSize)
+        for (int at = 0; at < ascendancyRows.Length; at += AscendancyRowSize)
         {
-            if (*(nint*)(row + AscendancyCharacter) != 0)
+            if (Field<nint>(ascendancyRows, at + AscendancyCharacter) != 0)
             {
                 continue;
             }
 
-            if (!TryReadString(*(nint*)(row + AscendancyId), out string id) || id.Length == 0)
+            if (!TryReadString(Field<nint>(ascendancyRows, at + AscendancyId), out string id) || id.Length == 0)
             {
-                error = $"Ascendancy row {(row - begin) / AscendancyRowSize} has no readable Id";
+                error = $"Ascendancy row {at / AscendancyRowSize} has no readable Id";
                 return false;
             }
 
-            if (*(byte*)(row + AscendancyLabyrinthFlag) != 0)
+            if (ascendancyRows[at + AscendancyLabyrinthFlag] != 0)
             {
                 error = $"Atlas Ascendancy row '{id}' has the bool at +0x8c set (the stock window may skip it)";
                 return false;
             }
 
-            found.Add(new AtlasAscRow(row, id, *(int*)(row + AscendancyClassNo)));
+            found.Add(new AtlasAscRow(begin + at, id, Field<int>(ascendancyRows, at + AscendancyClassNo)));
         }
 
         rows = [.. found.OrderBy(r => r.ClassNo)]; // stable, like the client's insertion sort for up to 32 entries
