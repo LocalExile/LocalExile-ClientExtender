@@ -1581,6 +1581,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public void PatchCode(IReadOnlyList<CodePatch> patches)
     {
+        ArgumentNullException.ThrowIfNull(patches);
         if (s_patchCode is null)
         {
             throw new NotSupportedException("The native shim has no nm_patch_code.");
@@ -1594,7 +1595,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 throw new ArgumentException("A code patch keeps its length.", nameof(patches));
             }
 
-            size += 2 * patch.Bytes.Length;
+            size = checked(size + 2 * patch.Bytes.Length);
         }
 
         var native = new NmCodePatch[patches.Count];

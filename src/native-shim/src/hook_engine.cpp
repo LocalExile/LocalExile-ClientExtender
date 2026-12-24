@@ -1716,6 +1716,10 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
     if (!patches || count == 0 || count > kMaxCodePatches) return NM_ERR_INVALID_ARG;
+    // The caller's memory is read only here, so a bad pointer cannot fault while the threads are suspended.
+    nm_code_patch_t own[kMaxCodePatches];
+    std::copy_n(patches, count, own);
+    patches = own;
     for (uint32_t i = 0; i < count; ++i) {
         const nm_code_patch_t& p = patches[i];
         if (p.address == 0 || !p.expected || !p.bytes || p.length == 0 || p.length > kMaxCodePatchLength ||
@@ -1728,7 +1732,6 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
             }
         }
     }
-    // The caller's buffers are read here, so a bad pointer cannot fault while the threads are suspended.
     uint8_t expected[kMaxCodePatches][kMaxCodePatchLength];
     uint8_t bytes[kMaxCodePatches][kMaxCodePatchLength];
     for (uint32_t i = 0; i < count; ++i) {

@@ -172,26 +172,35 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
     // Brings the client's code in line with a use's live overrides.
     private void Apply(Use use)
     {
-        bool redirect = use.Live.Count > 0 && !_failed;
+        if (_failed)
+        {
+            RestoreAll();
+            return;
+        }
+
+        bool redirect = use.Live.Count > 0;
         if (redirect)
         {
             Volatile.Write(ref *(int*)use.Cell, use.Live[^1].Category);
         }
 
-        if (_failed || !Patch(use, redirect))
+        if (!Patch(use, redirect))
         {
             // Off as a whole. A use that cannot be restored keeps reading its last value, which stays valid, and is tried
             // again when another override ends and in Dispose.
             _failed = true;
-            RestoreAll();
+            RestoreAll(except: use);
         }
     }
 
-    private void RestoreAll()
+    private void RestoreAll(Use? except = null)
     {
         foreach (Use use in _uses.Values)
         {
-            Patch(use, redirect: false);
+            if (use != except)
+            {
+                Patch(use, redirect: false);
+            }
         }
     }
 

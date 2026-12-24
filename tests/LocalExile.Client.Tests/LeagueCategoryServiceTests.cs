@@ -187,6 +187,29 @@ public sealed class LeagueCategoryServiceTests
         Assert.True(code.IsOriginal);
     }
 
+    [Theory]
+    [InlineData(NmStatus.ErrAllocFailed, 3)]
+    [InlineData(NmStatus.ErrByteMismatch, 1)]
+    public void AFailedRestoreCountsOnceAndStillEndsTheOtherUse(NmStatus status, int attempts)
+    {
+        using var code = new FakeCode { Failure = status };
+        LeagueCategoryService service = code.Service();
+        service.Override(LeagueCategoryUse.SentinelPanel, 51);
+        IDisposable content = service.Override(LeagueCategoryUse.LeagueContent, 59);
+        int calls = 0;
+        code.Fails = (address, _) => address == code.Address(FakeCode.QuestSite) && ++calls > 0;
+
+        content.Dispose();
+        Assert.Equal(attempts, calls);
+        Assert.Single(code.Errors);
+        Assert.False(service.IsAvailable);
+        Assert.Null(code.CategoryAt(FakeCode.PanelSite));
+        Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite));
+
+        service.Dispose(); // the next try
+        Assert.Equal(2 * attempts, calls);
+    }
+
     [Fact]
     public void SimulatedBridgeIsUnavailableAndOverridesAreHarmless()
     {
