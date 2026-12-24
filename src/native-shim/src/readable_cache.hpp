@@ -23,13 +23,14 @@
 
 namespace nativemods {
 
-inline bool ptr_readable_cached(const void* p, size_t len) noexcept {
+inline bool ptr_check_cached(const void* p, size_t len, bool require_writable) noexcept {
     if (!p || len == 0) return false;
 #if defined(_WIN32)
     struct Region {
         uintptr_t lo;
         uintptr_t hi;
         uint64_t  expires;
+        bool      writable;
     };
     constexpr size_t kRegions = 128;
     constexpr uint64_t kValidMs = 5000;
@@ -48,6 +49,7 @@ inline bool ptr_readable_cached(const void* p, size_t len) noexcept {
             const Region& r = regions[i];
             if (r.expires == 0 || start < r.lo || start >= r.hi) continue;
             if (now < r.expires) {
+                if (require_writable && !r.writable) return false;
                 start = r.hi;
                 break;
             }
@@ -57,12 +59,12 @@ inline bool ptr_readable_cached(const void* p, size_t len) noexcept {
         if (start != before) continue;
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(reinterpret_cast<const void*>(start), &mbi, sizeof(mbi)) == 0) return false;
-        if (mbi.State != MEM_COMMIT) return false;
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) != 0) return false;
         const DWORD prot = mbi.Protect & 0xFFu;
-        const bool readable = prot == PAGE_READONLY || prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
-                              prot == PAGE_EXECUTE_READ || prot == PAGE_EXECUTE_READWRITE ||
-                              prot == PAGE_EXECUTE_WRITECOPY;
-        if (!readable || (mbi.Protect & PAGE_GUARD) != 0) return false;
+        const bool writable = prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
+                              prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY;
+        const bool readable = writable || prot == PAGE_READONLY || prot == PAGE_EXECUTE_READ;
+        if (!readable) return false;
         const uintptr_t lo = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
         const uintptr_t hi = lo + mbi.RegionSize;
         if (hi <= start) return false;
@@ -71,16 +73,28 @@ inline bool ptr_readable_cached(const void* p, size_t len) noexcept {
             slot = next;
             next = (next + 1) % kRegions;
         }
-        regions[slot] = Region{lo, hi, now + kValidMs + spread};
+        regions[slot] = Region{lo, hi, now + kValidMs + spread, writable};
+        if (require_writable && !writable) return false;
         start = hi;
     }
     return true;
 #else
     (void)p;
     (void)len;
+    (void)require_writable;
     return true;
 #endif
 }
+
+inline bool ptr_readable_cached(const void* p, size_t len) noexcept {
+    return ptr_check_cached(p, len, false);
+}
+
+#if defined(NATIVEMODS_SHIM_STATIC)
+inline bool ptr_writable_cached(const void* p, size_t len) noexcept {
+    return ptr_check_cached(p, len, true);
+}
+#endif
 
 #if defined(_WIN32)
 inline bool ptr_writable(const void* ptr, size_t len) noexcept {

@@ -1391,13 +1391,16 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
     const size_t len = chain->original_bytes.size();
 #if defined(_WIN32)
     const NtApi& nt = nt_api();
-    const bool skip_freeze_for_wine = nt.is_wine && !hook_test::force_thread_freeze.load(std::memory_order_relaxed);
+    const bool skip_freeze_for_wine =
+        (nt.is_wine || hook_test::assume_wine.load(std::memory_order_relaxed)) &&
+        !hook_test::force_thread_freeze.load(std::memory_order_relaxed);
     if (!nt.next_thread || !nt.query_system || skip_freeze_for_wine) {
         if (chain->body_active) {
             if (!skip_freeze_for_wine) return false;
             const auto& expected = installing ? chain->original_bytes : chain->pending_patch;
+            const bool allow_partial_recovery = chain->has_body_edits && !installing;
             if (((!installing || chain->has_body_edits) && chain->body_active->load()) ||
-                std::memcmp(target, expected.data(), len) != 0) {
+                (!allow_partial_recovery && std::memcmp(target, expected.data(), len) != 0)) {
                 return false;
             }
         }
@@ -1414,7 +1417,77 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
         }
         hook_test::last_frozen_threads.store(0, std::memory_order_relaxed);
         hook_test::last_freeze_ns.store(0, std::memory_order_relaxed);
-        return write_protected_memory(target, bytes, len); // pre-Vista ntdll or Wine/Proton
+        if (skip_freeze_for_wine && chain->has_body_edits) {
+            // Without thread freeze, never rewrite untouched live .text bytes between prologue and body edits.
+            const auto& expected = installing ? chain->original_bytes : chain->pending_patch;
+            std::vector<uint8_t> live_snapshot;
+            const uint8_t* expected_ptr = expected.data();
+            if (std::memcmp(target, expected.data(), len) != 0) {
+                if (installing) {
+                    return false;
+                }
+                // Recover from a partial Wine/Proton install whose best-effort rollback failed:
+                // accept only bytes matching either original_bytes[i] or pending_patch[i].
+                if (std::memcmp(target, chain->original_bytes.data(), len) == 0) {
+                    chain->target_bytes_touched = false;
+                    return true;
+                }
+                try {
+                    live_snapshot.resize(len);
+                } catch (...) {
+                    return false;
+                }
+                std::memcpy(live_snapshot.data(), target, len);
+                for (size_t i = 0; i < len; ++i) {
+                    if (live_snapshot[i] != chain->original_bytes[i] && live_snapshot[i] != chain->pending_patch[i]) {
+                        return false;
+                    }
+                }
+                expected_ptr = live_snapshot.data();
+            }
+            size_t span_count = 0;
+            size_t failed_idx = 0;
+            size_t rolled_back = 0;
+            size_t written_count = 0;
+            // Install writes body edits before the entry jump; uninstall restores the entry jump before body edits.
+            // Note: without thread freeze under Wine/Proton, each differing span (e.g. +0x80B NOP and entry jump)
+            // is written separately and is not globally atomic; concurrent threads entering during this brief window
+            // could observe half-patched state. We install body edits first (and uninstall entry jump first) so
+            // the detour is never active without its body edits, and record target_bytes_touched on failed rollback.
+            if (!apply_diff_spans_with_rollback(
+                    target, expected_ptr, bytes, len, installing,
+                    [](void* dst, const void* src, size_t sz) { return write_protected_memory(dst, src, sz); },
+                    &span_count, &failed_idx, &rolled_back, &written_count)) {
+                if (written_count > 0) {
+                    chain->target_bytes_touched = true;
+                }
+                try {
+                    logger_logf("ERROR",
+                                "[HOOK] Wine/Proton full-body patch failed at span %zu/%zu; rolled back %zu span(s) "
+                                "(target=0x%llx, installing=%d)",
+                                failed_idx, span_count, rolled_back,
+                                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(target)),
+                                installing ? 1 : 0);
+                } catch (...) {
+                }
+                return false;
+            }
+            try {
+                logger_logf("WARN",
+                            "[HOOK] Wine/Proton full-body patch applied %zu differing span(s) without thread freeze "
+                            "(target=0x%llx, installing=%d)",
+                            span_count,
+                            static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(target)),
+                            installing ? 1 : 0);
+            } catch (...) {
+            }
+            chain->target_bytes_touched = installing;
+            return true;
+        }
+        // Pre-Vista ntdll fallback (or non-body-edit Wine path): single full-range write without thread freeze.
+        const bool ok = write_protected_memory(target, bytes, len);
+        if (ok) chain->target_bytes_touched = installing;
+        return ok; // pre-Vista ntdll or Wine/Proton
     }
     try {
         std::lock_guard<std::mutex> freeze_lock(g_freeze_mutex);
@@ -1613,8 +1686,10 @@ bool HookEngine::patch_prologue(const TargetChain* chain, const uint8_t* bytes, 
             ++moved;
         }
 
-        // Nothing below can fail: the page is already writable.
+        // Nothing below can fail: the page is already writable and all other threads are frozen,
+        // so writing the full buffer here is atomic with respect to concurrent execution.
         std::memcpy(target, bytes, len);
+        chain->target_bytes_touched = installing;
         FlushInstructionCache(GetCurrentProcess(), target, len);
         finish(true);
         hook_test::threads_relocated.fetch_add(moved, std::memory_order_relaxed);
@@ -2576,7 +2651,8 @@ void HookEngine::retire_empty_chain_locked(TargetChain* chain) {
 
     bool restored = false;
     if (chain->kind == NM_HOOK_INLINE_DETOUR) {
-        restored = chain->body_active || patch_prologue(chain, chain->original_bytes.data(), false);
+        restored = (chain->body_active && !chain->target_bytes_touched) ||
+                   patch_prologue(chain, chain->original_bytes.data(), false);
     } else {
         auto* slot_ptr = reinterpret_cast<void**>(static_cast<uintptr_t>(chain->target_address));
         restored = write_protected_memory(slot_ptr, &chain->original_vtable_fn, sizeof(void*));

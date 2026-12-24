@@ -27,7 +27,7 @@ public:
     Phase2Services& operator=(const Phase2Services&) = delete;
 
     void install_live_hooks(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks, GameAllocator& allocator);
-    void reset(HookEngine* hooks);
+    bool reset(HookEngine* hooks);
 
     // World (0.4.0)
     nm_status_t world_get_local_player(nm_world_entity_snapshot_t* out_entity) const;
