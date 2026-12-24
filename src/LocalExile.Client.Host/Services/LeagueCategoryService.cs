@@ -134,6 +134,7 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
     internal IDisposable? TryOverride(LeagueCategoryUse use, int category, string owner)
     {
         List<string>? warnings = null;
+        List<string>? errors = null;
         Handle handle;
         lock (_sync)
         {
@@ -156,43 +157,35 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
 
             handle = new(this, use, category, owner);
             live.Add(handle);
-            Apply(_uses[use]);
+            Apply(_uses[use], ref errors);
         }
 
-        if (warnings is not null)
-        {
-            foreach (string warning in warnings)
-            {
-                try
-                {
-                    _log("WARN", "league", warning);
-                }
-                catch
-                {
-                }
-            }
-        }
+        LogAll("WARN", warnings);
+        LogAll("ERROR", errors);
 
         return handle;
     }
 
     private void End(Handle handle)
     {
+        List<string>? errors = null;
         lock (_sync)
         {
             if (_uses.TryGetValue(handle.Use, out Use? use) && use.Live.Remove(handle))
             {
-                Apply(use);
+                Apply(use, ref errors);
             }
         }
+
+        LogAll("ERROR", errors);
     }
 
     // Brings the client's code in line with a use's live overrides.
-    private void Apply(Use use)
+    private void Apply(Use use, ref List<string>? errors)
     {
         if (_failed)
         {
-            RestoreAll();
+            RestoreAll(ref errors);
             return;
         }
 
@@ -202,27 +195,27 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
             Volatile.Write(ref *(int*)use.Cell, use.Live[^1].Category);
         }
 
-        if (!Patch(use, redirect))
+        if (!Patch(use, redirect, ref errors))
         {
             // Off as a whole. A use that cannot be restored keeps reading its last value, which stays valid, and is tried
             // again when another override ends and in Dispose.
             _failed = true;
-            RestoreAll(except: use);
+            RestoreAll(ref errors, except: use);
         }
     }
 
-    private void RestoreAll(Use? except = null)
+    private void RestoreAll(ref List<string>? errors, Use? except = null)
     {
         foreach (Use use in _uses.Values)
         {
             if (use != except)
             {
-                Patch(use, redirect: false);
+                Patch(use, redirect: false, ref errors);
             }
         }
     }
 
-    private bool Patch(Use use, bool redirect)
+    private bool Patch(Use use, bool redirect, ref List<string>? errors)
     {
         if (use.Redirected == redirect)
         {
@@ -242,14 +235,34 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
             }
             catch (InvalidOperationException ex)
             {
-                _log("ERROR", "league", $"The client's league category checks were not {(redirect ? "redirected" : "restored")}: {ex.Message}");
+                (errors ??= []).Add($"The client's league category checks were not {(redirect ? "redirected" : "restored")}: {ex.Message}");
                 return false;
+            }
+        }
+    }
+
+    private void LogAll(string level, List<string>? messages)
+    {
+        if (messages is null)
+        {
+            return;
+        }
+
+        foreach (string message in messages)
+        {
+            try
+            {
+                _log(level, "league", message);
+            }
+            catch
+            {
             }
         }
     }
 
     public void Dispose()
     {
+        List<string>? errors = null;
         lock (_sync)
         {
             if (_disposed)
@@ -263,8 +276,10 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
                 use.Live.Clear();
             }
 
-            RestoreAll();
+            RestoreAll(ref errors);
         }
+
+        LogAll("ERROR", errors);
     }
 
     /// <summary>The instruction at a symbol, when <paramref name="read"/> finds the pinned bytes there.</summary>

@@ -364,16 +364,26 @@ public sealed class LeagueCategoryServiceTests
         using var code = new FakeCode();
         LeagueCategoryService? service = null;
         int entered = 0;
-        bool otherThreadSucceeded = false;
+        bool joined = false;
+        Exception? threadError = null;
         service = code.Service((level, _, _) =>
         {
             if (level == "WARN" && Interlocked.Exchange(ref entered, 1) == 0)
             {
-                otherThreadSucceeded = Task.Run(() =>
+                var thread = new Thread(() =>
                 {
-                    using IDisposable? nested = service!.TryOverride(LeagueCategoryUse.LeagueContent, 59, "c");
-                    Assert.NotNull(nested);
-                }).Wait(TimeSpan.FromSeconds(5));
+                    try
+                    {
+                        using IDisposable? nested = service!.TryOverride(LeagueCategoryUse.LeagueContent, 59, "c");
+                        Assert.NotNull(nested);
+                    }
+                    catch (Exception ex)
+                    {
+                        threadError = ex;
+                    }
+                });
+                thread.Start();
+                joined = thread.Join(TimeSpan.FromSeconds(5));
             }
         });
         using LeagueCategoryService _ = service;
@@ -382,7 +392,8 @@ public sealed class LeagueCategoryServiceTests
         using IDisposable? second = service.TryOverride(LeagueCategoryUse.SentinelPanel, 44, "b");
 
         Assert.Equal(1, entered);
-        Assert.True(otherThreadSucceeded);
+        Assert.True(joined);
+        Assert.Null(threadError);
     }
 
     [Fact]
@@ -411,6 +422,63 @@ public sealed class LeagueCategoryServiceTests
 
         third.Dispose();
         Assert.Equal(44, code.CategoryAt(FakeCode.PanelSite));
+    }
+
+    [Fact]
+    public void ThrowingErrorLogStillDisablesServiceRestoresUsesAndCompletesDispose()
+    {
+        using var code = new FakeCode();
+        int thrown = 0;
+        using LeagueCategoryService service = code.Service((level, _, _) =>
+        {
+            if (level == "ERROR")
+            {
+                Interlocked.Increment(ref thrown);
+                throw new InvalidOperationException("error log sink failure");
+            }
+        });
+
+        using IDisposable? panel = service.TryOverride(LeagueCategoryUse.SentinelPanel, 51, "a");
+        Assert.NotNull(panel);
+        code.Fails = (address, redirect) => address == code.Address(FakeCode.PinSite) && redirect;
+
+        using IDisposable? content = service.TryOverride(LeagueCategoryUse.LeagueContent, 59, "b");
+        Assert.NotNull(content);
+        Assert.False(service.IsAvailable);
+        Assert.True(code.IsOriginal);
+        Assert.Equal(1, thrown);
+
+        code.Fails = (_, _) => true;
+        service.Dispose();
+        Assert.False(service.IsAvailable);
+        Assert.True(code.IsOriginal);
+    }
+
+    [Fact]
+    public void ThrowingErrorLogOnDisposeStillTriesEveryUseAndDoesNotThrow()
+    {
+        using var code = new FakeCode();
+        int thrown = 0;
+        using LeagueCategoryService service = code.Service((level, _, _) =>
+        {
+            if (level == "ERROR")
+            {
+                Interlocked.Increment(ref thrown);
+                throw new InvalidOperationException("error log sink failure");
+            }
+        });
+
+        service.Override(LeagueCategoryUse.SentinelPanel, 51);
+        service.Override(LeagueCategoryUse.LeagueContent, 59);
+
+        code.Fails = (_, _) => true;
+        service.Dispose();
+
+        Assert.False(service.IsAvailable);
+        Assert.Equal(2, thrown);
+        Assert.Equal(2, code.Errors.Count);
+        Assert.Equal(51, code.CategoryAt(FakeCode.PanelSite));
+        Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite));
     }
 
     [Fact]
