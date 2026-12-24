@@ -1398,12 +1398,12 @@ public sealed class ClientHostRuntime : IDisposable
         Player.Dispose();
         Buffs.Dispose();
         AtlasWidgets.Dispose();
+        AtlasAscendancy.Dispose();
         World.Dispose();
         Stats.Dispose();
         Toasts.Dispose();
         Ui.ShutdownRuntime();
         Screens.Dispose();
-        AtlasAscendancy.Dispose();
         _inputOptionsRows?.Dispose();
         Input.Dispose();
         PreGame.Dispose();

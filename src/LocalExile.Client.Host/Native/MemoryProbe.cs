@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace LocalExile.Client.Host.Native;
 
-/// <summary>Checks with <c>VirtualQuery</c> whether an address range in this process can be read without faulting.</summary>
+/// <summary>Checks with <c>VirtualQuery</c> whether an address range in this process can be read or written without faulting.</summary>
 internal static unsafe class MemoryProbe
 {
     private const uint MemCommit = 0x1000;
@@ -12,11 +12,19 @@ internal static unsafe class MemoryProbe
     // PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
     private const uint PageReadable = 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80;
 
+    // PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+    private const uint PageWritable = 0x04 | 0x08 | 0x40 | 0x80;
+
     /// <summary>
     /// Returns <c>true</c> if every region spanned by <paramref name="address"/>..+<paramref name="length"/> is committed and
     /// readable (not <c>PAGE_NOACCESS</c> or <c>PAGE_GUARD</c>).
     /// </summary>
-    public static bool IsReadable(nint address, int length)
+    public static bool IsReadable(nint address, int length) => HasProtection(address, length, PageReadable);
+
+    /// <summary>As <see cref="IsReadable"/>, for a write.</summary>
+    public static bool IsWritable(nint address, int length) => HasProtection(address, length, PageWritable);
+
+    private static bool HasProtection(nint address, int length, uint allowed)
     {
         if (!OperatingSystem.IsWindows() || address == nint.Zero || length < 0)
         {
@@ -38,7 +46,7 @@ internal static unsafe class MemoryProbe
                 return false;
             }
 
-            if (info.State != MemCommit || (info.Protect & (PageNoAccess | PageGuard)) != 0 || (info.Protect & PageReadable) == 0)
+            if (info.State != MemCommit || (info.Protect & (PageNoAccess | PageGuard)) != 0 || (info.Protect & allowed) == 0)
             {
                 return false;
             }

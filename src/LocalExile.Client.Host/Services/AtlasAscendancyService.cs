@@ -32,7 +32,7 @@ public sealed partial class AtlasAscendancyService : IAtlasAscendancyService, ID
     private nint _appliedAllocation;
     private bool _appliedVisible;
     private bool _reportedNativeUi;
-    private bool _disposed;
+    private volatile bool _disposed; // Tick and the event handlers read it without the gate
     private readonly Action _raiseAvailabilityChanged;
 
     // Native UI texts (ClientStrings PassiveTreeAscendancyPointLeft / PointsLeft, the character tree's wording).

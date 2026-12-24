@@ -2892,32 +2892,32 @@ internal sealed class ScopedGameServices : IGameServices
 
             public event Action<AtlasAscendancyNodeClick>? NodeClicked
             {
-                add { lock (_gate) _nodeClicked += value; }
+                add { lock (_gate) { if (!_disposed) _nodeClicked += value; } }
                 remove { lock (_gate) _nodeClicked -= value; }
             }
 
             public event Action? Attached
             {
-                add { lock (_gate) _attached += value; }
+                add { lock (_gate) { if (!_disposed) _attached += value; } }
                 remove { lock (_gate) _attached -= value; }
             }
 
             public event Action<AtlasAscendancyDetachReason>? Detached
             {
-                add { lock (_gate) _detached += value; }
+                add { lock (_gate) { if (!_disposed) _detached += value; } }
                 remove { lock (_gate) _detached -= value; }
             }
 
             public event Action<bool>? VisibleChanged
             {
-                add { lock (_gate) _visibleChanged += value; }
+                add { lock (_gate) { if (!_disposed) _visibleChanged += value; } }
                 remove { lock (_gate) _visibleChanged -= value; }
             }
 
             private void OnVisibleChanged(bool visible)
             {
                 Action<bool>? handlers;
-                lock (_gate) handlers = _visibleChanged;
+                lock (_gate) handlers = _disposed ? null : _visibleChanged;
                 if (handlers is not null)
                 {
                     _loader.ExecuteWidgetCallback(_mod, () => handlers(visible));
@@ -2927,7 +2927,7 @@ internal sealed class ScopedGameServices : IGameServices
             private void OnNodeClicked(AtlasAscendancyNodeClick click)
             {
                 Action<AtlasAscendancyNodeClick>? handlers;
-                lock (_gate) handlers = _nodeClicked;
+                lock (_gate) handlers = _disposed ? null : _nodeClicked;
                 if (handlers is not null)
                 {
                     _loader.ExecuteWidgetCallback(_mod, () => handlers(click));
@@ -2937,7 +2937,7 @@ internal sealed class ScopedGameServices : IGameServices
             private void OnAttached()
             {
                 Action? handlers;
-                lock (_gate) handlers = _attached;
+                lock (_gate) handlers = _disposed ? null : _attached;
                 if (handlers is not null)
                 {
                     _loader.ExecuteWidgetCallback(_mod, handlers);
@@ -2954,26 +2954,38 @@ internal sealed class ScopedGameServices : IGameServices
                     disposed = _disposed;
                 }
 
-                if (handlers is not null)
+                // A disposed handle gets only Detached(Hidden), its last event.
+                if (handlers is not null && (!disposed || reason == AtlasAscendancyDetachReason.Hidden))
                 {
                     _loader.ExecuteWidgetCallback(_mod, () => handlers(reason));
                 }
 
                 if (disposed)
                 {
-                    // The last event a disposed handle gets is Detached(Hidden); drop the handlers after it.
-                    DropHandlers();
+                    Release(keepLast: false);
                 }
             }
 
-            private void DropHandlers()
+            /// <summary>Drops the mod's handlers and leaves the service's events; <paramref name="keepLast"/> keeps Detached.</summary>
+            private void Release(bool keepLast)
             {
+                _inner.NodeClicked -= OnNodeClicked;
+                _inner.Attached -= OnAttached;
+                _inner.VisibleChanged -= OnVisibleChanged;
+                if (!keepLast)
+                {
+                    _inner.Detached -= OnDetached;
+                }
+
                 lock (_gate)
                 {
                     _nodeClicked = null;
                     _attached = null;
-                    _detached = null;
                     _visibleChanged = null;
+                    if (!keepLast)
+                    {
+                        _detached = null;
+                    }
                 }
             }
 
@@ -2989,13 +3001,9 @@ internal sealed class ScopedGameServices : IGameServices
                     _disposed = true;
                 }
 
-                if (_mod.IsUnloading || _mod.IsDisabled)
-                {
-                    // No callback of this mod runs any more, and the service keeps an attached wheel until the next frame:
-                    // handlers left until then would keep the mod's load context alive during the unload.
-                    DropHandlers();
-                }
-
+                // Detached(Hidden) follows on the next frame when the wheel was attached. No callback of an unloading or
+                // disabled mod runs any more, and a handler left until then would keep the mod's load context alive.
+                Release(keepLast: !_mod.IsUnloading && !_mod.IsDisabled);
                 _inner.Dispose();
                 lock (_mod.SyncRoot) _mod.TrackedDisposables.Remove(this);
             }
@@ -3027,13 +3035,13 @@ internal sealed class ScopedGameServices : IGameServices
 
             public event Action<AtlasAscendancyChoice>? Confirmed
             {
-                add { lock (_gate) _confirmed += value; }
+                add { lock (_gate) { if (!_disposed) _confirmed += value; } }
                 remove { lock (_gate) _confirmed -= value; }
             }
 
             public event Action<AtlasAscendancyChooserCloseReason>? Closed
             {
-                add { lock (_gate) _closed += value; }
+                add { lock (_gate) { if (!_disposed) _closed += value; } }
                 remove { lock (_gate) _closed -= value; }
             }
 
@@ -3065,16 +3073,26 @@ internal sealed class ScopedGameServices : IGameServices
 
                 if (disposed)
                 {
-                    DropHandlers();
+                    Release(keepLast: false);
                 }
             }
 
-            private void DropHandlers()
+            /// <summary>As in <see cref="TrackedWheel"/>; <paramref name="keepLast"/> keeps Closed.</summary>
+            private void Release(bool keepLast)
             {
+                _inner.Confirmed -= OnConfirmed;
+                if (!keepLast)
+                {
+                    _inner.Closed -= OnClosed;
+                }
+
                 lock (_gate)
                 {
                     _confirmed = null;
-                    _closed = null;
+                    if (!keepLast)
+                    {
+                        _closed = null;
+                    }
                 }
             }
 
@@ -3090,11 +3108,7 @@ internal sealed class ScopedGameServices : IGameServices
                     _disposed = true;
                 }
 
-                if (_mod.IsUnloading || _mod.IsDisabled)
-                {
-                    DropHandlers(); // as in TrackedWheel: Closed(Hidden) would come after the unload
-                }
-
+                Release(keepLast: !_mod.IsUnloading && !_mod.IsDisabled); // as in TrackedWheel, with Closed(Hidden)
                 _inner.Dispose();
                 lock (_mod.SyncRoot) _mod.TrackedDisposables.Remove(this);
             }

@@ -1051,10 +1051,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     {
         lock (_gate)
         {
-            bool inImage = SimulatedImageSize > 0 &&
-                (ulong)address >= (ulong)ImageBase &&
-                (ulong)address - (ulong)ImageBase + (ulong)destination.Length <= (ulong)SimulatedImageSize;
-            if (address == nint.Zero || (!inImage && !IsAllocatedRangeLocked(address, destination.Length)))
+            if (!IsMappedLocked(address, destination.Length))
             {
                 return false;
             }
@@ -1062,6 +1059,29 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             new ReadOnlySpan<byte>((void*)address, destination.Length).CopyTo(destination);
             return true;
         }
+    }
+
+    /// <summary>Writes under the same rule as <see cref="TryReadMemory"/>.</summary>
+    public unsafe bool TryWriteMemory(nint address, ReadOnlySpan<byte> data)
+    {
+        lock (_gate)
+        {
+            if (!IsMappedLocked(address, data.Length))
+            {
+                return false;
+            }
+
+            data.CopyTo(new Span<byte>((void*)address, data.Length));
+            return true;
+        }
+    }
+
+    private bool IsMappedLocked(nint address, int length)
+    {
+        bool inImage = SimulatedImageSize > 0 &&
+            (ulong)address >= (ulong)ImageBase &&
+            (ulong)address - (ulong)ImageBase + (ulong)length <= (ulong)SimulatedImageSize;
+        return address != nint.Zero && (inImage || IsAllocatedRangeLocked(address, length));
     }
 
     /// <inheritdoc/>

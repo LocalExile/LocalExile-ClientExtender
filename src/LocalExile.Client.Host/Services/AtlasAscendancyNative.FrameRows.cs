@@ -11,14 +11,13 @@ internal sealed unsafe partial class AtlasAscendancyNative
 
     /// <summary>
     /// Own node frames for a mod's Atlas ascendancies. The game builds the art of every ascendancy wheel and chooser
-    /// preview in 0x140983250, which looks up the PassiveSkillTreeUIArtAscendancy row "Default" and passes it to
-    /// 0x1409e74c0. For a registered Atlas ascendancy these hooks pass the row whose Id is the ascendancy's Id instead;
+    /// preview in <see cref="AscendancyArt"/>, which looks up the PassiveSkillTreeUIArtAscendancy row "Default" and passes it
+    /// to <see cref="TreeArt"/>. For a registered Atlas ascendancy these hooks pass the row whose Id is the ascendancy's Id instead;
     /// only the row pointer of the <c>{row, table}</c> argument changes, so the caller's table reference stays balanced.
     /// </summary>
     internal sealed class FrameRowSwap(INativeBridge bridge, Action<string, string, string> log)
     {
         private const int MaxIdLength = 256;
-        private const int MaxRows = 4096;
 
         // The Atlas ascendancy whose art this thread is building: set by the outer hook, consumed by the inner one.
         // Every entry of the outer function overwrites it, so a call that unwound past the Post hook leaves nothing behind.
@@ -41,14 +40,14 @@ internal sealed unsafe partial class AtlasAscendancyNative
             }
         }
 
-        /// <summary>Pre hook of 0x140983250; the second argument is the <c>{Ascendancy row, table}</c> being built.</summary>
+        /// <summary>Pre hook of <see cref="AscendancyArt"/>; the second argument is the <c>{Ascendancy row, table}</c> being built.</summary>
         internal void OnAscendancyArtPre(HookContext ctx)
         {
             t_building = null;
             string[] ids = _ids;
-            if (ids.Length == 0 || !TryRead((nint)ctx.Args[1], out nint row) || row == 0
-                || !TryRead(row + AscendancyCharacter, out nint character) || character != 0 // character ascendancies keep the stock frames
-                || !TryRead(row + AscendancyId, out nint text))
+            if (ids.Length == 0 || !TryRead(bridge, (nint)ctx.Args[1], out nint row) || row == 0
+                || !TryRead(bridge, row + AscendancyCharacter, out nint character) || character != 0 // character ascendancies keep the stock frames
+                || !TryRead(bridge, row + AscendancyId, out nint text))
             {
                 return;
             }
@@ -63,10 +62,10 @@ internal sealed unsafe partial class AtlasAscendancyNative
             }
         }
 
-        /// <summary>Post hook of 0x140983250: covers the paths that return without building the tree art.</summary>
+        /// <summary>Post hook of <see cref="AscendancyArt"/>: covers the paths that return without building the tree art.</summary>
         internal static void OnAscendancyArtPost(HookContext ctx) => t_building = null;
 
-        /// <summary>Pre hook of 0x1409e74c0; the fourth argument is the <c>{PassiveSkillTreeUIArtAscendancy row, table}</c>.</summary>
+        /// <summary>Pre hook of <see cref="TreeArt"/>; the fourth argument is the <c>{PassiveSkillTreeUIArtAscendancy row, table}</c>.</summary>
         internal void OnTreeArtPre(HookContext ctx)
         {
             string? id = t_building;
@@ -77,9 +76,8 @@ internal sealed unsafe partial class AtlasAscendancyNative
 
             t_building = null;
             nint artRef = (nint)ctx.Args[3];
-            if (!TryRead(artRef + 8, out nint table) || table == 0 || !TryRead(table + TableRows, out nint vector)
-                || !TryRead(vector, out nint begin) || !TryRead(vector + 8, out nint end)
-                || begin == 0 || end <= begin || (end - begin) % FrameRowSize != 0 || (end - begin) / FrameRowSize > MaxRows)
+            if (artRef == 0 || !TryRead(bridge, artRef + 8, out nint table)
+                || !TryReadRows(bridge, table, FrameRowSize, MaxTableRows, out nint begin, out nint end))
             {
                 if (FirstReport(id))
                 {
@@ -91,12 +89,14 @@ internal sealed unsafe partial class AtlasAscendancyNative
 
             for (nint row = begin; row < end; row += FrameRowSize)
             {
-                if (TryRead(row, out nint text) && TextEquals(text, id))
+                if (TryRead(bridge, row, out nint text) && TextEquals(text, id))
                 {
-                    *(nint*)artRef = row;
+                    bool written = TryWrite(bridge, artRef, row);
                     if (FirstReport(id))
                     {
-                        log("INFO", Category, $"'{id}' uses its own PassiveSkillTreeUIArtAscendancy frames");
+                        log(written ? "INFO" : "WARN", Category, written
+                            ? $"'{id}' uses its own PassiveSkillTreeUIArtAscendancy frames"
+                            : $"the art argument 0x{(ulong)artRef:x} is not writable; '{id}' keeps the \"Default\" frames");
                     }
 
                     return;
@@ -117,19 +117,6 @@ internal sealed unsafe partial class AtlasAscendancyNative
             }
         }
 
-        private bool TryRead(nint address, out nint value)
-        {
-            Span<byte> buffer = stackalloc byte[8];
-            if (address == 0 || !bridge.TryReadMemory(address, buffer))
-            {
-                value = 0;
-                return false;
-            }
-
-            value = (nint)BitConverter.ToInt64(buffer);
-            return true;
-        }
-
         // Compares the game's UTF-16 text in place: these hooks allocate no string.
         private bool TextEquals(nint text, string value)
         {
@@ -146,22 +133,20 @@ internal sealed unsafe partial class AtlasAscendancyNative
         }
     }
 
-    private static readonly Fn AscendancyArt = new("PassiveSkillTreeUIArt ascendancy art (frame rows)", 0x0983250, "48895c2408555657488dac24c0f6ffff4881ec400a00000f29b42430");
-    private static readonly Fn TreeArt = new("PassiveSkillTreeUIArt build (frame rows)", 0x09e74c0, "488bc448895818488948085556574154415541564157488da8b8f4ff");
+    private const string AscendancyArt = "ui.passive_ascendancy_art_build";
+    private const string TreeArt = "ui.passive_tree_art_build";
+    private static readonly string[] FrameFunctions = [AscendancyArt, TreeArt];
 
     private readonly List<ulong> _frameHooks = [];
-    private FrameRowSwap? _frameRows; // null when the bytes did not check out
+    private volatile FrameRowSwap? _frameRows; // null when the bytes did not check out or the hooks failed
 
     /// <summary>Turns the own frame rows on when both functions match; otherwise logs one line and leaves the stock frames.</summary>
     private void CheckFrameRows()
     {
-        foreach (Fn fn in new[] { AscendancyArt, TreeArt })
+        if (FirstBytesProblem(FrameFunctions) is { } mismatch)
         {
-            if (!MatchesBytes(fn, out string actual))
-            {
-                _log("WARN", Category, $"own ascendancy frames disabled: {fn.Name} 0x{0x140000000 + fn.Rva:x} has {actual}, expected {fn.Bytes}");
-                return;
-            }
+            _log("WARN", Category, $"own ascendancy frames disabled: {mismatch}");
+            return;
         }
 
         _frameRows = new FrameRowSwap(_bridge, _log);
@@ -181,13 +166,14 @@ internal sealed unsafe partial class AtlasAscendancyNative
         try
         {
             // The consumer first: without the outer hook it never does anything.
-            _frameHooks.Add(_bridge.InstallInlineHookChainAt(At(TreeArt), TreeArt.Bytes, HookPhase.Pre, 0, rows.OnTreeArtPre));
-            _frameHooks.Add(_bridge.InstallInlineHookChainAt(At(AscendancyArt), AscendancyArt.Bytes, HookPhase.Post, 0, FrameRowSwap.OnAscendancyArtPost));
-            _frameHooks.Add(_bridge.InstallInlineHookChainAt(At(AscendancyArt), AscendancyArt.Bytes, HookPhase.Pre, 0, rows.OnAscendancyArtPre));
+            _frameHooks.Add(HookCode(TreeArt, HookPhase.Pre, rows.OnTreeArtPre));
+            _frameHooks.Add(HookCode(AscendancyArt, HookPhase.Post, FrameRowSwap.OnAscendancyArtPost));
+            _frameHooks.Add(HookCode(AscendancyArt, HookPhase.Pre, rows.OnAscendancyArtPre));
         }
         catch (Exception ex)
         {
             RemoveHooks(_frameHooks);
+            _frameRows = null;
             _log("WARN", Category, $"own ascendancy frames disabled: {ex.Message}");
         }
     }

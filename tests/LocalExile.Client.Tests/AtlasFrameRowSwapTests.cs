@@ -135,6 +135,44 @@ public sealed unsafe class AtlasFrameRowSwapTests : IDisposable
         Assert.Equal(_rows + RowSize, Art);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnreadableArguments_KeepTheStockFrames(bool badTable)
+    {
+        const nint unmapped = 0x12340;
+        _swap.Add("ModAsc");
+        _swap.OnAscendancyArtPre(AscendancyArtCall(unmapped));
+        _swap.OnAscendancyArtPre(AscendancyArtCall(AscendancyRef("ModAsc")));
+        HookContext call = TreeArtCall();
+        if (badTable)
+        {
+            Write(_artRef + 8, unmapped);
+        }
+        else
+        {
+            call.Args[3] = (ulong)unmapped;
+        }
+
+        _swap.OnTreeArtPre(call);
+
+        Assert.Equal(_rows, Art);
+        Assert.Contains("unexpected layout", Assert.Single(_log), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TableLongerThanAnyArtTable_IsNotSearched()
+    {
+        _swap.Add("ModAsc");
+        nint vector = *(nint*)(_table + 0x28);
+        Write(vector + 8, _rows + 4097 * RowSize);
+
+        BuildArt(AscendancyRef("ModAsc"));
+
+        Assert.Equal(_rows, Art);
+        Assert.Contains("unexpected layout", Assert.Single(_log), StringComparison.Ordinal);
+    }
+
     private void BuildArt(nint ascendancyRef)
     {
         HookContext outer = AscendancyArtCall(ascendancyRef);

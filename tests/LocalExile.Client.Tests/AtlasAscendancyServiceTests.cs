@@ -1,10 +1,13 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using LocalExile.Client.Host;
+using LocalExile.Client.Host.Addresses;
 using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
+using LocalExile.Client.Sdk.Addresses;
 using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Sdk.Raw;
 using Xunit;
@@ -18,16 +21,16 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     private const int StartNode = 9001;
     private const int OtherNode = 9002;
 
-    private const int VtableGraphControl = 0x3183b50;
-    private const int VtableAscendancyControl = 0x3180f20;
-    private const int VtableAtlasAllocation = 0x35c1670;
-    private const int VtableAtlasPanel = 0x3154e38;
+    private const string VtableGraphControl = "ui.vtable_passive_graph_control";
+    private const string VtableAscendancyControl = "ui.vtable_passive_ascendancy_control";
+    private const string VtableAtlasAllocation = "world.vtable_passive_atlas_allocation";
+    private const string VtableAtlasPanel = "ui.vtable_atlas_passive_panel";
+    private const uint IsAllocatedSlot = 11;
     private const int ImageSize = 0x35c2000;
     private const int PassiveRowSize = 0x162;
 
-    private static readonly AtlasAscendancyNative.Fn[] Functions = [.. AtlasAscendancyNative.RequiredFunctions, .. AtlasAscendancyNative.ChooserFunctions];
-
     private readonly nint _image = (nint)NativeMemory.AllocZeroed(ImageSize);
+    private readonly JsonAddressLibrary _addresses;
     private readonly SimulatedNativeBridge _bridge;
     private readonly AtlasAscendancyService _service;
     private readonly nint _view;
@@ -45,21 +48,25 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     public AtlasAscendancyServiceTests()
     {
         _bridge = new SimulatedNativeBridge(imageBase: _image) { SimulatedImageSize = ImageSize };
-        foreach (AtlasAscendancyNative.Fn fn in Functions)
+        _addresses = JsonAddressLibrary.LoadFromFile(AddressFile("3.29.3d.json"), _image);
+        foreach (string symbol in AtlasAscendancyNative.Symbols)
         {
-            byte[] code = Convert.FromHexString(fn.Bytes);
-            Marshal.Copy(code, 0, _image + (nint)fn.Rva, code.Length);
+            if (_addresses.TryGetEntry(symbol, out AddressEntry? entry) && entry?.ExpectedBytes is { } bytes)
+            {
+                byte[] code = [.. PatternScanner.Parse(bytes).Select(b => b ?? 0)];
+                Marshal.Copy(code, 0, Address(symbol), code.Length);
+            }
         }
 
         nint graph = Memory(0x10);
         Marshal.WriteInt32(graph, 1);
         nint panel = Memory(0x300);
-        Write(panel, _image + VtableAtlasPanel);
+        Write(panel, Address(VtableAtlasPanel));
         nint allocation = Memory(0x10);
-        Write(allocation, _image + VtableAtlasAllocation);
+        Write(allocation, Address(VtableAtlasAllocation));
 
         _view = Memory(0x1a00);
-        Write(_view, _image + VtableGraphControl);
+        Write(_view, Address(VtableGraphControl));
         Write(_view + 0x1e0, panel);
         Write(_view + 0x640, Memory(0x10));
         Write(_view + 0x648, graph);
@@ -67,9 +74,9 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         LoadTables();
 
         // View and wheel virtual functions the attach calls.
-        Write(_image + VtableGraphControl + 0x378, Stub(_ => allocation));
-        Write(_image + VtableAscendancyControl + 0x58, Stub(_ => 0));
-        Write(_image + VtableAscendancyControl + 0x2a8, Stub(_ => 0));
+        Write(Address(VtableGraphControl) + 0x378, Stub(_ => allocation));
+        Write(Address(VtableAscendancyControl) + 0x58, Stub(_ => 0));
+        Write(Address(VtableAscendancyControl) + 0x2a8, Stub(_ => 0));
 
         nint pool = Memory(0x10);
         nint poolVtable = Memory(0x10);
@@ -78,16 +85,16 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         nint poolHolder = Memory(0x10);
         Write(poolHolder, pool);
         On("ui.control_pool", _ => poolHolder);
-        On("UiPool::ForSize", _ => pool);
-        On("PassiveSkillGraph::FindNode", _ => 1);
-        On("FindAscendancyStartRow", args =>
+        On("ui.control_pool_for_size", _ => pool);
+        On("world.passive_graph_find_node", _ => 1);
+        On("ui.passive_graph_find_ascendancy_start", args =>
         {
             Write(args[0], _passives);
             return args[0];
         });
-        On("PassiveSkillGraphControlAscendancy::ctor", args =>
+        On("ui.passive_ascendancy_control_ctor", args =>
         {
-            Write(args[0], _image + VtableAscendancyControl);
+            Write(args[0], Address(VtableAscendancyControl));
             _builtFrom.Add(Marshal.ReadIntPtr(args[2]));
             return args[0];
         });
@@ -101,18 +108,18 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
             Write(args[2] + 0x1e0, _view);
             return 0;
         });
-        On("PassiveSkillGraphView::BindAllocation", args =>
+        On("ui.passive_graph_bind_allocation", args =>
         {
             Write(args[0] + 0x728, args[1]);
             return 0;
         });
-        On("PassiveSkillGraphView::RemoveAscendancyWheel", args =>
+        On("ui.passive_graph_remove_ascendancy_wheel", args =>
         {
             Write(args[0] + 0x1650, 0);
             return 0;
         });
 
-        _native = new AtlasAscendancyNative(_bridge, _image, (_, _, message) => _log.Add(message));
+        _native = new AtlasAscendancyNative(_bridge, _addresses, (_, _, message) => _log.Add(message));
         _service = new AtlasAscendancyService(_native, (_, _, _) => { });
     }
 
@@ -121,6 +128,139 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         _service.Dispose();
         _bridge.Dispose();
         NativeMemory.Free((void*)_image);
+    }
+
+    [Fact]
+    public void EverySymbol_IsVerifiedOn3293dAndItsCodeIsPinned()
+    {
+        Assert.Equal(AtlasAscendancyNative.Symbols.Count, AtlasAscendancyNative.Symbols.Distinct().Count());
+        Assert.All(AtlasAscendancyNative.Symbols, symbol =>
+        {
+            Assert.True(_addresses.TryResolveAddress(symbol, out _), symbol);
+            Assert.True(_addresses.TryGetEntry(symbol, out AddressEntry? entry));
+            Assert.Equal(entry!.Kind == "code", entry.ExpectedBytes is { Length: > 0 });
+        });
+    }
+
+    [Theory]
+    [InlineData("3.29.3c.json")]
+    [InlineData("3.29.3c-328126.json")]
+    public void OlderBuild_HasNoVerifiedWheel(string file)
+    {
+        JsonAddressLibrary older = JsonAddressLibrary.LoadFromFile(AddressFile(file), _image);
+
+        Assert.Contains(AtlasAscendancyNative.Symbols, symbol => !older.TryResolveAddress(symbol, out _));
+        Assert.Throws<InvalidOperationException>(() => new AtlasAscendancyNative(_bridge, older, (_, _, _) => { }));
+    }
+
+    [Theory]
+    [InlineData(0)] // the first delegate
+    [InlineData(5)] // the last one that fits the inline buffer: 0x68 bytes with the null terminator
+    [InlineData(6)] // needs a grown list
+    public void AppendDelegate_KeepsTheEarlierEntriesAndTheTerminator(int earlier)
+    {
+        nint list = EventList(earlier, grownBytes: 0x100);
+
+        Assert.Equal(earlier, _native.AppendDelegate(list, ModDelegate));
+        Assert.Equal(-1, _native.AppendDelegate(list, ModDelegate)); // already there
+
+        nint start = Marshal.ReadIntPtr(list + 8);
+        Assert.Equal(earlier == 6, start != list + 0x10);
+        for (int i = 0; i < earlier; i++)
+        {
+            Assert.Equal(StockDelegate, Marshal.ReadIntPtr(start + i * 0x10));
+        }
+
+        Assert.Equal(ModDelegate, Marshal.ReadIntPtr(start + earlier * 0x10));
+        Assert.Equal(0, Marshal.ReadIntPtr(start + (earlier + 1) * 0x10));
+    }
+
+    [Theory]
+    [InlineData(6, 0, "did not grow")]     // the growth left the list as it was
+    [InlineData(6, 0x70, "did not grow")]  // or gave too little room
+    [InlineData(6, -1, "has no buffer")]   // or left no buffer at all
+    [InlineData(7, 0x100, "has no end")]   // entries up to the end of the buffer, no terminator
+    [InlineData(-1, 0x100, "has no buffer")]
+    public void AppendDelegate_RefusesABadListBeforeItWrites(int earlier, int grownBytes, string expected)
+    {
+        nint list = EventList(earlier, grownBytes);
+        nint inline = list + 0x10;
+        byte[] before = new byte[0x80];
+        Marshal.Copy(inline, before, 0, before.Length);
+
+        var error = Assert.Throws<InvalidOperationException>(() => _native.AppendDelegate(list, ModDelegate));
+
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+        byte[] after = new byte[before.Length];
+        Marshal.Copy(inline, after, 0, after.Length);
+        Assert.Equal(before[8..], after[8..]); // the first word is the capacity of a grown list
+        nint grown = Marshal.ReadIntPtr(list + 8);
+        if (grown != 0 && grown != inline)
+        {
+            Assert.Equal(0, Marshal.ReadIntPtr(grown + earlier * 0x10));
+        }
+    }
+
+    [Fact]
+    public void UnreadableHookArguments_LeaveTheCallToTheGame()
+    {
+        const ulong unmapped = 0x12340;
+        IAtlasAscendancyWheel wheel = Attach();
+
+        HookContext query = new(0);
+        query.Args[1] = unmapped;
+        HookContext highlight = new(0);
+        highlight.Args[0] = (ulong)_view;
+        highlight.Args[2] = unmapped;
+        HookContext click = new(0);
+        click.Args[0] = (ulong)_view;
+        click.Args[1] = unmapped;
+
+        Assert.False(_bridge.SimulateVtableHookChainCall(Address(VtableAtlasAllocation), IsAllocatedSlot, query).SkipOriginal);
+        Assert.False(_bridge.SimulateHookChainCall(Address("ui.passive_graph_can_allocate_highlight"), highlight).SkipOriginal);
+        Assert.False(_bridge.SimulateHookChainCall(Address("ui.passive_graph_on_node_clicked"), click).SkipOriginal);
+        _service.Tick();
+        Assert.True(wheel.IsAttached);
+        Assert.Equal(AtlasAscendancyUnavailable.None, _service.Reason);
+    }
+
+    [Theory]
+    [InlineData(StartNode, 0, true, 1UL)]
+    [InlineData(OtherNode, 0, true, 0UL)]
+    [InlineData(StartNode, 1, false, 0UL)] // a cluster jewel node can reuse the id
+    [InlineData(1, 0, false, 0UL)]         // a stock Atlas node
+    public void StateQuery_AnswersOnlyForWheelNodes(int graphId, byte cluster, bool answered, ulong allocated)
+    {
+        Attach();
+        nint nodeRef = Memory(0x18);
+        Marshal.WriteInt16(nodeRef + 0x10, (short)graphId);
+        Marshal.WriteByte(nodeRef + 0x12, cluster);
+        HookContext query = new(0);
+        query.Args[1] = (ulong)nodeRef;
+
+        HookContext result = _bridge.SimulateVtableHookChainCall(Address(VtableAtlasAllocation), IsAllocatedSlot, query);
+
+        Assert.Equal(answered, result.SkipOriginal);
+        Assert.Equal(allocated, result.ReturnValue);
+    }
+
+    [Theory]
+    [InlineData(65536L * PassiveRowSize)]     // more rows than graph ids
+    [InlineData(2L * PassiveRowSize + 1)]     // not a whole number of rows
+    [InlineData(-1L * PassiveRowSize)]        // ends before it begins
+    public void BadPassiveSkillsTable_IsRefusedBeforeItsRowsAreRead(long size)
+    {
+        nint table = Marshal.ReadIntPtr(Marshal.ReadIntPtr(_view + 0x670) + 8);
+        Write(Marshal.ReadIntPtr(table + 0x28) + 8, _passives + (nint)size);
+
+        IAtlasAscendancyWheel wheel = ShowWheel();
+        _service.Tick(); // installs the tracking hooks
+        SeeView("ui.passive_graph_update_ascendancy_wheel");
+        _service.Tick();
+
+        Assert.False(wheel.IsAttached);
+        Assert.Contains("unexpected layout", wheel.LastError, StringComparison.Ordinal);
+        Assert.Equal([AtlasAscendancyDetachReason.InvalidDefinition], _detached);
     }
 
     [Fact]
@@ -174,7 +314,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
 
         HookContext dtor = new(0);
         dtor.Args[0] = (ulong)Marshal.ReadIntPtr(_view + 0x1650);
-        _bridge.SimulateVtableHookChainCall(_image + VtableAscendancyControl, 8, dtor);
+        _bridge.SimulateVtableHookChainCall(Address(VtableAscendancyControl), 8, dtor);
         Write(_view + 0x1650, 0);
         LoadTables();
         _service.Tick();
@@ -194,9 +334,9 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
 
         // The view destructor resets the vtable and clears the session; the next view gets the same address.
         Write(_view, 0x1234);
-        SeeView("PassiveSkillGraphView::SetClientInstanceSession");
-        Write(_view, _image + VtableGraphControl);
-        SeeView("PassiveSkillGraphView::SetClientInstanceSession");
+        SeeView("ui.passive_graph_set_session");
+        Write(_view, Address(VtableGraphControl));
+        SeeView("ui.passive_graph_set_session");
         LoadTables();
         Assert.True(wheel.Show(State()));
         _service.Tick();
@@ -210,7 +350,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         _failAddChild = true;
         IAtlasAscendancyWheel wheel = ShowWheel();
         _service.Tick();
-        SeeView("PassiveSkillGraphView::UpdateAscendancyWheel");
+        SeeView("ui.passive_graph_update_ascendancy_wheel");
         _service.Tick();
 
         Assert.Equal(AtlasAscendancyUnavailable.Faulted, _service.Reason);
@@ -228,7 +368,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         nint graph = Memory(0x10);
         Marshal.WriteInt32(graph, graphKind);
         nint preview = Memory(0x1970);
-        Write(preview, _image + VtableAscendancyControl);
+        Write(preview, Address(VtableAscendancyControl));
         Write(preview + 0x648, graph);
 
         Assert.Equal(swallowed, Click(preview, OtherNode).SkipOriginal);
@@ -239,11 +379,11 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     {
         Attach();
         nint characterTree = Memory(0x1970);
-        Write(characterTree, _image + VtableGraphControl);
+        Write(characterTree, Address(VtableGraphControl));
         Write(characterTree + 0x648, Memory(0x10)); // graph kind 0
 
         Assert.True(Click(_view, OtherNode).SkipOriginal);
-        Assert.True(Click(_view, OtherNode, function: "PassiveSkillGraphView::OnNodeClicked").SkipOriginal);
+        Assert.True(Click(_view, OtherNode, function: "ui.passive_graph_on_node_clicked").SkipOriginal);
         Assert.False(Click(_view, OtherNode, cluster: 0).SkipOriginal); // a cluster jewel node can reuse the id
         Assert.False(Click(characterTree, OtherNode).SkipOriginal);
     }
@@ -259,7 +399,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         HookContext confirm = new(0);
         confirm.Args[0] = (ulong)_chooserWindow;
         confirm.Args[1] = (ulong)_chooserEntry;
-        Assert.True(_bridge.SimulateHookChainCall(Address("AscendancyClassSelectorWindow::OnAscend"), confirm).SkipOriginal);
+        Assert.True(_bridge.SimulateHookChainCall(Address("ui.ascendancy_selector_confirm"), confirm).SkipOriginal);
         Assert.True(Click(_chooserPreview, OtherNode).SkipOriginal);
     }
 
@@ -305,7 +445,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         HookContext confirm = new(0);
         confirm.Args[0] = (ulong)_chooserWindow;
         confirm.Args[1] = (ulong)_chooserEntry;
-        Assert.True(_bridge.SimulateHookChainCall(Address("AscendancyClassSelectorWindow::OnAscend"), confirm).SkipOriginal);
+        Assert.True(_bridge.SimulateHookChainCall(Address("ui.ascendancy_selector_confirm"), confirm).SkipOriginal);
         _service.Tick();
 
         Assert.Equal([AscendancyId], confirmed);
@@ -379,6 +519,195 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         GC.KeepAlive(tracked);
     }
 
+    [Fact]
+    public void DisposedWheel_LeavesTheServiceAfterItsLastEvent()
+    {
+        using ClientHostRuntime host = StartHost(out LoadedClientMod mod);
+        FakeService service = new();
+        using ScopedGameServices.TrackedAtlasAscendancyService scoped = new(service, host.Loader, mod, _ => { });
+        IAtlasAscendancyWheel wheel = scoped.Register(new AtlasAscendancyDefinition(AscendancyId));
+        List<string> events = [];
+        Subscribe();
+        service.Wheel.RaiseAll(AtlasAscendancyDetachReason.ViewDestroyed);
+        Assert.Equal(["click", "attached", "visible", "ViewDestroyed"], events);
+        events.Clear();
+
+        wheel.Dispose();
+        Assert.Equal(1, service.Wheel.Subscribers); // Detached waits for its last event
+        Subscribe(); // too late: ignored
+        service.Wheel.RaiseAll(AtlasAscendancyDetachReason.Hidden);
+        service.Wheel.RaiseAll(AtlasAscendancyDetachReason.Hidden);
+
+        Assert.Equal(["Hidden"], events);
+        Assert.Equal(0, service.Wheel.Subscribers);
+
+        void Subscribe()
+        {
+            wheel.NodeClicked += _ => events.Add("click");
+            wheel.Attached += () => events.Add("attached");
+            wheel.VisibleChanged += _ => events.Add("visible");
+            wheel.Detached += reason => events.Add(reason.ToString());
+        }
+    }
+
+    [Fact]
+    public void DisposedChooser_LeavesTheServiceAfterItsLastEvent()
+    {
+        using ClientHostRuntime host = StartHost(out LoadedClientMod mod);
+        FakeService service = new();
+        using ScopedGameServices.TrackedAtlasAscendancyService scoped = new(service, host.Loader, mod, _ => { });
+        IAtlasAscendancyChooser chooser = scoped.ShowChooser(new AtlasAscendancyChooserRequest([AscendancyId]));
+        List<string> events = [];
+        chooser.Confirmed += _ => events.Add("confirmed");
+        chooser.Closed += reason => events.Add(reason.ToString());
+
+        chooser.Dispose();
+        Assert.Equal(1, service.Chooser.Subscribers); // Closed waits for its last event
+        chooser.Confirmed += _ => events.Add("late");
+        service.Chooser.RaiseAll(AtlasAscendancyChooserCloseReason.Hidden);
+        service.Chooser.RaiseAll(AtlasAscendancyChooserCloseReason.Hidden);
+
+        Assert.Equal(["Hidden"], events);
+        Assert.Equal(0, service.Chooser.Subscribers);
+    }
+
+    [Fact]
+    public void WheelDisposedByAnUnload_LeavesTheServiceAtOnce()
+    {
+        LoadedClientMod mod = new(new ClientModManifest("wheelmod", "Wheel mod", "1.0.0"), "", "", null, 1, null!, null!) { IsUnloading = true };
+        FakeService service = new();
+        using ScopedGameServices.TrackedAtlasAscendancyService scoped = new(service, null!, mod, _ => { });
+
+        scoped.Register(new AtlasAscendancyDefinition(AscendancyId)).Dispose();
+        scoped.ShowChooser(new AtlasAscendancyChooserRequest([AscendancyId])).Dispose();
+
+        Assert.Equal(0, service.Wheel.Subscribers);
+        Assert.Equal(0, service.Chooser.Subscribers);
+    }
+
+    private static ClientHostRuntime StartHost(out LoadedClientMod mod)
+    {
+        ClientHostRuntime host = new(new SimulatedNativeBridge());
+        host.Start();
+        mod = host.Loader.LoadInProcessMod(new ClientModManifest("wheelmod", "Wheel mod", "1.0.0"), new EmptyMod());
+        return host;
+    }
+
+    private sealed class EmptyMod : IClientMod
+    {
+        public void Load(IClientContext context) { }
+    }
+
+    private sealed class FakeService : IAtlasAscendancyService
+    {
+        public FakeWheel Wheel { get; } = new();
+        public FakeChooser Chooser { get; } = new();
+        public bool IsAvailable => true;
+        public AtlasAscendancyUnavailable Reason => AtlasAscendancyUnavailable.None;
+        public bool SupportsNativeUi => true;
+        public bool SupportsNativeChooser => true;
+        public event Action? AvailabilityChanged { add { } remove { } }
+        public IAtlasAscendancyWheel Register(AtlasAscendancyDefinition definition) => Wheel;
+        public IAtlasAscendancyChooser ShowChooser(AtlasAscendancyChooserRequest request) => Chooser;
+    }
+
+    private sealed class FakeWheel : IAtlasAscendancyWheel
+    {
+        public event Action<AtlasAscendancyNodeClick>? NodeClicked;
+        public event Action? Attached;
+        public event Action<AtlasAscendancyDetachReason>? Detached;
+        public event Action<bool>? VisibleChanged;
+        public AtlasAscendancyDefinition Definition { get; } = new(AscendancyId);
+        public bool IsShown => false;
+        public bool IsAttached => false;
+        public string? LastError => null;
+        public IReadOnlyList<AtlasAscendancyNode> Nodes => [];
+        public bool Visible { get; set; }
+        public int Subscribers => Count(NodeClicked) + Count(Attached) + Count(Detached) + Count(VisibleChanged);
+        public bool Show(AtlasAscendancyWheelState state) => true;
+        public void Hide() { }
+        public void Dispose() { }
+
+        public void RaiseAll(AtlasAscendancyDetachReason reason)
+        {
+            NodeClicked?.Invoke(new AtlasAscendancyNodeClick(new AtlasAscendancyNode(OtherNode, "node", false), false, AtlasTreeClickMode.Allocate, 0));
+            Attached?.Invoke();
+            VisibleChanged?.Invoke(true);
+            Detached?.Invoke(reason);
+        }
+    }
+
+    private sealed class FakeChooser : IAtlasAscendancyChooser
+    {
+        public event Action<AtlasAscendancyChoice>? Confirmed;
+        public event Action<AtlasAscendancyChooserCloseReason>? Closed;
+        public AtlasAscendancyChooserRequest Request { get; } = new([AscendancyId]);
+        public bool IsActive => false;
+        public bool IsOpen => false;
+        public string? LastError => null;
+        public int Subscribers => Count(Confirmed) + Count(Closed);
+        public void Dispose() { }
+
+        public void RaiseAll(AtlasAscendancyChooserCloseReason reason)
+        {
+            Confirmed?.Invoke(new AtlasAscendancyChoice(AscendancyId, AtlasTreeClickMode.Allocate));
+            Closed?.Invoke(reason);
+        }
+    }
+
+    private static int Count(Delegate? handlers) => handlers?.GetInvocationList().Length ?? 0;
+
+    private nint StockDelegate => field != 0 ? field : field = DelegateVtable();
+
+    private nint ModDelegate => field != 0 ? field : field = DelegateVtable();
+
+    // Slot 1 of a delegate returns the size of its entry.
+    private nint DelegateVtable()
+    {
+        nint vtable = Memory(0x10);
+        Write(vtable + 8, Stub(_ => 0x10));
+        return vtable;
+    }
+
+    /// <summary>
+    /// An event list with this many stock delegates in its inline buffer (-1: no buffer) and the stock grow function: a new
+    /// buffer of <paramref name="grownBytes"/> bytes (0: nothing happens, -1: the buffer is lost).
+    /// </summary>
+    private nint EventList(int entries, int grownBytes)
+    {
+        const int inlineBytes = 0x68;
+        nint list = Memory(0x100);
+        Write(list + 8, entries < 0 ? 0 : list + 0x10);
+        for (int i = 0; i < entries; i++)
+        {
+            Write(list + 0x10 + i * 0x10, StockDelegate);
+        }
+
+        On("ui.element_event_map_get", args =>
+        {
+            Write(args[1], args[0]);
+            return args[1];
+        });
+        On("ui.event_list_grow", args =>
+        {
+            if (grownBytes != 0)
+            {
+                nint grown = 0;
+                if (grownBytes > 0)
+                {
+                    grown = Memory(0x200);
+                    Buffer.MemoryCopy((void*)(args[0] + 0x10), (void*)grown, 0x200, inlineBytes);
+                    Write(args[0] + 0x10, grownBytes);
+                }
+
+                Write(args[0] + 8, grown);
+            }
+
+            return 0;
+        });
+        return list;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private WeakReference AttachWithHandler(ScopedGameServices.TrackedAtlasAscendancyService service)
     {
@@ -408,7 +737,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     private void TickUntilAttached(IAtlasAscendancyWheel wheel)
     {
         _service.Tick(); // installs the tracking hooks
-        SeeView("PassiveSkillGraphView::UpdateAscendancyWheel");
+        SeeView("ui.passive_graph_update_ascendancy_wheel");
         _service.Tick();
         Assert.True(wheel.IsAttached, $"{_service.Reason}: {_service.Detail} {wheel.LastError}");
     }
@@ -431,7 +760,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         Write(trees + 2 * 0x4b, Text("Atlas"));
         Write(trees + 2 * 0x4b + 0x43, Text("Metadata/AtlasSkillGraphs/AtlasSkillGraph"));
         nint treeTable = Table(trees, 3 * 0x4b);
-        On("PassiveSkillTreeOfSession", args =>
+        On("world.passive_tree_of_session", args =>
         {
             Write(args[1], trees);
             Write(args[1] + 8, treeTable);
@@ -442,28 +771,28 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
             Marshal.WriteInt32(args[0] + 0x1e8, args[1] == 0 ? 0 : 1 << 11);
             return 0;
         });
-        On("AscendancyClassSelectorWindow::Populate", args =>
+        On("ui.ascendancy_selector_populate", args =>
         {
             nint tree = Memory(0x10);
             Write(tree, trees);
             Write(tree + 8, treeTable);
             HookContext treeRef = new(0);
             treeRef.Args[1] = (ulong)tree;
-            _bridge.SimulateHookChainCall(Address("PassiveSkillTreeOfSession"), treeRef);
+            _bridge.SimulateHookChainCall(Address("world.passive_tree_of_session"), treeRef);
             Assert.Equal(trees + 2 * 0x4b, Marshal.ReadIntPtr(tree));
 
             nint graph = Memory(0x10);
             Marshal.WriteInt32(graph, 1);
             _chooserEntry = Memory(0x620);
             _chooserPreview = Memory(0x1970);
-            Write(_chooserPreview, _image + VtableAscendancyControl);
+            Write(_chooserPreview, Address(VtableAscendancyControl));
             Write(_chooserPreview + 0x1e0, _chooserEntry);
             Write(_chooserPreview + 0x648, graph);
             Write(_chooserEntry + 0x578, _ascendancy);
             Write(_chooserEntry + 0x600, _chooserPreview);
             HookContext buttons = new(0);
             buttons.Args[0] = (ulong)_chooserEntry;
-            _bridge.SimulateHookChainCall(Address("AscendancyClassSelectorEntry::BuildButtons"), buttons);
+            _bridge.SimulateHookChainCall(Address("ui.ascendancy_selector_entry_buttons"), buttons);
 
             nint entries = Memory(8);
             Write(entries, _chooserEntry);
@@ -475,7 +804,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
 
         IAtlasAscendancyChooser chooser = _service.ShowChooser(new AtlasAscendancyChooserRequest([AscendancyId]));
         _service.Tick(); // installs the tracking hooks
-        SeeView("PassiveSkillGraphView::UpdateAscendancyWheel");
+        SeeView("ui.passive_graph_update_ascendancy_wheel");
         _service.Tick();
         return chooser;
     }
@@ -490,7 +819,7 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         _bridge.SimulateHookChainCall(Address(function), ctx);
     }
 
-    private HookContext Click(nint control, int graphId, int cluster = -1, string function = "PassiveSkillGraphView::OnNodeClicked (vfunc +0x398)")
+    private HookContext Click(nint control, int graphId, int cluster = -1, string function = "ui.passive_graph_on_node_clicked_virtual")
     {
         nint row = Memory(PassiveRowSize);
         Marshal.WriteInt32(row + 0x30, graphId);
@@ -539,8 +868,18 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         return table;
     }
 
-    private nint Address(string function) =>
-        _image + (nint)Functions.Single(fn => fn.Name == function).Rva;
+    private nint Address(string symbol) => _addresses.ResolveAddress(symbol);
+
+    private static string AddressFile(string name)
+    {
+        string? directory = AppContext.BaseDirectory;
+        while (directory is not null && !File.Exists(Path.Combine(directory, "data", "addresses", name)))
+        {
+            directory = Path.GetDirectoryName(directory);
+        }
+
+        return Path.Combine(directory ?? throw new FileNotFoundException(name), "data", "addresses", name);
+    }
 
     private void On(string function, Func<nint[], nint> body) => Register(Address(function), body);
 

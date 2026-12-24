@@ -530,6 +530,65 @@ public sealed class GameStructTests : IDisposable
         Assert.False(bridge.TryReadMemory(0x1000, dest));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // a shim without the guarded call
+    public unsafe void NativeShimBridge_TryWriteMemory_WritesOnlyToWritableMemory(bool guarded)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        NmAbiTable table = default;
+        table.StructSize = (uint)sizeof(NmAbiTable);
+        table.AbiVersion = NativeShimConstants.AbiVersion;
+        table.CallNativeGuarded = guarded ? &MockCallNativeGuarded : null;
+        using var bridge = new NativeShimBridge((nint)(&table));
+
+        long value = 0;
+        s_guardedCalls = 0;
+        s_guardedStatus = NmStatus.Ok;
+        Assert.True(bridge.TryWriteMemory((nint)(&value), BitConverter.GetBytes(0x1122334455667788)));
+        Assert.Equal(0x1122334455667788, value);
+        Assert.Equal(guarded ? 1 : 0, s_guardedCalls);
+
+        // Unmapped, null and read-only (code of a loaded module) addresses never reach the copy.
+        nint code = NativeLibrary.GetExport(NativeLibrary.Load("ntdll.dll"), "memmove");
+        Assert.False(bridge.TryWriteMemory(0x1000, [1]));
+        Assert.False(bridge.TryWriteMemory(nint.Zero, [1]));
+        Assert.False(bridge.TryWriteMemory(code, [1]));
+        Assert.False(bridge.TryWriteMemory((nint)(&value), []));
+        Assert.Equal(guarded ? 1 : 0, s_guardedCalls);
+        if (!guarded)
+        {
+            return;
+        }
+
+        // A fault caught by the wall is a failed write; a call the shim refuses (nothing ran) becomes a plain copy.
+        s_guardedStatus = NmStatus.ErrGameException;
+        Assert.False(bridge.TryWriteMemory((nint)(&value), BitConverter.GetBytes(1L)));
+        Assert.Equal(0x1122334455667788, value);
+        s_guardedStatus = NmStatus.ErrNotSupportedOnPlatform;
+        Assert.True(bridge.TryWriteMemory((nint)(&value), BitConverter.GetBytes(2L)));
+        Assert.Equal(2, value);
+        s_guardedStatus = NmStatus.Ok;
+    }
+
+    [Fact]
+    public void SimulatedBridge_TryWriteMemory_WritesOnlyToAllocatedMemory()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        nint memory = bridge.AllocateSimulatedMemory(8);
+        byte[] read = new byte[8];
+
+        Assert.True(bridge.TryWriteMemory(memory, [1, 2, 3, 4, 5, 6, 7, 8]));
+        Assert.True(bridge.TryReadMemory(memory, read));
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8], read);
+        Assert.False(bridge.TryWriteMemory(0x1000, [1]));
+        Assert.False(bridge.TryWriteMemory(nint.Zero, [1]));
+    }
+
     private static int s_guardedCalls;
     private static NmStatus s_guardedStatus;
     private static nint s_guardedTarget;

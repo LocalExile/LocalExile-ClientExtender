@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk;
@@ -29,28 +30,25 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 {
     private const string Category = "atlas-ascendancy";
 
-    // ---- 3.29.3d (328228) code, RVA + pinned bytes (offset into the function) ----
-    internal readonly record struct Fn(string Name, uint Rva, string Bytes, int Offset = 0);
+    // ---- symbols of the address library (data/addresses); functions are checked against their pinned bytes ----
+    private const string UpdateWheel = "ui.passive_graph_update_ascendancy_wheel";
+    private const string FindStartRow = "ui.passive_graph_find_ascendancy_start";
+    private const string SetSession = "ui.passive_graph_set_session";
+    private const string WheelCtor = "ui.passive_ascendancy_control_ctor";
+    private const string ControlPool = "ui.control_pool";
+    private const string PoolForSize = "ui.control_pool_for_size";
+    private const string AddChild = "ui.add_child";
+    private const string SetFlag19 = "ui.element_set_flag19";
+    private const string BindAllocation = "ui.passive_graph_bind_allocation";
+    private const string FindGraphNode = "world.passive_graph_find_node";
+    private const string RemoveWheel = "ui.passive_graph_remove_ascendancy_wheel";
+    private const string RefreshNodes = "ui.passive_graph_refresh_nodes";
+    // The two click entries share their first bytes; their addresses tell them apart.
+    private const string NodeClicked = "ui.passive_graph_on_node_clicked";
+    private const string NodeClickedVirtual = "ui.passive_graph_on_node_clicked_virtual";
+    private const string NodeHighlight = "ui.passive_graph_can_allocate_highlight";
 
-    private static readonly Fn UpdateWheel = new("PassiveSkillGraphView::UpdateAscendancyWheel", 0x099e320, "488bc448895820555657415441554156");
-    private static readonly Fn FindStartRow = new("FindAscendancyStartRow", 0x0982e40, "48895c24084889742410574156415748");
-    private static readonly Fn SetSession = new("PassiveSkillGraphView::SetClientInstanceSession", 0x098c230, "48895c24204889542410555657415441");
-    private static readonly Fn WheelCtor = new("PassiveSkillGraphControlAscendancy::ctor", 0x0983c90, "48895c241048894c2408555657415641");
-    private static readonly Fn ControlPool = new("ui.control_pool", 0x18b6d20, "48895c24104889742418574883ec3033");
-    private static readonly Fn PoolForSize = new("UiPool::ForSize", 0x18b6a00, "4881fa980200000f84a40000004881fa");
-    private static readonly Fn AddChild = new("ui.add_child", 0x18b5b10, "4c8944241853574883ec38488b411049");
-    private static readonly Fn SetFlag19 = new("UIElement::SetFlag19", 0x18b1150, "48895c2408574883ec30488bd9448b81");
-    private static readonly Fn BindAllocation = new("PassiveSkillGraphView::BindAllocation", 0x09956d0, "48895c24184889542410555657415441");
-    private static readonly Fn FindGraphNode = new("PassiveSkillGraph::FindNode", 0x1f14be0, "40534883ec20488bd94c8bc24883c120");
-    private static readonly Fn RemoveWheel = new("PassiveSkillGraphView::RemoveAscendancyWheel", 0x099f300, "40574883ec20488b9150160000488bf9");
-    private static readonly Fn RefreshNodes = new("PassiveSkillGraphView::RefreshNodes", 0x0996030, "48895424105355565741544155415641574881ec88000000");
-    // The two click entries share their first bytes; both are pinned by address.
-    private static readonly Fn NodeClicked = new("PassiveSkillGraphView::OnNodeClicked", 0x0999550, "48895c241048896c24184889742420574883ec40488bea48");
-    private static readonly Fn NodeClickedVirtual = new("PassiveSkillGraphView::OnNodeClicked (vfunc +0x398)", 0x0999410, "48895c241048896c24184889742420574883ec40488bea48");
-    // (ctrl, allocation, node widget) -> byte: the "can allocate" glow of a node widget.
-    private static readonly Fn NodeHighlight = new("PassiveSkillGraphView::NodeCanAllocateHighlight", 0x0993060, "48895c240848896c2410488974241857415641574883ec40");
-
-    internal static readonly Fn[] RequiredFunctions =
+    private static readonly string[] RequiredFunctions =
     [
         UpdateWheel, FindStartRow, SetSession, WheelCtor, ControlPool, PoolForSize, AddChild, SetFlag19, BindAllocation,
         FindGraphNode, RemoveWheel, RefreshNodes, NodeClicked, NodeClickedVirtual, NodeHighlight,
@@ -59,30 +57,30 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     // Native UI: the stock ascendancy button (built like UpdateAscendancyWheel builds it for the
     // character tree) and an "Ascendancy Points Left" box cloned from the Atlas header's points box (like the character
     // panel's constructor clones it). A mismatch disables only the native UI.
-    private static readonly Fn ButtonCtor = new("PassiveSkillGraphAscendancyButton::ctor", 0x0985900, "48895c241048896c2418488974242048894c240857415441");
-    private static readonly Fn ToggleWheel = new("PassiveSkillGraphView::ToggleAscendancyWheel", 0x0998ca0, "4055535657488d6c24c14881ecf8000000488bf9488b8950");
-    private static readonly Fn DatCache = new("DatFileCache::Instance", 0x21d6540, "4883ec2865488b042558000000b910000000488b008b0c01");
-    private static readonly Fn DatTableGet = new("DatFileCache::GetTable (UIArtAscendancy)", 0x09c7450, "48895c24184c894c24205556574154415541564157488bec");
-    private static readonly Fn RowsOf = new("DatTableRef::Rows", 0x01297c0, "48895c2408574883ec20488b39488bd94885ff74");
-    private static readonly Fn RemoveChild = new("ui.remove_child", 0x18b5e60, "40574883ec204c8bc2488bf9488b5110488b4908");
-    private static readonly Fn CentreVertically = new("UIElement::CentreVerticallyInParent", 0x18b1b10, "488bc4534883ec7080b96001000000488bd9");
+    private const string ButtonCtor = "ui.passive_ascendancy_button_ctor";
+    private const string ToggleWheel = "ui.passive_graph_toggle_ascendancy_wheel";
+    private const string DatCache = "world.resource_mgr_instance";
+    private const string DatTableGet = "ui.dat_get_ui_art_ascendancy";
+    private const string RowsOf = "items.entity_get_object_type"; // the linker folded DatTableRef::Rows into the same code
+    private const string RemoveChild = "ui.remove_child";
+    private const string CentreVertically = "ui.element_centre_vertically";
 
-    private static readonly Fn[] NativeUiFunctions = [ButtonCtor, ToggleWheel, DatCache, DatTableGet, RowsOf, RemoveChild, CentreVertically];
+    private static readonly string[] NativeUiFunctions = [ButtonCtor, ToggleWheel, DatCache, DatTableGet, RowsOf, RemoveChild, CentreVertically];
 
     // Button click sounds: UpdateAscendancyWheel appends a "UIClick2Down" delegate to the button's press event (+0xa3)
     // and a "UIClick2Up" delegate to its release event (+0xa4). Those per-element event lists live in a global map keyed
-    // by the event byte's address (FUN_14019b110, create flag); the UIElement destructor erases the keys. A
-    // mismatch leaves the button silent and everything else on.
-    private static readonly Fn EventMapGet = new("ui.element_event_map_get", 0x019b110, "48895c241848897424204889542410555741544156415748");
-    private static readonly Fn EventListGrow = new("ui.event_list_grow", 0x0152430, "4056574883ec48488b7108488bf948895c246048896c2468");
-    private static readonly Fn DelegateEntrySize = new("ui.delegate_entry_size", 0x012b330, "b810000000c3");
+    // by the event byte's address; the UIElement destructor erases the keys. A mismatch leaves the button silent and
+    // everything else on.
+    private const string EventMapGet = "ui.element_event_map_get";
+    private const string EventListGrow = "ui.event_list_grow";
+    private const string SoundDown = "ui.click2_down_delegate_invoke";
+    private const string SoundUp = "ui.click2_up_delegate_invoke";
+    private const string VtableSoundDownDelegate = "ui.vtable_click2_down_delegate";
+    private const string VtableSoundUpDelegate = "ui.vtable_click2_up_delegate";
+    private const string DelegateEntrySizeBytes = "b810000000c3"; // slot 1 of a delegate: mov eax, 0x10; ret
 
-    private static readonly Fn[] ButtonSoundFunctions = [EventMapGet, EventListGrow, DelegateEntrySize];
+    private static readonly string[] ButtonSoundFunctions = [EventMapGet, EventListGrow, SoundDown, SoundUp];
 
-    private const uint VtableSoundDownDelegate = 0x317f788; // slot 3 = FUN_1409cc8e0, plays "UIClick2Down"
-    private const uint VtableSoundUpDelegate = 0x3180470;   // slot 3 = FUN_1409cc830, plays "UIClick2Up"
-    private const uint SoundDownRva = 0x09cc8e0;
-    private const uint SoundUpRva = 0x09cc830;
     private const int ElemPressEvent = 0xa3;
     private const int ElemReleaseEvent = 0xa4;
     private const int EventListBegin = 0x08;
@@ -90,37 +88,51 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     private const long EventListInlineCapacity = 0x68;
     private const int DelegateEntryBytes = 0x10;            // {vtable, capture}; a null vtable ends the list
 
-    // ---- 3.29.3d vtable slots ----
+    // ---- vtable slots ----
     private enum Query : byte { CanAllocate, Refundable, RefundableWithPoints, IsAllocated, CanRefund }
 
-    private readonly record struct Slot(Query Query, uint Index, uint TargetRva);
+    private readonly record struct Slot(Query Query, uint Index, string Target);
 
-    // AtlasPassiveAllocation vtable 0x1435c1670. Only queries are answered; the staging slots (2 Allocate, 3 Refund,
+    // AtlasPassiveAllocation. Only queries are answered; the staging slots (2 Allocate, 3 Refund,
     // 4 gold respec) stay stock: they refuse a wheel node on their own (Phase 2 F15/F4) and clicks never reach them.
     private static readonly Slot[] QuerySlots =
     [
-        new(Query.CanAllocate, 5, 0x1ef4840),
-        new(Query.Refundable, 6, 0x1ef5a00),
-        new(Query.RefundableWithPoints, 7, 0x1ef5a30),
-        new(Query.IsAllocated, 11, 0x1ef4ab0),
-        new(Query.CanRefund, 12, 0x1ef4b20),
+        new(Query.CanAllocate, 5, "world.passive_atlas_can_allocate"),
+        new(Query.Refundable, 6, "world.passive_atlas_is_refundable"),
+        new(Query.RefundableWithPoints, 7, "world.passive_atlas_is_refundable_with_points"),
+        new(Query.IsAllocated, 11, "world.passive_atlas_is_allocated"),
+        new(Query.CanRefund, 12, "world.passive_atlas_can_refund"),
     ];
 
     private const uint WheelDtorSlot = 8;           // vtable +0x40 of PassiveSkillGraphControlAscendancy
-    private const uint WheelDtorRva = 0x0983fb0;
+    private const string WheelDtor = "ui.passive_ascendancy_control_dtor";
 
-    // ---- 3.29.3d data ----
-    private const uint VtableGraphControl = 0x3183b50;      // PassiveSkillGraphControl (main tree control)
-    private const uint VtableAscendancyControl = 0x3180f20; // PassiveSkillGraphControlAscendancy
-    private const uint VtableAtlasAllocation = 0x35c1670;   // AtlasPassiveAllocation
-    private const uint VtableAtlasPanel = 0x3154e38;        // ui.vtable_atlas_passive_panel
+    // ---- vtables and data ----
+    private const string VtableGraphControl = "ui.vtable_passive_graph_control";
+    private const string VtableAscendancyControl = "ui.vtable_passive_ascendancy_control";
+    private const string VtableAtlasAllocation = "world.vtable_passive_atlas_allocation";
+    private const string VtableAtlasPanel = "ui.vtable_atlas_passive_panel";
+    private const string VtableAscendancyButton = "ui.vtable_passive_ascendancy_button";
+    private const string UiArtAscendancyKey = "ui.dat_key_ui_art_ascendancy"; // the key UpdateAscendancyWheel uses
+    private const string DatRefState = "ui.dat_ref_state"; // u32 the game stores at table+0x38 when it takes a row reference
 
-    // The tree-control constructor (FUN_1409875c0) gives every control over the Atlas graph (graph type 1) the Atlas start
-    // compass (an image child moved to (-602, -613)) and the point-count box (FUN_140993540, kept at +0x1360). The view draws
-    // its own; the wheel's copies sit at the wheel's local origin, i.e. off the wheel by (wheel centre - group centre).
-    private const uint VtableImageElement = 0x3033598;      // FUN_14014b0e0 generic image element
-    private const int ImageMoveBySlot = 21;                 // +0xa8 = FUN_1418b1db0, pos += delta
-    private const uint ImageMoveByRva = 0x18b1db0;
+    // The tree-control constructor gives every control over the Atlas graph (graph type 1) the Atlas start compass (an
+    // image child moved to (-602, -613)) and the point-count box (kept at +0x1360). The view draws its own; the wheel's
+    // copies sit at the wheel's local origin, i.e. off the wheel by (wheel centre - group centre).
+    private const string VtableImageElement = "ui.vtable_frame"; // generic image element
+    private const int ImageMoveBySlot = 21;                 // +0xa8, pos += delta
+    private const string ImageMoveBy = "ui.element_move_by";
+
+    /// <summary>Every address library symbol of this backend; a build that lacks one has no wheels.</summary>
+    /// <remarks>Built on use: the order of static initializers across the files of a partial class is not defined.</remarks>
+    internal static IReadOnlyList<string> Symbols =>
+    [
+        .. RequiredFunctions, .. NativeUiFunctions, .. ButtonSoundFunctions, .. ChooserFunctions, .. FrameFunctions,
+        .. QuerySlots.Select(slot => slot.Target), WheelDtor, ImageMoveBy,
+        VtableGraphControl, VtableAscendancyControl, VtableAtlasAllocation, VtableAtlasPanel, VtableAscendancyButton,
+        VtableImageElement, VtableSoundDownDelegate, VtableSoundUpDelegate, UiArtAscendancyKey, DatRefState,
+    ];
+
     private const int TreeAtlasPointsBox = 0x1360;          // AtlasPassivePointBackground holding the point-count label (+0x1368)
     private const float AtlasStartArtX = -602f;
     private const float AtlasStartArtY = -613f;
@@ -153,7 +165,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     private const int WidgetGraphNode = 0x298;
     private const int NodeRefSize = 0x18;
     private const int NodeRefId = 0x10;
-    private const int NodeRefCluster = 0x12;
+    // NodeRefId + 2: cluster byte, 0 on main-graph nodes
     private const int NodeRow = 0x08;
     private const int NodeClusterIndex = 0x90;              // -1 on main-graph nodes
 
@@ -168,14 +180,15 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     private const int AscendancyRowSize = 0x8d;
     private const int AscendancyId = 0x00;
 
-    // Native UI data (3.29.3d).
-    private const uint UiArtAscendancyKey = 0x3185128;      // L"Data/UIArtAscendancy.dat" (.rdata), the key UpdateAscendancyWheel uses
+    // Most rows a table can have; a longer one is not a table. PassiveSkills has more than 5700 rows, and its graph ids are u16.
+    private const int MaxPassiveRows = ushort.MaxValue;
+    private const int MaxTableRows = 4096;
+
+    // Native UI data.
     private const int UiArtAscendancyKeyLength = 0x18;
     private const string UiArtAscendancyKeyText = "Data/UIArtAscendancy.dat";
     private const int UiArtAscendancyRowSize = 0x74;
-    private const uint DatRefState = 0x3a6b028;             // u32 the game stores at table+0x38 when it takes a row reference
     private const int TableState = 0x38;
-    private const uint VtableAscendancyButton = 0x3184170; // PassiveSkillGraphAscendancyButton
     private const int ButtonSize = 0x340;
     private const uint ButtonColour = 0x80ff0000;          // UpdateAscendancyWheel: (button+0x228)->vt+8
     private const int ViewButton = 0x1658;
@@ -190,7 +203,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     private const int PanelRefundBox = 0x418;
     private const int PanelGoldBox = 0x428;
     private const int PanelRefundToggle = 0x448;
-    private const float HeaderGap = 15f;                    // DAT_1436ae4a8, the gap FUN_1409dea10 leaves between header boxes
+    private const float HeaderGap = 15f;                    // the gap the game leaves between header boxes
     private static readonly int[] HeaderBoxes = [PanelPointsBox, PanelRefundBox, PanelGoldBox, PanelRefundToggle];
 
     internal const float DefaultCentreX = 0f;
@@ -204,7 +217,11 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     internal const byte FlagRefundable = 8;
 
     private readonly INativeBridge _bridge;
-    private readonly nint _image;
+    private readonly IAddressLibrary _addresses;
+    private readonly nint _graphControl;      // vtables the hooks and the frame check compare with
+    private readonly nint _ascendancyControl;
+    private readonly nint _atlasAllocation;
+    private readonly nint _atlasPanel;
     private readonly Action<string, string, string> _log;
     private readonly object _installGate = new();
     private readonly List<ulong> _trackingHooks = [];
@@ -224,8 +241,9 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     private string? _fault;
     private nint _checkedView;
     private bool _checkedViewOk;
-    private int _busy;
-    private readonly Dictionary<string, string> _lastWait = new(StringComparer.Ordinal);
+    [ThreadStatic]
+    private static bool t_inSessionHook;
+    private readonly Dictionary<string, string> _lastWait = new(StringComparer.Ordinal); // game thread only
     private bool _disposed;
 
     // Native UI, game thread only (except _buttonClicked).
@@ -246,12 +264,16 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     private nint _pointsArt;
     private string? _boxText;
 
-    /// <summary>No checks; use <see cref="TryCreate"/> outside tests.</summary>
-    internal AtlasAscendancyNative(INativeBridge bridge, nint image, Action<string, string, string> log)
+    /// <summary>Resolves the vtables but checks nothing; use <see cref="TryCreate"/> outside tests.</summary>
+    internal AtlasAscendancyNative(INativeBridge bridge, IAddressLibrary addresses, Action<string, string, string> log)
     {
         _bridge = bridge;
-        _image = image;
+        _addresses = addresses;
         _log = log;
+        _graphControl = At(VtableGraphControl);
+        _ascendancyControl = At(VtableAscendancyControl);
+        _atlasAllocation = At(VtableAtlasAllocation);
+        _atlasPanel = At(VtableAtlasPanel);
     }
 
     /// <summary>Whether the stock button and the header points box are enabled (bytes checked, no fault).</summary>
@@ -279,31 +301,35 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             return null;
         }
 
-        AtlasAscendancyNative native = new(bridge, addresses.ImageBase, log);
-        foreach (Fn fn in RequiredFunctions)
+        if (Symbols.FirstOrDefault(name => !addresses.TryResolveAddress(name, out _)) is { } missing)
         {
-            if (!native.MatchesBytes(fn, out string actual))
-            {
-                reason = AtlasAscendancyUnavailable.SignatureMismatch;
-                detail = $"{fn.Name} 0x{0x140000000 + fn.Rva:x} +0x{fn.Offset:x} has {actual}, expected {fn.Bytes}";
-                return null;
-            }
+            reason = AtlasAscendancyUnavailable.UnsupportedClientBuild;
+            detail = $"{missing} is not verified on {addresses.BuildVersion}";
+            return null;
+        }
+
+        AtlasAscendancyNative native = new(bridge, addresses, log);
+        if (native.FirstBytesProblem(RequiredFunctions) is { } mismatch)
+        {
+            reason = AtlasAscendancyUnavailable.SignatureMismatch;
+            detail = mismatch;
+            return null;
         }
 
         foreach (Slot slot in QuerySlots)
         {
-            if (!native.SlotMatches(VtableAtlasAllocation, slot.Index, slot.TargetRva, out nint actual))
+            if (!native.SlotMatches(VtableAtlasAllocation, slot.Index, slot.Target, out nint actual))
             {
                 reason = AtlasAscendancyUnavailable.SignatureMismatch;
-                detail = $"Atlas allocation vtable slot {slot.Index} ({slot.Query}) is 0x{(ulong)actual:x}, expected 0x{0x140000000 + slot.TargetRva:x}";
+                detail = $"Atlas allocation vtable slot {slot.Index} ({slot.Query}) is 0x{(ulong)actual:x}, expected 0x{(ulong)native.At(slot.Target):x}";
                 return null;
             }
         }
 
-        if (!native.SlotMatches(VtableAscendancyControl, WheelDtorSlot, WheelDtorRva, out nint dtorActual))
+        if (!native.SlotMatches(VtableAscendancyControl, WheelDtorSlot, WheelDtor, out nint dtorActual))
         {
             reason = AtlasAscendancyUnavailable.SignatureMismatch;
-            detail = $"wheel vtable slot {WheelDtorSlot} is 0x{(ulong)dtorActual:x}, expected 0x{0x140000000 + WheelDtorRva:x}";
+            detail = $"wheel vtable slot {WheelDtorSlot} is 0x{(ulong)dtorActual:x}, expected 0x{(ulong)native.At(WheelDtor):x}";
             return null;
         }
 
@@ -316,7 +342,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             return null;
         }
 
-        NmStatus skipStatus = shim.SetAtlasRendererSkipVtable(addresses.ImageBase + (nint)VtableAscendancyControl);
+        NmStatus skipStatus = shim.SetAtlasRendererSkipVtable(native._ascendancyControl);
         if (skipStatus != NmStatus.Ok)
         {
             reason = AtlasAscendancyUnavailable.NativeSupportMissing;
@@ -324,10 +350,10 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             return null;
         }
 
-        native._hideStartArt = native.SlotMatches(VtableImageElement, ImageMoveBySlot, ImageMoveByRva, out nint moveBy);
+        native._hideStartArt = native.SlotMatches(VtableImageElement, ImageMoveBySlot, ImageMoveBy, out nint moveBy);
         if (!native._hideStartArt)
         {
-            log("WARN", Category, $"image element vtable slot {ImageMoveBySlot} is 0x{(ulong)moveBy:x}, expected 0x{0x140000000 + ImageMoveByRva:x}; the wheels keep their copy of the Atlas start art");
+            log("WARN", Category, $"image element vtable slot {ImageMoveBySlot} is 0x{(ulong)moveBy:x}, expected 0x{(ulong)native.At(ImageMoveBy):x}; the wheels keep their copy of the Atlas start art");
         }
 
         string? nativeUiProblem = native.CheckNativeUi();
@@ -365,45 +391,39 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     /// <summary>Checks the native UI functions and data; returns the first mismatch or <see langword="null"/>.</summary>
     private string? CheckNativeUi()
     {
-        foreach (Fn fn in NativeUiFunctions)
+        if (FirstBytesProblem(NativeUiFunctions) is { } mismatch)
         {
-            if (!MatchesBytes(fn, out string actual))
-            {
-                return $"{fn.Name} 0x{0x140000000 + fn.Rva:x} has {actual}, expected {fn.Bytes}";
-            }
+            return mismatch;
         }
 
+        nint key = At(UiArtAscendancyKey);
         byte[] expected = Encoding.Unicode.GetBytes(UiArtAscendancyKeyText);
         byte[] buffer = new byte[expected.Length];
         if (expected.Length != UiArtAscendancyKeyLength * 2
-            || !_bridge.TryReadMemory(_image + (nint)UiArtAscendancyKey, buffer) || !buffer.AsSpan().SequenceEqual(expected))
+            || !_bridge.TryReadMemory(key, buffer) || !buffer.AsSpan().SequenceEqual(expected))
         {
-            return $"the UIArtAscendancy key at 0x{0x140000000 + UiArtAscendancyKey:x} is not \"{UiArtAscendancyKeyText}\"";
+            return $"the UIArtAscendancy key at 0x{(ulong)key:x} is not \"{UiArtAscendancyKeyText}\"";
         }
 
-        return TryReadPtr(_image + (nint)VtableAscendancyButton, out nint slot0) && slot0 != 0
-            ? null
-            : $"the ascendancy button vtable 0x{0x140000000 + VtableAscendancyButton:x} is unreadable";
+        nint button = At(VtableAscendancyButton);
+        return TryReadPtr(button, out nint slot0) && slot0 != 0 ? null : $"the ascendancy button vtable 0x{(ulong)button:x} is unreadable";
     }
 
     /// <summary>Checks the click-sound functions and delegate vtables; returns the first mismatch or <see langword="null"/>.</summary>
     private string? CheckButtonSounds()
     {
-        foreach (Fn fn in ButtonSoundFunctions)
+        if (FirstBytesProblem(ButtonSoundFunctions) is { } mismatch)
         {
-            if (!MatchesBytes(fn, out string actual))
-            {
-                return $"{fn.Name} 0x{0x140000000 + fn.Rva:x} has {actual}, expected {fn.Bytes}";
-            }
+            return mismatch;
         }
 
-        foreach ((uint vtable, uint play) in new[] { (VtableSoundDownDelegate, SoundDownRva), (VtableSoundUpDelegate, SoundUpRva) })
+        foreach ((string vtable, string play) in new[] { (VtableSoundDownDelegate, SoundDown), (VtableSoundUpDelegate, SoundUp) })
         {
-            bool sizeOk = SlotMatches(vtable, 1, DelegateEntrySize.Rva, out nint size);
+            bool sizeOk = TryReadPtr(At(vtable) + 8, out nint size) && BytesProblem("entry size", size, DelegateEntrySizeBytes) is null;
             bool callOk = SlotMatches(vtable, 3, play, out nint call);
             if (!sizeOk || !callOk)
             {
-                return $"sound delegate vtable 0x{0x140000000 + vtable:x} slots 1/3 are 0x{(ulong)size:x}/0x{(ulong)call:x}";
+                return $"sound delegate vtable 0x{(ulong)At(vtable):x} slots 1/3 are 0x{(ulong)size:x}/0x{(ulong)call:x}";
             }
         }
 
@@ -429,9 +449,9 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
             try
             {
-                _trackingHooks.Add(_bridge.InstallVtableHookChain(_image + (nint)VtableAscendancyControl, WheelDtorSlot, HookPhase.Pre, 0, OnWheelDtorPre));
-                _trackingHooks.Add(_bridge.InstallInlineHookChainAt(At(UpdateWheel), UpdateWheel.Bytes, HookPhase.Post, 0, OnUpdateWheelPost));
-                _trackingHooks.Add(_bridge.InstallInlineHookChainAt(At(SetSession), SetSession.Bytes, HookPhase.Post, 0, OnSetSessionPost));
+                _trackingHooks.Add(_bridge.InstallVtableHookChain(_ascendancyControl, WheelDtorSlot, HookPhase.Pre, 0, OnWheelDtorPre));
+                _trackingHooks.Add(HookCode(UpdateWheel, HookPhase.Post, OnUpdateWheelPost));
+                _trackingHooks.Add(HookCode(SetSession, HookPhase.Post, OnSetSessionPost));
             }
             catch
             {
@@ -461,8 +481,8 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
             try
             {
-                _clickHooks.Add(_bridge.InstallInlineHookChainAt(At(NodeClickedVirtual), NodeClickedVirtual.Bytes, HookPhase.Pre, 0, OnClickPre));
-                _clickHooks.Add(_bridge.InstallInlineHookChainAt(At(NodeClicked), NodeClicked.Bytes, HookPhase.Pre, 0, OnClickPre));
+                _clickHooks.Add(HookCode(NodeClickedVirtual, HookPhase.Pre, OnClickPre));
+                _clickHooks.Add(HookCode(NodeClicked, HookPhase.Pre, OnClickPre));
             }
             catch
             {
@@ -495,10 +515,10 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
                 foreach (Slot slot in QuerySlots)
                 {
                     Query query = slot.Query;
-                    _wheelHooks.Add(_bridge.InstallVtableHookChain(_image + (nint)VtableAtlasAllocation, slot.Index, HookPhase.Pre, 0, ctx => OnStateQuery(ctx, query)));
+                    _wheelHooks.Add(_bridge.InstallVtableHookChain(_atlasAllocation, slot.Index, HookPhase.Pre, 0, ctx => OnStateQuery(ctx, query)));
                 }
 
-                _wheelHooks.Add(_bridge.InstallInlineHookChainAt(At(NodeHighlight), NodeHighlight.Bytes, HookPhase.Pre, 0, OnHighlightPre));
+                _wheelHooks.Add(HookCode(NodeHighlight, HookPhase.Pre, OnHighlightPre));
             }
             catch
             {
@@ -576,6 +596,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         if (!keepClicks)
         {
             RemoveHooks(_clickHooks);
+            (_bridge as NativeShimBridge)?.SetAtlasRendererSkipVtable(0);
         }
 
         RemoveHooks(_frameHooks);
@@ -669,7 +690,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         }
 
         nint allocation = (nint)Invoke(getAllocation, v);
-        if (allocation == 0 || !TryReadPtr(allocation, out nint allocationVtable) || allocationVtable != _image + (nint)VtableAtlasAllocation)
+        if (allocation == 0 || !TryReadPtr(allocation, out nint allocationVtable) || allocationVtable != _atlasAllocation)
         {
             notReady = $"view allocation 0x{(ulong)allocation:x} is not the Atlas allocation";
             return false;
@@ -696,7 +717,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
         _discoverWait = 30;
         nint panel = _bridge.GetPanelControlHandle(GamePanel.AtlasPassiveTree);
-        if (panel == 0 || !TryReadPtr(panel, out nint panelVtable) || panelVtable != _image + (nint)VtableAtlasPanel)
+        if (panel == 0 || !TryReadPtr(panel, out nint panelVtable) || panelVtable != _atlasPanel)
         {
             return 0;
         }
@@ -747,7 +768,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
             TryReadPtr(element, out nint vtable);
             chain.Add($"0x{(ulong)vtable:x}");
-            if (vtable == _image + (nint)VtableAtlasPanel)
+            if (vtable == _atlasPanel)
             {
                 _checkedViewOk = true;
                 _log("INFO", Category, $"view 0x{(ulong)view:x}: main Atlas tree view (flags 0x{flags:x}, Atlas panel at depth {depth + 1})");
@@ -755,7 +776,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             }
         }
 
-        _log("WARN", Category, $"view 0x{(ulong)view:x}: no Atlas passive panel (0x{0x140000000 + VtableAtlasPanel:x}) among its parents [{string.Join(' ', chain)}]; no wheel");
+        _log("WARN", Category, $"view 0x{(ulong)view:x}: no Atlas passive panel (0x{(ulong)_atlasPanel:x}) among its parents [{string.Join(' ', chain)}]; no wheel");
         return false;
     }
 
@@ -765,9 +786,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     internal ResolveResult Resolve(in AtlasView view, string ascendancyId)
     {
         nint rowsBegin = ReadPtr(view.View + ViewNodeRows);
-        if (!TryReadPtr(rowsBegin + 8, out nint table) || table == 0
-            || !TryReadPtr(table + TableRows, out nint rowVector) || !TryReadPtr(rowVector, out nint begin) || !TryReadPtr(rowVector + 8, out nint end)
-            || begin == 0 || end <= begin || (end - begin) % PassiveRowSize != 0)
+        if (!TryReadPtr(rowsBegin + 8, out nint table) || !TryReadRows(_bridge, table, PassiveRowSize, MaxPassiveRows, out nint begin, out nint end))
         {
             return ResolveResult.Fail("the PassiveSkills table of the Atlas view has an unexpected layout");
         }
@@ -894,7 +913,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         asc[0] = resolved.AscRow;
         asc[1] = resolved.AscTable;
         nint wheel = (nint)Call(WheelCtor, memory, view.Graph, (nint)asc, 0, 0, view.View);
-        if (wheel == 0 || ReadPtr(wheel) != _image + (nint)VtableAscendancyControl)
+        if (wheel == 0 || ReadPtr(wheel) != _ascendancyControl)
         {
             throw new InvalidOperationException($"wheel constructor returned 0x{(ulong)wheel:x} without the wheel vtable");
         }
@@ -989,7 +1008,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             return;
         }
 
-        nint image = _image + (nint)VtableImageElement;
+        nint image = At(VtableImageElement);
         nint compass = 0;
         bool pointsIsChild = false;
         for (nint at = begin; at < end; at += 8)
@@ -1078,7 +1097,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
         // UIArtAscendancy row 0, referenced the way UpdateAscendancyWheel does it (two keys, +1 on the row ref, both refs dropped after the ctor).
         nint* keys = stackalloc nint[4];
-        keys[0] = _image + (nint)UiArtAscendancyKey;
+        keys[0] = At(UiArtAscendancyKey);
         keys[1] = UiArtAscendancyKeyLength;
         keys[2] = keys[0];
         keys[3] = keys[1];
@@ -1104,7 +1123,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
                 rowRef[0] = begin;
                 rowRef[1] = table;
                 Interlocked.Increment(ref *(int*)(table + TableRefCount));
-                *(int*)(table + TableState) = *(int*)(_image + (nint)DatRefState);
+                *(int*)(table + TableState) = *(int*)At(DatRefState);
             }
 
             nint poolHolder = (nint)Call(ControlPool);
@@ -1127,7 +1146,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             Interlocked.Decrement(ref *(int*)(table + TableRefCount));
         }
 
-        if (button == 0 || ReadPtr(button) != _image + (nint)VtableAscendancyButton)
+        if (button == 0 || ReadPtr(button) != At(VtableAscendancyButton))
         {
             throw new InvalidOperationException($"button constructor returned 0x{(ulong)button:x} without the button vtable");
         }
@@ -1147,8 +1166,8 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         {
             try
             {
-                int down = AppendDelegate(button + ElemPressEvent, VtableSoundDownDelegate);
-                int up = AppendDelegate(button + ElemReleaseEvent, VtableSoundUpDelegate);
+                int down = AppendDelegate(button + ElemPressEvent, At(VtableSoundDownDelegate));
+                int up = AppendDelegate(button + ElemReleaseEvent, At(VtableSoundUpDelegate));
                 sounds = $"sounds (+0xa3 {down}, +0xa4 {up} earlier entries)";
             }
             catch (Exception ex)
@@ -1178,13 +1197,13 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
     /// <summary>
     /// Appends a capture-less stock delegate to an element event list the way UpdateAscendancyWheel does for the button
-    /// sounds (0x14099ef4c..0x14099f000, 3.29.3d): get or create the list for the event byte's address, walk to the null
+    /// sounds: get or create the list for the event byte's address, walk to the null
     /// terminator, grow when fewer than 0x18 bytes are left, write {vtable, 0} and a new terminator, then drop the holder
     /// reference. Idempotent: a list that already holds the vtable is left alone. Returns the number of earlier entries.
+    /// Throws, before it writes anything, when the list does not look as expected.
     /// </summary>
-    private int AppendDelegate(nint eventKey, uint vtableRva)
+    internal int AppendDelegate(nint eventKey, nint vtable)
     {
-        nint vtable = _image + (nint)vtableRva;
         nint* shared = stackalloc nint[2];
         shared[0] = 0;
         shared[1] = 0;
@@ -1198,11 +1217,22 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
                 throw new InvalidOperationException($"no event list for 0x{(ulong)eventKey:x}");
             }
 
-            nint start = ReadPtr(list + EventListBegin);
+            (nint start, long capacity) = ReadEventList(list);
             nint p = start;
             int count = 0;
-            for (nint vt = ReadPtr(p); vt != 0; vt = ReadPtr(p))
+            while (true)
             {
+                if (capacity - (p - start) < 8)
+                {
+                    throw new InvalidOperationException($"event list 0x{(ulong)list:x} has no end within its {capacity} bytes");
+                }
+
+                nint vt = ReadPtr(p);
+                if (vt == 0)
+                {
+                    break;
+                }
+
                 if (vt == vtable)
                 {
                     return -1;
@@ -1217,18 +1247,23 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
                 p += (nint)step;
             }
 
-            long capacity = start == list + EventListInline ? EventListInlineCapacity : (long)ReadPtr(list + EventListInline);
             if (capacity - (p - start) < DelegateEntryBytes + 8)
             {
                 nint offset = p - start;
                 Call(EventListGrow, list);
-                start = ReadPtr(list + EventListBegin);
+                (start, capacity) = ReadEventList(list);
                 p = start + offset;
+                if (capacity - offset < DelegateEntryBytes + 8)
+                {
+                    throw new InvalidOperationException($"event list 0x{(ulong)list:x} did not grow: {capacity} bytes, {offset} used");
+                }
             }
 
-            *(nint*)p = vtable;
-            *(nint*)(p + 8) = 0;
-            *(nint*)(p + DelegateEntryBytes) = 0;
+            if (!_bridge.TryWriteMemory(p, MemoryMarshal.AsBytes<nint>([vtable, 0, 0])))
+            {
+                throw new InvalidOperationException($"event list 0x{(ulong)list:x} is not writable");
+            }
+
             return count;
         }
         finally
@@ -1242,6 +1277,15 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
                 }
             }
         }
+    }
+
+    /// <summary>Start and byte capacity of an event list; a grown list keeps its capacity where the inline buffer was.</summary>
+    private (nint Start, long Capacity) ReadEventList(nint list)
+    {
+        nint start = ReadPtr(list + EventListBegin);
+        return start != 0
+            ? (start, start == list + EventListInline ? EventListInlineCapacity : (long)ReadPtr(list + EventListInline))
+            : throw new InvalidOperationException($"event list 0x{(ulong)list:x} has no buffer");
     }
 
     private void SetPosition(nint element, float x, float y)
@@ -1457,7 +1501,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
                 return 0;
             }
 
-            if (TryReadPtr(element, out nint vtable) && vtable == _image + (nint)VtableAtlasPanel)
+            if (TryReadPtr(element, out nint vtable) && vtable == _atlasPanel)
             {
                 return TryReadPtr(element + PanelView, out nint panelView) && panelView == view ? element : 0;
             }
@@ -1511,7 +1555,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         && Volatile.Read(ref _wheelDestroyed) == 0
         && IsMainAtlasView(view, out _, out _)
         && TryReadPtr(view + ViewWheel, out nint slot) && slot == wheel
-        && TryReadPtr(wheel, out nint vtable) && vtable == _image + (nint)VtableAscendancyControl
+        && TryReadPtr(wheel, out nint vtable) && vtable == _ascendancyControl
         && TryReadPtr(wheel + ElemParent, out nint parent) && parent == view;
 
     /// <summary>The allocation the wheel is bound to (changes when the game rebinds the view).</summary>
@@ -1608,11 +1652,12 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
     private void OnSetSessionPost(HookContext ctx)
     {
-        if (Interlocked.Exchange(ref _busy, 1) == 1)
+        if (t_inSessionHook)
         {
-            return;
+            return; // the wheel's own session update, nested in the view's
         }
 
+        t_inSessionHook = true;
         try
         {
             nint view = (nint)ctx.Args[0];
@@ -1647,7 +1692,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         }
         finally
         {
-            Volatile.Write(ref _busy, 0);
+            t_inSessionHook = false;
         }
     }
 
@@ -1664,13 +1709,14 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
         try
         {
+            // One read for the id (u16) and the cluster byte behind it: this runs for every node of the tree.
             nint nodeRef = (nint)ctx.Args[1];
-            if (nodeRef == 0 || *(byte*)(nodeRef + NodeRefCluster) != 0)
+            if (nodeRef == 0 || !TryRead(_bridge, nodeRef + NodeRefId, out uint node) || (byte)(node >> 16) != 0)
             {
                 return;
             }
 
-            int index = *(ushort*)(nodeRef + NodeRefId) - snap.MinId;
+            int index = (ushort)node - snap.MinId;
             if ((uint)index >= (uint)snap.Flags.Length)
             {
                 return;
@@ -1715,20 +1761,12 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
         try
         {
-            nint widget = (nint)ctx.Args[2];
-            nint node = widget != 0 ? *(nint*)(widget + WidgetGraphNode) : 0;
-            if (node == 0 || *(int*)(node + NodeClusterIndex) != -1)
+            if (!TryNodeOfWidget((nint)ctx.Args[2], out ushort id, out bool cluster) || cluster)
             {
                 return;
             }
 
-            nint row = *(nint*)(node + NodeRow);
-            if (row == 0)
-            {
-                return;
-            }
-
-            int index = *(ushort*)(row + PassiveGraphId) - snap.MinId;
+            int index = id - snap.MinId;
             if ((uint)index >= (uint)snap.Flags.Length || (snap.Flags[index] & FlagNode) == 0)
             {
                 return;
@@ -1786,23 +1824,22 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
     /// <summary>A wheel over the Atlas graph (kind 1): the one in the Atlas view or a preview in the choice window.</summary>
     private bool IsAtlasWheel(nint ctrl) =>
-        TryReadPtr(ctrl, out nint vtable) && vtable == _image + (nint)VtableAscendancyControl
+        TryReadPtr(ctrl, out nint vtable) && vtable == _ascendancyControl
             && TryReadPtr(ctrl + ViewGraph, out nint graph) && TryReadI32(graph, out int kind) && kind == 1;
 
     private bool TryNodeOfWidget(nint widget, out ushort id, out bool cluster)
     {
         id = 0;
         cluster = false;
-        if (!TryReadPtr(widget + WidgetGraphNode, out nint node) || node == 0
+        if (widget == 0 || !TryReadPtr(widget + WidgetGraphNode, out nint node) || node == 0
             || !TryReadI32(node + NodeClusterIndex, out int clusterIndex)
             || !TryReadPtr(node + NodeRow, out nint row) || row == 0
-            || !TryReadI32(row + PassiveGraphId, out int raw))
+            || !TryRead(_bridge, row + PassiveGraphId, out id))
         {
             return false;
         }
 
         cluster = clusterIndex != -1;
-        id = (ushort)raw;
         return true;
     }
 
@@ -1812,7 +1849,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     {
         graph = 0;
         session = 0;
-        if (view == 0 || !TryReadPtr(view, out nint vtable) || vtable != _image + (nint)VtableGraphControl)
+        if (view == 0 || !TryReadPtr(view, out nint vtable) || vtable != _graphControl)
         {
             return false;
         }
@@ -1836,8 +1873,8 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
     private nint AscendancyTableOf(nint startRow, nint ascRow)
     {
-        if (!TryReadPtr(startRow + PassiveAscendancyTable, out nint table) || table == 0
-            || !TryReadPtr(table + TableRows, out nint rowVector) || !TryReadPtr(rowVector, out nint begin) || !TryReadPtr(rowVector + 8, out nint end))
+        if (!TryReadPtr(startRow + PassiveAscendancyTable, out nint table)
+            || !TryReadRows(_bridge, table, AscendancyRowSize, MaxTableRows, out nint begin, out nint end))
         {
             return 0;
         }
@@ -1878,9 +1915,17 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         return false;
     }
 
-    private nint At(Fn fn) => _image + (nint)fn.Rva;
+    private nint At(string symbol) => _addresses.ResolveAddress(symbol);
 
-    private ulong Call(Fn fn, params nint[] args) => Invoke(At(fn), args);
+    private string PinnedBytes(string symbol) =>
+        _addresses.TryGetEntry(symbol, out AddressEntry? entry) && entry?.ExpectedBytes is { Length: > 0 } bytes
+            ? bytes
+            : throw new InvalidOperationException($"{symbol} has no pinned bytes");
+
+    private ulong HookCode(string symbol, HookPhase phase, Action<HookContext> callback) =>
+        _bridge.InstallInlineHookChainAt(At(symbol), PinnedBytes(symbol), phase, 0, callback);
+
+    private ulong Call(string symbol, params nint[] args) => Invoke(At(symbol), args);
 
     private ulong Invoke(nint target, params NativeCallArgument[] args) => _bridge.InvokeNativeEx(target, args).RawInt;
 
@@ -1895,51 +1940,57 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         return _bridge.InvokeNativeEx(target, native).RawInt;
     }
 
-    private bool MatchesBytes(Fn fn, out string actual)
+    /// <summary>The first function that does not have its pinned bytes, or <see langword="null"/>.</summary>
+    private string? FirstBytesProblem(IEnumerable<string> functions) =>
+        functions.Select(symbol => BytesProblem(symbol, At(symbol), PinnedBytes(symbol))).FirstOrDefault(problem => problem is not null);
+
+    private string? BytesProblem(string name, nint address, string expected)
     {
-        byte[] expected = Convert.FromHexString(fn.Bytes);
-        byte[] buffer = new byte[expected.Length];
-        if (!_bridge.TryReadMemory(At(fn) + fn.Offset, buffer))
+        byte?[] pattern = PatternScanner.Parse(expected);
+        byte[] actual = new byte[pattern.Length];
+        if (address == 0 || !_bridge.TryReadMemory(address, actual))
         {
-            actual = "<unreadable>";
+            return $"{name} 0x{(ulong)address:x} is unreadable";
+        }
+
+        return pattern.Where((b, i) => b is { } value && value != actual[i]).Any()
+            ? $"{name} 0x{(ulong)address:x} has {Convert.ToHexString(actual).ToLowerInvariant()}, expected {expected}"
+            : null;
+    }
+
+    private bool SlotMatches(string vtable, uint index, string target, out nint actual) =>
+        TryReadPtr(At(vtable) + (nint)(index * 8), out actual) && actual == At(target);
+
+    /// <summary>
+    /// The rows of a loaded client table. Refuses a row vector that is null, reversed, not a whole number of rows or longer
+    /// than <paramref name="maxRows"/>.
+    /// </summary>
+    private static bool TryReadRows(INativeBridge bridge, nint table, int rowSize, int maxRows, out nint begin, out nint end)
+    {
+        begin = 0;
+        end = 0;
+        if (table == 0 || !TryRead(bridge, table + TableRows, out nint vector) || vector == 0
+            || !TryRead(bridge, vector, out begin) || !TryRead(bridge, vector + 8, out end) || begin == 0)
+        {
             return false;
         }
 
-        actual = Convert.ToHexString(buffer).ToLowerInvariant();
-        return buffer.AsSpan().SequenceEqual(expected);
+        ulong first = (ulong)begin, last = (ulong)end;
+        return last > first && (last - first) % (uint)rowSize == 0 && (last - first) / (uint)rowSize <= (uint)maxRows;
     }
 
-    private bool SlotMatches(uint vtableRva, uint index, uint targetRva, out nint actual)
+    private static bool TryRead<T>(INativeBridge bridge, nint address, out T value) where T : unmanaged
     {
-        actual = 0;
-        return TryReadPtr(_image + (nint)vtableRva + (nint)(index * 8), out actual) && actual == _image + (nint)targetRva;
+        value = default;
+        return address != 0 && bridge.TryReadMemory(address, MemoryMarshal.AsBytes(new Span<T>(ref value)));
     }
 
-    private bool TryReadPtr(nint address, out nint value)
-    {
-        Span<byte> buffer = stackalloc byte[8];
-        if (address == 0 || !_bridge.TryReadMemory(address, buffer))
-        {
-            value = 0;
-            return false;
-        }
+    private static bool TryWrite<T>(INativeBridge bridge, nint address, T value) where T : unmanaged =>
+        address != 0 && bridge.TryWriteMemory(address, MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in value)));
 
-        value = (nint)BitConverter.ToInt64(buffer);
-        return true;
-    }
+    private bool TryReadPtr(nint address, out nint value) => TryRead(_bridge, address, out value);
 
-    private bool TryReadI32(nint address, out int value)
-    {
-        Span<byte> buffer = stackalloc byte[4];
-        if (address == 0 || !_bridge.TryReadMemory(address, buffer))
-        {
-            value = 0;
-            return false;
-        }
-
-        value = BitConverter.ToInt32(buffer);
-        return true;
-    }
+    private bool TryReadI32(nint address, out int value) => TryRead(_bridge, address, out value);
 
     private nint ReadPtr(nint address) =>
         TryReadPtr(address, out nint value) ? value : throw new InvalidOperationException($"unreadable pointer at 0x{(ulong)address:x}");
@@ -1954,7 +2005,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         }
     }
 
-    private readonly HashSet<string> _loggedKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _loggedKeys = new(StringComparer.Ordinal); // game thread only, like every LogOnce caller
 
     private void LogOnce(string key, string level, string message)
     {

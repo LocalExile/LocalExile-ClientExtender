@@ -18,15 +18,15 @@ namespace LocalExile.Client.Host.Services;
 /// </remarks>
 internal sealed unsafe partial class AtlasAscendancyNative
 {
-    private static readonly Fn ChooserPopulate = new("AscendancyClassSelectorWindow::Populate", 0x0b6da40, "488bc448895810488948085556574154415541564157488d");
-    private static readonly Fn ChooserConfirm = new("AscendancyClassSelectorWindow::OnAscend", 0x0b6f890, "48895c24084889742420574881ec900000000f29b4248000");
-    private static readonly Fn ChooserEntryButtons = new("AscendancyClassSelectorEntry::BuildButtons", 0x0b69eb0, "488bc4488958205556574154415541564157488d68a14881");
-    private static readonly Fn ChooserTreeRef = new("PassiveSkillTreeOfSession", 0x1ecc000, "48895c2410574883ec700f29742460488bda83b9d0000000");
+    private const string ChooserPopulate = "ui.ascendancy_selector_populate";
+    private const string ChooserConfirm = "ui.ascendancy_selector_confirm";
+    private const string ChooserEntryButtons = "ui.ascendancy_selector_entry_buttons";
+    private const string ChooserTreeRef = "world.passive_tree_of_session";
     // Pinned for its first instructions: mov r9, [rcx+0x7f0] (the window) and mov eax, [r9+0x1e8] (its visible flags).
-    private static readonly Fn ChooserOpen = new("InGameUI::OpenAscendancyClassSelector", 0x0dcb330, "40534883ec204c8b89f0070000488bd9418b81e8010000c1");
-    private static readonly Fn UiSetVisible = new("ui.set_visible", 0x18b0a30, "40534883ec20488bd98b89e80100008bc1c1e80b24013ac2");
+    private const string ChooserOpen = "ui.ingame_open_ascendancy_selector";
+    private const string UiSetVisible = "ui.set_visible";
 
-    internal static readonly Fn[] ChooserFunctions = [ChooserPopulate, ChooserConfirm, ChooserEntryButtons, ChooserTreeRef, ChooserOpen, UiSetVisible];
+    private static readonly string[] ChooserFunctions = [ChooserPopulate, ChooserConfirm, ChooserEntryButtons, ChooserTreeRef, ChooserOpen, UiSetVisible];
 
     private const int UiChooserWindow = 0x7f0;   // InGameUI -> AscendancyClassSelectorWindow
     private const int UiGame = 0x2c8;            // InGameUI -> game object
@@ -63,18 +63,7 @@ internal sealed unsafe partial class AtlasAscendancyNative
     }
 
     /// <summary>Checks the chooser functions; returns the first mismatch or <see langword="null"/>.</summary>
-    private string? CheckChooser()
-    {
-        foreach (Fn fn in ChooserFunctions)
-        {
-            if (!MatchesBytes(fn, out string actual))
-            {
-                return $"{fn.Name} 0x{0x140000000 + fn.Rva:x} has {actual}, expected {fn.Bytes}";
-            }
-        }
-
-        return null;
-    }
+    private string? CheckChooser() => FirstBytesProblem(ChooserFunctions);
 
     private void EnsureChooserHooks()
     {
@@ -93,9 +82,9 @@ internal sealed unsafe partial class AtlasAscendancyNative
             try
             {
                 // Confirm first: once any chooser hook exists, Atlas rows never reach the stock confirm.
-                _chooserHooks.Add(_bridge.InstallInlineHookChainAt(At(ChooserConfirm), ChooserConfirm.Bytes, HookPhase.Pre, 0, OnChooserConfirmPre));
-                _chooserHooks.Add(_bridge.InstallInlineHookChainAt(At(ChooserTreeRef), ChooserTreeRef.Bytes, HookPhase.Post, 0, OnChooserTreeRefPost));
-                _chooserHooks.Add(_bridge.InstallInlineHookChainAt(At(ChooserEntryButtons), ChooserEntryButtons.Bytes, HookPhase.Pre, 0, OnChooserEntryButtonsPre));
+                _chooserHooks.Add(HookCode(ChooserConfirm, HookPhase.Pre, OnChooserConfirmPre));
+                _chooserHooks.Add(HookCode(ChooserTreeRef, HookPhase.Post, OnChooserTreeRefPost));
+                _chooserHooks.Add(HookCode(ChooserEntryButtons, HookPhase.Pre, OnChooserEntryButtonsPre));
             }
             catch
             {
@@ -244,7 +233,7 @@ internal sealed unsafe partial class AtlasAscendancyNative
     }
 
     /// <summary>
-    /// Puts an entry's preview wheel over the entry. The view's placement function (FUN_140998650, run once when populate
+    /// Puts an entry's preview wheel over the entry. The view's placement function (run once when populate
     /// binds the session) puts a wheel over the Atlas graph (graph type 1) 1000 units below its parent's centre, which suits
     /// the Atlas panel; in this window it drew the wheel about 250 px below its entry and buttons at 1600x900. The preview
     /// is scaled to exactly the entry's size, so its place is the entry's origin.
@@ -253,7 +242,7 @@ internal sealed unsafe partial class AtlasAscendancyNative
     {
         error = null;
         if (!TryReadPtr(entry + ChooserEntryPreview, out nint wheel) || wheel == 0
-            || !TryReadPtr(wheel, out nint vtable) || vtable != _image + (nint)VtableAscendancyControl
+            || !TryReadPtr(wheel, out nint vtable) || vtable != _ascendancyControl
             || !TryReadPtr(wheel + ElemParent, out nint parent) || parent != entry)
         {
             error = "the entry has no preview wheel of its own at +0x600";
@@ -343,9 +332,8 @@ internal sealed unsafe partial class AtlasAscendancyNative
         rows = [];
         error = null;
         nint rowsBegin = ReadPtr(view.View + ViewNodeRows);
-        if (!TryReadPtr(rowsBegin + 8, out nint passives) || passives == 0
-            || !TryReadPtr(passives + TableRows, out nint passiveVector) || !TryReadPtr(passiveVector, out nint pBegin) || !TryReadPtr(passiveVector + 8, out nint pEnd)
-            || pBegin == 0 || pEnd <= pBegin || (pEnd - pBegin) % PassiveRowSize != 0)
+        if (!TryReadPtr(rowsBegin + 8, out nint passives)
+            || !TryReadRows(_bridge, passives, PassiveRowSize, MaxPassiveRows, out nint pBegin, out nint pEnd))
         {
             error = "the PassiveSkills table of the Atlas view has an unexpected layout";
             return false;
@@ -362,8 +350,7 @@ internal sealed unsafe partial class AtlasAscendancyNative
             }
         }
 
-        if (ascTable == 0 || !TryReadPtr(ascTable + TableRows, out nint vector) || !TryReadPtr(vector, out nint begin) || !TryReadPtr(vector + 8, out nint end)
-            || begin == 0 || end <= begin || (end - begin) % AscendancyRowSize != 0)
+        if (!TryReadRows(_bridge, ascTable, AscendancyRowSize, MaxTableRows, out nint begin, out nint end))
         {
             error = "the Ascendancy table was not found or has an unexpected layout";
             return false;
@@ -420,9 +407,8 @@ internal sealed unsafe partial class AtlasAscendancyNative
         }
 
         Interlocked.Decrement(ref *(int*)(table + TableRefCount));
-        if (!TryReadPtr(table + TableRows, out nint vector) || !TryReadPtr(vector, out nint begin) || !TryReadPtr(vector + 8, out nint end)
-            || begin == 0 || end <= begin || (end - begin) % TreeRowSize != 0 || stock < begin || stock >= end || (stock - begin) % TreeRowSize != 0
-            || (end - begin) / TreeRowSize <= TreeRowAtlas)
+        if (!TryReadRows(_bridge, table, TreeRowSize, MaxTableRows, out nint begin, out nint end)
+            || stock < begin || stock >= end || (stock - begin) % TreeRowSize != 0 || (end - begin) / TreeRowSize <= TreeRowAtlas)
         {
             error = "the PassiveSkillTrees table has an unexpected layout";
             return false;
@@ -459,9 +445,8 @@ internal sealed unsafe partial class AtlasAscendancyNative
 
             nint result = (nint)ctx.Args[1];
             // Only the row changes; the table (and the reference the caller releases) stays the session's.
-            if (result != 0 && *(nint*)(result + 8) == scope.TreeTable)
+            if (result != 0 && TryReadPtr(result + 8, out nint table) && table == scope.TreeTable && TryWrite(_bridge, result, scope.AtlasTree))
             {
-                *(nint*)result = scope.AtlasTree;
                 scope.TreeRedirects++;
             }
         }
@@ -487,8 +472,10 @@ internal sealed unsafe partial class AtlasAscendancyNative
                 return;
             }
 
-            *(byte*)(entry + ChooserEntryCanChange) = scope.CanChange ? (byte)1 : (byte)0;
-            scope.ButtonOverrides++;
+            if (TryWrite(_bridge, entry + ChooserEntryCanChange, scope.CanChange ? (byte)1 : (byte)0))
+            {
+                scope.ButtonOverrides++; // OpenChooser refuses the window when an entry is missing here
+            }
         }
         catch (Exception ex)
         {
@@ -510,7 +497,7 @@ internal sealed unsafe partial class AtlasAscendancyNative
         ctx.SkipOriginal = true;
         try
         {
-            Call(UiSetVisible, window, 0); // what the stock confirm does after sending
+            Call(UiSetVisible, window, 0); // the stock confirm's own last call; LECE hooks neither it nor what it calls
             TryReadString(TryReadPtr(row + AscendancyId, out nint idText) ? idText : 0, out string id);
             byte mode = 0;
             nint view = Volatile.Read(ref _view);
