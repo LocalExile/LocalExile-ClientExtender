@@ -1005,6 +1005,27 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Registers a click callback for custom Central Atlas widgets.</summary>
     IDisposable RegisterAtlasWidgetClickCallback(Action<uint> onClick) => NoopDisposable.Instance;
+
+    /// <summary><see langword="true"/> when the bridge supports Atlas cluster jewel registration on PoE 3.29.3d.</summary>
+    bool SupportsAtlasClusterRegistration => false;
+
+    /// <summary>Registers an Atlas cluster AlsoGrant stat forwarding pair (<c>reusedStatId</c> -&gt; <c>targetStatId</c>).</summary>
+    NmStatus RegisterAtlasClusterAlsoGrant(uint reusedStatId, uint targetStatId) => NmStatus.ErrNotInitialized;
+
+    /// <summary>Clears all registered Atlas cluster AlsoGrant stat forwarding pairs.</summary>
+    NmStatus ClearAtlasClusterAlsoGrants() => NmStatus.ErrNotInitialized;
+
+    /// <summary>Registers an Atlas cluster empty-node rewrite rule (<c>sourcePrefix</c> -&gt; <c>targetNodeId</c>).</summary>
+    NmStatus RegisterAtlasClusterEmptyNodeRewrite(string sourcePrefix, string targetNodeId) => NmStatus.ErrNotInitialized;
+
+    /// <summary>Clears all registered Atlas cluster empty-node rewrite rules.</summary>
+    NmStatus ClearAtlasClusterEmptyNodeRewrites() => NmStatus.ErrNotInitialized;
+
+    /// <summary>Sets the custom 1-based Stats.dat marker stat id used to classify Atlas cluster jewels (<c>0</c> is a no-op).</summary>
+    NmStatus SetAtlasClusterMarkerStatId(uint statId) => NmStatus.ErrNotInitialized;
+
+    /// <summary>Gets the current Atlas cluster jewel marker stat id (<c>0</c> when disabled or unavailable).</summary>
+    uint GetAtlasClusterMarkerStatId() => 0;
 }
 
 /// <summary>
@@ -5077,11 +5098,30 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     internal delegate* unmanaged[Cdecl]<void*, int*, NmStatus> ComboBoxGetDropHeightOverride { get; set; }
     internal delegate* unmanaged[Cdecl]<void*, int, NmStatus> ComboBoxSetDropHeightOverride { get; set; }
 
-    private static nint ResolveClientHostExport(string name) =>
-        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
-        NativeLibrary.TryGetExport(module, name, out nint export)
+    private static nint s_clientHostModule;
+
+    private static nint ResolveClientHostExport(string name)
+    {
+        nint module = Volatile.Read(ref s_clientHostModule);
+        if (module == nint.Zero)
+        {
+            if (!NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out module))
+            {
+                return nint.Zero;
+            }
+
+            nint existing = Interlocked.CompareExchange(ref s_clientHostModule, module, nint.Zero);
+            if (existing != nint.Zero)
+            {
+                NativeLibrary.Free(module);
+                module = existing;
+            }
+        }
+
+        return NativeLibrary.TryGetExport(module, name, out nint export)
             ? export
             : nint.Zero;
+    }
 
     /// <inheritdoc/>
     public bool TryCloseNativeUiComboBoxDropDown(nint comboBoxControl)

@@ -1941,7 +1941,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     }
 
     /// <summary>The first function that does not have its pinned bytes, or <see langword="null"/>.</summary>
-    private string? FirstBytesProblem(IEnumerable<string> functions) =>
+    internal string? FirstBytesProblem(IEnumerable<string> functions) =>
         functions.Select(symbol => BytesProblem(symbol, At(symbol), PinnedBytes(symbol))).FirstOrDefault(problem => problem is not null);
 
     private string? BytesProblem(string name, nint address, string expected)
@@ -1953,6 +1953,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             return $"{name} 0x{(ulong)address:x} is unreadable";
         }
 
+        _bridge.ReadOriginalCode(address, actual); // under a hook of the shim or of another mod, the code the game shipped
         return pattern.Where((b, i) => b is { } value && value != actual[i]).Any()
             ? $"{name} 0x{(ulong)address:x} has {Convert.ToHexString(actual).ToLowerInvariant()}, expected {expected}"
             : null;

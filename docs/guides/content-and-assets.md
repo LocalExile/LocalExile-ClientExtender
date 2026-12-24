@@ -638,7 +638,7 @@ A `PassiveSkills` patch follows these rules as soon as one appended row sets `As
 - Each ascendancy has exactly one row with `IsAscendancyStartingNode` and at most 128 rows. The largest 3.29.3d ascendancy has 104.
 - New rows follow the stock rows in mod order (dependencies first, then mod ID), and in file order within a mod. The localized variants get the new rows with the English text, as for `Ascendancy`.
 
-Waypoint installs such a patch and publishes the merged table to the runtime `.merged-cache` with the other rows of `content-row-map.json`. The server then needs the mod to join. If another mod's `PassiveSkills` patch in the same merge is offline-only, the whole merge stays offline.
+Waypoint installs such a patch and publishes the merged table to the runtime `.merged-cache` with the other rows of `content-row-map.json`. The server then needs the mod to join. The node layout and the wheels are verified on 3.29.3d only, and the merge does not check the client build, so do not ship such a patch for 3.29.3c. If another mod's `PassiveSkills` patch in the same merge is offline-only, the whole merge stays offline.
 
 ### Atlas ascendancy frames (`PassiveSkillTreeUIArtAscendancy`)
 

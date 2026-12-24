@@ -142,6 +142,23 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
         });
     }
 
+    [Fact]
+    public void PinnedBytes_AreCheckedUnderAHookOfTheShim()
+    {
+        // The shim's Atlas cluster hooks patch this function before the host looks at it.
+        const string symbol = "ui.passive_graph_bind_allocation";
+        Assert.True(_addresses.TryGetEntry(symbol, out AddressEntry? entry));
+        byte before = Marshal.ReadByte(Address(symbol));
+        _bridge.InstallInlineHookChainAt(Address(symbol), entry!.ExpectedBytes!, HookPhase.Pre, 0, _ => { });
+
+        Assert.NotEqual(before, Marshal.ReadByte(Address(symbol)));
+        Assert.Null(_native.FirstBytesProblem([symbol]));
+
+        const string changed = "ui.passive_graph_refresh_nodes";
+        Marshal.WriteByte(Address(changed), 0xcc);
+        Assert.StartsWith(changed, _native.FirstBytesProblem([symbol, changed]), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("3.29.3c.json")]
     [InlineData("3.29.3c-328126.json")]

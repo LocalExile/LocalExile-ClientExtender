@@ -3279,6 +3279,39 @@ NM_API nm_status_t NM_CALL nm_atlas_widget_set_click_callback(
     void*                    user_data);
 NM_API uint8_t NM_CALL nm_atlas_widgets_is_ready(void);
 
+/* Atlas Cluster Jewel Generic Registration API.
+ * Allows mods to register data-driven also-grant stat remappings, empty-node
+ * rewrite rules, and the Atlas cluster marker stat ID without hardcoding mod
+ * content in the native shim. All rule tables start empty; marker stat ID
+ * defaults to 0 (disabled; set to a non-zero custom 1-based Stats.dat ID to enable).
+ *
+ * Caps:
+ *   - also-grant entries are unbounded (deterministic ordered registration, matching Core #2579)
+ *   - max 64 empty-node rewrite rules (NM_ERR_QUEUE_FULL when full)
+ *   - max 128 UTF-16 code units / characters for source_prefix_utf8 and target_node_id_utf8
+ *
+ * Conflict semantics:
+ *   - register_also_grant layers registrations in deterministic sequence order (default rank 0;
+ *     last writer wins per reused_stat_id), matching Core #2579 sequence tie-breaking.
+ *   - set_marker_stat_id treats 0 as a no-op (NM_OK) and records non-zero values with
+ *     last-writer-wins semantics for the session; there is no exported per-override pop API,
+ *     and registrations are cleared on host reset/teardown (atlas_cluster_reset_registrations),
+ *     matching the session-scoped lifecycle of nm_atlas_cluster_register_also_grant.
+ *   - reused_stat_id == 0, target_stat_id == 0, or reused_stat_id == target_stat_id returns NM_ERR_INVALID_ARG.
+ *   - Empty/null strings, invalid UTF-8, or strings exceeding 128 chars return NM_ERR_INVALID_ARG.
+ *   - Allocation failures return NM_ERR_ALLOC_FAILED. */
+NM_API nm_status_t NM_CALL nm_atlas_cluster_register_also_grant(
+    uint32_t reused_stat_id,
+    uint32_t target_stat_id);
+NM_API nm_status_t NM_CALL nm_atlas_cluster_clear_also_grants(void);
+NM_API nm_status_t NM_CALL nm_atlas_cluster_register_empty_node_rewrite(
+    const char* source_prefix_utf8,
+    const char* target_node_id_utf8);
+NM_API nm_status_t NM_CALL nm_atlas_cluster_clear_empty_node_rewrites(void);
+NM_API nm_status_t NM_CALL nm_atlas_cluster_set_marker_stat_id(uint32_t stat_id);
+/* Returns 0 when uninitialized or when the marker stat ID is disabled. */
+NM_API uint32_t    NM_CALL nm_atlas_cluster_get_marker_stat_id(void);
+
 /* Graph controls with this vtable are not tracked as the Atlas tree's renderer when they are bound to the Atlas graph
  * (an ascendancy wheel placed on the tree). NULL clears it. Optional export: resolve it by name. */
 NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable);

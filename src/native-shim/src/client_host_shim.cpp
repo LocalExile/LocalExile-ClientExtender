@@ -555,20 +555,31 @@ static nm_status_t initialize_for_build(
 
     s.initialized = false;
     ++s.startup.epoch;
-    if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    bool teardown_ok = true;
+    if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) teardown_ok = false;
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
     nativemods::atlas_widget_clear_all();
-    // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
-    if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
-    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     LiveAudioManager::stop_game_studio_capture();
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
     s.phase4.reset(&s.hooks);
-    s.phase2.reset(&s.hooks);
+    // Reset phase2 BEFORE uninstall_atlas_cluster_hooks so frame.area_loading_enter stops calling
+    // atlas_cluster_on_area_loading_enter() before Atlas cluster hooks tear down.
+    if (!s.phase2.reset(&s.hooks)) teardown_ok = false;
+    // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
+    if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) teardown_ok = false;
+    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) teardown_ok = false;
     s.phase1.reset(&s.hooks);
     s.live_hooks.reset(&s.hooks);
+    // Reset non-hook subsystems regardless of teardown_ok, but never call remove_all() or free
+    // live trampoline/stub pages while a partial uninstall could still have in-flight threads.
+    s.frame_queue.clear();
+    s.audio.reset();
+    s.channels.clear();
+    s.allocator.reset();
+    s.clr.reset();
+    if (!teardown_ok) return NM_ERR_ALLOC_FAILED;
     s.hooks.remove_all();
     s.frame_hook_handle = NM_HOOK_INVALID;
     if (s.frame_stub_page) {
@@ -580,11 +591,6 @@ static nm_status_t initialize_for_build(
     g_live_frame_count.store(0, std::memory_order_relaxed);
     g_auto_clr_triggered.store(false, std::memory_order_release);
 #endif
-    s.frame_queue.clear();
-    s.audio.reset();
-    s.channels.clear();
-    s.allocator.reset();
-    s.clr.reset();
 
     s.build_id = build_id;
     s.image_base = image_base;
@@ -667,29 +673,25 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     std::lock_guard<std::mutex> lock(s.init_mutex);
     s.initialized = false;
     ++s.startup.epoch;
-    if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) return NM_ERR_ALLOC_FAILED;
+    bool teardown_ok = true;
+    if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) teardown_ok = false;
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
     nativemods::atlas_widget_clear_all();
-    // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
-    if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) return NM_ERR_ALLOC_FAILED;
-    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) return NM_ERR_ALLOC_FAILED;
     LiveAudioManager::stop_game_studio_capture();
     s.phase6.reset(&s.hooks);
     s.phase5.reset(&s.hooks);
     overlay::OverlayRuntime::instance().shutdown();
     s.phase4.reset(&s.hooks);
-    s.phase2.reset(&s.hooks);
+    // Reset phase2 BEFORE uninstall_atlas_cluster_hooks so frame.area_loading_enter stops calling
+    // atlas_cluster_on_area_loading_enter() before Atlas cluster hooks tear down.
+    if (!s.phase2.reset(&s.hooks)) teardown_ok = false;
+    // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
+    if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) teardown_ok = false;
+    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) teardown_ok = false;
     s.phase1.reset(&s.hooks);
     s.live_hooks.reset(&s.hooks);
-    s.hooks.remove_all();
-    s.frame_hook_handle = NM_HOOK_INVALID;
-    if (s.frame_stub_page) {
-        HookEngine::free_exec_page(s.frame_stub_page, 4096);
-        s.frame_stub_page = nullptr;
-    }
-#if defined(_WIN32)
-    g_frame_trampoline.reset();
-#endif
+    // Reset non-hook subsystems regardless of teardown_ok, but never call remove_all() or free
+    // live trampoline/stub pages while a partial uninstall could still have in-flight threads.
     s.frame_queue.clear();
     s.audio.reset();
     s.channels.clear();
@@ -700,6 +702,16 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
     s.image_base = 0;
     s.image_size = 0;
     std::memset(s.exe_sha256, 0, sizeof(s.exe_sha256));
+    if (!teardown_ok) return NM_ERR_ALLOC_FAILED;
+    s.hooks.remove_all();
+    s.frame_hook_handle = NM_HOOK_INVALID;
+    if (s.frame_stub_page) {
+        HookEngine::free_exec_page(s.frame_stub_page, 4096);
+        s.frame_stub_page = nullptr;
+    }
+#if defined(_WIN32)
+    g_frame_trampoline.reset();
+#endif
     return NM_OK;
 }
 
@@ -2658,6 +2670,47 @@ NM_API nm_status_t NM_CALL nm_atlas_widget_set_click_callback(
 NM_API uint8_t NM_CALL nm_atlas_widgets_is_ready(void) {
     if (!state().initialized) return 0u;
     return atlas_widgets_is_ready() ? 1u : 0u;
+}
+
+NM_API nm_status_t NM_CALL nm_atlas_cluster_register_also_grant(
+    uint32_t reused_stat_id,
+    uint32_t target_stat_id) {
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
+    return atlas_cluster_register_also_grant(reused_stat_id, target_stat_id);
+}
+
+NM_API nm_status_t NM_CALL nm_atlas_cluster_clear_also_grants(void) {
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
+    atlas_cluster_clear_also_grants();
+    return NM_OK;
+}
+
+NM_API nm_status_t NM_CALL nm_atlas_cluster_register_empty_node_rewrite(
+    const char* source_prefix_utf8,
+    const char* target_node_id_utf8) {
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
+    return atlas_cluster_register_empty_node_rewrite(source_prefix_utf8, target_node_id_utf8);
+}
+
+NM_API nm_status_t NM_CALL nm_atlas_cluster_clear_empty_node_rewrites(void) {
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
+    atlas_cluster_clear_empty_node_rewrites();
+    return NM_OK;
+}
+
+NM_API nm_status_t NM_CALL nm_atlas_cluster_set_marker_stat_id(uint32_t stat_id) {
+    auto lock = enter_widget_mutation();
+    if (!lock) return NM_ERR_NOT_INITIALIZED;
+    return atlas_cluster_set_marker_stat_id(stat_id) ? NM_OK : NM_ERR_ALLOC_FAILED;
+}
+
+NM_API uint32_t NM_CALL nm_atlas_cluster_get_marker_stat_id(void) {
+    if (!state().initialized) return 0u;
+    return atlas_cluster_get_marker_stat_id();
 }
 
 NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable) {

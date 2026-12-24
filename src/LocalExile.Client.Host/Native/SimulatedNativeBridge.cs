@@ -4877,6 +4877,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         lock (_actionGate) { _aliases.Clear(); _adapters.Clear(); _projectiles.Clear(); _animations.Clear(); }
         lock (_gate)
         {
+            ClearSimAtlasClusterStateLocked();
             foreach (nint ptr in _allocatedBuffers)
             {
                 if (ptr != nint.Zero)

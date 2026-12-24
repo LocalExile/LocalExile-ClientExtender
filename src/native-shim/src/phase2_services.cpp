@@ -2,6 +2,7 @@
 #include "phase2_services.hpp"
 
 #include "address_table.hpp"
+#include "atlas_cluster_jewels.hpp"
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
@@ -870,13 +871,16 @@ void Phase2Services::install_live_hooks(
         g_orig_client_world_init_area.slot(),
         &init_area_trampoline_,
         &init_area_hook_handle_);
+    const bool ok_load_en   = arm_chain("frame.area_loading_enter",     NM_HOOK_PHASE_PRE,
+        +[](nm_hook_context_t*, void*) { atlas_cluster_on_area_loading_enter(); });
     const bool ok_load_lv   = arm_chain("frame.area_loading_leave",     NM_HOOK_PHASE_POST, &hook_area_loading_leave_post);
     const bool ok_ig_leave  = arm_chain("frame.ingame_state_leave",     NM_HOOK_PHASE_PRE,  &hook_ingame_state_leave_pre_area);
     const bool ok_flt_load  = arm_chain("items.filter_notify_loaded",   NM_HOOK_PHASE_POST, &hook_filter_notify_loaded_post);
 
     logger_logf("INFO",
-                "[PHASE2] Armed live hooks (init_area=%s area_load_leave=%s ig_leave=%s filter_loaded=%s)",
+                "[PHASE2] Armed live hooks (init_area=%s area_load_en=%s area_load_leave=%s ig_leave=%s filter_loaded=%s)",
                 ok_init_area ? "OK" : "SKIP",
+                ok_load_en   ? "OK" : "SKIP",
                 ok_load_lv   ? "OK" : "SKIP",
                 ok_ig_leave  ? "OK" : "SKIP",
                 ok_flt_load  ? "OK" : "SKIP");
@@ -885,27 +889,41 @@ void Phase2Services::install_live_hooks(
 #endif
 }
 
-void Phase2Services::reset(HookEngine* hooks) {
+bool Phase2Services::reset(HookEngine* hooks) {
     // Restore stock camera zoom override (-1.0f) if modified during this session.
     if (zoom_override_modified_) {
         (void)camera_set_zoom_override(-1.0f);
         zoom_override_modified_ = false;
     }
 
+    bool ok = true;
     if (hooks) {
         if (init_area_hook_handle_ != NM_HOOK_INVALID) {
-            (void)hooks->remove(init_area_hook_handle_);
+            if (hooks->remove(init_area_hook_handle_) == NM_OK) {
+                init_area_hook_handle_ = NM_HOOK_INVALID;
+            } else {
+                ok = false;
+            }
         }
-        for (nm_hook_handle_t h : installed_handles_) {
-            (void)hooks->remove(h);
+        size_t write = 0;
+        for (size_t i = 0; i < installed_handles_.size(); ++i) {
+            const nm_hook_handle_t h = installed_handles_[i];
+            if (hooks->remove(h) != NM_OK) {
+                ok = false;
+                installed_handles_[write++] = h;
+            }
         }
+        installed_handles_.resize(write);
+    } else {
+        init_area_hook_handle_ = NM_HOOK_INVALID;
+        installed_handles_.clear();
     }
-    init_area_hook_handle_ = NM_HOOK_INVALID;
-    init_area_trampoline_ = nullptr;
-    installed_handles_.clear();
+    if (ok) {
+        init_area_trampoline_ = nullptr;
 #if defined(_WIN32)
-    g_orig_client_world_init_area.reset();
+        g_orig_client_world_init_area.reset();
 #endif
+    }
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;
     allocator_ = nullptr;
@@ -922,6 +940,7 @@ void Phase2Services::reset(HookEngine* hooks) {
     }
     g_has_area_cb.store(false, std::memory_order_release);
     g_has_filter_reload_cb.store(false, std::memory_order_release);
+    return ok;
 }
 
 // --- World (0.4.0) ---
