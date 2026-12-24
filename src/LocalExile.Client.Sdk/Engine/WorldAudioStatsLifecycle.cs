@@ -59,6 +59,8 @@ public interface IAudioService
     /// <summary>
     /// Plays an FMOD event or <c>.ogg</c> sound anchored at a 3D world coordinate using live camera-distance attenuation.
     /// Automatically updated each frame on the game thread and stopped when the owning mod unloads.
+    /// Native <c>.ogg</c> 3D audio uses FMOD Core 2.03 default left-handed mode (<c>FMOD_INIT_NORMAL = 0x0</c>)
+    /// with true PoE <c>world_up = (0, 0, -1)</c>, matching all three camera axes (right, up, forward) in PoE's Z-down world.
     /// </summary>
     /// <param name="pathOrEvent">Virtual <c>.ogg</c> file path or FMOD Studio event path.</param>
     /// <param name="x">World X coordinate.</param>

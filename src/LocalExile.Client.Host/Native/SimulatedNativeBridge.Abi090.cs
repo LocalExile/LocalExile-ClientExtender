@@ -538,9 +538,37 @@ public sealed partial class SimulatedNativeBridge
         }
     }
 
+    private int _getCameraStateCalls;
+    private int _setAudioListener3dCalls;
+    internal int GetCameraStateCalls => Volatile.Read(ref _getCameraStateCalls);
+    internal int SetAudioListener3dCalls => Volatile.Read(ref _setAudioListener3dCalls);
+    private volatile bool _failNextSetAudioListener3d;
+    private volatile bool _failPlayAudio;
+    private volatile bool _failPlayAudio3d;
+    private volatile Action<float, float, float>? _onBeforeSetAudioListener3d;
+    private volatile Action? _onBeforeGetCameraState;
+    internal bool FailNextSetAudioListener3d { get => _failNextSetAudioListener3d; set => _failNextSetAudioListener3d = value; }
+    internal bool FailPlayAudio { get => _failPlayAudio; set => _failPlayAudio = value; }
+    internal bool FailPlayAudio3d { get => _failPlayAudio3d; set => _failPlayAudio3d = value; }
+    internal Action<float, float, float>? OnBeforeSetAudioListener3d { get => _onBeforeSetAudioListener3d; set => _onBeforeSetAudioListener3d = value; }
+    internal Action? OnBeforeGetCameraState { get => _onBeforeGetCameraState; set => _onBeforeGetCameraState = value; }
+
+    internal bool IsSimulatedAudioChannel3d(int channelHandle)
+    {
+        lock (_gate)
+        {
+            return _simAudio3d.ContainsKey(channelHandle);
+        }
+    }
+
     /// <inheritdoc/>
     public int PlayAudio3d(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop)
     {
+        if (FailPlayAudio || FailPlayAudio3d)
+        {
+            return 0;
+        }
+
         if (string.IsNullOrWhiteSpace(virtualOrDiskPath) ||
             !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) || !float.IsFinite(volume) ||
             !float.IsFinite(minDistance) || !float.IsFinite(maxDistance) ||
@@ -590,8 +618,23 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public bool SetAudioListener3d(float posX, float posY, float posZ, float fwdX, float fwdY, float fwdZ, float upX, float upY, float upZ)
     {
+        if (!float.IsFinite(posX) || !float.IsFinite(posY) || !float.IsFinite(posZ) ||
+            !float.IsFinite(fwdX) || !float.IsFinite(fwdY) || !float.IsFinite(fwdZ) ||
+            !float.IsFinite(upX) || !float.IsFinite(upY) || !float.IsFinite(upZ))
+        {
+            return false;
+        }
+
+        OnBeforeSetAudioListener3d?.Invoke(posX, posY, posZ);
+        Interlocked.Increment(ref _setAudioListener3dCalls);
         lock (_gate)
         {
+            if (FailNextSetAudioListener3d)
+            {
+                FailNextSetAudioListener3d = false;
+                return false;
+            }
+
             LastAudioListener3d = (posX, posY, posZ, fwdX, fwdY, fwdZ, upX, upY, upZ);
             foreach (KeyValuePair<int, (float X, float Y, float Z, float MinDist, float MaxDist, float BaseVolume)> kvp in _simAudio3d)
             {
@@ -612,24 +655,28 @@ public sealed partial class SimulatedNativeBridge
         float srcX, float srcY, float srcZ,
         float minDistance, float maxDistance)
     {
-        float vol = Math.Clamp(baseVolume, 0f, 1f);
+        float vol = Services.AudioService.ClampVolume(baseVolume);
         if (vol <= 0f)
         {
             return 0f;
         }
 
-        float mn = float.IsFinite(minDistance) && minDistance > 0f ? minDistance : 100f;
-        float mx = float.IsFinite(maxDistance) && maxDistance > mn ? maxDistance : (mn * 10f);
+        bool hasMin = float.IsFinite(minDistance) && minDistance > 0f;
+        bool hasMax = float.IsFinite(maxDistance) && maxDistance > 0f;
+        double mn = hasMin
+            ? minDistance
+            : (hasMax ? Math.Max(float.Epsilon, Math.Min(100.0, (double)maxDistance * 0.1)) : 100.0);
+        double mx = hasMax && (double)maxDistance >= mn ? maxDistance : (mn * 10.0);
         float lx = LastAudioListener3d?.PosX ?? 0f;
         float ly = LastAudioListener3d?.PosY ?? 0f;
         float lz = LastAudioListener3d?.PosZ ?? 0f;
-        float dx = srcX - lx;
-        float dy = srcY - ly;
-        float dz = srcZ - lz;
-        float dist = MathF.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
-        if (!float.IsFinite(dist) || dist <= mn)
+        double dx = (double)srcX - lx;
+        double dy = (double)srcY - ly;
+        double dz = (double)srcZ - lz;
+        double dist = Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
+        if (!double.IsFinite(dist))
         {
-            return vol;
+            return 0f;
         }
 
         if (dist >= mx)
@@ -637,8 +684,13 @@ public sealed partial class SimulatedNativeBridge
             return 0f;
         }
 
-        float t = (dist - mn) / (mx - mn);
-        return Math.Clamp(vol * (1f - t), 0f, 1f);
+        if (dist <= mn)
+        {
+            return vol;
+        }
+
+        double t = (dist - mn) / (mx - mn);
+        return Services.AudioService.ClampVolume((float)(vol * (1.0 - t)));
     }
 
     /// <inheritdoc/>

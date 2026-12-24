@@ -1468,6 +1468,166 @@ int test_disk_overlays_audio_and_wire_encoders() {
     CHECK(nm_unregister_file_overlay_dir(marked_tok) == NM_OK);
     fs::remove_all(tmp_root, ec);
 
+    // FMOD 3D init must pass FMOD_INIT_NORMAL (0x0) on both default and NOSOUND init
+    // so listener up = (0, 0, -1) matches all three PoE 3.29 Z-down left-handed camera axes.
+    CHECK(nativemods::LiveAudioManager::kFmodInitNormal == 0x00000000u);
+    {
+        struct MockFmodInit {
+            int init_calls = 0;
+            uint32_t seen_flags[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+            uint32_t set_output_type = 0u;
+            int set_output_calls = 0;
+        } mock_init{};
+        bool used_nosound = false;
+        const int32_t rc = nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+            &mock_init,
+            64,
+            +[](void* sys, int32_t, uint32_t flags, void*) -> int32_t {
+                auto* m = static_cast<MockFmodInit*>(sys);
+                if (m->init_calls < 2) {
+                    m->seen_flags[m->init_calls] = flags;
+                }
+                return (++m->init_calls == 1) ? -1 : 0;
+            },
+            +[](void* sys, uint32_t output_type) -> int32_t {
+                auto* m = static_cast<MockFmodInit*>(sys);
+                m->set_output_calls++;
+                m->set_output_type = output_type;
+                return 0;
+            },
+            &used_nosound);
+        CHECK(rc == 0);
+        CHECK(used_nosound);
+        CHECK(mock_init.init_calls == 2);
+        CHECK(mock_init.set_output_calls == 1);
+        CHECK(mock_init.set_output_type == nativemods::LiveAudioManager::kFmodOutputNoSound);
+        CHECK(mock_init.seen_flags[0] == nativemods::LiveAudioManager::kFmodInitNormal);
+        CHECK(mock_init.seen_flags[1] == nativemods::LiveAudioManager::kFmodInitNormal);
+    }
+    // Default init succeeds: NOSOUND fallback is never invoked.
+    {
+        struct MockFmodInit {
+            int init_calls = 0;
+            uint32_t seen_flags = 0xFFFFFFFFu;
+            int set_output_calls = 0;
+        } mock_ok{};
+        bool used_nosound = true;
+        const int32_t rc = nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+            &mock_ok,
+            64,
+            +[](void* sys, int32_t, uint32_t flags, void*) -> int32_t {
+                auto* m = static_cast<MockFmodInit*>(sys);
+                m->init_calls++;
+                m->seen_flags = flags;
+                return 0;
+            },
+            +[](void* sys, uint32_t) -> int32_t {
+                static_cast<MockFmodInit*>(sys)->set_output_calls++;
+                return 0;
+            },
+            &used_nosound);
+        CHECK(rc == 0);
+        CHECK(!used_nosound);
+        CHECK(mock_ok.init_calls == 1);
+        CHECK(mock_ok.set_output_calls == 0);
+        CHECK(mock_ok.seen_flags == nativemods::LiveAudioManager::kFmodInitNormal);
+    }
+    // Both default and NOSOUND init fail: used_nosound remains false.
+    {
+        struct MockFmodInit {
+            int init_calls = 0;
+            int set_output_calls = 0;
+        } mock_both_fail{};
+        bool used_nosound = true;
+        const int32_t rc = nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+            &mock_both_fail,
+            64,
+            +[](void* sys, int32_t, uint32_t, void*) -> int32_t {
+                static_cast<MockFmodInit*>(sys)->init_calls++;
+                return -2;
+            },
+            +[](void* sys, uint32_t) -> int32_t {
+                static_cast<MockFmodInit*>(sys)->set_output_calls++;
+                return 0;
+            },
+            &used_nosound);
+        CHECK(rc == -2);
+        CHECK(!used_nosound);
+        CHECK(mock_both_fail.init_calls == 2);
+        CHECK(mock_both_fail.set_output_calls == 1);
+    }
+    // system_set_output(NOSOUND) fails: retry is skipped, original init rc is preserved, and used_nosound remains false.
+    {
+        struct MockFmodInit {
+            int init_calls = 0;
+            int set_output_calls = 0;
+        } mock_out_fail{};
+        bool used_nosound = true;
+        const int32_t rc = nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+            &mock_out_fail,
+            64,
+            +[](void* sys, int32_t, uint32_t, void*) -> int32_t {
+                static_cast<MockFmodInit*>(sys)->init_calls++;
+                return -1;
+            },
+            +[](void* sys, uint32_t) -> int32_t {
+                static_cast<MockFmodInit*>(sys)->set_output_calls++;
+                return -3;
+            },
+            &used_nosound);
+        CHECK(rc == -1);
+        CHECK(!used_nosound);
+        CHECK(mock_out_fail.init_calls == 1);
+        CHECK(mock_out_fail.set_output_calls == 1);
+    }
+    // Null system, null system_init, or non-positive max_channels returns -1 and leaves used_nosound false.
+    {
+        bool used_nosound = true;
+        CHECK(nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+                  nullptr, 64,
+                  +[](void*, int32_t, uint32_t, void*) -> int32_t { return 0; },
+                  nullptr, &used_nosound) == -1);
+        CHECK(!used_nosound);
+
+        int dummy = 0;
+        used_nosound = true;
+        CHECK(nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+                  &dummy, 64, nullptr, nullptr, &used_nosound) == -1);
+        CHECK(!used_nosound);
+
+        used_nosound = true;
+        CHECK(nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+                  &dummy, 0,
+                  +[](void*, int32_t, uint32_t, void*) -> int32_t { return 0; },
+                  nullptr, &used_nosound) == -1);
+        CHECK(!used_nosound);
+
+        used_nosound = true;
+        CHECK(nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+                  &dummy, -1,
+                  +[](void*, int32_t, uint32_t, void*) -> int32_t { return 0; },
+                  nullptr, &used_nosound) == -1);
+        CHECK(!used_nosound);
+
+        // out_nosound == nullptr and system_set_output == nullptr must not crash.
+        CHECK(nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+                  &dummy, 64,
+                  +[](void*, int32_t, uint32_t, void*) -> int32_t { return 0; },
+                  nullptr, nullptr) == 0);
+        CHECK(nativemods::LiveAudioManager::init_fmod_system_with_fallback(
+                  &dummy, 64,
+                  +[](void*, int32_t, uint32_t, void*) -> int32_t { return -5; },
+                  nullptr, nullptr) == -5);
+
+        // map_fmod_status mappings verified against PoE 3.29.3d fmod.dll (FMOD Core 2.03).
+        CHECK(nativemods::LiveAudioManager::map_fmod_status(29) == NM_ERR_INVALID_ARG);
+        CHECK(nativemods::LiveAudioManager::map_fmod_status(30) == NM_ERR_INVALID_ARG);
+        CHECK(nativemods::LiveAudioManager::map_fmod_status(31) == NM_ERR_INVALID_ARG);
+        CHECK(nativemods::LiveAudioManager::map_fmod_status(36) == NM_ERR_INVALID_ARG);
+        CHECK(nativemods::LiveAudioManager::map_fmod_status(67) == NM_ERR_NOT_INITIALIZED);
+        CHECK(nativemods::LiveAudioManager::map_fmod_status(74) == NM_ERR_INVALID_DATA);
+    }
+
     // Live audio C ABI lifecycle (looping OGG + volume + is_playing + stop + event)
     int32_t handle = 0;
     CHECK(nm_audio_play_ogg("Audio/Mods/Maxwell/stock_market.ogg", 0.75f, 1, &handle) == NM_OK);
@@ -7176,6 +7336,134 @@ int test_abi_090_stage1_services() {
             LiveAudioManager::orthogonalize_listener_axes(fx, fy, fz, ux, uy, uz);
             CHECK(std::fabs(fx * ux + fy * uy + fz * uz) < 1e-5f);
             CHECK(std::fabs(std::sqrt(ux * ux + uy * uy + uz * uz) - 1.0f) < 1e-5f);
+
+            // Large finite forward vector (> 1.84e19f) must not overflow length squared to +Inf.
+            fx = 1e20f; fy = 0.0f; fz = 0.0f;
+            ux = 0.0f;  uy = 0.0f; uz = 1.0f;
+            LiveAudioManager::orthogonalize_listener_axes(fx, fy, fz, ux, uy, uz);
+            CHECK(std::isfinite(fx) && std::isfinite(fy) && std::isfinite(fz));
+            CHECK(std::fabs(fx - 1.0f) < 1e-5f);
+            CHECK(std::fabs(fy) < 1e-5f);
+            CHECK(std::fabs(fz) < 1e-5f);
+            CHECK(std::fabs(uz - 1.0f) < 1e-5f);
+
+            // Large unnormalized up vector nearly collinear with fwd must normalize cleanly before Gram-Schmidt.
+            fx = 0.0f; fy = 0.0f; fz = 1.0f;
+            ux = 0.0f; uy = 1e10f; uz = 1e20f;
+            LiveAudioManager::orthogonalize_listener_axes(fx, fy, fz, ux, uy, uz);
+            CHECK(std::isfinite(ux) && std::isfinite(uy) && std::isfinite(uz));
+            CHECK(std::fabs(fx * ux + fy * uy + fz * uz) < 1e-5f);
+            CHECK(std::fabs(std::sqrt(ux * ux + uy * uy + uz * uz) - 1.0f) < 1e-5f);
+
+            // Non-axis-aligned near-collinear inputs (|dot| > 0.99f) hit the perpendicular fallback axis
+            // instead of losing orthogonality to float32 cancellation.
+            {
+                const float inv_s3 = 1.0f / std::sqrt(3.0f);
+                fx = inv_s3; fy = inv_s3; fz = inv_s3;
+                ux = 1.0f + 5e-6f; uy = 1.0f; uz = 1.0f;
+                LiveAudioManager::orthogonalize_listener_axes(fx, fy, fz, ux, uy, uz);
+                CHECK(std::isfinite(ux) && std::isfinite(uy) && std::isfinite(uz));
+                CHECK(std::fabs(fx * ux + fy * uy + fz * uz) < 1e-5f);
+                CHECK(std::fabs(std::sqrt(ux * ux + uy * uy + uz * uz) - 1.0f) < 1e-5f);
+            }
+
+            // Large finite coordinates in compute_3d_attenuation must compute in double and return 0.0f.
+            CHECK(LiveAudioManager::compute_3d_attenuation(1.0f, 3e38f, 0.0f, 0.0f, -3e38f, 0.0f, 0.0f, 10.0f, 1200.0f) == 0.0f);
+            CHECK(LiveAudioManager::compute_3d_attenuation(1.0f, 1e20f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10.0f, 1200.0f) == 0.0f);
+            // Overflow guard on mn * 10 when max_distance == 0.
+            CHECK(LiveAudioManager::compute_3d_attenuation(1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                  std::numeric_limits<float>::max() * 0.5f, 0.0f) == 1.0f);
+
+            // Zero and near-collinear `up` inputs must fall back to PoE's Z-down world_up = (0, 0, -1).
+            {
+                fx = 1.0f; fy = 0.0f; fz = 0.0f;
+                ux = 0.0f; uy = 0.0f; uz = 0.0f;
+                LiveAudioManager::orthogonalize_listener_axes(fx, fy, fz, ux, uy, uz);
+                CHECK(std::fabs(ux) < 1e-5f && std::fabs(uy) < 1e-5f && std::fabs(uz + 1.0f) < 1e-5f);
+
+                fx = 1.0f; fy = 0.0f; fz = 0.0f;
+                ux = 1.0f; uy = 0.001f; uz = 0.0f;
+                LiveAudioManager::orthogonalize_listener_axes(fx, fy, fz, ux, uy, uz);
+                CHECK(std::fabs(ux) < 1e-5f && std::fabs(uy) < 1e-5f && std::fabs(uz + 1.0f) < 1e-5f);
+            }
+
+            // Subnormal max_distance = denorm_min() must never underflow min to 0 or produce min == max.
+            {
+                const float dmin = std::numeric_limits<float>::denorm_min();
+                float mn = 0.0f, mx = 0.0f;
+                LiveAudioManager::resolve_play_3d_distances(0.0f, dmin, mn, mx);
+                CHECK(mn > 0.0f && mn == dmin);
+                CHECK(mx > mn && mx == std::nextafter(dmin, std::numeric_limits<float>::infinity()));
+                // Direct callers passing min >= max must also get strict mn < mx.
+                LiveAudioManager::resolve_play_3d_distances(500.0f, 100.0f, mn, mx);
+                CHECK(mn > 0.0f && mn < mx && mx == 100.0f);
+                CHECK(LiveAudioManager::compute_3d_attenuation(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, dmin) == 1.0f);
+                CHECK(LiveAudioManager::compute_3d_attenuation(1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, dmin) == 0.0f);
+            }
+
+            // min_distance = FLT_MAX, max_distance = 0.0f must maintain mn < mx.
+            {
+                const float fmax = std::numeric_limits<float>::max();
+                float mn = 0.0f, mx = 0.0f;
+                LiveAudioManager::resolve_play_3d_distances(fmax, 0.0f, mn, mx);
+                CHECK(mn < mx);
+                CHECK(mx == fmax);
+            }
+
+            // set_channel_3d_attributes distance update with max_distance == 0 and min > existing max keeps min < max.
+            // Position-only update (min == 0, max == 0) must preserve existing distances unchanged.
+            {
+                float new_min = 0.0f, new_max = 0.0f;
+                CHECK(LiveAudioManager::resolve_channel_3d_distances(100.0f, 400.0f, 0.0f, 0.0f, new_min, new_max));
+                CHECK(new_min == 100.0f && new_max == 400.0f);
+                CHECK(LiveAudioManager::resolve_channel_3d_distances(500.0f, 400.0f, 0.0f, 0.0f, new_min, new_max));
+                CHECK(new_min == 500.0f && new_max == 400.0f);
+                CHECK(LiveAudioManager::resolve_channel_3d_distances(100.0f, 400.0f, 500.0f, 0.0f, new_min, new_max));
+                CHECK(new_min == 500.0f);
+                CHECK(new_min < new_max);
+                CHECK(LiveAudioManager::resolve_channel_3d_distances(100.0f, 400.0f, 500.0f, 200.0f, new_min, new_max) == false);
+            }
+
+#if defined(_WIN32)
+            // Failed Channel_Set3DAttributes must leave ActiveTrack state unchanged (commit-last)
+            // and restore any prior global g_fmod.Channel_Set3DAttributes pointer.
+            {
+                LiveAudioManager mgr_fail;
+                const int32_t th = mgr_fail.seed_native_3d_track_for_tests(10.0f, 20.0f, 30.0f, 50.0f, 200.0f);
+                const auto prev_fn = LiveAudioManager::set_channel_3d_attr_fn_for_tests(
+                    +[](void*, const void*, const void*) -> int32_t { return 30; /* FMOD_ERR_INVALID_HANDLE */ });
+                struct RestoreAttrFn {
+                    LiveAudioManager::ChannelSet3DAttrTestFn prev;
+                    ~RestoreAttrFn() { (void)LiveAudioManager::set_channel_3d_attr_fn_for_tests(prev); }
+                } restore{prev_fn};
+                CHECK(mgr_fail.set_channel_3d_attributes(th, 99.0f, 88.0f, 77.0f, 0.0f, 0.0f) == NM_ERR_INVALID_ARG);
+                // Changed non-zero distances on a fake track must not dereference tr.fmod_channel via Channel_Set3DMinMaxDistance.
+                CHECK(mgr_fail.set_channel_3d_attributes(th, 99.0f, 88.0f, 77.0f, 75.0f, 300.0f) == NM_ERR_INVALID_ARG);
+                float gx = 0, gy = 0, gz = 0, gmin = 0, gmax = 0;
+                CHECK(mgr_fail.get_track_3d_for_tests(th, gx, gy, gz, gmin, gmax));
+                CHECK(gx == 10.0f && gy == 20.0f && gz == 30.0f);
+                CHECK(gmin == 50.0f && gmax == 200.0f);
+                mgr_fail.reset();
+            }
+#endif
+
+            // LiveAudioManager::reset() must restore default listener position and clear tracks.
+            LiveAudioManager mgr;
+            CHECK(mgr.set_listener_3d_attributes(100.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f) == NM_OK);
+            int32_t h_before = 0;
+            CHECK(mgr.play_ogg_3d("Audio/Mods/reset_test.ogg", 100.0f, 0.0f, 0.0f, 1.0f, 10.0f, 200.0f, 0, &h_before) == NM_OK);
+            float vol_before = 0.0f;
+            CHECK(mgr.get_effective_volume(h_before, &vol_before) == NM_OK);
+            CHECK(std::fabs(vol_before - 1.0f) < 1e-5f);
+            mgr.reset();
+            CHECK(mgr.get_effective_volume(h_before, &vol_before) == NM_ERR_NOT_FOUND);
+            int32_t h_after = 0;
+            CHECK(mgr.play_ogg_3d("Audio/Mods/reset_test.ogg", 100.0f, 0.0f, 0.0f, 1.0f, 10.0f, 200.0f, 0, &h_after) == NM_OK);
+            float vol_after = 0.0f;
+            CHECK(mgr.get_effective_volume(h_after, &vol_after) == NM_OK);
+            // Distance from reset listener (0,0,0) to (100,0,0) with min=10, max=200 -> 1 - 90/190.
+            CHECK(std::fabs(vol_after - (1.0f - (90.0f / 190.0f))) < 1e-4f);
+            mgr.reset();
         }
 
         CHECK(nm_initialize_for_build(NM_BUILD_3_29_3D_328228, 0x7ff610000000ull, 0x4d9a000u, nullptr) == NM_OK);

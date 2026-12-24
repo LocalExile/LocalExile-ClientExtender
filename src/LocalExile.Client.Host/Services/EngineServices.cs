@@ -1476,12 +1476,100 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         float LastAppliedVolume,
         bool IsNative3d);
 
-    private static float ComputeNativeMinDistance(float maxDistance) =>
-        MathF.Min(10f, maxDistance * 0.1f);
+    internal static float ClampVolume(float volume) =>
+        Math.Clamp(float.IsFinite(volume) ? volume : 0f, 0f, 1f);
+
+    internal static float NormalizeNativeMaxDistance(float maxDistance)
+    {
+        if (!float.IsFinite(maxDistance) || maxDistance <= 0f)
+        {
+            return maxDistance;
+        }
+
+        float minRepresentableMax = MathF.BitIncrement(float.Epsilon);
+        return maxDistance < minRepresentableMax ? minRepresentableMax : maxDistance;
+    }
+
+    internal static float ComputeNativeMinDistance(float maxDistance)
+    {
+        double mx = maxDistance;
+        if (!(mx > 0.0) || !double.IsFinite(mx))
+        {
+            return float.Epsilon;
+        }
+
+        double mn = Math.Min(10.0, mx * 0.1);
+        float maxPrev = MathF.BitDecrement(maxDistance);
+        if (maxPrev <= 0f)
+        {
+            return maxDistance;
+        }
+
+        float minF = (float)mn;
+        if (minF <= 0f)
+        {
+            minF = float.Epsilon;
+        }
+
+        return MathF.Min(minF, maxPrev);
+    }
 
     private readonly HashSet<int> _activeChannels = [];
     private readonly Dictionary<int, SpatialChannelState> _spatialChannels = [];
     private readonly Lock _gate = new();
+    private readonly Lock _listenerPushGate = new();
+    private long _listenerReadEpoch;
+    private long _lastListenerEpoch;
+    private long _listenerClearGen;
+    private bool _hasLastListener;
+    private float _lastListenerPosX, _lastListenerPosY, _lastListenerPosZ;
+    private float _lastListenerFwdX, _lastListenerFwdY, _lastListenerFwdZ;
+    private float _lastListenerUpX, _lastListenerUpY, _lastListenerUpZ;
+
+    internal bool HasLastListenerForTests
+    {
+        get { lock (_listenerPushGate) { return _hasLastListener; } }
+    }
+
+    internal bool TryGetSpatialChannelBaseVolumeForTests(int channelHandle, out float baseVolume)
+    {
+        lock (_gate)
+        {
+            if (_spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? state))
+            {
+                baseVolume = state.BaseVolume;
+                return true;
+            }
+        }
+
+        baseVolume = 0f;
+        return false;
+    }
+
+    internal bool TryGetSpatialChannelStateForTests(
+        int channelHandle,
+        out float x,
+        out float y,
+        out float z,
+        out float baseVolume,
+        out float maxDistance)
+    {
+        lock (_gate)
+        {
+            if (_spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? state))
+            {
+                x = state.X;
+                y = state.Y;
+                z = state.Z;
+                baseVolume = state.BaseVolume;
+                maxDistance = state.MaxDistance;
+                return true;
+            }
+        }
+
+        x = y = z = baseVolume = maxDistance = 0f;
+        return false;
+    }
 
     /// <inheritdoc/>
     public int ActiveChannelCount
@@ -1499,7 +1587,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     public int PlayEvent(string fmodEventPath, float volume = 1.0f)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fmodEventPath);
-        int handle = bridge.PlayAudio(fmodEventPath, isFmodEvent: true, Math.Clamp(volume, 0f, 1f));
+        int handle = bridge.PlayAudio(fmodEventPath, isFmodEvent: true, ClampVolume(volume));
         lock (_gate)
         {
             _activeChannels.Add(handle);
@@ -1516,7 +1604,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     public int PlaySoundFile(string virtualOggPath, float volume, bool loop)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(virtualOggPath);
-        int handle = bridge.PlayAudio(virtualOggPath, isFmodEvent: false, Math.Clamp(volume, 0f, 1f), loop);
+        int handle = bridge.PlayAudio(virtualOggPath, isFmodEvent: false, ClampVolume(volume), loop);
         lock (_gate)
         {
             _activeChannels.Add(handle);
@@ -1538,23 +1626,30 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         ArgumentException.ThrowIfNullOrWhiteSpace(pathOrEvent);
         ValidateSpatialParams(x, y, z, maxDistance);
 
-        float baseVolume = Math.Clamp(float.IsNaN(volume) ? 0f : volume, 0f, 1f);
+        float baseVolume = ClampVolume(volume);
         bool isFmodEvent = !pathOrEvent.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
 
         int handle = 0;
         bool isNative3d = false;
+        CameraState camera = CameraState.Invalid;
         if (!isFmodEvent)
         {
-            PushNativeListener3d();
-            float minDist = ComputeNativeMinDistance(maxDistance);
-            handle = bridge.PlayAudio3d(pathOrEvent, x, y, z, baseVolume, minDist, maxDistance, loop);
+            camera = bridge.GetCameraState();
+            long epoch = Interlocked.Increment(ref _listenerReadEpoch);
+            PushNativeListener3d(camera, epoch, force: true);
+            float nativeMax = NormalizeNativeMaxDistance(maxDistance);
+            float minDist = ComputeNativeMinDistance(nativeMax);
+            handle = bridge.PlayAudio3d(pathOrEvent, x, y, z, baseVolume, minDist, nativeMax, loop);
             isNative3d = handle > 0;
         }
 
         float initialVolume = baseVolume;
         if (!isNative3d)
         {
-            initialVolume = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance);
+            WorldPosition3D? listener = !isFmodEvent
+                ? (camera.IsValid ? camera.Target : bridge.GetLocalPlayerEntity()?.Position)
+                : TryGetListenerPosition();
+            initialVolume = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance, listener);
             handle = bridge.PlayAudio(pathOrEvent, isFmodEvent, initialVolume, loop);
         }
 
@@ -1564,6 +1659,20 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             {
                 _activeChannels.Add(handle);
                 _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, initialVolume, isNative3d);
+                if (!isFmodEvent && !isNative3d && !HasAnyNative3dChannelLocked())
+                {
+                    ClearCachedListenerLocked();
+                }
+            }
+        }
+        else if (!isFmodEvent)
+        {
+            lock (_gate)
+            {
+                if (!HasAnyNative3dChannelLocked())
+                {
+                    ClearCachedListenerLocked();
+                }
             }
         }
 
@@ -1582,47 +1691,93 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
         float baseVolume;
         bool isNative3d;
+        bool wasTracked;
         lock (_gate)
         {
             if (_spatialChannels.TryGetValue(handle, out SpatialChannelState? existing))
             {
                 baseVolume = existing.BaseVolume;
                 isNative3d = existing.IsNative3d;
+                wasTracked = true;
             }
             else
             {
                 baseVolume = 1.0f;
                 isNative3d = false;
+                wasTracked = false;
             }
         }
 
         if (isNative3d)
         {
-            lock (_gate)
+            CameraState camera = bridge.GetCameraState();
+            long epoch = Interlocked.Increment(ref _listenerReadEpoch);
+            PushNativeListener3d(camera, epoch, force: false);
+            float nativeMax = NormalizeNativeMaxDistance(maxDistance);
+            if (!bridge.SetAudioChannel3d(handle, x, y, z, ComputeNativeMinDistance(nativeMax), nativeMax))
             {
-                _activeChannels.Add(handle);
-                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, baseVolume, IsNative3d: true);
+                return;
             }
 
-            PushNativeListener3d();
-            bridge.SetAudioChannel3d(handle, x, y, z, ComputeNativeMinDistance(maxDistance), maxDistance);
+            lock (_gate)
+            {
+                // Re-check membership under _gate so a concurrently stopped handle cannot be resurrected,
+                // and preserve any concurrent SetChannelVolume update to BaseVolume.
+                if (_spatialChannels.TryGetValue(handle, out SpatialChannelState? current))
+                {
+                    _spatialChannels[handle] = current with
+                    {
+                        X = x,
+                        Y = y,
+                        Z = z,
+                        MaxDistance = maxDistance,
+                        LastAppliedVolume = current.BaseVolume,
+                    };
+                }
+            }
             return;
         }
 
-        float attenuated = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance);
+        WorldPosition3D? listener = TryGetListenerPosition();
+        float attenuated = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance, listener);
+        bool shouldApply = false;
         lock (_gate)
         {
-            _activeChannels.Add(handle);
-            _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated, IsNative3d: false);
+            if (_spatialChannels.TryGetValue(handle, out SpatialChannelState? current))
+            {
+                if (current.BaseVolume != baseVolume)
+                {
+                    attenuated = ComputeAttenuatedVolume(x, y, z, current.BaseVolume, maxDistance, listener);
+                }
+
+                _spatialChannels[handle] = current with
+                {
+                    X = x,
+                    Y = y,
+                    Z = z,
+                    MaxDistance = maxDistance,
+                    LastAppliedVolume = attenuated,
+                };
+                shouldApply = true;
+            }
+            else if (!wasTracked)
+            {
+                _activeChannels.Add(handle);
+                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated, IsNative3d: false);
+                shouldApply = true;
+            }
         }
 
-        bridge.SetAudioVolume(handle, attenuated);
+        if (shouldApply)
+        {
+            bridge.SetAudioVolume(handle, attenuated);
+        }
     }
 
     /// <inheritdoc/>
     public void SetChannelVolume(int channelHandle, float volume)
     {
-        float clamped = Math.Clamp(float.IsNaN(volume) ? 0f : volume, 0f, 1f);
+        float clamped = ClampVolume(volume);
         SpatialChannelState? spatial;
         lock (_gate)
         {
@@ -1633,28 +1788,46 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         {
             if (spatial.IsNative3d)
             {
+                bool shouldApply = false;
                 lock (_gate)
                 {
-                    if (_spatialChannels.ContainsKey(channelHandle))
+                    if (_spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? current))
                     {
-                        _spatialChannels[channelHandle] = spatial with { BaseVolume = clamped, LastAppliedVolume = clamped };
+                        _spatialChannels[channelHandle] = current with { BaseVolume = clamped, LastAppliedVolume = clamped };
+                        shouldApply = true;
                     }
                 }
 
-                bridge.SetAudioVolume(channelHandle, clamped);
+                if (shouldApply)
+                {
+                    bridge.SetAudioVolume(channelHandle, clamped);
+                }
+
                 return;
             }
 
-            float attenuated = ComputeAttenuatedVolume(spatial.X, spatial.Y, spatial.Z, clamped, spatial.MaxDistance);
+            WorldPosition3D? listener = TryGetListenerPosition();
+            float attenuated = ComputeAttenuatedVolume(spatial.X, spatial.Y, spatial.Z, clamped, spatial.MaxDistance, listener);
+            bool shouldApply2d = false;
             lock (_gate)
             {
-                if (_spatialChannels.ContainsKey(channelHandle))
+                if (_spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? current))
                 {
-                    _spatialChannels[channelHandle] = spatial with { BaseVolume = clamped, LastAppliedVolume = attenuated };
+                    if (current.X != spatial.X || current.Y != spatial.Y || current.Z != spatial.Z || current.MaxDistance != spatial.MaxDistance)
+                    {
+                        attenuated = ComputeAttenuatedVolume(current.X, current.Y, current.Z, clamped, current.MaxDistance, listener);
+                    }
+
+                    _spatialChannels[channelHandle] = current with { BaseVolume = clamped, LastAppliedVolume = attenuated };
+                    shouldApply2d = true;
                 }
             }
 
-            bridge.SetAudioVolume(channelHandle, attenuated);
+            if (shouldApply2d)
+            {
+                bridge.SetAudioVolume(channelHandle, attenuated);
+            }
+
             return;
         }
 
@@ -1673,6 +1846,10 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         {
             _activeChannels.Remove(channelHandle);
             _spatialChannels.Remove(channelHandle);
+            if (!HasAnyNative3dChannelLocked())
+            {
+                ClearCachedListenerLocked();
+            }
         }
     }
 
@@ -1693,8 +1870,33 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             snapshot = [.. _spatialChannels];
         }
 
-        WorldPosition3D? listener = TryGetListenerPosition();
-        PushNativeListener3d();
+        CameraState camera = bridge.GetCameraState();
+        long epoch = Interlocked.Increment(ref _listenerReadEpoch);
+        bool hasNative3d = false;
+        bool hasFallback2d = false;
+        foreach (var (_, state) in snapshot)
+        {
+            if (state.IsNative3d)
+            {
+                hasNative3d = true;
+            }
+            else
+            {
+                hasFallback2d = true;
+            }
+
+            if (hasNative3d && hasFallback2d)
+            {
+                break;
+            }
+        }
+        WorldPosition3D? listener = hasFallback2d
+            ? (camera.IsValid ? camera.Target : bridge.GetLocalPlayerEntity()?.Position)
+            : null;
+        if (hasNative3d)
+        {
+            PushNativeListener3d(camera, epoch, force: false);
+        }
         List<int>? ended = null;
 
         foreach (var (handle, state) in snapshot)
@@ -1734,7 +1936,36 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                     _spatialChannels.Remove(ch);
                     _activeChannels.Remove(ch);
                 }
+
+                if (!HasAnyNative3dChannelLocked())
+                {
+                    ClearCachedListenerLocked();
+                }
             }
+        }
+    }
+
+    // Always call under _gate.
+    private bool HasAnyNative3dChannelLocked()
+    {
+        foreach (SpatialChannelState state in _spatialChannels.Values)
+        {
+            if (state.IsNative3d)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Always call under _gate (fixed lock order: _gate -> _listenerPushGate).
+    private void ClearCachedListenerLocked()
+    {
+        lock (_listenerPushGate)
+        {
+            _hasLastListener = false;
+            _listenerClearGen++;
         }
     }
 
@@ -1749,29 +1980,68 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         return bridge.GetLocalPlayerEntity()?.Position;
     }
 
-    private void PushNativeListener3d()
+    private static bool TryNormalize3(ref float x, ref float y, ref float z, float fallbackX, float fallbackY, float fallbackZ)
     {
-        CameraState camera = bridge.GetCameraState();
-        if (!camera.IsValid)
+        float scale = MathF.Max(MathF.Abs(x), MathF.Max(MathF.Abs(y), MathF.Abs(z)));
+        if (!float.IsFinite(scale) || scale <= 1e-6f)
+        {
+            x = fallbackX; y = fallbackY; z = fallbackZ;
+            return false;
+        }
+
+        x /= scale;
+        y /= scale;
+        z /= scale;
+        float len = MathF.Sqrt((x * x) + (y * y) + (z * z));
+        if (!float.IsFinite(len) || len <= 1e-6f)
+        {
+            x = fallbackX; y = fallbackY; z = fallbackZ;
+            return false;
+        }
+
+        x /= len;
+        y /= len;
+        z /= len;
+        return true;
+    }
+
+    private void PushNativeListener3d(CameraState camera, long epoch, bool force)
+    {
+        if (!camera.IsValid ||
+            !float.IsFinite(camera.Position.X) || !float.IsFinite(camera.Position.Y) || !float.IsFinite(camera.Position.Z) ||
+            !float.IsFinite(camera.Target.X) || !float.IsFinite(camera.Target.Y) || !float.IsFinite(camera.Target.Z))
         {
             return;
         }
 
-        float fx = camera.Target.X - camera.Position.X;
-        float fy = camera.Target.Y - camera.Position.Y;
-        float fz = camera.Target.Z - camera.Position.Z;
-        float fLen = MathF.Sqrt((fx * fx) + (fy * fy) + (fz * fz));
-        if (fLen < 1e-5f)
+        float px = camera.Target.X;
+        float py = camera.Target.Y;
+        float pz = camera.Target.Z;
+        // Subtract and normalize in double so finite extremes (e.g. -3e38f vs +3e38f) do not overflow to +Inf.
+        double dfx = (double)px - camera.Position.X;
+        double dfy = (double)py - camera.Position.Y;
+        double dfz = (double)pz - camera.Position.Z;
+        float fx = 0f, fy = 1f, fz = 0f;
+        double fscale = Math.Max(Math.Abs(dfx), Math.Max(Math.Abs(dfy), Math.Abs(dfz)));
+        if (double.IsFinite(fscale) && fscale > 1e-6)
         {
-            fx = 0f; fy = 1f; fz = 0f;
-        }
-        else
-        {
-            fx /= fLen; fy /= fLen; fz /= fLen;
+            dfx /= fscale;
+            dfy /= fscale;
+            dfz /= fscale;
+            double flen = Math.Sqrt((dfx * dfx) + (dfy * dfy) + (dfz * dfz));
+            if (double.IsFinite(flen) && flen > 1e-6)
+            {
+                fx = (float)(dfx / flen);
+                fy = (float)(dfy / flen);
+                fz = (float)(dfz / flen);
+            }
         }
 
+        // PoE 3.29 is Z-down (world up (0, 0, -1)) with a left-handed camera basis.
+        // Using FMOD Core 2.03 default LH (FMOD_INIT_NORMAL = 0x0, +right = up x fwd) with true
+        // world_up = (0, 0, -1) matches all three camera axes (right, up, forward) with zero elevation flip.
         // Gram-Schmidt orthogonalize up against fwd so FMOD always receives perpendicular unit vectors.
-        float ux = 0f, uy = 0f, uz = 1f;
+        float ux = 0f, uy = 0f, uz = -1f;
         float dot = (ux * fx) + (uy * fy) + (uz * fz);
         if (MathF.Abs(dot) > 0.99f)
         {
@@ -1782,20 +2052,68 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         ux -= dot * fx;
         uy -= dot * fy;
         uz -= dot * fz;
-        float uLen = MathF.Sqrt((ux * ux) + (uy * uy) + (uz * uz));
-        if (uLen < 1e-5f)
+        _ = TryNormalize3(ref ux, ref uy, ref uz, 0f, 0f, -1f);
+
+        if (!float.IsFinite(px) || !float.IsFinite(py) || !float.IsFinite(pz) ||
+            !float.IsFinite(fx) || !float.IsFinite(fy) || !float.IsFinite(fz) ||
+            !float.IsFinite(ux) || !float.IsFinite(uy) || !float.IsFinite(uz))
         {
-            ux = 0f; uy = 0f; uz = 1f;
-        }
-        else
-        {
-            ux /= uLen; uy /= uLen; uz /= uLen;
+            return;
         }
 
-        bridge.SetAudioListener3d(
-            camera.Target.X, camera.Target.Y, camera.Target.Z,
-            fx, fy, fz,
-            ux, uy, uz);
+        long clearGen;
+        lock (_listenerPushGate)
+        {
+            if (epoch < _lastListenerEpoch)
+            {
+                return;
+            }
+
+            if (!force && _hasLastListener &&
+                MathF.Abs(px - _lastListenerPosX) < 1e-3f &&
+                MathF.Abs(py - _lastListenerPosY) < 1e-3f &&
+                MathF.Abs(pz - _lastListenerPosZ) < 1e-3f &&
+                MathF.Abs(fx - _lastListenerFwdX) < 1e-4f &&
+                MathF.Abs(fy - _lastListenerFwdY) < 1e-4f &&
+                MathF.Abs(fz - _lastListenerFwdZ) < 1e-4f &&
+                MathF.Abs(ux - _lastListenerUpX) < 1e-4f &&
+                MathF.Abs(uy - _lastListenerUpY) < 1e-4f &&
+                MathF.Abs(uz - _lastListenerUpZ) < 1e-4f)
+            {
+                return;
+            }
+
+            clearGen = _listenerClearGen;
+        }
+
+        // Invoke native P/Invoke outside locks so concurrent audio calls are never blocked.
+        if (bridge.SetAudioListener3d(px, py, pz, fx, fy, fz, ux, uy, uz))
+        {
+            lock (_listenerPushGate)
+            {
+                if (clearGen == _listenerClearGen && epoch >= _lastListenerEpoch)
+                {
+                    _hasLastListener = true;
+                    _lastListenerEpoch = epoch;
+                    _lastListenerPosX = px; _lastListenerPosY = py; _lastListenerPosZ = pz;
+                    _lastListenerFwdX = fx; _lastListenerFwdY = fy; _lastListenerFwdZ = fz;
+                    _lastListenerUpX = ux; _lastListenerUpY = uy; _lastListenerUpZ = uz;
+                }
+                else
+                {
+                    // A newer push or cache clear ran while this call was in flight; force the next tick to resync native state.
+                    _hasLastListener = false;
+                }
+            }
+        }
+        else if (force)
+        {
+            lock (_listenerPushGate)
+            {
+                _hasLastListener = false;
+                _listenerClearGen++;
+            }
+        }
     }
 
     private float ComputeAttenuatedVolume(float x, float y, float z, float baseVolume, float maxDistance) =>
@@ -1809,17 +2127,21 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         float maxDistance,
         WorldPosition3D? listener)
     {
-        if (listener is null)
+        float clampedBase = ClampVolume(baseVolume);
+        if (listener is null ||
+            !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) ||
+            !float.IsFinite(maxDistance) || maxDistance <= 0f ||
+            !float.IsFinite(listener.Value.X) || !float.IsFinite(listener.Value.Y) || !float.IsFinite(listener.Value.Z))
         {
-            return Math.Clamp(baseVolume, 0f, 1f);
+            return clampedBase;
         }
 
-        float dx = x - listener.Value.X;
-        float dy = y - listener.Value.Y;
-        float dz = z - listener.Value.Z;
-        float distance = MathF.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
-        float gain = Math.Clamp(1.0f - (distance / maxDistance), 0f, 1f);
-        return Math.Clamp(baseVolume * gain, 0f, 1f);
+        double dx = (double)x - listener.Value.X;
+        double dy = (double)y - listener.Value.Y;
+        double dz = (double)z - listener.Value.Z;
+        double distance = Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
+        float gain = (float)Math.Clamp(1.0 - (distance / maxDistance), 0.0, 1.0);
+        return Math.Clamp(clampedBase * gain, 0f, 1f);
     }
 
     private static void ValidateSpatialParams(float x, float y, float z, float maxDistance)

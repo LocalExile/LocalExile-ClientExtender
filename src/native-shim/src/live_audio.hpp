@@ -70,6 +70,34 @@ public:
     nm_status_t is_playing(int32_t channel_handle, int32_t* out_playing);
 
     // Pure deterministic 3D helpers (used by fallback mode, FMOD listener setup & unit tests).
+    // FMOD Core 2.03 default left-handed mode (FMOD_INIT_NORMAL = 0x0, +right = up x fwd):
+    // PoE 3.29 is Z-down (world up = (0, 0, -1)) with a left-handed camera basis
+    // (dot(cross(screen_up, eye_to_look), screen_right) = +1.0). Using FMOD_INIT_NORMAL (0x0) with
+    // true world_up = (0, 0, -1) matches all three camera axes (right, up, forward) with zero elevation flip.
+    using FmodSystemSetOutputFn = int32_t(NM_CALL*)(void* system, uint32_t output_type);
+    using FmodSystemInitFn      = int32_t(NM_CALL*)(void* system, int32_t max_channels, uint32_t flags, void* extra);
+    static constexpr uint32_t kFmodInitNormal    = 0x00000000u;
+    static constexpr uint32_t kFmodOutputNoSound = 3u;
+    static constexpr uint32_t fmod_init_flags() noexcept { return kFmodInitNormal; }
+    static nm_status_t map_fmod_status(int32_t rc) noexcept;
+    static void resolve_play_3d_distances(
+        float min_distance,
+        float max_distance,
+        float& out_min,
+        float& out_max) noexcept;
+    static bool resolve_channel_3d_distances(
+        float cur_min,
+        float cur_max,
+        float min_distance,
+        float max_distance,
+        float& out_min,
+        float& out_max) noexcept;
+    static int32_t init_fmod_system_with_fallback(
+        void*                 system,
+        int32_t               max_channels,
+        FmodSystemInitFn      system_init,
+        FmodSystemSetOutputFn system_set_output,
+        bool*                 out_nosound) noexcept;
     static float compute_3d_attenuation(
         float base_volume,
         float src_x, float src_y, float src_z,
@@ -116,6 +144,11 @@ public:
     // One monitor pass, run now instead of on the timer.
     static void run_capture_check_for_tests() noexcept;
     std::mutex& mutex_for_tests() noexcept { return mutex_; }
+    using ChannelSet3DAttrTestFn = int32_t(NM_CALL*)(void* channel, const void* pos, const void* vel);
+    static ChannelSet3DAttrTestFn set_channel_3d_attr_fn_for_tests(ChannelSet3DAttrTestFn fn) noexcept;
+    int32_t seed_native_3d_track_for_tests(float x, float y, float z, float min_dist, float max_dist);
+    bool get_track_3d_for_tests(int32_t handle, float& out_x, float& out_y, float& out_z,
+                                float& out_min, float& out_max);
 
     void tick_update();
     void reset();
@@ -132,6 +165,7 @@ private:
         bool        active = false;
         bool        is_3d = false;
         bool        native_3d = false;
+        bool        is_fake_for_tests = false;
         float       pos_x = 0.0f;
         float       pos_y = 0.0f;
         float       pos_z = 0.0f;
@@ -143,6 +177,9 @@ private:
     void release_fmod_locked();
     void update_fallback_3d_volumes_locked();
     void apply_game_volume_locked();
+#if defined(_WIN32)
+    void update_fmod_system_locked(const char* context) noexcept;
+#endif
 
     std::mutex                             mutex_;
     std::string                            dll_dir_;
@@ -153,7 +190,9 @@ private:
     std::unordered_map<int32_t, ActiveTrack> tracks_;
     float                                  listener_pos_[3] = {0.0f, 0.0f, 0.0f};
     float                                  listener_fwd_[3] = {0.0f, 1.0f, 0.0f};
-    float                                  listener_up_[3]  = {0.0f, 0.0f, 1.0f};
+    float                                  listener_up_[3]  = {0.0f, 0.0f, -1.0f};
+    uint64_t                               listener_attr_fail_count_ = 0;
+    uint64_t                               system_update_fail_count_ = 0;
 
 #if defined(_WIN32)
     void* fmod_module_ = nullptr;
