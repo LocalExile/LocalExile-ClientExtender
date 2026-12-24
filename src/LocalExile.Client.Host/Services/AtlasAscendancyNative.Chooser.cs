@@ -176,6 +176,20 @@ internal sealed unsafe partial class AtlasAscendancyNative
         {
             Call(ChooserPopulate, window, flags);
         }
+        catch
+        {
+            // _chooserWindow is not yet assigned, so EnterFault cannot hide a partially populated window.
+            try
+            {
+                _bridge.SetNativeUiVisible(window, false);
+            }
+            catch (Exception ex)
+            {
+                _log("WARN", Category, $"hiding the half-populated chooser window failed: {ex.Message}");
+            }
+
+            throw;
+        }
         finally
         {
             _chooserScope = null;
@@ -331,8 +345,8 @@ internal sealed unsafe partial class AtlasAscendancyNative
     {
         rows = [];
         error = null;
-        nint rowsBegin = ReadPtr(view.View + ViewNodeRows);
-        if (!TryReadPtr(rowsBegin + 8, out nint passives)
+        if (!TryReadPtr(view.View + ViewNodeRows, out nint rowsBegin)
+            || !TryReadPtr(rowsBegin + 8, out nint passives)
             || !TryCopyRows(passives, PassiveRowSize, MaxPassiveRows, out nint passivesBegin, out byte[] passiveRows))
         {
             error = "the PassiveSkills table of the Atlas view has an unexpected layout";
@@ -497,7 +511,10 @@ internal sealed unsafe partial class AtlasAscendancyNative
         ctx.SkipOriginal = true;
         try
         {
-            Call(UiSetVisible, window, 0); // the stock confirm's own last call; LECE hooks neither it nor what it calls
+            if (window != 0)
+            {
+                Call(UiSetVisible, window, 0); // the stock confirm's own last call; LECE hooks neither it nor what it calls
+            }
             TryReadString(TryReadPtr(row + AscendancyId, out nint idText) ? idText : 0, out string id);
             byte mode = 0;
             nint view = Volatile.Read(ref _view);

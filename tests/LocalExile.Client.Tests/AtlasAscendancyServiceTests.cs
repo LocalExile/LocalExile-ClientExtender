@@ -482,6 +482,32 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     }
 
     [Fact]
+    public void ShutdownAfterForget_KeepsTheClicksWhileTheWheelMayRemain()
+    {
+        Attach();
+        _native.Forget();
+
+        _service.Dispose();
+
+        Assert.True(Click(_view, OtherNode).SkipOriginal);
+    }
+
+    [Fact]
+    public void ShutdownAfterForgetAndWheelDtor_RemovesTheClicks()
+    {
+        Attach();
+        nint liveWheel = Marshal.ReadIntPtr(_view + 0x1650);
+        _native.Forget();
+
+        HookContext dtor = new(0);
+        dtor.Args[0] = (ulong)liveWheel;
+        _bridge.SimulateVtableHookChainCall(Address(VtableAscendancyControl), 8, dtor);
+        _service.Dispose();
+
+        Assert.False(Click(_view, OtherNode).SkipOriginal);
+    }
+
+    [Fact]
     public void FirstChoice_ClicksOnAPreviewNeverReachTheStockAtlas()
     {
         IAtlasAscendancyChooser chooser = OpenChooser(); // no wheel was registered or attached before

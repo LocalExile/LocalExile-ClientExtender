@@ -20,7 +20,8 @@ internal sealed unsafe partial class AtlasAscendancyNative
         private const int MaxIdLength = 256;
 
         // The Atlas ascendancy whose art this thread is building: set by the outer hook, consumed by the inner one.
-        // Every entry of the outer function overwrites it, so a call that unwound past the Post hook leaves nothing behind.
+        // Residual limit: if an exception unwinds past OnAscendancyArtPost, an unrelated direct caller to TreeArt on the
+        // same thread consumes this stale value once before AscendancyArt runs again (HookContext has no frame check).
         [ThreadStatic]
         private static string? t_building;
 

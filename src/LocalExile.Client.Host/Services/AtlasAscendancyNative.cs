@@ -236,6 +236,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     private nint _view;          // the main Atlas view, seen by the tracking hooks or found under the Atlas panel
     private int _discoverWait;   // frames until the next search under the Atlas panel
     private nint _liveWheel;     // the wheel this backend attached
+    private nint _wheelMayRemain; // set in BindWheel before inserting into ViewWheel; cleared only by Remove or OnWheelDtorPre
     private int _wheelDestroyed;
     private int _viewDestroyed;
     private string? _fault;
@@ -409,6 +410,12 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             return $"the UIArtAscendancy key at 0x{(ulong)key:x} is not \"{UiArtAscendancyKeyText}\"";
         }
 
+        nint datRefState = At(DatRefState);
+        if (!TryReadI32(datRefState, out _))
+        {
+            return $"the DatRefState at 0x{(ulong)datRefState:x} is unreadable";
+        }
+
         nint button = At(VtableAscendancyButton);
         return TryReadPtr(button, out nint slot0) && slot0 != 0 ? null : $"the ascendancy button vtable 0x{(ulong)button:x} is unreadable";
     }
@@ -566,13 +573,13 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         nint wheel = Volatile.Read(ref _liveWheel);
         HookSnapshot? snap = _snap;
         _snap = null;
-        bool keepClicks = wheel != 0;
+        bool keepClicks = wheel != 0 || Volatile.Read(ref _wheelMayRemain) != 0;
         if (wheel != 0 && snap is not null && _bridge.IsOnGameThread)
         {
             try
             {
                 Remove(snap.View, wheel);
-                keepClicks = false;
+                keepClicks = Volatile.Read(ref _wheelMayRemain) != 0;
             }
             catch (Exception ex)
             {
@@ -967,6 +974,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         *(ulong*)(wheel + 8) = WheelSize;
         nint childCount = (ReadPtr(view.View + ViewChildrenEnd) - ReadPtr(view.View + ViewChildrenBegin)) >> 3;
         Call(AddChild, view.View + ViewChildren, childCount, wheel);
+        Volatile.Write(ref _wheelMayRemain, wheel);
         *(nint*)(view.View + ViewWheel) = wheel;
         Volatile.Write(ref _liveWheel, wheel);
         Interlocked.Exchange(ref _wheelDestroyed, 0);
@@ -1129,7 +1137,12 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
                 rowRef[0] = begin;
                 rowRef[1] = table;
                 Interlocked.Increment(ref *(int*)(table + TableRefCount));
-                *(int*)(table + TableState) = *(int*)At(DatRefState);
+                if (!TryReadI32(At(DatRefState), out int datRefState))
+                {
+                    throw new InvalidOperationException($"DatRefState at 0x{(ulong)At(DatRefState):x} is unreadable");
+                }
+
+                *(int*)(table + TableState) = datRefState;
             }
 
             nint poolHolder = (nint)Call(ControlPool);
@@ -1413,8 +1426,12 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             }
 
             float w = _bridge.InvokeNativeEx(ReadPtr(ReadPtr(element) + ElemWidthSlot), [element], returnIsFloat: true).AsFloat;
-            right = Math.Max(right, *(float*)(element + ElemPosX) + w);
-            any = true;
+            float x = *(float*)(element + ElemPosX);
+            if (float.IsFinite(x) && float.IsFinite(w))
+            {
+                right = Math.Max(right, x + w);
+                any = true;
+            }
         }
 
         SetPosition(_box, any ? right + HeaderGap : 0f, *(float*)(_box + ElemPosY));
@@ -1617,6 +1634,8 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         {
             _log("WARN", Category, $"wheel 0x{(ulong)wheel:x} is no longer in view 0x{(ulong)view:x}; left to the game");
         }
+
+        Interlocked.CompareExchange(ref _wheelMayRemain, 0, wheel);
     }
 
     /// <summary>Forgets the attached wheel without touching it (the game destroyed it or a fault stopped the backend).</summary>
@@ -1646,6 +1665,11 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
             _snap = null;
             Volatile.Write(ref _liveWheel, 0);
             Interlocked.Exchange(ref _wheelDestroyed, 1);
+        }
+
+        if (wheel != 0)
+        {
+            Interlocked.CompareExchange(ref _wheelMayRemain, 0, wheel);
         }
     }
 
@@ -2017,7 +2041,13 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         }
 
         rows = GC.AllocateUninitializedArray<byte>((int)(end - begin));
-        return _bridge.TryReadMemory(begin, rows);
+        if (!_bridge.TryReadMemory(begin, rows))
+        {
+            rows = [];
+            return false;
+        }
+
+        return true;
     }
 
     private static T Field<T>(byte[] rows, int offset) where T : unmanaged => MemoryMarshal.Read<T>(rows.AsSpan(offset));

@@ -29,20 +29,20 @@ public sealed partial class AtlasAscendancyService
         // A copy: the mod may change its list later, and a list type of the mod's assembly would keep an unloaded mod alive.
         request = request with { AscendancyIds = request.AscendancyIds.ToArray() };
         Chooser chooser = new(this, request);
-        if (!SupportsNativeChooser)
-        {
-            chooser.LastErrorValue = _reason == AtlasAscendancyUnavailable.None
-                ? "The native Atlas ascendancy chooser is not enabled in this LECE host."
-                : $"Atlas ascendancy wheels are unavailable: {_reason} ({_detail}).";
-            return chooser;
-        }
-
         Chooser? replaced;
         lock (_gate)
         {
             if (_disposed)
             {
                 chooser.LastErrorValue = "The Atlas ascendancy service is disposed.";
+                return chooser;
+            }
+
+            if (!SupportsNativeChooser)
+            {
+                chooser.LastErrorValue = _reason == AtlasAscendancyUnavailable.None
+                    ? "The native Atlas ascendancy chooser is not enabled in this LECE host."
+                    : $"Atlas ascendancy wheels are unavailable: {_reason} ({_detail}).";
                 return chooser;
             }
 

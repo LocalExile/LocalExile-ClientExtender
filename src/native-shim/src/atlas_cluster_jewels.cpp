@@ -1750,6 +1750,9 @@ void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
     }
     if (have_vt) {
         if (vt == g_vtable_atlas.load(std::memory_order_relaxed)) {
+            if (!tracks_atlas_renderer(renderer)) {
+                return;
+            }
             const AtlasBindingSnapshot prev = g_binding.bind_renderer_atlas(renderer, graph);
             if (prev.active_atlas != graph || prev.atlas_renderer != renderer) {
                 try {
