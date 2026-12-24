@@ -212,8 +212,10 @@ instance's category in between. The host logs a warning once for each pair of mo
 build but 3.29.3d), with an older native shim, under Wine or Proton (the shim does not suspend threads there), or after a
 change failed. A failure that can pass (the pages cannot be made or kept writable, the threads cannot be suspended or their
 registers read, one stands inside a patched instruction, or memory runs out) counts after three attempts in a row, any other
-(unexpected code bytes, wrong arguments, no thread suspension on this platform) at once. It also ends the overrides that were
-live, until the client restarts.
+(unexpected code bytes, wrong arguments, no thread suspension on this platform) at once. It then disables further overrides
+until the client restarts and tries to restore every other live use; a use whose restore fails keeps reading its last valid
+value and is retried on later handle disposals and on host disposal (so if it held the last live override, it stays patched
+until disposal).
 
 ```csharp
 if (context.Game.LeagueCategory is { IsAvailable: true } categories)

@@ -205,9 +205,11 @@ public sealed class LeagueCategoryServiceTests
         Assert.False(service.IsAvailable);
         Assert.Null(code.CategoryAt(FakeCode.PanelSite));
         Assert.Equal(59, code.CategoryAt(FakeCode.QuestSite));
+        Assert.Equal(59, code.CategoryAt(FakeCode.PinSite));
 
         service.Dispose(); // the next try
         Assert.Equal(2 * attempts, calls);
+        Assert.Equal(2, code.Errors.Count);
     }
 
     [Fact]
@@ -344,6 +346,7 @@ public sealed class LeagueCategoryServiceTests
             (warning.StartsWith($"{pair.Item2} ", StringComparison.Ordinal) && warning.Contains($" while {pair.Item1} "))));
 
         // What counts is a mod's newest override: e moves from 40 to 42, which c has too.
+        service.Dispose();
         code.Warnings.Clear();
         using LeagueCategoryService other = code.Service();
         other.TryOverride(LeagueCategoryUse.LeagueContent, 40, "e");

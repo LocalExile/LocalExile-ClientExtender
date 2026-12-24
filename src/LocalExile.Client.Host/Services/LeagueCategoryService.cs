@@ -133,6 +133,8 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
     /// <summary>An override of valid arguments for the mod <paramref name="owner"/>; null while the service is off.</summary>
     internal IDisposable? TryOverride(LeagueCategoryUse use, int category, string owner)
     {
+        List<string>? warnings = null;
+        Handle handle;
         lock (_sync)
         {
             if (!IsAvailable)
@@ -146,16 +148,26 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
                 if (other.Category != category &&
                     _conflicts.Add(string.CompareOrdinal(owner, other.Owner) < 0 ? (use, owner, other.Owner) : (use, other.Owner, owner)))
                 {
-                    _log("WARN", "league", $"{owner} overrides the league category of {use} with {category} while {other.Owner} " +
+                    warnings ??= [];
+                    warnings.Add($"{owner} overrides the league category of {use} with {category} while {other.Owner} " +
                         $"has it at {other.Category}: the newest override applies.");
                 }
             }
 
-            Handle handle = new(this, use, category, owner);
+            handle = new(this, use, category, owner);
             live.Add(handle);
             Apply(_uses[use]);
-            return handle;
         }
+
+        if (warnings is not null)
+        {
+            foreach (string warning in warnings)
+            {
+                _log("WARN", "league", warning);
+            }
+        }
+
+        return handle;
     }
 
     private void End(Handle handle)
