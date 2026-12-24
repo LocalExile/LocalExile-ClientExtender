@@ -145,8 +145,11 @@ public:
     static void run_capture_check_for_tests() noexcept;
     std::mutex& mutex_for_tests() noexcept { return mutex_; }
     using ChannelSet3DAttrTestFn = int32_t(NM_CALL*)(void* channel, const void* pos, const void* vel);
+    using ChannelSet3DMinMaxDistTestFn = int32_t(NM_CALL*)(void* channel, float min_distance, float max_distance);
     static ChannelSet3DAttrTestFn set_channel_3d_attr_fn_for_tests(ChannelSet3DAttrTestFn fn) noexcept;
-    int32_t seed_native_3d_track_for_tests(float x, float y, float z, float min_dist, float max_dist);
+    static ChannelSet3DMinMaxDistTestFn set_channel_3d_minmax_fn_for_tests(ChannelSet3DMinMaxDistTestFn fn) noexcept;
+    int32_t seed_native_3d_track_for_tests(float x, float y, float z, float min_dist, float max_dist,
+                                           bool is_fake_for_tests = true);
     bool get_track_3d_for_tests(int32_t handle, float& out_x, float& out_y, float& out_z,
                                 float& out_min, float& out_max);
 

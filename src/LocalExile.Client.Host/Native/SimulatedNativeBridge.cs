@@ -1426,6 +1426,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     public void SetAudioVolume(int channelHandle, float volume)
     {
         float clamped = Services.AudioService.ClampVolume(volume);
+        OnBeforeSetAudioVolume?.Invoke(channelHandle, clamped);
         lock (_gate)
         {
             if (_audioChannels.TryGetValue(channelHandle, out var entry))

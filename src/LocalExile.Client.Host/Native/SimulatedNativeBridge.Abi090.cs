@@ -546,11 +546,13 @@ public sealed partial class SimulatedNativeBridge
     private volatile bool _failPlayAudio;
     private volatile bool _failPlayAudio3d;
     private volatile Action<float, float, float>? _onBeforeSetAudioListener3d;
+    private volatile Action<int, float>? _onBeforeSetAudioVolume;
     private volatile Action? _onBeforeGetCameraState;
     internal bool FailNextSetAudioListener3d { get => _failNextSetAudioListener3d; set => _failNextSetAudioListener3d = value; }
     internal bool FailPlayAudio { get => _failPlayAudio; set => _failPlayAudio = value; }
     internal bool FailPlayAudio3d { get => _failPlayAudio3d; set => _failPlayAudio3d = value; }
     internal Action<float, float, float>? OnBeforeSetAudioListener3d { get => _onBeforeSetAudioListener3d; set => _onBeforeSetAudioListener3d = value; }
+    internal Action<int, float>? OnBeforeSetAudioVolume { get => _onBeforeSetAudioVolume; set => _onBeforeSetAudioVolume = value; }
     internal Action? OnBeforeGetCameraState { get => _onBeforeGetCameraState; set => _onBeforeGetCameraState = value; }
 
     internal bool IsSimulatedAudioChannel3d(int channelHandle)

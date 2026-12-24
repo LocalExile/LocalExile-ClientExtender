@@ -1615,6 +1615,8 @@ public sealed class Phase7Abi090AndGameState160Tests
         Assert.True(sim.IsSimulatedAudioChannel3d(ch.Value));
         Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float volAtOrigin, out _, out _));
         Assert.Equal(0.7f, volAtOrigin, 4);
+        Assert.True(audio.TryGetSpatialChannelStateForTests(ch.Value, out _, out _, out _, out _, out float storedMax));
+        Assert.Equal(AudioService.NormalizeNativeMaxDistance(float.Epsilon), storedMax);
     }
 
     [Fact]
@@ -1855,5 +1857,104 @@ public sealed class Phase7Abi090AndGameState160Tests
         Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
         // Distance from listener (100,0,0) to (200,0,0) with max=500 => 0.5 * (1 - 100/500) = 0.4.
         Assert.Equal(0.4f, simVol, 4);
+    }
+
+    [Fact]
+    public async Task AudioService_SetChannelVolume_RunsOutsideGateAndConvergesConcurrently()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/lockfree.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.False(sim.IsSimulatedAudioChannel3d(ch.Value));
+
+        using var enteredSetVol = new ManualResetEventSlim(false);
+        using var concurrentUpdated = new ManualResetEventSlim(false);
+        int callCount = 0;
+
+        sim.OnBeforeSetAudioVolume = (_, _) =>
+        {
+            if (Interlocked.Increment(ref callCount) == 1)
+            {
+                enteredSetVol.Set();
+                // Wait for the other thread to acquire _gate and enqueue a newer volume while this P/Invoke is in flight.
+                Assert.True(concurrentUpdated.Wait(TimeSpan.FromSeconds(5)), "SetAudioVolume was called while holding _gate");
+            }
+        };
+
+        Task posTask = Task.Run(() => audio.SetChannelPosition(ch, 250f, 0f, 0f, maxDistance: 500f));
+        Assert.True(enteredSetVol.Wait(TimeSpan.FromSeconds(5)));
+
+        // If _gate were held during bridge.SetAudioVolume, this would deadlock.
+        audio.SetChannelVolume(ch.Value, 0.2f);
+        concurrentUpdated.Set();
+
+        await posTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, callCount);
+        Assert.True(audio.TryGetSpatialChannelStateForTests(ch.Value, out float x, out _, out _, out float baseVol, out float maxDist));
+        Assert.Equal(250f, x, 4);
+        Assert.Equal(500f, maxDist, 4);
+        Assert.Equal(0.2f, baseVol, 4);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        // Distance from listener (0,0,0) to (250,0,0) with max=500 => 0.2 * (1 - 250/500) = 0.1.
+        Assert.Equal(0.1f, simVol, 4);
+    }
+
+    [Fact]
+    public async Task AudioService_SetChannelVolume_ExceptionDoesNotStrandConcurrentlyQueuedUpdate()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/throw-drain.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+
+        using var enteredSetVol = new ManualResetEventSlim(false);
+        using var concurrentUpdated = new ManualResetEventSlim(false);
+        int callCount = 0;
+
+        sim.OnBeforeSetAudioVolume = (_, _) =>
+        {
+            if (Interlocked.Increment(ref callCount) == 1)
+            {
+                enteredSetVol.Set();
+                Assert.True(concurrentUpdated.Wait(TimeSpan.FromSeconds(5)));
+                throw new InvalidOperationException("transient bridge failure");
+            }
+        };
+
+        Task posTask = Task.Run(() => audio.SetChannelPosition(ch, 250f, 0f, 0f, maxDistance: 500f));
+        Assert.True(enteredSetVol.Wait(TimeSpan.FromSeconds(5)));
+
+        audio.SetChannelVolume(ch.Value, 0.2f);
+        concurrentUpdated.Set();
+
+        InvalidOperationException ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => posTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("transient bridge failure", ex.Message);
+
+        Assert.Equal(2, callCount);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        Assert.Equal(0.1f, simVol, 4);
     }
 }

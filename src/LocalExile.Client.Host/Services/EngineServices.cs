@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -1514,8 +1515,16 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         return MathF.Min(minF, maxPrev);
     }
 
+    private sealed class ChannelVolumeSync
+    {
+        public float DesiredVolume;
+        public bool HasPending;
+        public bool Applying;
+    }
+
     private readonly HashSet<int> _activeChannels = [];
     private readonly Dictionary<int, SpatialChannelState> _spatialChannels = [];
+    private readonly Dictionary<int, ChannelVolumeSync> _volumeSync = [];
     private readonly Lock _gate = new();
     private readonly Lock _listenerPushGate = new();
     private long _listenerReadEpoch;
@@ -1631,13 +1640,13 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
         int handle = 0;
         bool isNative3d = false;
+        float nativeMax = NormalizeNativeMaxDistance(maxDistance);
         CameraState camera = CameraState.Invalid;
         if (!isFmodEvent)
         {
             camera = bridge.GetCameraState();
             long epoch = Interlocked.Increment(ref _listenerReadEpoch);
             PushNativeListener3d(camera, epoch, force: true);
-            float nativeMax = NormalizeNativeMaxDistance(maxDistance);
             float minDist = ComputeNativeMinDistance(nativeMax);
             handle = bridge.PlayAudio3d(pathOrEvent, x, y, z, baseVolume, minDist, nativeMax, loop);
             isNative3d = handle > 0;
@@ -1655,10 +1664,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
         if (handle > 0)
         {
+            float storedMaxDistance = isNative3d ? nativeMax : maxDistance;
             lock (_gate)
             {
                 _activeChannels.Add(handle);
-                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, initialVolume, isNative3d);
+                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, storedMaxDistance, initialVolume, isNative3d);
                 if (!isFmodEvent && !isNative3d && !HasAnyNative3dChannelLocked())
                 {
                     ClearCachedListenerLocked();
@@ -1730,7 +1740,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                         X = x,
                         Y = y,
                         Z = z,
-                        MaxDistance = maxDistance,
+                        MaxDistance = nativeMax,
                         LastAppliedVolume = current.BaseVolume,
                     };
                 }
@@ -1740,6 +1750,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
         WorldPosition3D? listener = TryGetListenerPosition();
         float attenuated = ComputeAttenuatedVolume(x, y, z, baseVolume, maxDistance, listener);
+        ChannelVolumeSync? volumeToApply = null;
         lock (_gate)
         {
             if (_spatialChannels.TryGetValue(handle, out SpatialChannelState? current))
@@ -1757,14 +1768,19 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                     MaxDistance = maxDistance,
                     LastAppliedVolume = attenuated,
                 };
-                bridge.SetAudioVolume(handle, attenuated);
+                volumeToApply = QueueChannelVolumeLocked(handle, attenuated);
             }
             else if (!wasTracked)
             {
                 _activeChannels.Add(handle);
                 _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated, IsNative3d: false);
-                bridge.SetAudioVolume(handle, attenuated);
+                volumeToApply = QueueChannelVolumeLocked(handle, attenuated);
             }
+        }
+
+        if (volumeToApply is not null)
+        {
+            DrainChannelVolume(handle, volumeToApply);
         }
     }
 
@@ -1782,13 +1798,19 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         {
             if (spatial.IsNative3d)
             {
+                ChannelVolumeSync? volumeToApply = null;
                 lock (_gate)
                 {
                     if (_spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? current))
                     {
                         _spatialChannels[channelHandle] = current with { BaseVolume = clamped, LastAppliedVolume = clamped };
-                        bridge.SetAudioVolume(channelHandle, clamped);
+                        volumeToApply = QueueChannelVolumeLocked(channelHandle, clamped);
                     }
+                }
+
+                if (volumeToApply is not null)
+                {
+                    DrainChannelVolume(channelHandle, volumeToApply);
                 }
 
                 return;
@@ -1796,6 +1818,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
             WorldPosition3D? listener = TryGetListenerPosition();
             float attenuated = ComputeAttenuatedVolume(spatial.X, spatial.Y, spatial.Z, clamped, spatial.MaxDistance, listener);
+            ChannelVolumeSync? fallbackVolumeToApply = null;
             lock (_gate)
             {
                 if (_spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? current))
@@ -1806,8 +1829,13 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                     }
 
                     _spatialChannels[channelHandle] = current with { BaseVolume = clamped, LastAppliedVolume = attenuated };
-                    bridge.SetAudioVolume(channelHandle, attenuated);
+                    fallbackVolumeToApply = QueueChannelVolumeLocked(channelHandle, attenuated);
                 }
+            }
+
+            if (fallbackVolumeToApply is not null)
+            {
+                DrainChannelVolume(channelHandle, fallbackVolumeToApply);
             }
 
             return;
@@ -1828,6 +1856,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         {
             _activeChannels.Remove(channelHandle);
             _spatialChannels.Remove(channelHandle);
+            _volumeSync.Remove(channelHandle);
             if (!HasAnyNative3dChannelLocked())
             {
                 ClearCachedListenerLocked();
@@ -1898,6 +1927,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             float nextVolume = ComputeAttenuatedVolume(state.X, state.Y, state.Z, state.BaseVolume, state.MaxDistance, listener);
             if (MathF.Abs(nextVolume - state.LastAppliedVolume) >= 1e-4f)
             {
+                ChannelVolumeSync? volumeToApply = null;
                 lock (_gate)
                 {
                     if (_spatialChannels.TryGetValue(handle, out SpatialChannelState? current) && !current.IsNative3d)
@@ -1910,10 +1940,15 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
                         if (MathF.Abs(nextVolume - current.LastAppliedVolume) >= 1e-4f)
                         {
-                            bridge.SetAudioVolume(handle, nextVolume);
                             _spatialChannels[handle] = current with { LastAppliedVolume = nextVolume };
+                            volumeToApply = QueueChannelVolumeLocked(handle, nextVolume);
                         }
                     }
+                }
+
+                if (volumeToApply is not null)
+                {
+                    DrainChannelVolume(handle, volumeToApply);
                 }
             }
         }
@@ -1926,6 +1961,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                 {
                     _spatialChannels.Remove(ch);
                     _activeChannels.Remove(ch);
+                    _volumeSync.Remove(ch);
                 }
 
                 if (!HasAnyNative3dChannelLocked())
@@ -1934,6 +1970,64 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                 }
             }
         }
+    }
+
+    // Always call under _gate. Returns non-null sync when the caller must drain outside _gate.
+    private ChannelVolumeSync? QueueChannelVolumeLocked(int channelHandle, float volume)
+    {
+        if (_volumeSync.TryGetValue(channelHandle, out ChannelVolumeSync? sync))
+        {
+            sync.DesiredVolume = volume;
+            sync.HasPending = true;
+            if (sync.Applying)
+            {
+                return null;
+            }
+        }
+        else
+        {
+            sync = new ChannelVolumeSync { DesiredVolume = volume, HasPending = true };
+            _volumeSync[channelHandle] = sync;
+        }
+
+        sync.Applying = true;
+        return sync;
+    }
+
+    private void DrainChannelVolume(int channelHandle, ChannelVolumeSync sync)
+    {
+        ExceptionDispatchInfo? firstError = null;
+        while (true)
+        {
+            float vol;
+            lock (_gate)
+            {
+                if (!_spatialChannels.ContainsKey(channelHandle) || !sync.HasPending)
+                {
+                    sync.Applying = false;
+                    sync.HasPending = false;
+                    if (_volumeSync.TryGetValue(channelHandle, out ChannelVolumeSync? cur) && ReferenceEquals(cur, sync))
+                    {
+                        _volumeSync.Remove(channelHandle);
+                    }
+                    break;
+                }
+
+                vol = sync.DesiredVolume;
+                sync.HasPending = false;
+            }
+
+            try
+            {
+                bridge.SetAudioVolume(channelHandle, vol);
+            }
+            catch (Exception ex)
+            {
+                firstError ??= ExceptionDispatchInfo.Capture(ex);
+            }
+        }
+
+        firstError?.Throw();
     }
 
     // Always call under _gate.

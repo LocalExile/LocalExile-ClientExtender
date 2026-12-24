@@ -131,8 +131,7 @@ struct FmodApi {
     FmodChannelSetPausedFn        Channel_SetPaused = nullptr;
     std::atomic<FmodChannelSet3DAttrFn> Channel_Set3DAttributes{nullptr};
     std::atomic<FmodChannelSet3DAttrFn> real_Channel_Set3DAttributes{nullptr};
-    std::atomic<bool>                   channel_3d_attr_is_test_override{false};
-    FmodChannelSet3DMinMaxDistFn  Channel_Set3DMinMaxDistance = nullptr;
+    std::atomic<FmodChannelSet3DMinMaxDistFn> Channel_Set3DMinMaxDistance{nullptr};
     FmodChannelStopFn             Channel_Stop = nullptr;
     FmodChannelIsPlayingFn        Channel_IsPlaying = nullptr;
     FmodSystemGetMasterGroupFn    System_GetMasterChannelGroup = nullptr;
@@ -783,8 +782,9 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     auto* loaded_set_3d_attr = load_fmod_proc<FmodChannelSet3DAttrFn>(mod, "FMOD_Channel_Set3DAttributes");
     g_fmod.real_Channel_Set3DAttributes.store(loaded_set_3d_attr, std::memory_order_release);
     g_fmod.Channel_Set3DAttributes.store(loaded_set_3d_attr, std::memory_order_release);
-    g_fmod.channel_3d_attr_is_test_override.store(false, std::memory_order_release);
-    g_fmod.Channel_Set3DMinMaxDistance = load_fmod_proc<FmodChannelSet3DMinMaxDistFn>(mod, "FMOD_Channel_Set3DMinMaxDistance");
+    g_fmod.Channel_Set3DMinMaxDistance.store(
+        load_fmod_proc<FmodChannelSet3DMinMaxDistFn>(mod, "FMOD_Channel_Set3DMinMaxDistance"),
+        std::memory_order_release);
     g_fmod.Channel_Stop       = load_fmod_proc<FmodChannelStopFn>(mod, "FMOD_Channel_Stop");
     g_fmod.Channel_IsPlaying  = load_fmod_proc<FmodChannelIsPlayingFn>(mod, "FMOD_Channel_IsPlaying");
     g_fmod.System_GetMasterChannelGroup = load_fmod_proc<FmodSystemGetMasterGroupFn>(mod, "FMOD_System_GetMasterChannelGroup");
@@ -822,7 +822,7 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     fmod_3d_ready_ =
         (g_fmod.System_Set3DListenerAttributes != nullptr) &&
         (g_fmod.Channel_Set3DAttributes.load(std::memory_order_acquire) != nullptr) &&
-        (g_fmod.Channel_Set3DMinMaxDistance != nullptr) &&
+        (g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire) != nullptr) &&
         (g_fmod.Channel_SetPaused != nullptr);
     if (fmod_3d_ready_) {
         if (g_fmod.System_Set3DSettings) {
@@ -1087,10 +1087,6 @@ bool LiveAudioManager::resolve_channel_3d_distances(
 LiveAudioManager::ChannelSet3DAttrTestFn LiveAudioManager::set_channel_3d_attr_fn_for_tests(ChannelSet3DAttrTestFn fn) noexcept {
 #if defined(_WIN32)
     auto* cast_fn = reinterpret_cast<FmodChannelSet3DAttrFn>(fn);
-    auto* real_fn = g_fmod.real_Channel_Set3DAttributes.load(std::memory_order_acquire);
-    g_fmod.channel_3d_attr_is_test_override.store(
-        cast_fn != nullptr && cast_fn != real_fn,
-        std::memory_order_release);
     auto* prev = g_fmod.Channel_Set3DAttributes.exchange(
         cast_fn,
         std::memory_order_acq_rel);
@@ -1101,7 +1097,21 @@ LiveAudioManager::ChannelSet3DAttrTestFn LiveAudioManager::set_channel_3d_attr_f
 #endif
 }
 
-int32_t LiveAudioManager::seed_native_3d_track_for_tests(float x, float y, float z, float min_dist, float max_dist) {
+LiveAudioManager::ChannelSet3DMinMaxDistTestFn LiveAudioManager::set_channel_3d_minmax_fn_for_tests(ChannelSet3DMinMaxDistTestFn fn) noexcept {
+#if defined(_WIN32)
+    auto* cast_fn = reinterpret_cast<FmodChannelSet3DMinMaxDistFn>(fn);
+    auto* prev = g_fmod.Channel_Set3DMinMaxDistance.exchange(
+        cast_fn,
+        std::memory_order_acq_rel);
+    return reinterpret_cast<ChannelSet3DMinMaxDistTestFn>(prev);
+#else
+    (void)fn;
+    return nullptr;
+#endif
+}
+
+int32_t LiveAudioManager::seed_native_3d_track_for_tests(float x, float y, float z, float min_dist, float max_dist,
+                                                         bool is_fake_for_tests) {
     std::lock_guard<std::mutex> lock(mutex_);
     const int32_t handle = next_handle_++;
     ActiveTrack tr{};
@@ -1110,7 +1120,7 @@ int32_t LiveAudioManager::seed_native_3d_track_for_tests(float x, float y, float
     tr.active = true;
     tr.is_3d = true;
     tr.native_3d = true;
-    tr.is_fake_for_tests = true;
+    tr.is_fake_for_tests = is_fake_for_tests;
     tr.pos_x = x;
     tr.pos_y = y;
     tr.pos_z = z;
@@ -1301,8 +1311,8 @@ nm_status_t LiveAudioManager::play_ogg_3d(
                     const FmodVec3 pos{x, y, z};
                     const FmodVec3 vel{0.0f, 0.0f, 0.0f};
                     int32_t setup_rc = 0;
-                    if (g_fmod.Channel_Set3DMinMaxDistance) {
-                        const int32_t dist_rc = g_fmod.Channel_Set3DMinMaxDistance(channel, mn, mx);
+                    if (auto set_dist_fn = g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire)) {
+                        const int32_t dist_rc = set_dist_fn(channel, mn, mx);
                         if (dist_rc != 0) {
                             logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DMinMaxDistance(3D) failed rc=%d", dist_rc);
                             setup_rc = dist_rc;
@@ -1315,6 +1325,9 @@ nm_status_t LiveAudioManager::play_ogg_3d(
                                 logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DAttributes(3D) failed rc=%d", attr_rc);
                                 setup_rc = attr_rc;
                             }
+                        } else {
+                            setup_rc = 31; // FMOD_ERR_INVALID_PARAM
+                            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DAttributes(3D) unavailable rc=%d", setup_rc);
                         }
                     }
                     if (setup_rc == 0 && g_fmod.Channel_SetVolume) {
@@ -1443,31 +1456,40 @@ nm_status_t LiveAudioManager::set_channel_3d_attributes(
     const bool min_max_changed = (new_min != tr.min_dist) || (new_max != tr.max_dist);
 #if defined(_WIN32)
     auto set_attr_fn = g_fmod.Channel_Set3DAttributes.load(std::memory_order_acquire);
-    const bool is_test_override = g_fmod.channel_3d_attr_is_test_override.load(std::memory_order_acquire);
     if (tr.native_3d && tr.fmod_channel && set_attr_fn) {
+        const bool is_test_override = (set_attr_fn != g_fmod.real_Channel_Set3DAttributes.load(std::memory_order_acquire));
         if (tr.is_fake_for_tests && !is_test_override) {
             return NM_OK;
         }
-        if (!tr.is_fake_for_tests && min_max_changed && g_fmod.Channel_Set3DMinMaxDistance) {
-            const int32_t dist_rc = g_fmod.Channel_Set3DMinMaxDistance(tr.fmod_channel, new_min, new_max);
+        auto set_dist_fn = g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire);
+        bool dist_applied = false;
+        if (!tr.is_fake_for_tests && min_max_changed && set_dist_fn) {
+            const int32_t dist_rc = set_dist_fn(tr.fmod_channel, new_min, new_max);
             if (dist_rc != 0) {
                 logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DMinMaxDistance failed rc=%d", dist_rc);
                 return map_fmod_status(dist_rc);
             }
-            tr.min_dist = new_min;
-            tr.max_dist = new_max;
+            dist_applied = true;
         }
         const FmodVec3 pos{x, y, z};
         const FmodVec3 vel{0.0f, 0.0f, 0.0f};
         const int32_t attr_rc = set_attr_fn(tr.fmod_channel, &pos, &vel);
         if (attr_rc != 0) {
             logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DAttributes failed rc=%d", attr_rc);
+            if (dist_applied) {
+                const int32_t rb_rc = set_dist_fn(tr.fmod_channel, tr.min_dist, tr.max_dist);
+                if (rb_rc != 0) {
+                    logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DMinMaxDistance rollback failed rc=%d", rb_rc);
+                }
+            }
             return map_fmod_status(attr_rc);
         }
         tr.is_3d = true;
         tr.pos_x = x;
         tr.pos_y = y;
         tr.pos_z = z;
+        tr.min_dist = new_min;
+        tr.max_dist = new_max;
         update_fmod_system_locked("set_channel_3d");
         return NM_OK;
     }
