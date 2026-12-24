@@ -181,7 +181,10 @@ internal sealed unsafe partial class AtlasAscendancyNative
             // _chooserWindow is not yet assigned, so EnterFault cannot hide a partially populated window.
             try
             {
-                _bridge.SetNativeUiVisible(window, false);
+                if (ReadVisible(window) == true)
+                {
+                    _bridge.SetNativeUiVisible(window, false);
+                }
             }
             catch (Exception ex)
             {
@@ -346,6 +349,7 @@ internal sealed unsafe partial class AtlasAscendancyNative
         rows = [];
         error = null;
         if (!TryReadPtr(view.View + ViewNodeRows, out nint rowsBegin)
+            || rowsBegin == 0
             || !TryReadPtr(rowsBegin + 8, out nint passives)
             || !TryCopyRows(passives, PassiveRowSize, MaxPassiveRows, out nint passivesBegin, out byte[] passiveRows))
         {

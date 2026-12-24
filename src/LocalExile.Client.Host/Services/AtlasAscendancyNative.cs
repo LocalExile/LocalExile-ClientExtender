@@ -236,7 +236,8 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     private nint _view;          // the main Atlas view, seen by the tracking hooks or found under the Atlas panel
     private int _discoverWait;   // frames until the next search under the Atlas panel
     private nint _liveWheel;     // the wheel this backend attached
-    private nint _wheelMayRemain; // set in BindWheel before inserting into ViewWheel; cleared only by Remove or OnWheelDtorPre
+    private readonly object _remainingGate = new();
+    private readonly HashSet<nint> _remainingWheels = []; // added in BindWheel before AddChild; removed only after RemoveWheel or in OnWheelDtorPre
     private int _wheelDestroyed;
     private int _viewDestroyed;
     private string? _fault;
@@ -573,13 +574,13 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         nint wheel = Volatile.Read(ref _liveWheel);
         HookSnapshot? snap = _snap;
         _snap = null;
-        bool keepClicks = wheel != 0 || Volatile.Read(ref _wheelMayRemain) != 0;
+        bool keepClicks = wheel != 0 || HasRemainingWheels();
         if (wheel != 0 && snap is not null && _bridge.IsOnGameThread)
         {
             try
             {
                 Remove(snap.View, wheel);
-                keepClicks = Volatile.Read(ref _wheelMayRemain) != 0;
+                keepClicks = HasRemainingWheels();
             }
             catch (Exception ex)
             {
@@ -797,7 +798,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     internal ResolveResult Resolve(in AtlasView view, string ascendancyId)
     {
         nint rowsBegin = ReadPtr(view.View + ViewNodeRows);
-        if (!TryReadPtr(rowsBegin + 8, out nint table) || !TryCopyRows(table, PassiveRowSize, MaxPassiveRows, out nint begin, out byte[] rows))
+        if (rowsBegin == 0 || !TryReadPtr(rowsBegin + 8, out nint table) || !TryCopyRows(table, PassiveRowSize, MaxPassiveRows, out nint begin, out byte[] rows))
         {
             return ResolveResult.Fail("the PassiveSkills table of the Atlas view has an unexpected layout");
         }
@@ -973,8 +974,13 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
     {
         *(ulong*)(wheel + 8) = WheelSize;
         nint childCount = (ReadPtr(view.View + ViewChildrenEnd) - ReadPtr(view.View + ViewChildrenBegin)) >> 3;
+        lock (_installGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            MarkWheelRemaining(wheel);
+        }
+
         Call(AddChild, view.View + ViewChildren, childCount, wheel);
-        Volatile.Write(ref _wheelMayRemain, wheel);
         *(nint*)(view.View + ViewWheel) = wheel;
         Volatile.Write(ref _liveWheel, wheel);
         Interlocked.Exchange(ref _wheelDestroyed, 0);
@@ -1427,7 +1433,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
             float w = _bridge.InvokeNativeEx(ReadPtr(ReadPtr(element) + ElemWidthSlot), [element], returnIsFloat: true).AsFloat;
             float x = *(float*)(element + ElemPosX);
-            if (float.IsFinite(x) && float.IsFinite(w))
+            if (float.IsFinite(x) && float.IsFinite(w) && float.IsFinite(x + w))
             {
                 right = Math.Max(right, x + w);
                 any = true;
@@ -1629,13 +1635,46 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
         if (IsMainAtlasView(view, out _, out _) && TryReadPtr(view + ViewWheel, out nint slot) && slot == wheel)
         {
             Call(RemoveWheel, view);
+            ClearWheelRemaining(wheel);
         }
         else
         {
             _log("WARN", Category, $"wheel 0x{(ulong)wheel:x} is no longer in view 0x{(ulong)view:x}; left to the game");
         }
+    }
 
-        Interlocked.CompareExchange(ref _wheelMayRemain, 0, wheel);
+    private void MarkWheelRemaining(nint wheel)
+    {
+        if (wheel == 0)
+        {
+            return;
+        }
+
+        lock (_remainingGate)
+        {
+            _remainingWheels.Add(wheel);
+        }
+    }
+
+    private void ClearWheelRemaining(nint wheel)
+    {
+        if (wheel == 0)
+        {
+            return;
+        }
+
+        lock (_remainingGate)
+        {
+            _remainingWheels.Remove(wheel);
+        }
+    }
+
+    private bool HasRemainingWheels()
+    {
+        lock (_remainingGate)
+        {
+            return _remainingWheels.Count > 0;
+        }
     }
 
     /// <summary>Forgets the attached wheel without touching it (the game destroyed it or a fault stopped the backend).</summary>
@@ -1669,7 +1708,7 @@ internal sealed unsafe partial class AtlasAscendancyNative : IDisposable
 
         if (wheel != 0)
         {
-            Interlocked.CompareExchange(ref _wheelMayRemain, 0, wheel);
+            ClearWheelRemaining(wheel);
         }
     }
 

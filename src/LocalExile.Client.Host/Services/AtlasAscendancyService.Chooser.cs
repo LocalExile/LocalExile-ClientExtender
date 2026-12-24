@@ -41,7 +41,7 @@ public sealed partial class AtlasAscendancyService
             if (!SupportsNativeChooser)
             {
                 chooser.LastErrorValue = _reason == AtlasAscendancyUnavailable.None
-                    ? "The native Atlas ascendancy chooser is not enabled in this LECE host."
+                    ? "The native Atlas ascendancy chooser is not enabled or has faulted in this LECE host."
                     : $"Atlas ascendancy wheels are unavailable: {_reason} ({_detail}).";
                 return chooser;
             }

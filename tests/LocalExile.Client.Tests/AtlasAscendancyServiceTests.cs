@@ -508,6 +508,52 @@ public sealed unsafe class AtlasAscendancyServiceTests : IDisposable
     }
 
     [Fact]
+    public void ShutdownAfterRemoveLeftToTheGame_KeepsClicksWhileTheWheelMayRemain()
+    {
+        Attach();
+        nint liveWheel = Marshal.ReadIntPtr(_view + 0x1650);
+        Write(_view + 0x1650, 0); // Remove cannot confirm ownership and logs "left to the game"
+        _native.Remove(_view, liveWheel);
+
+        _service.Dispose();
+
+        Assert.True(Click(_view, OtherNode).SkipOriginal);
+    }
+
+    [Fact]
+    public void ShutdownAfterAddChildThrow_KeepsClicksWhileTheWheelMayRemain()
+    {
+        _failAddChild = true;
+        IAtlasAscendancyWheel wheel = ShowWheel();
+        _service.Tick(); // installs the tracking hooks
+        SeeView("ui.passive_graph_update_ascendancy_wheel");
+        _service.Tick();
+
+        Assert.False(wheel.IsAttached);
+        _service.Dispose();
+
+        Assert.True(Click(_view, OtherNode).SkipOriginal);
+    }
+
+    [Fact]
+    public void ShutdownAfterForgetAndSecondWheelRemoved_KeepsClicksForFirstWheel()
+    {
+        IAtlasAscendancyWheel wheel = Attach();
+        nint wheelA = Marshal.ReadIntPtr(_view + 0x1650);
+        _native.Forget();
+        Write(_view + 0x1650, 0);
+
+        TickUntilAttached(wheel); // re-attaches wheel B while wheel A has not seen OnWheelDtorPre
+        nint wheelB = Marshal.ReadIntPtr(_view + 0x1650);
+        Assert.NotEqual(wheelA, wheelB);
+
+        _native.Remove(_view, wheelB);
+        _service.Dispose();
+
+        Assert.True(Click(_view, OtherNode).SkipOriginal);
+    }
+
+    [Fact]
     public void FirstChoice_ClicksOnAPreviewNeverReachTheStockAtlas()
     {
         IAtlasAscendancyChooser chooser = OpenChooser(); // no wheel was registered or attached before
