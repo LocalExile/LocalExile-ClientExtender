@@ -33,6 +33,9 @@ public static class AscendancyNodeAppendRules
     /// <summary><c>PassiveSkillTypes</c> row of the Atlas tree.</summary>
     public const int AtlasSkillType = 1;
 
+    /// <summary>Highest usable <c>PassiveSkillGraphId</c>: the client reads <c>0xffff</c> as "no node".</summary>
+    public const int MaxGraphId = ushort.MaxValue - 1;
+
     private const string RefPrefix = "$ref:";
 
     /// <summary>Columns a patch may set. Every other column must stay false, 0, null or empty in the merged row.</summary>
@@ -115,7 +118,7 @@ public static class AscendancyNodeAppendRules
                         break;
                     case "PassiveSkillGraphId":
                         hasGraphId = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int graphId) &&
-                            graphId is > 0 and <= ushort.MaxValue;
+                            graphId is > 0 and <= MaxGraphId;
                         break;
                     case "SkillType" when value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int skillType) ||
                         skillType != AtlasSkillType:
@@ -139,7 +142,7 @@ public static class AscendancyNodeAppendRules
 
             if (!hasGraphId)
             {
-                errors.Add($"{where} must set PassiveSkillGraphId to a nonzero graph id that matches its node in the shipped .psg.");
+                errors.Add($"{where} must set PassiveSkillGraphId to a graph id from 1 to {MaxGraphId} that matches its node in the shipped .psg.");
             }
 
             if (ascendancy is not null)

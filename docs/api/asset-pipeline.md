@@ -902,7 +902,7 @@ public static class AreaRowsDigest
 
 Rules for mod rows appended to the 3.29.3d `Ascendancy` table, reported as `DAT037`.
 
-> The client draws an ascendancy wheel for every row. A row whose `Character` and `ClassNo` match a class also joins that class's Labyrinth choices, so appended rows stay detached: `Character` null, `ClassNo` 0. Mods append only; stock rows keep the class mapping that the server relies on. Every appended row clones a stock template, sets its own `Name` and `BackgroundImage`, and uses its append key as `Id`, so `$ref:Ascendancy:<Id>` finds the row whatever index the merge gives it.
+> The client draws an ascendancy wheel for every row. A row whose `Character` and `ClassNo` match a class also joins that class's Labyrinth choices, so appended rows stay detached: `Character` null, `ClassNo` 0. `Disabled` stays false, because the client's ascendancy window may leave a disabled row out. Mods append only; stock rows keep the class mapping that the server relies on. Every appended row clones a stock template, sets its own `Name` and `BackgroundImage`, and uses its append key as `Id`, so `$ref:Ascendancy:<Id>` finds the row whatever index the merge gives it.
 
 ```csharp
 public static class AscendancyAppendRules
@@ -973,6 +973,7 @@ public static class AscendancyNodeAppendRules
 | `public const string DiagnosticCode = "DAT038"` | — |
 | `public const int MaxNodesPerAscendancy = 128` | Most nodes one appended ascendancy may have. The largest 3.29.3d ascendancy (Ascendant) has 104. |
 | `public const int AtlasSkillType = 1` | `PassiveSkillTypes` row of the Atlas tree. |
+| `public const int MaxGraphId = ushort.MaxValue - 1` | Highest usable `PassiveSkillGraphId`: the client reads `0xffff` as "no node". |
 
 **Methods:**
 

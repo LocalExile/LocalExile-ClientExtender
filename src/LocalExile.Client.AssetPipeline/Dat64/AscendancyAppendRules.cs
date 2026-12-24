@@ -8,6 +8,7 @@ namespace LocalExile.Client.AssetPipeline.Dat64;
 /// <remarks>
 /// The client draws an ascendancy wheel for every row. A row whose <c>Character</c> and <c>ClassNo</c> match a class
 /// also joins that class's Labyrinth choices, so appended rows stay detached: <c>Character</c> null, <c>ClassNo</c> 0.
+/// <c>Disabled</c> stays false, because the client's ascendancy window may leave a disabled row out.
 /// Mods append only; stock rows keep the class mapping that the server relies on. Every appended row clones a stock
 /// template, sets its own <c>Name</c> and <c>BackgroundImage</c>, and uses its append key as <c>Id</c>, so
 /// <c>$ref:Ascendancy:&lt;Id&gt;</c> finds the row whatever index the merge gives it.
@@ -76,6 +77,9 @@ public static class AscendancyAppendRules
                     case "ClassNo" when value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out long classNo) || classNo != 0:
                         errors.Add($"{where} must leave ClassNo at 0; a class slot adds the row to that class's Labyrinth choices.");
                         break;
+                    case "Disabled" when !IsFalse(value):
+                        errors.Add($"{where} must leave Disabled false; the ascendancy window may leave a disabled row out.");
+                        break;
                     case "Name":
                         hasName = TryGetText(value, out string? name) && !string.IsNullOrWhiteSpace(name);
                         break;
@@ -101,6 +105,10 @@ public static class AscendancyAppendRules
 
     internal static InvalidOperationException Error(string modId, string message) =>
         new($"{DiagnosticCode}: Mod '{modId}': {message}");
+
+    private static bool IsFalse(JsonElement value) =>
+        value.ValueKind == JsonValueKind.False ||
+        (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) && number == 0);
 
     private static bool TryGetText(JsonElement value, out string? text)
     {

@@ -110,12 +110,22 @@ public sealed class AscendancyNodeAppendTests
     [Theory]
     [InlineData(null)]
     [InlineData(0)]
+    [InlineData(65535)] // the client's "no node"
     [InlineData(70000)]
-    public void Append_RequiresANonzeroGraphId(int? graphId)
+    public void Append_RequiresAUsableGraphId(int? graphId)
     {
         string nodes = Wheel("ModAsc_Wheel", 9001, 1) + "," + Node("ModAsc_Wheel_Bad", "ModAsc_Wheel", graphId);
 
-        AssertRefused("must set PassiveSkillGraphId", Mod("wheel", Asc("ModAsc_Wheel"), nodes));
+        AssertRefused("must set PassiveSkillGraphId to a graph id from 1 to 65534", Mod("wheel", Asc("ModAsc_Wheel"), nodes));
+    }
+
+    [Fact]
+    public void Append_AcceptsTheHighestGraphId()
+    {
+        string nodes = Wheel("ModAsc_Wheel", 9001, 1) + "," + Node("ModAsc_Wheel_Last", "ModAsc_Wheel", AscendancyNodeAppendRules.MaxGraphId);
+        DatPatchDocument doc = Mod("wheel", Asc("ModAsc_Wheel"), nodes);
+
+        Assert.Empty(AscendancyNodeAppendRules.Validate(doc.Tables["PassiveSkills"]!, Registry.GetRequiredTable("PassiveSkills")));
     }
 
     [Fact]

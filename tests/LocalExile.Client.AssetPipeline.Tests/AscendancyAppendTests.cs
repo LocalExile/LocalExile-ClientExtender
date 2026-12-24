@@ -45,7 +45,7 @@ public sealed class AscendancyAppendTests
 
     [Theory]
     [InlineData("")]
-    [InlineData(""","Id":"ModAsc_Alpha","Character":null,"ClassNo":0""")]
+    [InlineData(""","Id":"ModAsc_Alpha","Character":null,"ClassNo":0,"Disabled":false""")]
     public void Append_ClonesAStockAscendancyAsADetachedRow(string extra)
     {
         var merged = Merge(StockSource(), Patch("alpha", Entry("ModAsc_Alpha", "Alpha", extra)));
@@ -75,6 +75,32 @@ public sealed class AscendancyAppendTests
         Assert.Equal(2, table.ReadInt32(1, Col("ClassNo").Offset));
         Assert.Equal(1UL, table.ReadUInt64(1, Col("Character").Offset));
         Assert.Equal("Herald", Str(table, 1, "LeagueName"));
+    }
+
+    [Theory]
+    [InlineData("Reliquarian", "")]
+    [InlineData("Reliquarian", ""","Disabled":false""")]
+    public void Append_IsEnabledEvenWhenItsTemplateIsDisabled(string template, string extra)
+    {
+        string entry = Entry("ModAsc_Alpha", "Alpha", extra).Replace("Elementalist", template, StringComparison.Ordinal);
+        Dat64Table table = Dat64Table.Parse(Merge(StockSource(), Patch("alpha", entry)).MergedTables[Table]);
+
+        Assert.True(table.ReadBool(2, Col("Disabled").Offset)); // the stock row stays disabled
+        Assert.False(table.ReadBool(3, Col("Disabled").Offset));
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("1")]
+    [InlineData("null")]
+    [InlineData("\"false\"")]
+    public void Append_RejectsADisabledRow(string value)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            Merge(StockSource(), Patch("alpha", Entry("ModAsc_Alpha", "Alpha", ",\"Disabled\":" + value))));
+
+        Assert.StartsWith(AscendancyAppendRules.DiagnosticCode + ":", error.Message, StringComparison.Ordinal);
+        Assert.Contains("must leave Disabled false", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -15,6 +15,7 @@ public static partial class DatPatchMerger
         Dat64ColumnSchema id = Column("Id");
         Dat64ColumnSchema character = Column("Character");
         Dat64ColumnSchema classNo = Column("ClassNo");
+        Dat64ColumnSchema disabled = Column("Disabled");
 
         // The key doubles as the Id, so references by Id do not depend on the merged row order.
         if (!written.Contains(id.Offset))
@@ -22,7 +23,7 @@ public static partial class DatPatchMerger
             state.Patcher.SetStringFresh(row, id.Offset, key);
         }
 
-        // Rows start from a stock class ascendancy; detach them unless the patch wrote these columns.
+        // Rows start from a stock class ascendancy; detach and enable them unless the patch wrote these columns.
         if (!written.Contains(character.Offset))
         {
             Dat64TablePatcher.WriteForeignRow(row, character.Offset, null);
@@ -31,6 +32,11 @@ public static partial class DatPatchMerger
         if (!written.Contains(classNo.Offset))
         {
             Dat64TablePatcher.WriteInt32(row, classNo.Offset, 0);
+        }
+
+        if (!written.Contains(disabled.Offset))
+        {
+            Dat64TablePatcher.WriteBool(row, disabled.Offset, false);
         }
 
         // Stock League* cells belong to the template's league variant, not to the new row.
@@ -57,9 +63,9 @@ public static partial class DatPatchMerger
         }
 
         if (BinaryPrimitives.ReadUInt64LittleEndian(row.AsSpan(character.Offset)) != Dat64Table.NullForeignRow ||
-            BinaryPrimitives.ReadInt32LittleEndian(row.AsSpan(classNo.Offset)) != 0)
+            BinaryPrimitives.ReadInt32LittleEndian(row.AsSpan(classNo.Offset)) != 0 || row[disabled.Offset] != 0)
         {
-            throw AscendancyAppendRules.Error(modId, $"{state.Schema.Name} append '{key}' must have Character null and ClassNo 0.");
+            throw AscendancyAppendRules.Error(modId, $"{state.Schema.Name} append '{key}' must have Character null, ClassNo 0 and Disabled false.");
         }
 
         foreach (string required in (ReadOnlySpan<string>)["Name", "BackgroundImage"])
