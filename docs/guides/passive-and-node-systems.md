@@ -143,7 +143,7 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
 
 ### Central Atlas Beacons & Counter Plaques API (`IGameServices.AtlasWidgets`)
 
-**Unreleased.** Build against the matching development SDK, host and shim. Released SDK 1.8.1 (and earlier) lacks this API. For distribution, set the manifest `sdkVersionRange` lower bound to the first release containing all three components once available. A range such as `>1.8.1 <2.0.0` excludes 1.8.1 but does not guarantee widget support.
+**Added in SDK 1.9.0.** Released SDK 1.8.1 and earlier lack this API. Set `sdkVersionRange` to `>=1.9.0 <2.0.0` if your mod requires Atlas widgets.
 
 LECE exposes a generalized, mod-facing API for rendering custom **Central Atlas Beacons** (interactive boss-tracker buttons with progress counter and active glow state) and **Counter Plaques** (centered text plaques with hover-only tooltips) alongside the stock primordial boss trackers (Maven / Searing Exarch / Eater of Worlds) on the Atlas of Worlds screen.
 

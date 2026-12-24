@@ -192,7 +192,7 @@ context.Game.Lifecycle.AreaLeft += prevAreaId =>
 
 ### 4.1 League Category Overrides (`IGameServices.LeagueCategory`)
 
-**Unreleased.** Released SDK 1.8.1 and earlier lack this API: a mod that still supports them must call it from its own
+**Added in SDK 1.9.0.** Released SDK 1.8.1 and earlier lack this API: a mod that still supports them must call it from its own
 `[MethodImpl(MethodImplOptions.NoInlining)]` method and catch `MissingMethodException` and `TypeLoadException`.
 
 The server gives each instance one league category (SC `0x1d`), and the client shows a league's interface only in its

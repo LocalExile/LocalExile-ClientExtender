@@ -197,8 +197,8 @@ public sealed class Phase6ProtocolEndpoints130Tests
     [Fact]
     public unsafe void Abi070_StructSizesOffsetsAndAll5Protocol130SlotsRoundTripThroughNativeShimBridge()
     {
-        Assert.Equal("1.8.1", SdkVersion.Current);
-        Assert.Equal(new Version(1, 8, 1), SdkVersion.Parsed);
+        Assert.Equal("1.9.0", SdkVersion.Current);
+        Assert.Equal(new Version(1, 9, 0), SdkVersion.Parsed);
         Assert.Equal(1, SdkVersion.ProtocolVersion);
         Assert.Equal(0x00000A00u, NativeShimConstants.AbiVersion);
 
