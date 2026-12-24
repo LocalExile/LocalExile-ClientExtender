@@ -623,9 +623,11 @@ void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
     uint64_t vt = 0;
     uint64_t renderer_vt = 0;
     bool have_vt = false;
+    bool have_renderer_vt = false;
     guarded_access([&] {
         if (ptr_readable(renderer, sizeof(uint64_t))) {
             renderer_vt = *reinterpret_cast<const uint64_t*>(renderer);
+            have_renderer_vt = true;
         }
         if (ptr_readable(graph, sizeof(uint64_t))) {
             vt = *reinterpret_cast<const uint64_t*>(graph);
@@ -634,7 +636,8 @@ void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
     });
     if (have_vt) {
         if (vt == g_vtable_atlas.load(std::memory_order_relaxed)) {
-            if (!atlas_tracks_renderer(renderer_vt, g_renderer_skip_vtable.load(std::memory_order_acquire))) {
+            if (!have_renderer_vt ||
+                !atlas_tracks_renderer(renderer_vt, g_renderer_skip_vtable.load(std::memory_order_acquire))) {
                 return;
             }
             void* prev_atlas    = g_active_atlas.exchange(graph, std::memory_order_acq_rel);
