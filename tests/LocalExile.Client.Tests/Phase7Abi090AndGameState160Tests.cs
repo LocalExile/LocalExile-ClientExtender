@@ -1815,4 +1815,45 @@ public sealed class Phase7Abi090AndGameState160Tests
         // Distance from listener (0,0,0) to (250,0,0) with max=500 => 0.4 * (1 - 250/500) = 0.2.
         Assert.Equal(0.2f, simVol, 4);
     }
+
+    [Fact]
+    public void AudioService_TickSpatialChannels_PreservesConcurrentSetChannelPositionAndVolume()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/tick2d.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 200f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.False(sim.IsSimulatedAudioChannel3d(ch.Value));
+
+        // Move listener and concurrently mutate position + base volume before TickSpatialChannels commits.
+        sim.SimulatedCameraState = sim.SimulatedCameraState with { Target = new WorldPosition3D(100f, 0f, 0f) };
+        sim.OnBeforeGetCameraState = () =>
+        {
+            sim.OnBeforeGetCameraState = null;
+            audio.SetChannelPosition(ch, 200f, 0f, 0f, maxDistance: 500f);
+            audio.SetChannelVolume(ch.Value, 0.5f);
+        };
+        audio.TickSpatialChannels();
+
+        Assert.True(audio.TryGetSpatialChannelStateForTests(ch.Value, out float x, out float y, out float z, out float baseVol, out float maxDist));
+        Assert.Equal(200f, x, 4);
+        Assert.Equal(0f, y, 4);
+        Assert.Equal(0f, z, 4);
+        Assert.Equal(500f, maxDist, 4);
+        Assert.Equal(0.5f, baseVol, 4);
+
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        // Distance from listener (100,0,0) to (200,0,0) with max=500 => 0.5 * (1 - 100/500) = 0.4.
+        Assert.Equal(0.4f, simVol, 4);
+    }
 }

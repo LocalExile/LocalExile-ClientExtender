@@ -7443,6 +7443,9 @@ int test_abi_090_stage1_services() {
                 CHECK(mgr_fail.get_track_3d_for_tests(th, gx, gy, gz, gmin, gmax));
                 CHECK(gx == 10.0f && gy == 20.0f && gz == 30.0f);
                 CHECK(gmin == 50.0f && gmax == 200.0f);
+                // Without a test override active, calling set_channel_3d_attributes on a fake track must not crash or dereference tr.fmod_channel.
+                (void)LiveAudioManager::set_channel_3d_attr_fn_for_tests(nullptr);
+                CHECK(mgr_fail.set_channel_3d_attributes(th, 15.0f, 25.0f, 35.0f, 0.0f, 0.0f) == NM_OK);
                 mgr_fail.reset();
             }
 #endif
