@@ -4392,6 +4392,52 @@ int test_wine_skips_thread_freeze_by_default() {
         CHECK(code[32] == 0 && code[64] == 0 && std::memcmp(f.code_page, f.original, sizeof(f.original)) == 0);
     }
 
+    // Wine/Proton partial-install recovery with body_active != nullptr and has_body_edits = true:
+    // (a) mixed original/pending_patch state recovers cleanly,
+    // (b) foreign byte (neither original nor pending_patch) is rejected,
+    // (c) target == original_bytes with target_bytes_touched succeeds without error.
+    {
+        struct AssumeWineGuard {
+            bool prev;
+            AssumeWineGuard() : prev(ht::assume_wine.exchange(true, std::memory_order_relaxed)) {}
+            ~AssumeWineGuard() { ht::assume_wine.store(prev, std::memory_order_relaxed); }
+        } guard;
+
+        auto* code = static_cast<uint8_t*>(f.code_page);
+        std::vector<uint8_t> orig_full(code, code + 65);
+        std::atomic<uint32_t> active{0};
+        const uint8_t b1 = 0x41, b2 = 0x42;
+        const HookEngine::InlineBody body{{f.target_addr + 32, &b1, 1}, {f.target_addr + 64, &b2, 1}, &active};
+
+        // (a) Mixed state: entry bytes reverted to original, body edits still present.
+        nm_hook_handle_t bh = NM_HOOK_INVALID;
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                      &g_unanchored_slot, &bh, &body) == NM_OK);
+        CHECK(code[32] == b1 && code[64] == b2);
+        std::memcpy(code, orig_full.data(), 16);
+        CHECK(f.engine.remove(bh) == NM_OK);
+        CHECK(std::memcmp(code, orig_full.data(), orig_full.size()) == 0);
+
+        // (b) Foreign byte: must be rejected without clobbering unrelated bytes.
+        bh = NM_HOOK_INVALID;
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                      &g_unanchored_slot, &bh, &body) == NM_OK);
+        code[32] = 0xEE;
+        CHECK(f.engine.remove(bh) == NM_ERR_ALLOC_FAILED);
+        CHECK(code[32] == 0xEE);
+        code[32] = b1;
+        CHECK(f.engine.remove(bh) == NM_OK);
+        CHECK(std::memcmp(code, orig_full.data(), orig_full.size()) == 0);
+
+        // (c) All bytes equal original_bytes (e.g., after a rolled-back partial install).
+        bh = NM_HOOK_INVALID;
+        CHECK(f.engine.install_inline(f.target_addr, nullptr, reinterpret_cast<void*>(&unanchored_detour),
+                                      &g_unanchored_slot, &bh, &body) == NM_OK);
+        std::memcpy(code, orig_full.data(), orig_full.size());
+        CHECK(f.engine.remove(bh) == NM_OK);
+        CHECK(std::memcmp(code, orig_full.data(), orig_full.size()) == 0);
+    }
+
     f.engine.sweep_retired_now();
     HookEngine::free_exec_page(f.code_page, 4096);
     ++g_tests_passed;
@@ -11149,15 +11195,1083 @@ int test_atlas_cluster_jewels() {
     CHECK(!atlas_should_block_socket_refund(true, false));
     CHECK(!atlas_should_block_socket_refund(false, true));
 
+    // Nested cluster socket refund guard (Case 2).
+    {
+        int cg_large = 0, cg_medium = 0;
+        const std::vector<AtlasClusterNodeNeighbor> same_cg_only = {
+            {true, &cg_large},
+            {false, nullptr},
+        };
+        const std::vector<AtlasClusterNodeNeighbor> with_child_cg = {
+            {true, &cg_large},
+            {true, &cg_medium},
+        };
+        const std::vector<AtlasClusterNodeNeighbor> with_unknown_cg = {
+            {true, &cg_large},
+            {true, nullptr},
+        };
+        // Cluster jewel socket with a child/foreign cluster neighbor is blocked.
+        CHECK(atlas_should_block_nested_socket_refund(true, &cg_large, with_child_cg));
+        CHECK(atlas_should_block_nested_socket_refund(true, &cg_large, with_unknown_cg));
+        // Empty cluster jewel socket (only same-cg and/or static neighbors) is allowed.
+        CHECK(!atlas_should_block_nested_socket_refund(true, &cg_large, same_cg_only));
+        CHECK(!atlas_should_block_nested_socket_refund(true, &cg_large, {}));
+        // Ordinary cluster notable/small node is never blocked by the nested socket guard.
+        CHECK(!atlas_should_block_nested_socket_refund(false, &cg_large, with_child_cg));
+        // Missing owner cg returns false from the pure predicate (caller fails closed).
+        CHECK(!atlas_should_block_nested_socket_refund(true, nullptr, with_child_cg));
+        // Connectivity still decides for empty socket / ordinary node.
+        const std::vector<uint16_t> nested_empty = {234, 235, 50000};
+        auto nested_empty_nb = [](uint16_t id, std::vector<AtlasClusterNeighbor>& out) {
+            if (id == 234) {
+                out.push_back({50000, false});
+                out.push_back({235, true});
+            } else if (id == 235) {
+                out.push_back({234, true});
+            }
+            return true;
+        };
+        CHECK(atlas_can_refund_cluster_node(nested_empty.data(), nested_empty.data() + nested_empty.size(), 235, nested_empty_nb));
+        CHECK(!atlas_can_refund_cluster_node(nested_empty.data(), nested_empty.data() + nested_empty.size(), 234, nested_empty_nb));
+    }
+
     int dummy_main = 0, dummy_atlas = 0;
     CHECK(atlas_cluster_filter_matches_view(&dummy_atlas, &dummy_atlas));
     CHECK(!atlas_cluster_filter_matches_view(&dummy_main, &dummy_atlas));
     CHECK(!atlas_cluster_filter_matches_view(nullptr, &dummy_atlas));
 
+    // Pending replay ownership vs attached-view matching (Live39).
+    int owner_graph = 0, active_graph = 0, other_graph = 0;
+    CHECK(atlas_cluster_owner_matches_atlas(&active_graph, &active_graph, nullptr, nullptr));
+    CHECK(atlas_cluster_owner_matches_atlas(&owner_graph, &active_graph, &dummy_atlas, &dummy_atlas));
+    CHECK(!atlas_cluster_owner_matches_atlas(&owner_graph, &active_graph, &dummy_main, &dummy_atlas));
+    CHECK(!atlas_cluster_owner_matches_atlas(&owner_graph, &active_graph, nullptr, &dummy_atlas));
+    CHECK(!atlas_cluster_owner_matches_atlas(nullptr, &active_graph, &dummy_atlas, &dummy_atlas));
+    CHECK(!atlas_cluster_owner_matches_atlas(&owner_graph, nullptr, &dummy_atlas, &dummy_atlas));
+    CHECK(atlas_replay_matches(&active_graph, nullptr, &active_graph, &dummy_atlas, &dummy_atlas));
+    CHECK(!atlas_replay_matches(&owner_graph, nullptr, &active_graph, &dummy_atlas, &dummy_atlas));
+    CHECK(atlas_replay_matches(&owner_graph, &active_graph, &active_graph, &dummy_atlas, &dummy_atlas));
+    CHECK(!atlas_replay_matches(&owner_graph, &other_graph, &active_graph, &dummy_atlas, &dummy_atlas));
+    CHECK(!atlas_replay_matches(&owner_graph, &active_graph, &active_graph, &dummy_main, &dummy_atlas));
+    CHECK(!atlas_replay_matches(nullptr, &active_graph, &active_graph, &dummy_atlas, &dummy_atlas));
+    CHECK(!atlas_replay_matches(&owner_graph, &active_graph, nullptr, &dummy_atlas, &dummy_atlas));
+
+    // Multi-socket Atlas cluster slots (>= 60) validated renderer-clone detach fallback.
+    int direct_r = 0, tracked_r = 0, atlas_obj = 0, clone_graph = 0, other_clone = 0;
+    // Direct validated renderer wins for any slot.
+    CHECK(atlas_select_detach_renderer(&direct_r, 59u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == &direct_r);
+    CHECK(atlas_select_detach_renderer(&direct_r, kAtlasClusterDetachCloneSlot, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == &direct_r);
+    // Slots 60, 61, 62 fall back to tracked renderer only when bound clone matches and is validated.
+    CHECK(atlas_is_cluster_detach_clone_slot(60u));
+    CHECK(atlas_is_cluster_detach_clone_slot(61u));
+    CHECK(atlas_is_cluster_detach_clone_slot(62u));
+    CHECK(!atlas_is_cluster_detach_clone_slot(11u));
+    CHECK(!atlas_is_cluster_detach_clone_slot(59u));
+    CHECK(atlas_select_detach_renderer(nullptr, kAtlasClusterDetachCloneSlot, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == &tracked_r);
+    CHECK(atlas_select_detach_renderer(nullptr, 61u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == &tracked_r);
+    CHECK(atlas_select_detach_renderer(nullptr, 62u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == &tracked_r);
+    // In-session re-socket live helper uses the same multi-socket validated clone fallback.
+    CHECK(atlas_select_live_renderer(nullptr, kAtlasClusterDetachCloneSlot, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == &tracked_r);
+    CHECK(atlas_select_live_renderer(nullptr, 61u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == &tracked_r);
+    CHECK(atlas_select_live_renderer(nullptr, 62u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == &tracked_r);
+    CHECK(atlas_select_live_renderer(&direct_r, 59u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == &direct_r);
+    CHECK(atlas_select_live_renderer(nullptr, 11u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == nullptr);
+    CHECK(atlas_select_live_renderer(nullptr, 59u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == nullptr);
+    CHECK(atlas_select_live_renderer(nullptr, kAtlasClusterDetachCloneSlot, &atlas_obj, &tracked_r, &other_clone, &clone_graph, true) == nullptr);
+    CHECK(atlas_select_live_renderer(nullptr, kAtlasClusterDetachCloneSlot, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, false) == nullptr);
+    // Negative controls: stock main-tree slots (11, 59), missing atlas/tracked/bound, mismatched clone, or invalid clone.
+    CHECK(atlas_select_detach_renderer(nullptr, 11u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == nullptr);
+    CHECK(atlas_select_detach_renderer(nullptr, 59u, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, true) == nullptr);
+    CHECK(atlas_select_detach_renderer(nullptr, kAtlasClusterDetachCloneSlot, nullptr, &tracked_r, &clone_graph, &clone_graph, true) == nullptr);
+    CHECK(atlas_select_detach_renderer(nullptr, kAtlasClusterDetachCloneSlot, &atlas_obj, nullptr, &clone_graph, &clone_graph, true) == nullptr);
+    CHECK(atlas_select_detach_renderer(nullptr, kAtlasClusterDetachCloneSlot, &atlas_obj, &tracked_r, nullptr, &clone_graph, true) == nullptr);
+    CHECK(atlas_select_detach_renderer(nullptr, kAtlasClusterDetachCloneSlot, &atlas_obj, &tracked_r, &other_clone, &clone_graph, true) == nullptr);
+    CHECK(atlas_select_detach_renderer(nullptr, kAtlasClusterDetachCloneSlot, &atlas_obj, &tracked_r, &clone_graph, &clone_graph, false) == nullptr);
+
+    // Atomic AtlasBindingState: clone retirement, owner-gated clear, and attach rotation immunity.
+    int atlas_a = 0, atlas_b = 0, psg_a = 0, psg_b = 0, rend_a = 0, rend_b = 0;
+    AtlasBindingState binding;
+    binding.set_main_psg(&psg_b);
+    binding.bind_renderer_atlas(&rend_b, &atlas_b);
+    bool needs_attach = false;
+    CHECK(binding.begin_attach(&rend_b, &atlas_b, needs_attach));
+    CHECK(needs_attach);
+    CHECK(binding.finish_attach_if_owner(&rend_b, &atlas_b, true, &clone_graph));
+    auto snap = binding.snapshot();
+    CHECK(snap.active_atlas == &atlas_b);
+    CHECK(snap.main_psg == &psg_b);
+    CHECK(snap.atlas_renderer == &rend_b);
+    CHECK(snap.control_bound == &clone_graph);
+    CHECK(snap.attached_rend == &rend_b);
+    CHECK(snap.attached_graph == &atlas_b);
+
+    // Clone graph destruction retires control_bound even when clone != active_atlas.
+    CHECK(!binding.retire_atlas(&other_clone));
+    CHECK(binding.snapshot().control_bound == &clone_graph);
+    CHECK(!binding.retire_atlas(&clone_graph));
+    snap = binding.snapshot();
+    CHECK(snap.control_bound == nullptr);
+    CHECK(snap.active_atlas == &atlas_b);
+    CHECK(snap.atlas_renderer == &rend_b);
+    CHECK(atlas_select_detach_renderer(nullptr, kAtlasClusterDetachCloneSlot, &atlas_obj, &tracked_r, &clone_graph, snap.control_bound, true) == nullptr);
+
+    // Re-arm control_bound and verify owner-gated clear preserves rotated binding.
+    CHECK(binding.begin_attach(&rend_b, &atlas_b, needs_attach));
+    CHECK(!needs_attach);
+    CHECK(binding.finish_attach_if_owner(&rend_b, &atlas_b, false, &clone_graph));
+    CHECK(!binding.clear_if_owner(&atlas_a, nullptr, nullptr));
+    CHECK(!binding.clear_if_owner(nullptr, &psg_a, nullptr));
+    CHECK(!binding.clear_if_owner(nullptr, nullptr, &rend_a));
+    snap = binding.snapshot();
+    CHECK(snap.atlas_renderer == &rend_b);
+    CHECK(snap.control_bound == &clone_graph);
+    CHECK(snap.attached_rend == &rend_b);
+    CHECK(snap.attached_graph == &atlas_b);
+
+    // Stale finish_attach_if_owner after binding rotation must not overwrite the new binding.
+    CHECK(!binding.finish_attach_if_owner(&rend_a, &atlas_a, true, &other_clone));
+    snap = binding.snapshot();
+    CHECK(snap.atlas_renderer == &rend_b);
+    CHECK(snap.control_bound == &clone_graph);
+    CHECK(snap.attached_rend == &rend_b);
+    CHECK(snap.attached_graph == &atlas_b);
+
+    // Matching owner clears all renderer fields atomically.
+    CHECK(binding.clear_if_owner(&atlas_b, &psg_b, &rend_b));
+    snap = binding.snapshot();
+    CHECK(snap.atlas_renderer == nullptr);
+    CHECK(snap.control_bound == nullptr);
+    CHECK(snap.attached_rend == nullptr);
+    CHECK(snap.attached_graph == nullptr);
+    CHECK(snap.active_atlas == &atlas_b);
+    CHECK(snap.main_psg == &psg_b);
+
+    // retire_atlas(active_atlas) clears active_atlas and renderer state together.
+    binding.bind_renderer_atlas(&rend_b, &atlas_b);
+    CHECK(binding.retire_atlas(&atlas_b));
+    snap = binding.snapshot();
+    CHECK(snap.active_atlas == nullptr);
+    CHECK(snap.atlas_renderer == nullptr);
+    CHECK(snap.main_psg == &psg_b);
+
+    // Per-graph remove isolation runs all remaining graphs even when index 0 faults,
+    // while renderer invalidation stops further remove calls.
+    int remove_calls = 0;
+    CHECK(atlas_remove_all_guarded(3, [&](size_t) { ++remove_calls; }, [] { return true; }));
+    CHECK(remove_calls == 3);
+    int seen_after_fault = 0;
+    CHECK(!atlas_remove_all_guarded(
+        3,
+        [&](size_t i) {
+            if (i == 0) throw SimulatedMsvcException("remove0");
+            ++seen_after_fault;
+        },
+        [] { return true; }));
+    CHECK(seen_after_fault == 2);
+    bool renderer_valid = true;
+    int seen_before_stop = 0;
+    CHECK(!atlas_remove_all_guarded(
+        3,
+        [&](size_t i) {
+            ++seen_before_stop;
+            if (i == 0) renderer_valid = false;
+        },
+        [&] { return renderer_valid; }));
+    CHECK(seen_before_stop == 1);
+
+    // Teardown node-map validation (guards Graph_RemoveClusterGraph 0x996D40 AV on dying renderer+0x1438).
+    {
+        struct SyntheticNodeMapEntry {
+            SyntheticNodeMapEntry* next = nullptr;
+            SyntheticNodeMapEntry* prev = nullptr;
+            uint32_t key = 0;
+            uint32_t pad = 0;
+            void* ui_node = nullptr;
+        };
+        std::vector<uint8_t> rend_buf(0x1440, 0);
+        SyntheticNodeMapEntry head{};
+        SyntheticNodeMapEntry n1{};
+        SyntheticNodeMapEntry dead{};
+        const auto all_readable = [](const void* p, size_t n) noexcept { return p != nullptr && n > 0; };
+        const auto reject_dead = [&](const void* p, size_t n) noexcept {
+            return p != nullptr && n > 0 && p != &dead;
+        };
+
+        // Null renderer or null head.
+        CHECK(!atlas_renderer_node_map_readable(nullptr, all_readable));
+        CHECK(!atlas_renderer_node_map_readable(rend_buf.data(), all_readable));
+
+        // Empty self-linked sentinel is readable.
+        head.next = &head;
+        auto* head_ptr = &head;
+        std::memcpy(rend_buf.data() + kRendererNodeMapHeadOffset, &head_ptr, sizeof(void*));
+        CHECK(atlas_renderer_node_map_readable(rend_buf.data(), all_readable));
+
+        // Valid 1-entry circular list; verify exact 0x20 byte length checked on entries.
+        head.next = &n1;
+        n1.next = &head;
+        size_t entry_checked_bytes = 0;
+        const auto record_entry_size = [&](const void* p, size_t n) noexcept {
+            if (p == &n1) entry_checked_bytes = n;
+            return p != nullptr && n > 0;
+        };
+        CHECK(atlas_renderer_node_map_readable(rend_buf.data(), record_entry_size));
+        CHECK(entry_checked_bytes == kRendererNodeMapUiNodeOffset + sizeof(void*));
+        CHECK(entry_checked_bytes == 0x20);
+
+        // Non-head cycle hitting kMaxRendererNodeMapEntries fails closed.
+        SyntheticNodeMapEntry n2{};
+        n1.next = &n2;
+        n2.next = &n1;
+        size_t cycle_entry_checks = 0;
+        const auto count_entry_checks = [&](const void* p, size_t n) noexcept {
+            if (p == &n1 || p == &n2) ++cycle_entry_checks;
+            return p != nullptr && n > 0;
+        };
+        CHECK(!atlas_renderer_node_map_readable(rend_buf.data(), count_entry_checks));
+        CHECK(cycle_entry_checks == kMaxRendererNodeMapEntries);
+
+        // Null next pointer fails closed.
+        n1.next = nullptr;
+        CHECK(!atlas_renderer_node_map_readable(rend_buf.data(), all_readable));
+
+        // Dangling/unreadable entry fails closed before Graph_RemoveClusterGraph dereferences [rbx+0x10].
+        head.next = &dead;
+        dead.next = &head;
+        CHECK(!atlas_renderer_node_map_readable(rend_buf.data(), reject_dead));
+
+        // Unreadable head fails closed.
+        const auto reject_head = [&](const void* p, size_t n) noexcept {
+            return p != nullptr && n > 0 && p != &head;
+        };
+        CHECK(!atlas_renderer_node_map_readable(rend_buf.data(), reject_head));
+    }
+
+    CHECK(atlas_should_flip_cluster_group_bg(1, 3));
+    CHECK(atlas_should_flip_cluster_group_bg(1, 7));
+    CHECK(!atlas_should_flip_cluster_group_bg(0, 3));
+    CHECK(!atlas_should_flip_cluster_group_bg(0, 7));
+    CHECK(!atlas_should_flip_cluster_group_bg(1, 0));
+    CHECK(!atlas_should_flip_cluster_group_bg(1, 2));
+    CHECK(!atlas_should_flip_cluster_group_bg(1, 8));
+
+    // Hover-map stale node pruning (Atlas cluster medallion-click UAF 0x009a0cab).
+    {
+        struct SyntheticNodeMapEntry {
+            SyntheticNodeMapEntry* next = nullptr;
+            SyntheticNodeMapEntry* prev = nullptr;
+            uint32_t key = 0;
+            uint32_t pad = 0;
+            void* ui_node = nullptr;
+        };
+        static_assert(offsetof(SyntheticNodeMapEntry, key) == kRendererNodeMapKeyOffset);
+        static_assert(offsetof(SyntheticNodeMapEntry, ui_node) == kRendererNodeMapUiNodeOffset);
+
+        struct SyntheticHoverEntry {
+            SyntheticHoverEntry* next = nullptr;
+            SyntheticHoverEntry* prev = nullptr;
+            uint32_t key = 0;
+            uint32_t pad = 0;
+            void** vec_begin = nullptr;
+            void** vec_end = nullptr;
+            void** vec_cap = nullptr;
+        };
+        static_assert(offsetof(SyntheticHoverEntry, vec_begin) == kRendererHoverMapVecBeginOffset);
+        static_assert(offsetof(SyntheticHoverEntry, vec_end) == kRendererHoverMapVecEndOffset);
+
+        struct SyntheticCgNodeEntry {
+            uint64_t a = 0;
+            void* graph_node = nullptr;
+            uint64_t c = 0;
+        };
+        static_assert(sizeof(SyntheticCgNodeEntry) == kClusterGraphNodeEntryStride);
+        static_assert(offsetof(SyntheticCgNodeEntry, graph_node) == kClusterGraphNodePtrOffset);
+
+        auto always_writable = [](const void*, size_t) noexcept { return true; };
+        auto read_id = [](void* gn, uint32_t& out_id) noexcept {
+            out_id = *static_cast<const uint32_t*>(gn);
+            return true;
+        };
+
+        // Null inputs are safe no-ops.
+        CHECK(atlas_prune_cluster_nodes_from_hover_map(nullptr, nullptr, read_id, always_writable) == 0u);
+
+        uint32_t id10 = 10u;
+        uint32_t id20 = 20u;
+        SyntheticCgNodeEntry cg_nodes[2] = {{0, &id10, 0}, {0, &id20, 0}};
+        std::vector<uint8_t> cg_buf(0x40, 0);
+        *reinterpret_cast<SyntheticCgNodeEntry**>(cg_buf.data() + kClusterGraphNodesBeginOffset) = cg_nodes;
+        *reinterpret_cast<SyntheticCgNodeEntry**>(cg_buf.data() + kClusterGraphNodesEndOffset) = cg_nodes + 2;
+
+        int ui_a = 1, ui_b = 2, ui_other1 = 3, ui_other2 = 4;
+        SyntheticNodeMapEntry node_head{};
+        SyntheticNodeMapEntry node_10{nullptr, nullptr, 10u, 0u, &ui_a};
+        SyntheticNodeMapEntry node_20{nullptr, nullptr, 20u, 0u, &ui_b};
+        SyntheticNodeMapEntry node_99{nullptr, nullptr, 99u, 0u, &ui_other1};
+        node_head.next = &node_10;
+        node_10.next = &node_20;
+        node_20.next = &node_99;
+        node_99.next = &node_head;
+
+        void* vec1[4] = {&ui_other1, &ui_a, &ui_b, &ui_other2};
+        void* vec2[1] = {&ui_a};
+        SyntheticHoverEntry hover_head{};
+        SyntheticHoverEntry hover_1{nullptr, nullptr, 100u, 0u, vec1, vec1 + 4, vec1 + 4};
+        SyntheticHoverEntry hover_2{nullptr, nullptr, 200u, 0u, vec2, vec2 + 1, vec2 + 1};
+        SyntheticHoverEntry hover_empty{nullptr, nullptr, 300u, 0u, nullptr, nullptr, nullptr};
+        SyntheticHoverEntry hover_inverted{nullptr, nullptr, 400u, 0u, vec1 + 2, vec1 + 1, vec1 + 4};
+        hover_head.next = &hover_1;
+        hover_1.next = &hover_2;
+        hover_2.next = &hover_empty;
+        hover_empty.next = &hover_inverted;
+        hover_inverted.next = &hover_head;
+
+        std::vector<uint8_t> rend_buf(0x1500, 0);
+        *reinterpret_cast<SyntheticNodeMapEntry**>(rend_buf.data() + kRendererNodeMapHeadOffset) = &node_head;
+        *reinterpret_cast<SyntheticHoverEntry**>(rend_buf.data() + kRendererHoverMapHeadOffset) = &hover_head;
+
+        // Read-only write check leaves vectors untouched.
+        auto never_writable = [](const void*, size_t) noexcept { return false; };
+        CHECK(atlas_prune_cluster_nodes_from_hover_map(rend_buf.data(), cg_buf.data(), read_id, never_writable) == 0u);
+        CHECK(hover_1.vec_end == vec1 + 4);
+        CHECK(hover_2.vec_end == vec2 + 1);
+
+        // Normal prune removes ui_a and ui_b in-place, preserves unrelated nodes, and skips empty/inverted spans.
+        CHECK(atlas_prune_cluster_nodes_from_hover_map(rend_buf.data(), cg_buf.data(), read_id, always_writable) == 3u);
+        CHECK(hover_1.vec_end == vec1 + 2);
+        CHECK(vec1[0] == &ui_other1 && vec1[1] == &ui_other2);
+        CHECK(hover_2.vec_end == vec2);
+        CHECK(hover_empty.vec_begin == nullptr && hover_empty.vec_end == nullptr);
+        CHECK(hover_inverted.vec_begin == vec1 + 2 && hover_inverted.vec_end == vec1 + 1);
+
+        // Second prune is an idempotent no-op.
+        CHECK(atlas_prune_cluster_nodes_from_hover_map(rend_buf.data(), cg_buf.data(), read_id, always_writable) == 0u);
+
+        // Cyclic node map and hover map terminate cleanly at loop caps.
+        SyntheticNodeMapEntry node_cyc{};
+        node_cyc.next = &node_cyc;
+        node_cyc.key = 10u;
+        node_cyc.ui_node = &ui_a;
+        node_head.next = &node_cyc;
+        SyntheticHoverEntry hover_cyc{};
+        hover_cyc.next = &hover_cyc;
+        hover_cyc.vec_begin = nullptr;
+        hover_cyc.vec_end = nullptr;
+        hover_head.next = &hover_cyc;
+        CHECK(atlas_prune_cluster_nodes_from_hover_map(rend_buf.data(), cg_buf.data(), read_id, always_writable) == 0u);
+
+        // Duplicate ui_node pointers across node-map entries and within the same hover vector are all removed.
+        SyntheticNodeMapEntry dup_10a{nullptr, nullptr, 10u, 0u, &ui_a};
+        SyntheticNodeMapEntry dup_10b{nullptr, nullptr, 10u, 0u, &ui_a};
+        node_head.next = &dup_10a;
+        dup_10a.next = &dup_10b;
+        dup_10b.next = &node_head;
+        void* dup_vec[3] = {&ui_a, &ui_other1, &ui_a};
+        SyntheticHoverEntry hover_dup{nullptr, nullptr, 500u, 0u, dup_vec, dup_vec + 3, dup_vec + 3};
+        hover_head.next = &hover_dup;
+        hover_dup.next = &hover_head;
+        CHECK(atlas_prune_cluster_nodes_from_hover_map(rend_buf.data(), cg_buf.data(), read_id, always_writable) == 2u);
+        CHECK(hover_dup.vec_end == dup_vec + 1);
+        CHECK(dup_vec[0] == &ui_other1);
+
+        // Non-matching hover-map buckets must NOT invoke is_writable() (avoids VirtualQuery storm).
+        void* clean_vec[2] = {&ui_other1, &ui_other2};
+        SyntheticHoverEntry hover_clean{nullptr, nullptr, 501u, 0u, clean_vec, clean_vec + 2, clean_vec + 2};
+        hover_head.next = &hover_clean;
+        hover_clean.next = &hover_head;
+        size_t writable_calls = 0;
+        auto counting_writable = [&](const void*, size_t) noexcept {
+            ++writable_calls;
+            return true;
+        };
+        CHECK(atlas_prune_cluster_nodes_from_hover_map(rend_buf.data(), cg_buf.data(), read_id, counting_writable) == 0u);
+        CHECK(writable_calls == 0u);
+
+        // Ground-truth renderer+0x1438 cluster presence check (prevents duplicate AddClusterGraph across renderers).
+        CHECK(!atlas_renderer_has_cluster_graph(nullptr, nullptr, read_id));
+        CHECK(atlas_renderer_has_cluster_graph(rend_buf.data(), cg_buf.data(), read_id));
+        dup_10a.ui_node = nullptr;
+        dup_10b.ui_node = nullptr;
+        CHECK(!atlas_renderer_has_cluster_graph(rend_buf.data(), cg_buf.data(), read_id));
+
+        // renderer+0x6D0 jewel-socket vector prune: removes ALL matching entries (including duplicates)
+        // so Graph_RemoveClusterGraph cannot leave a dangling nested socket for GetAbsPos(NULL).
+        struct SyntheticJewelSocketEntry {
+            void* node;
+            float x;
+            float y;
+        };
+        static_assert(sizeof(SyntheticJewelSocketEntry) == kRendererJewelSocketEntryStride);
+        uint32_t id10_alias = 10u;
+        uint32_t id99 = 99u;
+        SyntheticJewelSocketEntry sockets[4] = {
+            {&id10, 1.0f, 2.0f},
+            {&id99, 3.0f, 4.0f},
+            {&id10_alias, 5.0f, 6.0f},
+            {&id20, 7.0f, 8.0f},
+        };
+        *reinterpret_cast<SyntheticJewelSocketEntry**>(rend_buf.data() + kRendererJewelSocketsBeginOffset) = sockets;
+        *reinterpret_cast<SyntheticJewelSocketEntry**>(rend_buf.data() + kRendererJewelSocketsEndOffset) = sockets + 4;
+        CHECK(atlas_prune_cluster_nodes_from_jewel_sockets(nullptr, nullptr, read_id, always_writable) == 0u);
+        CHECK(atlas_prune_cluster_nodes_from_jewel_sockets(rend_buf.data(), cg_buf.data(), read_id, never_writable) == 0u);
+        CHECK(*reinterpret_cast<SyntheticJewelSocketEntry**>(rend_buf.data() + kRendererJewelSocketsEndOffset) == sockets + 4);
+        CHECK(atlas_prune_cluster_nodes_from_jewel_sockets(rend_buf.data(), cg_buf.data(), read_id, always_writable) == 3u);
+        CHECK(*reinterpret_cast<SyntheticJewelSocketEntry**>(rend_buf.data() + kRendererJewelSocketsEndOffset) == sockets + 1);
+        CHECK(sockets[0].node == &id99);
+        CHECK(atlas_prune_cluster_nodes_from_jewel_sockets(rend_buf.data(), cg_buf.data(), read_id, always_writable) == 0u);
+        // Inverted span is ignored safely.
+        *reinterpret_cast<SyntheticJewelSocketEntry**>(rend_buf.data() + kRendererJewelSocketsBeginOffset) = sockets + 2;
+        *reinterpret_cast<SyntheticJewelSocketEntry**>(rend_buf.data() + kRendererJewelSocketsEndOffset) = sockets + 1;
+        CHECK(atlas_prune_cluster_nodes_from_jewel_sockets(rend_buf.data(), cg_buf.data(), read_id, always_writable) == 0u);
+    }
+
+    // Bug C: slot-60 stale control_bound recovery on detach, dtor unbind predicate, and begin_attach preserving control_bound.
+    {
+        int r_direct = 0, r_tracked = 0, g_bound = 0, g_active = 0, g_other = 0;
+        CHECK(atlas_select_detach_renderer_with_stale_control(
+                  &r_direct, 59u, &r_tracked, &g_bound, true) == &r_direct);
+        CHECK(atlas_select_detach_renderer_with_stale_control(
+                  nullptr, kAtlasClusterDetachCloneSlot, &r_tracked, &g_bound, true) == &r_tracked);
+        CHECK(atlas_select_detach_renderer_with_stale_control(
+                  nullptr, 61u, &r_tracked, &g_bound, true) == &r_tracked);
+        CHECK(atlas_select_detach_renderer_with_stale_control(
+                  nullptr, 62u, &r_tracked, &g_bound, true) == &r_tracked);
+        CHECK(atlas_select_detach_renderer_with_stale_control(
+                  nullptr, kAtlasClusterDetachCloneSlot, &r_tracked, &g_bound, false) == nullptr);
+        CHECK(atlas_select_detach_renderer_with_stale_control(
+                  nullptr, 11u, &r_tracked, &g_bound, true) == nullptr);
+        CHECK(atlas_select_detach_renderer_with_stale_control(
+                  nullptr, 59u, &r_tracked, &g_bound, true) == nullptr);
+        CHECK(atlas_select_detach_renderer_with_stale_control(
+                  nullptr, kAtlasClusterDetachCloneSlot, nullptr, &g_bound, true) == nullptr);
+        CHECK(atlas_select_detach_renderer_with_stale_control(
+                  nullptr, kAtlasClusterDetachCloneSlot, &r_tracked, nullptr, true) == nullptr);
+
+        AtlasBindingSnapshot dtor_snap{};
+        dtor_snap.active_atlas  = &g_active;
+        dtor_snap.control_bound = &g_bound;
+        CHECK(atlas_should_unbind_on_dtor(&g_active, dtor_snap));
+        CHECK(atlas_should_unbind_on_dtor(&g_bound, dtor_snap));
+        CHECK(!atlas_should_unbind_on_dtor(&g_other, dtor_snap));
+        CHECK(!atlas_should_unbind_on_dtor(nullptr, dtor_snap));
+
+        // begin_attach must not clobber control_bound to nullptr if the attach fails before finish_attach_if_owner.
+        AtlasBindingState attach_state;
+        attach_state.bind_renderer_atlas(&r_tracked, &g_active);
+        bool needs_attach_flag = false;
+        CHECK(attach_state.begin_attach(&r_tracked, &g_active, needs_attach_flag));
+        CHECK(needs_attach_flag);
+        CHECK(attach_state.finish_attach_if_owner(&r_tracked, &g_active, true, &g_bound));
+        CHECK(attach_state.snapshot().control_bound == &g_bound);
+        CHECK(attach_state.begin_attach(&r_tracked, &g_active, needs_attach_flag));
+        CHECK(!needs_attach_flag);
+        CHECK(attach_state.snapshot().control_bound == &g_bound);
+
+        // Overflow / negative bounds for atlas_unspent_points.
+        CHECK(atlas_unspent_points(INT32_MAX, 0, INT32_MAX) == 0);
+        CHECK(atlas_unspent_points(0, INT32_MAX, 0) == 0);
+        CHECK(atlas_unspent_points(-5, 0, 10) == 0);
+        CHECK(atlas_unspent_points(10, -1, 0) == 0);
+        CHECK(atlas_unspent_points(0, 0, 5) == 5);
+
+        // Bug A: jewel-socket allocation feedback redirect gating.
+        CHECK(atlas_should_redirect_jewel_socket_feedback(1, 1));
+        CHECK(atlas_should_redirect_jewel_socket_feedback(1, 2));
+        CHECK(!atlas_should_redirect_jewel_socket_feedback(1, 0)); // normal Atlas node
+        CHECK(!atlas_should_redirect_jewel_socket_feedback(0, 1)); // regular tree jewel socket
+        CHECK(!atlas_should_redirect_jewel_socket_feedback(0, 0)); // regular tree normal node
+        CHECK(!atlas_should_redirect_jewel_socket_feedback(2, 1)); // non-Atlas SkillType
+
+        // M5 Bug 1: preserve active Atlas renderer staggered OnNodeAllocated queue across preset swaps.
+        {
+            uint8_t rend_a[kGraphRendererStaggeredOffset + 8]{};
+            uint8_t rend_b[kGraphRendererStaggeredOffset + 8]{};
+            void* q_a = rend_a + kGraphRendererStaggeredOffset;
+            void* q_b = rend_b + kGraphRendererStaggeredOffset;
+            CHECK(atlas_should_skip_clear_staggered_anims(true, rend_a, q_a));
+            CHECK(!atlas_should_skip_clear_staggered_anims(false, rend_a, q_a));
+            CHECK(!atlas_should_skip_clear_staggered_anims(true, rend_a, q_b));
+            CHECK(!atlas_should_skip_clear_staggered_anims(true, rend_a, rend_a + kGraphRendererStaggeredOffset - 1));
+            CHECK(!atlas_should_skip_clear_staggered_anims(true, nullptr, q_a));
+            CHECK(!atlas_should_skip_clear_staggered_anims(true, rend_a, nullptr));
+        }
+
+        // Bug A: in-place MSVC wstring rewrite for Atlas jewel-socket sound feedback.
+        {
+            const std::wstring_view expected_ws =
+                L"Audio/Sound Effects/UI/Atlas/AtlasPassiveTree/AtlasPassiveTravel.ogg";
+            const std::wstring_view repl_ws =
+                L"Audio/Sound Effects/UI/PassiveTree/PassiveTreeJewel.ogg";
+            auto writable_all = [](const void*, size_t) noexcept { return true; };
+
+            wchar_t buf[80]{};
+            std::wmemcpy(buf, expected_ws.data(), expected_ws.size());
+            buf[expected_ws.size()] = L'\0';
+            AtlasMsvcWstring ws{};
+            ws.ptr  = buf;
+            ws.size = expected_ws.size();
+            ws.cap  = 79;
+
+            // Exact match rewrites in-place and preserves cap.
+            CHECK(atlas_rewrite_msvc_wstring_if_shorter(&ws, expected_ws, repl_ws, writable_all));
+            CHECK(ws.size == repl_ws.size());
+            CHECK(ws.cap == 79);
+            CHECK(std::wstring_view(ws.ptr, ws.size) == repl_ws);
+            CHECK(ws.ptr[ws.size] == L'\0');
+
+            // Shorter/longer size mismatch rejected.
+            ws.size = expected_ws.size() - 1;
+            CHECK(!atlas_rewrite_msvc_wstring_if_shorter(&ws, expected_ws, repl_ws, writable_all));
+            ws.size = expected_ws.size() + 1;
+            CHECK(!atlas_rewrite_msvc_wstring_if_shorter(&ws, expected_ws, repl_ws, writable_all));
+
+            // Replacement longer than expected rejected.
+            std::wmemcpy(buf, expected_ws.data(), expected_ws.size());
+            ws.size = expected_ws.size();
+            CHECK(!atlas_rewrite_msvc_wstring_if_shorter(
+                &ws, expected_ws, L"Audio/Sound Effects/UI/Atlas/AtlasPassiveTree/AtlasPassiveTravelExtra.ogg", writable_all));
+
+            // SSO / small cap rejected.
+            ws.cap = 7;
+            CHECK(!atlas_rewrite_msvc_wstring_if_shorter(&ws, expected_ws, repl_ws, writable_all));
+            ws.cap = expected_ws.size() - 1;
+            CHECK(!atlas_rewrite_msvc_wstring_if_shorter(&ws, expected_ws, repl_ws, writable_all));
+
+            // Non-matching content rejected.
+            ws.cap = 79;
+            std::wmemcpy(buf, expected_ws.data(), expected_ws.size());
+            buf[0] = L'X';
+            CHECK(!atlas_rewrite_msvc_wstring_if_shorter(&ws, expected_ws, repl_ws, writable_all));
+
+            // Null ptr / null ws / non-writable rejected.
+            ws.ptr = nullptr;
+            CHECK(!atlas_rewrite_msvc_wstring_if_shorter(&ws, expected_ws, repl_ws, writable_all));
+            CHECK(!atlas_rewrite_msvc_wstring_if_shorter(nullptr, expected_ws, repl_ws, writable_all));
+            ws.ptr = buf;
+            std::wmemcpy(buf, expected_ws.data(), expected_ws.size());
+            CHECK(!atlas_rewrite_msvc_wstring_if_shorter(
+                &ws, expected_ws, repl_ws, [](const void*, size_t) noexcept { return false; }));
+        }
+        // Live67 SetGraph Atlas duplicate-edge leak & duplicate Live AddClusterGraph prevention.
+        {
+            int rend = 0, other_rend = 0, atlas1 = 0, atlas2 = 0, cg1 = 0, cg2 = 0;
+            void* rend_bound = nullptr;
+            AtlasBindingState state;
+            int live_edges = 0;
+
+            CHECK(!atlas_should_unbind_on_set_graph(nullptr, &atlas1, nullptr, state.snapshot()));
+            CHECK(!atlas_should_unbind_on_set_graph(&rend, &atlas1, rend_bound, state.snapshot()));
+
+            // Helper simulating detour_graph_set_graph for (renderer, graph), where orig is a no-op
+            // when rend_bound == graph.
+            auto sim_set_graph = [&](void* r, void* g) -> int {
+                if (atlas_should_unbind_on_set_graph(r, g, rend_bound, state.snapshot())) {
+                    if (state.is_cg_attached(r, &cg1)) {
+                        live_edges -= 18;
+                        CHECK(state.mark_cg_detached(r, &cg1));
+                    }
+                    CHECK(state.clear_if_owner(nullptr, nullptr, r));
+                }
+                // Simulate Graph_SetGraph (0x1409955c0): no-op if bound_graph == graph.
+                if (r == &rend && rend_bound != g) {
+                    rend_bound = g;
+                }
+                if (!g) {
+                    state.clear_if_owner(nullptr, nullptr, r);
+                    return 0;
+                }
+                state.bind_renderer_atlas(r, g);
+                bool needs = false;
+                CHECK(state.begin_attach(r, g, needs));
+                if (needs && !state.is_cg_attached(r, &cg1)) {
+                    live_edges += 18;
+                    CHECK(state.mark_cg_attached(r, &cg1));
+                }
+                CHECK(state.finish_attach_if_owner(r, g, needs, g));
+                return 0;
+            };
+
+            // Initial SetGraph Atlas attaches cg1 once (18 edges).
+            CHECK(sim_set_graph(&rend, &atlas1) == 0);
+            // Same-graph SetGraph is a no-op or clone-swap in Graph_SetGraph: must NOT detach,
+            // even when renderer+0x728 holds a newly allocated clone pointer != &atlas1.
+            int atlas1_clone = 0;
+            CHECK(!atlas_should_unbind_on_set_graph(&rend, &atlas1, rend_bound, state.snapshot()));
+            CHECK(!atlas_should_unbind_on_set_graph(&rend, &atlas1, &atlas1_clone, state.snapshot()));
+            // Different-graph or null SetGraph MUST detach.
+            CHECK(atlas_should_unbind_on_set_graph(&rend, &atlas2, rend_bound, state.snapshot()));
+            CHECK(atlas_should_unbind_on_set_graph(&rend, &atlas2, &atlas1_clone, state.snapshot()));
+            CHECK(atlas_should_unbind_on_set_graph(&rend, nullptr, rend_bound, state.snapshot()));
+            CHECK(!atlas_should_unbind_on_set_graph(&other_rend, &atlas2, rend_bound, state.snapshot()));
+            CHECK(state.is_cg_attached(&rend, &cg1));
+            CHECK(!state.is_cg_attached(&other_rend, &cg1));
+            CHECK(!state.mark_cg_attached(&other_rend, &cg2));
+            CHECK(!state.mark_cg_attached(&rend, &cg1)); // duplicate rejected
+            CHECK(state.attached_cg_count() == 1u);
+            CHECK(live_edges == 18);
+
+            // Duplicate Live AddClusterGraph for already-attached cg1 detaches first and re-adds once.
+            if (state.is_cg_attached(&rend, &cg1)) {
+                live_edges -= 18;
+                CHECK(state.mark_cg_detached(&rend, &cg1));
+            }
+            live_edges += 18;
+            CHECK(state.mark_cg_attached(&rend, &cg1));
+            CHECK(state.attached_cg_count() == 1u);
+            CHECK(live_edges == 18);
+
+            // Repeated same-graph SetGraph Atlas never detaches or climbs past 18 edges.
+            for (int i = 0; i < 5; ++i) {
+                CHECK(sim_set_graph(&rend, &atlas1) == 0);
+                CHECK(state.attached_cg_count() == 1u);
+                CHECK(state.is_cg_attached(&rend, &cg1));
+                CHECK(live_edges == 18);
+            }
+
+            // Switching to a different graph or null detaches active state cleanly.
+            CHECK(sim_set_graph(&rend, &atlas2) == 0);
+            CHECK(state.attached_cg_count() == 1u);
+            CHECK(live_edges == 18);
+            CHECK(sim_set_graph(&rend, nullptr) == 0);
+            CHECK(state.attached_cg_count() == 0u);
+            CHECK(live_edges == 0);
+
+            // Re-attach on atlas1 for remaining checks.
+            CHECK(sim_set_graph(&rend, &atlas1) == 0);
+            CHECK(state.attached_cg_count() == 1u);
+            CHECK(live_edges == 18);
+
+            // Second cg attaches/detaches independently, and retire_atlas clears tracking.
+            CHECK(state.mark_cg_attached(&rend, &cg2));
+            CHECK(state.attached_cg_count() == 2u);
+            CHECK(state.mark_cg_detached(&rend, &cg1));
+            CHECK(!state.is_cg_attached(&rend, &cg1));
+            CHECK(state.is_cg_attached(&rend, &cg2));
+            CHECK(state.attached_cg_count() == 1u);
+            CHECK(state.retire_atlas(&atlas1));
+            CHECK(state.attached_cg_count() == 0u);
+            CHECK(!state.is_cg_attached(&rend, &cg2));
+
+            // reset() clears attached cluster graphs.
+            state.bind_renderer_atlas(&rend, &atlas1);
+            CHECK(state.mark_cg_attached(&rend, &cg1));
+            CHECK(state.attached_cg_count() == 1u);
+            state.reset();
+            CHECK(state.attached_cg_count() == 0u);
+            CHECK(!state.is_cg_attached(&rend, &cg1));
+
+            // bind_renderer_atlas() clears attached cluster graphs on atlas or renderer switch,
+            // and preserves them when rebinding the same (renderer, atlas) pair.
+            state.bind_renderer_atlas(&rend, &atlas1);
+            CHECK(state.mark_cg_attached(&rend, &cg1));
+            state.bind_renderer_atlas(&rend, &atlas1);
+            CHECK(state.attached_cg_count() == 1u);
+            CHECK(state.is_cg_attached(&rend, &cg1));
+            state.bind_renderer_atlas(&rend, &atlas2);
+            CHECK(state.attached_cg_count() == 0u);
+            CHECK(!state.is_cg_attached(&rend, &cg1));
+            CHECK(state.mark_cg_attached(&rend, &cg2));
+            state.bind_renderer_atlas(&other_rend, &atlas2);
+            CHECK(state.attached_cg_count() == 0u);
+            CHECK(!state.is_cg_attached(&other_rend, &cg2));
+
+            // kMaxAttachedClusterGraphs (256) capacity boundary.
+            state.reset();
+            state.bind_renderer_atlas(&rend, &atlas1);
+            int cgs[kMaxAttachedClusterGraphs + 1]{};
+            for (size_t i = 0; i < kMaxAttachedClusterGraphs; ++i) {
+                CHECK(state.mark_cg_attached(&rend, &cgs[i]));
+            }
+            CHECK(state.attached_cg_count() == kMaxAttachedClusterGraphs);
+            CHECK(!state.mark_cg_attached(&rend, &cgs[kMaxAttachedClusterGraphs]));
+            CHECK(state.attached_cg_count() == kMaxAttachedClusterGraphs);
+            CHECK(state.mark_cg_detached(&rend, &cgs[0]));
+            CHECK(state.attached_cg_count() == kMaxAttachedClusterGraphs - 1u);
+            CHECK(state.mark_cg_attached(&rend, &cgs[kMaxAttachedClusterGraphs]));
+            CHECK(state.attached_cg_count() == kMaxAttachedClusterGraphs);
+            CHECK(state.is_cg_attached(&rend, &cgs[kMaxAttachedClusterGraphs]));
+            state.reset();
+
+            // clear_if_owner matches attached_rend when atlas_renderer differs, without clobbering atlas_renderer.
+            state.bind_renderer_atlas(&rend, &atlas1);
+            bool needs = false;
+            CHECK(state.begin_attach(&rend, &atlas1, needs));
+            CHECK(state.finish_attach_if_owner(&rend, &atlas1, true, &atlas1));
+            state.bind_renderer_atlas(&other_rend, &atlas2);
+            CHECK(atlas_should_unbind_on_set_graph(&rend, &atlas2, &atlas1, state.snapshot()));
+            CHECK(atlas_should_unbind_on_set_graph(&rend, nullptr, &atlas1, state.snapshot()));
+            CHECK(!atlas_should_unbind_on_set_graph(&rend, &atlas1, &atlas1, state.snapshot()));
+            CHECK(state.clear_if_owner(nullptr, nullptr, &rend));
+            CHECK(state.snapshot().atlas_renderer == &other_rend);
+            CHECK(state.snapshot().attached_rend == nullptr);
+            CHECK(state.snapshot().attached_graph == nullptr);
+            CHECK(!atlas_should_unbind_on_set_graph(&rend, &atlas2, &atlas1, state.snapshot()));
+        }
+    }
+
+    atlas_cluster_on_area_loading_enter();
+
+    // Cross-tree jewel socket compatibility predicate (Inventory::CanPlaceItem).
+    {
+        // All 4 cross-tree combinations for cluster jewels.
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeAtlasVal, true, true));   // (Atlas socket, Atlas cluster) -> allow
+        CHECK(!atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeAtlasVal, true, false)); // (Atlas socket, regular cluster) -> reject
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeRegular, true, false));   // (Regular socket, regular cluster) -> allow
+        CHECK(!atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeRegular, true, true));   // (Regular socket, Atlas cluster) -> reject
+
+        // Normal (non-cluster) jewels pass through untouched on all socket types.
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeRegular, false, false));
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeAtlasVal, false, false));
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeGenesis, false, false));
+
+        // Genesis sockets (SkillType == 2) pass through untouched for all cluster jewels.
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeGenesis, true, false));
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeGenesis, true, true));
+
+        // Atlas vs regular Voices theme/marker recognition.
+        const bool atlas_voices_by_skill_type = atlas_is_atlas_cluster_jewel(true, kPassiveSkillTypeAtlasVal, L"voices_unique", false);
+        const bool atlas_voices_by_prefix     = atlas_is_atlas_cluster_jewel(true, kPassiveSkillTypeRegular, L"atlas_voices_unique", false);
+        const bool atlas_voices_by_marker     = atlas_is_atlas_cluster_jewel(false, kPassiveSkillTypeRegular, nullptr, true);
+        const bool regular_voices             = atlas_is_atlas_cluster_jewel(false, kPassiveSkillTypeRegular, nullptr, false);
+        const bool regular_cluster_theme      = atlas_is_atlas_cluster_jewel(true, kPassiveSkillTypeRegular, L"affliction_axe_damage", false);
+
+        CHECK(atlas_voices_by_skill_type);
+        CHECK(atlas_voices_by_prefix);
+        CHECK(atlas_voices_by_marker);
+        CHECK(!regular_voices);
+        CHECK(!regular_cluster_theme);
+
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeAtlasVal, true, atlas_voices_by_skill_type));
+        CHECK(!atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeRegular, true, atlas_voices_by_skill_type));
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeAtlasVal, true, atlas_voices_by_prefix));
+        CHECK(!atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeRegular, true, atlas_voices_by_prefix));
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeAtlasVal, true, atlas_voices_by_marker));
+        CHECK(!atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeRegular, true, atlas_voices_by_marker));
+        CHECK(!atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeAtlasVal, true, regular_voices));
+        CHECK(atlas_check_cross_tree_jewel_socket(kPassiveSkillTypeRegular, true, regular_voices));
+
+        // Verified 1-based Stats.dat IDs passed to LocalStats+0x18 vtbl[0] (GetStat).
+        // Marker stat ID defaults to 0 (disabled) so stock stat 11115 is never misclassified.
+        CHECK(kClusterJewelThemeStatId == 11079u);
+        CHECK(kAtlasJewelMarkerStatId == 0u);
+
+        // R4 Finding #2: fail-closed CanPlaceItem predicate.
+        // (a) cls_ok == false on non-Genesis socket -> reject.
+        CHECK(atlas_should_reject_can_place_jewel(true, kPassiveSkillTypeRegular, false, false, false));
+        CHECK(atlas_should_reject_can_place_jewel(true, kPassiveSkillTypeAtlasVal, false, false, false));
+        CHECK(atlas_should_reject_can_place_jewel(false, kPassiveSkillTypeRegular, false, false, false));
+        // (b) regular cluster jewel with unreadable socket -> reject.
+        CHECK(atlas_should_reject_can_place_jewel(false, kPassiveSkillTypeRegular, true, true, false));
+        // (c) atlas cluster jewel with unreadable socket -> reject.
+        CHECK(atlas_should_reject_can_place_jewel(false, kPassiveSkillTypeRegular, true, true, true));
+        // (d) normal jewel (successfully classified): allowed on regular/unreadable socket, rejected on Atlas socket (Core LE#2579 Items.cs:686).
+        CHECK(!atlas_should_reject_can_place_jewel(true, kPassiveSkillTypeRegular, true, false, false));
+        CHECK(atlas_should_reject_can_place_jewel(true, kPassiveSkillTypeAtlasVal, true, false, false));
+        CHECK(!atlas_should_reject_can_place_jewel(false, kPassiveSkillTypeRegular, true, false, false));
+        // Genesis socket remains allowed even if cls_ok == false.
+        CHECK(!atlas_should_reject_can_place_jewel(true, kPassiveSkillTypeGenesis, false, false, false));
+        CHECK(!atlas_should_reject_can_place_jewel(true, kPassiveSkillTypeGenesis, true, true, true));
+
+        // R4 Finding #3: slot >= 60 build action when owner is already Atlas vs non-Atlas.
+        CHECK(atlas_cluster_build_action(59u, false, false, false) == AtlasClusterBuildAction::CallOrig);
+        CHECK(atlas_cluster_build_action(60u, true, false, false) == AtlasClusterBuildAction::CallOrig);
+        CHECK(atlas_cluster_build_action(60u, true, false, true) == AtlasClusterBuildAction::CallOrig);
+        CHECK(atlas_cluster_build_action(60u, false, true, true) == AtlasClusterBuildAction::RetryWithAtlas);
+        CHECK(atlas_cluster_build_action(60u, false, false, false) == AtlasClusterBuildAction::FailClosed);
+        CHECK(atlas_cluster_build_action(60u, false, true, false) == AtlasClusterBuildAction::FailClosed);
+    }
+
     HookEngine engine;
     CHECK(!install_atlas_cluster_hooks(NM_BUILD_UNKNOWN, 0x140000000ULL, engine));
+    CHECK(!install_atlas_cluster_hooks(NM_BUILD_3_29_3C_327984, 0x140000000ULL, engine));
     CHECK(!install_atlas_cluster_hooks(NM_BUILD_3_29_3D_328228, 0, engine));
     uninstall_atlas_cluster_hooks(&engine);
+
+    // Item 3: HookBatch<N>::install preserves State::Retry across rollback when add() overflows and remove() fails.
+    {
+        HookBatch<1> batch;
+        int remove_calls = 0;
+        int reset_calls = 0;
+        auto remove_fn = [&](nm_hook_handle_t h) {
+            ++remove_calls;
+            return h != 2; // fail removal of overflowing handle 2, succeed on handle 1
+        };
+        auto reset_fn = [&] { ++reset_calls; };
+        bool added1 = false;
+        bool added2 = true;
+        const bool ok = batch.install(
+            [&](auto&& add) {
+                added1 = add(1);
+                added2 = add(2); // overflows N=1, remove(2) fails -> State::Retry
+                return false;
+            },
+            remove_fn,
+            reset_fn);
+        CHECK(added1);
+        CHECK(!added2);
+        CHECK(!ok);
+        CHECK(!batch.ready());
+        // A second install must NOT succeed because State::Retry was preserved (not clobbered to Idle).
+        bool second_armed = false;
+        const bool ok2 = batch.install(
+            [&](auto&&) {
+                second_armed = true;
+                return true;
+            },
+            remove_fn,
+            reset_fn);
+        CHECK(!ok2);
+        CHECK(!second_armed);
+        CHECK(remove_calls >= 2);
+    }
+
+    // Item 20/24: ScopedUint32Swap preserves concurrent delta on restore.
+    {
+        uint32_t field = 10u;
+        {
+            ScopedUint32Swap swap(&field, 5u);
+            CHECK(swap.swapped());
+            CHECK(field == 5u);
+            field = 7u; // concurrent +2 update
+        }
+        CHECK(field == 12u);
+
+        uint32_t field_unchanged = 10u;
+        {
+            ScopedUint32Swap swap(&field_unchanged, 5u);
+            CHECK(field_unchanged == 5u);
+        }
+        CHECK(field_unchanged == 10u);
+    }
+
+    ++g_tests_passed;
+    return 0;
+}
+
+int test_atlas_cluster_registration_api() {
+    using namespace nativemods;
+
+    // Reset to clean state and verify fail-closed before initialization.
+    atlas_cluster_reset_registrations();
+    CHECK(nm_atlas_cluster_register_also_grant(10u, 20u) == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_cluster_clear_also_grants() == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("src_", "dst_") == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_cluster_clear_empty_node_rewrites() == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_cluster_set_marker_stat_id(999u) == NM_ERR_NOT_INITIALIZED);
+    CHECK(nm_atlas_cluster_get_marker_stat_id() == 0u);
+
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ULL, 0x10000u, nullptr) == NM_OK);
+
+    // Defaults: empty rule tables, marker defaults to kAtlasJewelMarkerStatId.
+    CHECK(atlas_cluster_also_grant_count() == 0u);
+    CHECK(atlas_cluster_empty_node_rewrite_count() == 0u);
+    CHECK(nm_atlas_cluster_get_marker_stat_id() == kAtlasJewelMarkerStatId);
+
+    // Also-grant validation, upsert, snapshot copy, clear.
+    CHECK(nm_atlas_cluster_register_also_grant(0u, 100u) == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_register_also_grant(100u, 0u) == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_register_also_grant(100u, 100u) == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_register_also_grant(500u, 1500u) == NM_OK);
+    CHECK(nm_atlas_cluster_register_also_grant(501u, 1501u) == NM_OK);
+    CHECK(atlas_cluster_also_grant_count() == 2u);
+    // Upsert existing key: moves updated entry to the back (deterministic last-writer-wins order).
+    CHECK(nm_atlas_cluster_register_also_grant(500u, 2500u) == NM_OK);
+    CHECK(atlas_cluster_also_grant_count() == 2u);
+    std::vector<AtlasAlsoGrantPair> pairs;
+    CHECK(atlas_cluster_copy_also_grant_pairs(pairs) == 2u);
+    CHECK(pairs[0].reused_stat_id == 501u && pairs[0].target_stat_id == 1501u);
+    CHECK(pairs[1].reused_stat_id == 500u && pairs[1].target_stat_id == 2500u);
+
+    // Repeated re-registration of the same reused_stat_id does not grow size and keeps latest target.
+    for (uint32_t i = 0; i < 1000u; ++i) {
+        CHECK(nm_atlas_cluster_register_also_grant(501u, 3000u + i) == NM_OK);
+    }
+    CHECK(atlas_cluster_also_grant_count() == 2u);
+    CHECK(atlas_cluster_copy_also_grant_pairs(pairs) == 2u);
+    CHECK(pairs[0].reused_stat_id == 500u && pairs[0].target_stat_id == 2500u);
+    CHECK(pairs[1].reused_stat_id == 501u && pairs[1].target_stat_id == 3999u);
+
+    // Also-grants are unbounded (matching Core LE#2579 ordered registration semantics).
+    CHECK(nm_atlas_cluster_clear_also_grants() == NM_OK);
+    for (uint32_t i = 1; i <= 300u; ++i) {
+        CHECK(nm_atlas_cluster_register_also_grant(i, i + 10000u) == NM_OK);
+    }
+    CHECK(atlas_cluster_also_grant_count() == 300u);
+    CHECK(nm_atlas_cluster_clear_also_grants() == NM_OK);
+    CHECK(atlas_cluster_also_grant_count() == 0u);
+
+    // Empty-node rewrite validation (null, empty, too long, invalid UTF-8).
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite(nullptr, "target_node") == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("src_", nullptr) == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("", "target_node") == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("src_", "") == NM_ERR_INVALID_ARG);
+    std::string too_long(kMaxAtlasNodeIdChars + 1, 'a');
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite(too_long.c_str(), "target") == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("src_", too_long.c_str()) == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("\xFF\xFE", "target") == NM_ERR_INVALID_ARG);
+    // Non-BMP UTF-8 length cap counts UTF-16 code units on all platforms (65 emojis = 130 > 128).
+    std::string too_many_emojis;
+    too_many_emojis.reserve(65u * 4u);
+    for (size_t i = 0; i < 65u; ++i) {
+        too_many_emojis.append("\xF0\x9F\x98\x80");
+    }
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite(too_many_emojis.c_str(), "target") == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("src_", too_many_emojis.c_str()) == NM_ERR_INVALID_ARG);
+    // 64 emojis = 128 UTF-16 code units fits the cap exactly.
+    std::string max_emojis = too_many_emojis.substr(0, 64u * 4u);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite(max_emojis.c_str(), "target") == NM_OK);
+    // Odd UTF-16 boundary: 127 ASCII bytes + 1 4-byte emoji (129 > 128 UTF-16 code units).
+    std::string odd_utf16_overflow(127u, 'a');
+    odd_utf16_overflow.append("\xF0\x9F\x98\x80");
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite(odd_utf16_overflow.c_str(), "target") == NM_ERR_INVALID_ARG);
+    // Valid prefix followed by a UTF-16 surrogate (U+D800).
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("a\xED\xA0\x80", "target") == NM_ERR_INVALID_ARG);
+    // Truncated multi-byte sequence at the NUL terminator.
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("a\xC2", "target") == NM_ERR_INVALID_ARG);
+    CHECK(nm_atlas_cluster_clear_empty_node_rewrites() == NM_OK);
+
+    // Prefix matching, longest-prefix-wins, upsert, bounds cap.
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("empty_", "generic_target") == NM_OK);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("empty_special_", "special_target") == NM_OK);
+    std::wstring matched;
+    CHECK(atlas_cluster_match_empty_node_rewrite(L"empty_01", 8, matched));
+    CHECK(matched == L"generic_target");
+    CHECK(atlas_cluster_match_empty_node_rewrite(L"empty_special_01", 16, matched));
+    CHECK(matched == L"special_target");
+    CHECK(!atlas_cluster_match_empty_node_rewrite(L"other_01", 8, matched));
+    // Upsert.
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("empty_special_", "updated_target") == NM_OK);
+    CHECK(atlas_cluster_empty_node_rewrite_count() == 2u);
+    CHECK(atlas_cluster_match_empty_node_rewrite(L"empty_special_01", 16, matched));
+    CHECK(matched == L"updated_target");
+
+    // Empty-node rewrite bounds cap.
+    CHECK(nm_atlas_cluster_clear_empty_node_rewrites() == NM_OK);
+    for (size_t i = 0; i < kMaxAtlasEmptyNodeRewrites; ++i) {
+        std::string key = "rule_" + std::to_string(i) + "_";
+        CHECK(nm_atlas_cluster_register_empty_node_rewrite(key.c_str(), "dst") == NM_OK);
+    }
+    CHECK(atlas_cluster_empty_node_rewrite_count() == kMaxAtlasEmptyNodeRewrites);
+    CHECK(nm_atlas_cluster_register_empty_node_rewrite("overflow_", "dst") == NM_ERR_QUEUE_FULL);
+    CHECK(nm_atlas_cluster_clear_empty_node_rewrites() == NM_OK);
+    CHECK(atlas_cluster_empty_node_rewrite_count() == 0u);
+
+    // Marker stat ID stacking & 0 no-op (matching Core LE#2579 SetMarkerStatId semantics).
+    CHECK(nm_atlas_cluster_set_marker_stat_id(12345u) == NM_OK);
+    CHECK(nm_atlas_cluster_get_marker_stat_id() == 12345u);
+    CHECK(nm_atlas_cluster_set_marker_stat_id(0u) == NM_OK);
+    CHECK(nm_atlas_cluster_get_marker_stat_id() == 12345u);
+    CHECK(nm_atlas_cluster_set_marker_stat_id(54321u) == NM_OK);
+    CHECK(nm_atlas_cluster_get_marker_stat_id() == 54321u);
+    atlas_cluster_remove_marker_stat_id(54321u);
+    CHECK(nm_atlas_cluster_get_marker_stat_id() == 12345u);
+    atlas_cluster_remove_marker_stat_id(12345u);
+    CHECK(nm_atlas_cluster_get_marker_stat_id() == kAtlasJewelMarkerStatId);
+
+    // Multi-threaded stress check.
+    {
+        std::atomic<bool> ok{true};
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&, t]() {
+                for (uint32_t i = 1; i <= 50; ++i) {
+                    const uint32_t key = static_cast<uint32_t>(t * 100) + i;
+                    auto st = nm_atlas_cluster_register_also_grant(key, key + 5000u);
+                    if (st != NM_OK) ok.store(false);
+                    std::vector<AtlasAlsoGrantPair> tmp;
+                    (void)atlas_cluster_copy_also_grant_pairs(tmp);
+                    std::wstring out;
+                    (void)atlas_cluster_match_empty_node_rewrite(L"empty_01", 8, out);
+                    (void)nm_atlas_cluster_set_marker_stat_id(key);
+                    (void)nm_atlas_cluster_get_marker_stat_id();
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
+        CHECK(ok.load());
+    }
+
+    // Shutdown resets registrations back to clean defaults.
+    CHECK(nm_shutdown() == NM_OK);
+    CHECK(atlas_cluster_also_grant_count() == 0u);
+    CHECK(atlas_cluster_empty_node_rewrite_count() == 0u);
+    CHECK(atlas_cluster_get_marker_stat_id() == kAtlasJewelMarkerStatId);
+
+    ++g_tests_passed;
+    return 0;
+}
+
+int test_atlas_cluster_hardening_guards() {
+    using namespace nativemods;
+
+    // 1. atlas_cluster_copy_also_grant_pairs snapshots registered pairs into vector.
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ULL, 0x10000u, nullptr) == NM_OK);
+    CHECK(nm_atlas_cluster_register_also_grant(101u, 202u) == NM_OK);
+    std::vector<AtlasAlsoGrantPair> buf;
+    CHECK(atlas_cluster_copy_also_grant_pairs(buf) == 1u);
+    CHECK(buf.size() == 1u && buf[0].reused_stat_id == 101u && buf[0].target_stat_id == 202u);
+    CHECK(nm_shutdown() == NM_OK);
+
+    // 2. atlas_cg_is_atlas_slot fails closed on null, unreadable, and non-Atlas slot (< 60).
+    uint8_t fake_cg[0x60]{};
+    auto always_ok = [](const void*, size_t) { return true; };
+    auto always_bad = [](const void*, size_t) { return false; };
+    CHECK(!atlas_cg_is_atlas_slot(nullptr, 0x58, always_ok));
+    CHECK(!atlas_cg_is_atlas_slot(fake_cg, 0x58, always_bad));
+    *reinterpret_cast<uint32_t*>(fake_cg + 0x58) = 59u;
+    CHECK(!atlas_cg_is_atlas_slot(fake_cg, 0x58, always_ok));
+    *reinterpret_cast<uint32_t*>(fake_cg + 0x58) = 60u;
+    CHECK(atlas_cg_is_atlas_slot(fake_cg, 0x58, always_ok));
+
+    // 3. ScopedRestore restores state on both normal exit and thrown exception.
+    int val = 10;
+    {
+        ScopedRestore restore([&] { val = 10; });
+        val = 42;
+    }
+    CHECK(val == 10);
+    try {
+        ScopedRestore restore([&] { val = 10; });
+        val = 99;
+        throw std::runtime_error("boom");
+    } catch (const std::runtime_error&) {
+    }
+    CHECK(val == 10);
+
+    // 4. HookBatch<N>::install enforces capacity bounds, removes the overflowing handle, and rolls back.
+    HookBatch<1> batch;
+    std::vector<nm_hook_handle_t> removed_handles;
+    int reset_calls = 0;
+    const bool installed = batch.install(
+        [](auto add) { return add(static_cast<nm_hook_handle_t>(1u)) &&
+                              add(static_cast<nm_hook_handle_t>(2u)); },
+        [&](nm_hook_handle_t h) { removed_handles.push_back(h); return true; },
+        [&] { ++reset_calls; });
+    CHECK(!installed);
+    CHECK(!batch.ready());
+    CHECK(removed_handles.size() == 2u);
+    CHECK(removed_handles[0] == static_cast<nm_hook_handle_t>(2u));
+    CHECK(removed_handles[1] == static_cast<nm_hook_handle_t>(1u));
+    CHECK(reset_calls == 1);
+
+    // 5. atlas_cluster_has_nested_child ignores null/self, detects direct child, fails closed on error.
+    int dummy_root = 1;
+    int dummy_child = 2;
+    CHECK(!atlas_cluster_has_nested_child(nullptr, [](void*, void**, size_t, size_t& n) { n = 0; return true; }));
+    CHECK(!atlas_cluster_has_nested_child(&dummy_root, [&](void*, void** out, size_t, size_t& n) {
+        out[0] = nullptr;
+        out[1] = &dummy_root;
+        n = 2;
+        return true;
+    }));
+    CHECK(atlas_cluster_has_nested_child(&dummy_root, [&](void*, void** out, size_t, size_t& n) {
+        out[0] = &dummy_child;
+        n = 1;
+        return true;
+    }));
+    CHECK(atlas_cluster_has_nested_child(&dummy_root, [](void*, void**, size_t, size_t&) {
+        return false;
+    }));
 
     ++g_tests_passed;
     return 0;
@@ -11528,9 +12642,15 @@ int test_atlas_central_widgets_registry_and_abi() {
         CHECK(!ptr_writable(nullptr, 1));
         CHECK(!ptr_writable(pages + 0xfffe, 4));
         CHECK(!ptr_writable(pages + 0x10000, sizeof(void*)));
+        CHECK(ptr_writable_cached(pages, 0x10000));
+        CHECK(!ptr_writable_cached(pages, 0));
+        CHECK(!ptr_writable_cached(nullptr, 1));
+        CHECK(!ptr_writable_cached(pages + 0xfffe, 4));
+        CHECK(!ptr_writable_cached(pages + 0x10000, sizeof(void*)));
         CHECK(ptr_readable_cached(pages + 0xffff, 2));
         CHECK(ptr_readable_cached(pages, 0x20000));
         CHECK(!ptr_readable_cached(pages, 0x20001));
+        CHECK(!ptr_writable_cached(pages, 0x10001));
         CHECK(VirtualProtect(pages, 0x10000, PAGE_NOACCESS, &old));
         CHECK(!guarded_access([&] { (void)*static_cast<volatile uint8_t*>(pages); }));
         int a = 0, b = 0, destroys = 0;
@@ -11560,6 +12680,254 @@ int test_atlas_central_widgets_registry_and_abi() {
         CHECK(!atlas_can_refund_static_node(static_alloc, 20u, get_nb));
         CHECK(!atlas_can_refund_static_node(static_alloc, 10u, get_nb));
         CHECK(!atlas_can_refund_static_node(static_alloc, 99u, get_nb));
+    }
+
+    // Atlas Refund-UI helpers: nested child detection, subtree cost calculation, and RAII refund swap/restore.
+    {
+        int large_tag = 1, med_tag = 2, small_tag = 3;
+        // Direct child (Large -> Medium) and grandchild (Large -> Medium -> Small) both block pickup.
+        CHECK(atlas_cluster_has_nested_child(
+            &large_tag,
+            [&](void* cur, void** out, size_t max_n, size_t& count) noexcept {
+                count = 0;
+                if (cur == &large_tag && max_n > 0) out[count++] = &med_tag;
+                else if (cur == &med_tag && max_n > 0) out[count++] = &small_tag;
+                return true;
+            }));
+        CHECK(atlas_cluster_has_nested_child(
+            &med_tag,
+            [&](void* cur, void** out, size_t max_n, size_t& count) noexcept {
+                count = 0;
+                if (cur == &med_tag && max_n > 0) out[count++] = &small_tag;
+                return true;
+            }));
+        // Leaf Small with no child returns false.
+        CHECK(!atlas_cluster_has_nested_child(
+            &small_tag,
+            [](void*, void**, size_t, size_t& count) noexcept {
+                count = 0;
+                return true;
+            }));
+        // Unreadable graph fails closed (true).
+        CHECK(atlas_cluster_has_nested_child(
+            &small_tag,
+            [](void*, void**, size_t, size_t&) noexcept { return false; }));
+
+        const AtlasClusterSubtreeNode nodes[] = {
+            {1u, true,  false, false, 1},  // allocated, no IsExpansion (Atlas small passive) -> cost 0
+            {2u, true,  false, true,  2},  // allocated, explicit mult 2
+            {3u, true,  true,  false, 1},  // allocated just-icon, skipped
+            {4u, false, false, true,  5},  // unallocated, skipped
+            {5u, true,  false, true,  0},  // allocated, explicit mult 0
+        };
+        const auto ok_res = atlas_compute_cluster_subtree_refund(nodes, 5, false);
+        CHECK(ok_res.valid == 1 && ok_res.cost == 2u);
+        const AtlasClusterSubtreeNode free_only[] = {
+            {1u, true, false, false, 0},   // small passive (cost 0)
+            {2u, true, false, false, 0},   // notable (cost 0; Core LE#2579 charges 1 only for Socket/Keystone)
+        };
+        const auto free_res = atlas_compute_cluster_subtree_refund(free_only, 2, false);
+        CHECK(free_res.valid == 1 && free_res.cost == 0u);
+        const auto nested_res = atlas_compute_cluster_subtree_refund(nodes, 5, true);
+        CHECK(nested_res.valid == 0 && nested_res.cost == 0u);
+        const AtlasClusterSubtreeNode unalloc_only[] = {
+            {1u, false, false, false, 1},
+            {2u, true,  true,  false, 1},
+        };
+        const auto empty_res = atlas_compute_cluster_subtree_refund(unalloc_only, 2, false);
+        CHECK(empty_res.valid == 0 && empty_res.cost == 0u);
+
+        uint32_t refund_points = 17u;
+        {
+            ScopedUint32Swap swap(&refund_points, 3u);
+            CHECK(refund_points == 3u);
+        }
+        CHECK(refund_points == 17u);
+
+        // Sweep 5 Finding 1 & 9c: HookBatch preserves State::Retry on failed rollback/remove
+        // without allowing a second install() to overwrite unremoved hooks.
+        {
+            HookBatch<1> batch;
+            int reset_calls = 0;
+            bool ok = batch.install(
+                [](auto&& add) {
+                    (void)add(static_cast<nm_hook_handle_t>(1));
+                    return false; // fail after storing h1 -> triggers State::Retry on remove fail
+                },
+                [](nm_hook_handle_t) { return false; },
+                [&]() { ++reset_calls; });
+            CHECK(!ok);
+            CHECK(!batch.ready());
+            CHECK(reset_calls == 0);
+            // Retry state prevents subsequent install() from arming over live hooks.
+            int arm_calls = 0;
+            CHECK(!batch.install(
+                [&](auto&&) { ++arm_calls; return true; },
+                [](nm_hook_handle_t) { return true; },
+                []() {}));
+            CHECK(arm_calls == 0);
+            // Clean uninstall once remove succeeds returns true and resets.
+            CHECK(batch.uninstall(
+                [](nm_hook_handle_t) { return true; },
+                [&]() { ++reset_calls; }));
+            CHECK(reset_calls == 1);
+        }
+
+        // Sweep 6 Item 1: mixed-return overflow (remove(h1)==true, remove(h2)==false)
+        // skips reset(), stays in State::Retry even when count == 0, and persists leaked_overflow
+        // across subsequent uninstall() calls.
+        {
+            HookBatch<1> batch;
+            int reset_calls = 0;
+            bool ok = batch.install(
+                [](auto&& add) {
+                    (void)add(static_cast<nm_hook_handle_t>(1));
+                    return add(static_cast<nm_hook_handle_t>(2)); // overflows N=1
+                },
+                [](nm_hook_handle_t h) { return h == static_cast<nm_hook_handle_t>(1); },
+                [&]() { ++reset_calls; });
+            CHECK(!ok);
+            CHECK(!batch.ready());
+            CHECK(reset_calls == 0);
+            int arm_calls = 0;
+            CHECK(!batch.install(
+                [&](auto&&) { ++arm_calls; return true; },
+                [](nm_hook_handle_t) { return true; },
+                [&]() { ++reset_calls; }));
+            CHECK(arm_calls == 0);
+            CHECK(reset_calls == 0);
+            // Subsequent uninstall() MUST still return false, skip reset(), and remain in State::Retry
+            // because the unstored overflow handle h2 failed removal.
+            CHECK(!batch.uninstall(
+                [](nm_hook_handle_t) { return true; },
+                [&]() { ++reset_calls; }));
+            CHECK(reset_calls == 0);
+            CHECK(!batch.install(
+                [&](auto&&) { ++arm_calls; return true; },
+                [](nm_hook_handle_t) { return true; },
+                [&]() { ++reset_calls; }));
+            CHECK(arm_calls == 0);
+            CHECK(reset_calls == 0);
+        }
+
+        // R6 Delta Finding 2: arm(add) ignoring add() returning false and returning true after
+        // overflow MUST still fail install(), roll back, and never transition to State::Ready.
+        {
+            HookBatch<1> batch;
+            int reset_calls = 0;
+            bool ok = batch.install(
+                [](auto&& add) {
+                    (void)add(static_cast<nm_hook_handle_t>(1));
+                    (void)add(static_cast<nm_hook_handle_t>(2)); // overflows N=1; ignored
+                    return true;
+                },
+                [](nm_hook_handle_t) { return false; },
+                [&]() { ++reset_calls; });
+            CHECK(!ok);
+            CHECK(!batch.ready());
+            CHECK(reset_calls == 0);
+            CHECK(!batch.uninstall(
+                [](nm_hook_handle_t) { return true; },
+                [&]() { ++reset_calls; }));
+            CHECK(reset_calls == 0);
+        }
+        {
+            HookBatch<1> batch;
+            int reset_calls = 0;
+            bool ok = batch.install(
+                [](auto&& add) {
+                    (void)add(static_cast<nm_hook_handle_t>(1));
+                    (void)add(static_cast<nm_hook_handle_t>(2)); // overflows N=1; ignored
+                    return true;
+                },
+                [](nm_hook_handle_t) { return true; },
+                [&]() { ++reset_calls; });
+            CHECK(!ok);
+            CHECK(!batch.ready());
+            CHECK(reset_calls == 1);
+        }
+
+        // Sweep 5 Finding 1: Phase2Services::reset returns true on clean empty state.
+        {
+            HookEngine empty_hooks;
+            Phase2Services p2;
+            CHECK(p2.reset(&empty_hooks));
+        }
+        {
+            ScopedUint32Swap swap(&refund_points, 3u);
+            CHECK(refund_points == 3u);
+            // Simulate call_orig() spending/decrementing an Atlas refund point.
+            refund_points = 2u;
+        }
+        CHECK(refund_points == 17u);
+    }
+
+    // HookEngine Wine partial-span patch rollback on mid-loop failure.
+    {
+        std::array<uint8_t, 16> expected = {
+            0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+            0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
+        };
+        std::array<uint8_t, 16> desired = expected;
+        desired[0] = 0xE9;
+        desired[1] = 0x01;
+        desired[10] = 0x90;
+        desired[11] = 0x90;
+
+        // Fail on the very first write (k == 0) during reverse-order install; written_count must be 0.
+        {
+            std::array<uint8_t, 16> live0 = expected;
+            size_t span_count0 = 0;
+            size_t failed_idx0 = 99;
+            size_t rolled_back0 = 99;
+            size_t written_count0 = 99;
+            const bool ok0 = apply_diff_spans_with_rollback(
+                live0.data(), expected.data(), desired.data(), live0.size(), true,
+                [](uint8_t*, const uint8_t*, size_t) { return false; },
+                &span_count0, &failed_idx0, &rolled_back0, &written_count0);
+            CHECK(!ok0);
+            CHECK(span_count0 == 2);
+            CHECK(failed_idx0 == 1);
+            CHECK(rolled_back0 == 0);
+            CHECK(written_count0 == 0);
+            CHECK(live0 == expected);
+        }
+
+        // Fail on the second write (entry jump) during reverse-order install; body span must roll back.
+        std::array<uint8_t, 16> live = expected;
+        size_t write_calls = 0;
+        size_t span_count = 0;
+        size_t failed_idx = 99;
+        size_t rolled_back = 0;
+        size_t written_count = 0;
+        const bool ok = apply_diff_spans_with_rollback(
+            live.data(), expected.data(), desired.data(), live.size(), true,
+            [&](uint8_t* dst, const uint8_t* src, size_t sz) {
+                ++write_calls;
+                if (write_calls == 2) return false;
+                std::memcpy(dst, src, sz);
+                return true;
+            },
+            &span_count, &failed_idx, &rolled_back, &written_count);
+        CHECK(!ok);
+        CHECK(span_count == 2);
+        CHECK(failed_idx == 0);
+        CHECK(rolled_back == 1);
+        CHECK(written_count == 1);
+        CHECK(live == expected);
+
+        // Verify successful install writes body span first, then entry jump.
+        std::vector<size_t> offsets;
+        const bool install_ok = apply_diff_spans_with_rollback(
+            live.data(), expected.data(), desired.data(), live.size(), true,
+            [&](uint8_t* dst, const uint8_t* src, size_t sz) {
+                offsets.push_back(static_cast<size_t>(dst - live.data()));
+                std::memcpy(dst, src, sz);
+                return true;
+            });
+        CHECK(install_ok);
+        CHECK(live == desired);
+        CHECK(offsets.size() == 2 && offsets[0] == 10 && offsets[1] == 0);
     }
 
     // Hardening: compute_ascendancy_mastery_popup_pos rejects NaN/Infinity;
@@ -11725,6 +13093,8 @@ int main(int argc, char** argv) {
     if (test_pre_area_pending_connection_selection_and_token_continuity() != 0) return 1;
     if (test_passive_tree_find_connected_nodes_patch() != 0) return 1;
     if (test_atlas_cluster_jewels() != 0) return 1;
+    if (test_atlas_cluster_registration_api() != 0) return 1;
+    if (test_atlas_cluster_hardening_guards() != 0) return 1;
     if (test_atlas_central_widgets_registry_and_abi() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);

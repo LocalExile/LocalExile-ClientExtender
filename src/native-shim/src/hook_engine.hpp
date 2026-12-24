@@ -42,6 +42,64 @@ private:
     alignas(std::atomic_ref<void*>::required_alignment) mutable void* raw_ = nullptr;
 };
 
+// Applies only the differing byte spans between `expected` and `desired` to `target`.
+// When `reverse_order` is true (install), higher-offset body spans are written before the entry jump;
+// when false (uninstall), the entry jump is restored before body spans. On any write failure, already
+// written spans are rolled back from `expected` in reverse write order (best-effort).
+template <typename WriteFn>
+bool apply_diff_spans_with_rollback(
+    uint8_t*       target,
+    const uint8_t* expected,
+    const uint8_t* desired,
+    size_t         len,
+    bool           reverse_order,
+    WriteFn&&      write_fn,
+    size_t*        out_span_count = nullptr,
+    size_t*        out_failed_idx = nullptr,
+    size_t*        out_rolled_back = nullptr,
+    size_t*        out_written_count = nullptr) noexcept {
+    struct Span {
+        size_t offset;
+        size_t size;
+    };
+    // Maximum disjoint differing byte spans supported without thread freeze;
+    // returns false without writing if more than kMaxSpans spans differ.
+    constexpr size_t kMaxSpans = 64;
+    Span spans[kMaxSpans]{};
+    size_t span_count = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        while (pos < len && desired[pos] == expected[pos]) ++pos;
+        if (pos >= len) break;
+        const size_t start = pos;
+        while (pos < len && desired[pos] != expected[pos]) ++pos;
+        if (span_count >= kMaxSpans) {
+            return false;
+        }
+        spans[span_count++] = Span{start, pos - start};
+    }
+    if (out_span_count) *out_span_count = span_count;
+    size_t written[kMaxSpans]{};
+    size_t written_count = 0;
+    for (size_t k = 0; k < span_count; ++k) {
+        const size_t idx = reverse_order ? (span_count - 1 - k) : k;
+        const Span& sp = spans[idx];
+        if (!write_fn(target + sp.offset, desired + sp.offset, sp.size)) {
+            for (size_t r = written_count; r-- > 0;) {
+                const Span& prev = spans[written[r]];
+                (void)write_fn(target + prev.offset, expected + prev.offset, prev.size);
+            }
+            if (out_failed_idx) *out_failed_idx = idx;
+            if (out_rolled_back) *out_rolled_back = written_count;
+            if (out_written_count) *out_written_count = written_count;
+            return false;
+        }
+        written[written_count++] = idx;
+    }
+    if (out_written_count) *out_written_count = written_count;
+    return true;
+}
+
 // Initialization and shutdown advance the epoch under the host's init mutex.
 struct HookStartup {
     std::atomic<uint64_t> epoch{0};
@@ -60,11 +118,12 @@ class HookBatch {
     std::atomic<State> state{State::Idle};
     std::array<nm_hook_handle_t, N> handles{};
     size_t count = 0;
+    bool leaked_overflow = false;
 
     template <typename Remove, typename Reset>
-    bool rollback(Remove remove, Reset reset) noexcept {
+    bool rollback(Remove remove, Reset reset, bool force_retry = false) noexcept {
         while (count && !active.load() && remove(handles[count - 1])) --count;
-        if (count || active.load()) {
+        if (force_retry || count || active.load()) {
             state.store(State::Retry);
             return false;
         }
@@ -81,13 +140,22 @@ public:
     bool install(Install arm, Remove remove, Reset reset) noexcept {
         State expected = State::Idle;
         if (!state.compare_exchange_strong(expected, State::Installing)) return expected == State::Ready;
+        bool overflow_occurred = false;
         auto add = [&](nm_hook_handle_t handle) {
+            if (count >= N) {
+                overflow_occurred = true;
+                if (!remove(handle)) {
+                    leaked_overflow = true;
+                }
+                return false;
+            }
             handles[count++] = handle;
             return state.load() == State::Installing;
         };
         expected = State::Installing;
-        if (arm(add) && state.compare_exchange_strong(expected, State::Ready)) return true;
-        rollback(remove, reset);
+        const bool ok = arm(add) && !overflow_occurred;
+        if (ok && state.compare_exchange_strong(expected, State::Ready)) return true;
+        rollback(remove, reset, leaked_overflow);
         return false;
     }
 
@@ -99,7 +167,7 @@ public:
             if (expected == State::Cancelled || expected == State::Removing) return false;
             const auto next = expected == State::Installing ? State::Cancelled : State::Removing;
             if (state.compare_exchange_weak(expected, next)) {
-                return next == State::Removing && rollback(remove, reset);
+                return next == State::Removing && rollback(remove, reset, leaked_overflow);
             }
         }
     }
@@ -118,6 +186,7 @@ inline std::atomic<int>      fail_move_after{-1};    // moving a thread fails on
 inline std::atomic<uint32_t> hidden_tid{0};          // the thread walk skips this thread, as if created after it
 inline std::atomic<bool>     assume_shadow_stack{false}; // treat the process as enforcing CET shadow stacks
 inline std::atomic<bool>     assume_far_trampoline{false}; // treat the trampoline as out of reach of a 5-byte jump
+inline std::atomic<bool>     assume_wine{false};           // treat the process as running under Wine/Proton
 inline std::atomic<uint64_t> threads_relocated{0};   // threads moved out of / back into the rewritten bytes
 inline std::atomic<uint64_t> last_freeze_ns{0};      // end of freeze (all suspended) to resume, last rewrite
 inline std::atomic<uint32_t> last_frozen_threads{0}; // threads suspended, last rewrite
@@ -273,6 +342,7 @@ private:
         std::vector<uint8_t>  pending_patch;
         const std::atomic<uint32_t>* body_active = nullptr;
         bool has_body_edits = false;
+        mutable bool target_bytes_touched = false;
         std::vector<std::pair<uint16_t, uint16_t>> insn_map; // stolen insn offset -> trampoline offset
         size_t                relocated_size = 0;
         void*                 trampoline_page = nullptr;
