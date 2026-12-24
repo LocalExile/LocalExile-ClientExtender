@@ -1999,6 +1999,17 @@ public sealed class Phase7Abi090AndGameState160Tests
     [Fact]
     public async Task AudioService_DrainChannelVolume_DoesNotClobberRecycledHandle()
     {
+        await AssertDrainChannelVolumeDoesNotClobberRecycledHandle(throwOnOldDrain: false);
+    }
+
+    [Fact]
+    public async Task AudioService_DrainChannelVolume_DoesNotInvalidateRecycledHandleOnThrow()
+    {
+        await AssertDrainChannelVolumeDoesNotClobberRecycledHandle(throwOnOldDrain: true);
+    }
+
+    private static async Task AssertDrainChannelVolumeDoesNotClobberRecycledHandle(bool throwOnOldDrain)
+    {
         var sim = new SimulatedNativeBridge
         {
             FailPlayAudio3d = true,
@@ -2016,8 +2027,11 @@ public sealed class Phase7Abi090AndGameState160Tests
 
         using var enteredOldDrain = new ManualResetEventSlim(false);
         using var allowOldDrainToFinish = new ManualResetEventSlim(false);
+        using var enteredNewDrain = new ManualResetEventSlim(false);
+        using var allowNewDrainToFinish = new ManualResetEventSlim(false);
         int oldCalls = 0;
         int stalePendingCalls = 0;
+        int newVolCalls = 0;
 
         sim.OnBeforeSetAudioVolume = (handle, vol) =>
         {
@@ -2025,10 +2039,22 @@ public sealed class Phase7Abi090AndGameState160Tests
             {
                 enteredOldDrain.Set();
                 Assert.True(allowOldDrainToFinish.Wait(TimeSpan.FromSeconds(5)));
+                if (throwOnOldDrain)
+                {
+                    throw new InvalidOperationException("stale drain failure");
+                }
             }
             else if (handle == ch1.Value && MathF.Abs(vol - 0.2f) < 1e-4f)
             {
                 Interlocked.Increment(ref stalePendingCalls);
+            }
+            else if (handle == ch1.Value && MathF.Abs(vol - 0.9f) < 1e-4f)
+            {
+                if (Interlocked.Increment(ref newVolCalls) == 1)
+                {
+                    enteredNewDrain.Set();
+                    Assert.True(allowNewDrainToFinish.Wait(TimeSpan.FromSeconds(5)));
+                }
             }
         };
 
@@ -2050,11 +2076,43 @@ public sealed class Phase7Abi090AndGameState160Tests
         AudioChannelHandle ch2 = audio.PlaySoundAtPosition("Audio/Mods/Test/new.ogg", 0f, 0f, 0f, volume: 0.9f, maxDistance: 500f, loop: true);
         Assert.Equal(ch1.Value, ch2.Value);
 
-        // Release the old drain: because _volumeSync no longer maps ch1.Value to oldSync,
-        // oldDrain must NOT loop and apply the stale pending volume (0.2f) to ch2.
+        // Hold an active newSync entry in _volumeSync[ch2.Value] while oldDrain finishes,
+        // so removing ReferenceEquals(cur, sync) in try/catch would still match TryGetValue.
+        Task newDrain = Task.Run(() => audio.SetChannelVolume(ch2.Value, 0.9f));
+        Assert.True(enteredNewDrain.Wait(TimeSpan.FromSeconds(5)));
+
+        // Release oldDrain: it must neither loop to apply stale pending (0.2f) nor overwrite
+        // ch2.LastAppliedVolume (to 0.1f on success or NaN on throw).
         allowOldDrainToFinish.Set();
-        await oldDrain.WaitAsync(TimeSpan.FromSeconds(5));
+        if (throwOnOldDrain)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => oldDrain.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        else
+        {
+            await oldDrain.WaitAsync(TimeSpan.FromSeconds(5));
+        }
 
         Assert.Equal(0, stalePendingCalls);
+
+        // Verify ch2.LastAppliedVolume stayed 0.9f before releasing newDrain.
+        System.Reflection.FieldInfo? spatialField = typeof(AudioService).GetField(
+            "_spatialChannels",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(spatialField);
+        var spatialDict = (System.Collections.IDictionary)spatialField!.GetValue(audio)!;
+        object? ch2State = spatialDict[ch2.Value];
+        Assert.NotNull(ch2State);
+        System.Reflection.PropertyInfo? lastAppliedProp = ch2State!.GetType().GetProperty("LastAppliedVolume");
+        Assert.NotNull(lastAppliedProp);
+        float lastApplied = (float)lastAppliedProp!.GetValue(ch2State)!;
+        Assert.Equal(0.9f, lastApplied);
+
+        // Stationary tick must not see a dirty/NaN LastAppliedVolume or queue a spurious SetAudioVolume call.
+        audio.TickSpatialChannels();
+        allowNewDrainToFinish.Set();
+        await newDrain.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, newVolCalls);
     }
 }
