@@ -1639,7 +1639,6 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
         (nt.is_wine && !hook_test::force_thread_freeze.load(std::memory_order_relaxed))) {
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
-#endif
     if (!patches || count == 0 || count > kMaxCodePatches) return NM_ERR_INVALID_ARG;
     for (uint32_t i = 0; i < count; ++i) {
         const nm_code_patch_t& p = patches[i];
@@ -1667,7 +1666,6 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
         }
         return true;
     };
-#if defined(_WIN32)
     auto failed = [&](const char* what, uint64_t address, DWORD tid, DWORD code) {
         try {
             logger_logf("ERROR", "[HOOK] Patching %u code range(s) failed, all left as they were: %s (0x%llX, thread %lu, code 0x%lX)",
@@ -1684,32 +1682,44 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
         if (g_freeze_threads.size() < want) g_freeze_threads.resize(want);
         if (g_freeze_info.empty()) g_freeze_info.resize(64 * 1024);
 
-        // Put back in reverse order: patches can share a page.
+        // Page by page: VirtualProtect reports only the first page's old protection, and patches can share or cross pages.
         struct Protections {
-            const nm_code_patch_t* patches;
-            DWORD    old[kMaxCodePatches];
+            uint64_t page[kMaxCodePatches * 2]; // a patch is shorter than a page, so it touches two at most
+            DWORD    old[kMaxCodePatches * 2];
             uint32_t done = 0;
             ~Protections() {
                 bool restored = true;
+                DWORD code = 0;
                 while (done > 0) {
                     --done;
                     DWORD ignored = 0;
-                    restored = VirtualProtect(reinterpret_cast<void*>(static_cast<uintptr_t>(patches[done].address)),
-                                              patches[done].length, old[done], &ignored) && restored;
+                    if (!VirtualProtect(reinterpret_cast<void*>(static_cast<uintptr_t>(page[done])), 1, old[done], &ignored)) {
+                        code = GetLastError();
+                        restored = false;
+                    }
                 }
                 if (restored) return;
                 try {
                     logger_logf("WARN", "[HOOK] A patched code page keeps its write access (code 0x%lX)",
-                                static_cast<unsigned long>(GetLastError()));
+                                static_cast<unsigned long>(code));
                 } catch (...) {
                 }
             }
-        } protections{patches, {}};
-        for (; protections.done < count; ++protections.done) {
-            const nm_code_patch_t& p = patches[protections.done];
-            if (take_injected_failure(hook_test::fail_protect) ||
-                !VirtualProtect(at(p), p.length, PAGE_EXECUTE_READWRITE, &protections.old[protections.done])) {
-                return failed("VirtualProtect failed", p.address, 0, GetLastError());
+        } protections;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t last = (patches[i].address + patches[i].length - 1) & ~uint64_t{0xFFF};
+            for (uint64_t page = patches[i].address & ~uint64_t{0xFFF};; page += 0x1000) {
+                const uint32_t n = protections.done;
+                if (std::find(protections.page, protections.page + n, page) == protections.page + n) {
+                    if (take_injected_failure(hook_test::fail_protect) ||
+                        !VirtualProtect(reinterpret_cast<void*>(static_cast<uintptr_t>(page)), 1, PAGE_EXECUTE_READWRITE,
+                                        &protections.old[n])) {
+                        return failed("VirtualProtect failed", patches[i].address, 0, GetLastError());
+                    }
+                    protections.page[n] = page;
+                    ++protections.done;
+                }
+                if (page == last) break;
             }
         }
 
@@ -1732,23 +1742,7 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
                                             std::memory_order_relaxed);
             hook_test::last_frozen_threads.store(static_cast<uint32_t>(frozen), std::memory_order_relaxed);
         };
-        // Another thread may have put a page's protection back before it was suspended.
-        for (uint32_t i = 0; i < count; ++i) {
-            for (uint64_t from = patches[i].address, end = from + patches[i].length; from < end;) {
-                MEMORY_BASIC_INFORMATION info;
-                if (take_injected_failure(hook_test::fail_protect_check) ||
-                    VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(from)), &info, sizeof(info)) == 0 ||
-                    (info.Protect != PAGE_EXECUTE_READWRITE && info.Protect != PAGE_EXECUTE_WRITECOPY)) {
-                    thaw();
-                    return failed("a page lost its write access", patches[i].address, 0, 0);
-                }
-                from = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info.BaseAddress)) + info.RegionSize;
-            }
-        }
-        if (!all_expected()) {
-            thaw();
-            return NM_ERR_BYTE_MISMATCH;
-        }
+        // First the registers: reading them waits until a thread really stands still.
         alignas(16) CONTEXT ctx;
         for (size_t i = 0; i < frozen; ++i) {
             const FrozenThread& t = g_freeze_threads[i];
@@ -1769,6 +1763,23 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
                 }
             }
         }
+        // Another thread may have put a page's protection back before it was suspended.
+        for (uint32_t i = 0; i < count; ++i) {
+            for (uint64_t from = patches[i].address, end = from + patches[i].length; from < end;) {
+                MEMORY_BASIC_INFORMATION info;
+                if (take_injected_failure(hook_test::fail_protect_check) ||
+                    VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(from)), &info, sizeof(info)) == 0 ||
+                    (info.Protect != PAGE_EXECUTE_READWRITE && info.Protect != PAGE_EXECUTE_WRITECOPY)) {
+                    thaw();
+                    return failed("a page lost its write access", patches[i].address, 0, 0);
+                }
+                from = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info.BaseAddress)) + info.RegionSize;
+            }
+        }
+        if (!all_expected()) {
+            thaw();
+            return NM_ERR_BYTE_MISMATCH;
+        }
         for (uint32_t i = 0; i < count; ++i) {
             std::memcpy(at(patches[i]), bytes[i], patches[i].length);
             FlushInstructionCache(GetCurrentProcess(), at(patches[i]), patches[i].length);
@@ -1779,14 +1790,9 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
         return failed("lock or allocation failed", 0, 0, 0); // nothing was suspended or changed
     }
 #else
-    // shortcut: no thread freeze off Windows (tests only; the shim ships on Windows).
-    if (!all_expected()) return NM_ERR_BYTE_MISMATCH;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (write_protected_memory(at(patches[i]), bytes[i], patches[i].length)) continue;
-        while (i-- > 0) write_protected_memory(at(patches[i]), expected[i], patches[i].length);
-        return NM_ERR_ALLOC_FAILED;
-    }
-    return NM_OK;
+    (void)patches;
+    (void)count;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM; // no thread freeze off Windows (tests only; the shim ships on Windows)
 #endif
 }
 

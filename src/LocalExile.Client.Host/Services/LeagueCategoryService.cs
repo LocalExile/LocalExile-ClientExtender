@@ -11,7 +11,7 @@ namespace LocalExile.Client.Host.Services;
 /// instance (world +0xd0, set by S→C 0x1d) and compares it in place, so the comparing instructions of a use are pointed at a
 /// private value while an override is live, and get their own bytes back when the last one ends. The game runs its frame as
 /// jobs on several threads, so <see cref="INativeBridge.PatchCode"/> changes a use's instructions together with the other
-/// threads suspended; any thread may ask for it. After a change that fails the service is off.
+/// threads suspended; any thread may ask for it. After a change that fails three times, or for good, the service is off.
 /// </summary>
 public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisposable
 {
@@ -142,7 +142,7 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
 
             List<Handle> live = _uses[use].Live;
             if (live.LastOrDefault(other => other.Owner != owner && other.Category != category) is { } replaced &&
-                _conflicts.Add((use, owner, replaced.Owner)))
+                _conflicts.Add(string.CompareOrdinal(owner, replaced.Owner) < 0 ? (use, owner, replaced.Owner) : (use, replaced.Owner, owner)))
             {
                 _log("WARN", "league", $"{owner} overrides the league category of {use} with {category} while {replaced.Owner} " +
                     $"has it at {replaced.Category}: the newest override applies.");
@@ -207,7 +207,7 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
                 use.Redirected = redirect;
                 return true;
             }
-            catch (InvalidOperationException) when (attempt < 3)
+            catch (InvalidOperationException ex) when (attempt < 3 && ex is not CodePatchException { CanPass: false })
             {
             }
             catch (InvalidOperationException ex)
@@ -271,11 +271,12 @@ public sealed unsafe class LeagueCategoryService : ILeagueCategoryService, IDisp
             0x83 => 1,                 // cmp [m], imm8 (reg field 7, checked below)
             _ => -1,
         } : -1;
-        if (immediate < 0 || original.Length != opcode + OpcodeAndOperand + immediate ||
+        if (immediate < 0 || (opcode == 1 && (original[0] & 8) != 0) || // REX.W would read past the 32-bit value
+            original.Length != opcode + OpcodeAndOperand + immediate ||
             original[opcode + 1] >> 6 != 2 || (original[opcode + 1] & 7) == 4 ||
             (immediate == 1 && (original[opcode + 1] >> 3 & 7) != 7))
         {
-            throw new InvalidOperationException("not an instruction with a [reg+disp32] operand");
+            throw new InvalidOperationException("not a 32-bit instruction with a [reg+disp32] operand");
         }
 
         long displacement = (long)cell - ((long)address + original.Length);

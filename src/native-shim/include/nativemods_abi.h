@@ -2264,8 +2264,9 @@ typedef struct nm_code_patch_t {
 } nm_code_patch_t;
 
 /* Replaces code bytes in place, all count patches (1 to 32) or none, with the process's other threads suspended, so no
- * thread runs a mix of old and new bytes. Replace whole instructions. NM_ERR_NOT_SUPPORTED_ON_PLATFORM, whatever the
- * arguments, where threads are not suspended (Wine/Proton).
+ * thread runs a mix of old and new bytes. Replace whole instructions; a call may only be the last one of a range, because
+ * return addresses are not checked. NM_ERR_NOT_SUPPORTED_ON_PLATFORM, whatever the arguments, where threads are not
+ * suspended (Wine/Proton, and builds for other systems than Windows).
  * NM_ERR_BYTE_MISMATCH when any expected bytes are not there; NM_ERR_ALLOC_FAILED when the pages cannot be made writable,
  * the threads cannot be suspended, or one stands inside a patched range. Callable from any thread, also after
  * nm_shutdown. Export only, not an ABI table slot: hosts resolve it by name. */

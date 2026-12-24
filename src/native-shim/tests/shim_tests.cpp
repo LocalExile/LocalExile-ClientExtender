@@ -8763,6 +8763,27 @@ int test_patch_code() {
     const nm_code_patch_t unmapped{0x10, code, redirected[0], 6};
     CHECK(nm_patch_code(&unmapped, 1) == NM_ERR_ALLOC_FAILED);
 
+    // Two patches, the second across a page border: each page gets its own protection back, after a success and a failure.
+    auto* pages = static_cast<uint8_t*>(HookEngine::alloc_exec_page(8192));
+    CHECK(pages != nullptr);
+    std::memset(pages, 0x90, 8192);
+    const uint8_t nops[6] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90}, traps[6] = {0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
+    const auto first_page = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pages));
+    const nm_code_patch_t across[2] = {{first_page + 0x100, nops, traps, 6}, {first_page + 0xFFD, nops, traps, 6}};
+    CHECK(VirtualProtect(pages, 4096, PAGE_EXECUTE_READ, &old));
+    CHECK(VirtualProtect(pages + 4096, 4096, PAGE_READONLY, &old));
+    auto protections_kept = [&] {
+        MEMORY_BASIC_INFORMATION a{}, b{};
+        return VirtualQuery(pages, &a, sizeof(a)) != 0 && VirtualQuery(pages + 4096, &b, sizeof(b)) != 0 &&
+               a.Protect == PAGE_EXECUTE_READ && b.Protect == PAGE_READONLY;
+    };
+    ht::fail_protect_check.store(1);
+    CHECK(nm_patch_code(across, 2) == NM_ERR_ALLOC_FAILED);
+    CHECK(protections_kept() && std::memcmp(pages + 0xFFD, nops, 6) == 0);
+    CHECK(nm_patch_code(across, 2) == NM_OK);
+    CHECK(protections_kept() && std::memcmp(pages + 0x100, traps, 6) == 0 && std::memcmp(pages + 0xFFD, traps, 6) == 0);
+    HookEngine::free_exec_page(pages, 8192);
+
     const nm_code_patch_t overlapping[2] = {redirect[0], {address + 5, code + 5, redirected[1], 6}};
     const nm_code_patch_t too_long{address, code, code, 17};
     CHECK(nm_patch_code(nullptr, 1) == NM_ERR_INVALID_ARG);
@@ -8771,6 +8792,8 @@ int test_patch_code() {
     CHECK(nm_patch_code(overlapping, 2) == NM_ERR_INVALID_ARG);
     CHECK(nm_patch_code(&too_long, 1) == NM_ERR_INVALID_ARG);
     HookEngine::free_exec_page(page, 4096);
+#else
+    CHECK(nm_patch_code(nullptr, 0) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
 #endif
     ++g_tests_passed;
     return 0;

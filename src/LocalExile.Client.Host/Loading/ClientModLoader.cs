@@ -252,7 +252,13 @@ public sealed class LoadedClientMod
     public int Generation { get; }
 
     /// <summary>Whether the mod has been disabled due to repeated unhandled exceptions.</summary>
-    public bool IsDisabled { get; internal set; }
+    public bool IsDisabled
+    {
+        get => _isDisabled;
+        internal set => _isDisabled = value;
+    }
+
+    private volatile bool _isDisabled;
 
     /// <summary>Reason the mod was disabled, if <see cref="IsDisabled"/> is <c>true</c>.</summary>
     public string? DisabledReason { get; internal set; }

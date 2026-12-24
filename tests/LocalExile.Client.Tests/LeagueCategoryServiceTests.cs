@@ -37,6 +37,7 @@ public sealed class LeagueCategoryServiceTests
     [InlineData("8981d0000000")]     // another opcode: mov [rcx+0xd0], eax
     [InlineData("8380d000000001")]   // another operation of opcode 83: add
     [InlineData("8b81d000000090")]   // a byte too many
+    [InlineData("488b81d0000000")]   // REX.W: mov rax, [rcx+0xd0] reads 64 bits
     public void RedirectRefusesOtherOperands(string original) =>
         Assert.Throws<InvalidOperationException>(() =>
             LeagueCategoryService.Redirect(Convert.FromHexString(original), (nint)Address, (nint)Cell));
@@ -148,6 +149,24 @@ public sealed class LeagueCategoryServiceTests
         Assert.True(code.IsOriginal);
         Assert.True(service.IsAvailable);
         Assert.Empty(code.Errors);
+    }
+
+    [Theory]
+    [InlineData(NmStatus.ErrAllocFailed, 3)]
+    [InlineData(NmStatus.ErrByteMismatch, 1)]
+    [InlineData(NmStatus.ErrInvalidArg, 1)]
+    [InlineData(NmStatus.ErrNotSupportedOnPlatform, 1)]
+    public void OnlyAFailureThatCanPassIsTriedAgain(NmStatus status, int attempts)
+    {
+        using var code = new FakeCode { Failure = status };
+        using LeagueCategoryService service = code.Service();
+        int calls = 0;
+        code.Fails = (_, _) => ++calls > 0;
+
+        service.Override(LeagueCategoryUse.LeagueContent, 59);
+        Assert.Equal(attempts, calls);
+        Assert.False(service.IsAvailable);
+        Assert.Contains(status.ToString(), Assert.Single(code.Errors));
     }
 
     [Fact]
@@ -271,6 +290,7 @@ public sealed class LeagueCategoryServiceTests
         second.Override(LeagueCategoryUse.LeagueContent, 42).Dispose();
         second.Override(LeagueCategoryUse.LeagueContent, 42);
         Assert.Equal(42, code.CategoryAt(FakeCode.QuestSite));
+        first.Override(LeagueCategoryUse.LeagueContent, 59).Dispose(); // the other way round
         string warning = Assert.Single(code.Warnings); // once for the pair
         Assert.Contains("first", warning);
         Assert.Contains("second", warning);
@@ -399,6 +419,7 @@ public sealed class LeagueCategoryServiceTests
         public List<string> Warnings { get; } = [];
         public int Writes { get; private set; }
         public Func<nint, bool, bool>? Fails { get; set; }
+        public NmStatus Failure { get; init; } = NmStatus.ErrAllocFailed;
         public bool IsOriginal => Enumerable.Range(0, Original.Length).All(site => CategoryAt(site) is null);
 
         public nint Address(int site) => _cells + 0x1000 + site * 0x10;
@@ -435,7 +456,7 @@ public sealed class LeagueCategoryServiceTests
             {
                 Assert.Equal(patch.Expected, _code[patch.Address]);
                 bool redirect = !Original.Contains(Convert.ToHexString(patch.Bytes).ToLowerInvariant());
-                if (Fails?.Invoke(patch.Address, redirect) == true) throw new InvalidOperationException("no access");
+                if (Fails?.Invoke(patch.Address, redirect) == true) throw new CodePatchException(Failure);
             }
 
             foreach (CodePatch patch in patches) _code[patch.Address] = patch.Bytes;

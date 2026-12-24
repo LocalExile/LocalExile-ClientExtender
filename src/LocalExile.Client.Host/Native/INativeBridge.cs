@@ -1555,7 +1555,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             : null;
 
     /// <inheritdoc/>
-    public bool SupportsCodePatches => s_patchCode is not null && s_patchCode(null, 0) != NmStatus.ErrNotSupportedOnPlatform;
+    public bool SupportsCodePatches => s_patchCode is not null && s_patchCode(null, 0) == NmStatus.ErrInvalidArg;
 
     /// <inheritdoc/>
     public void PatchCode(IReadOnlyList<CodePatch> patches)
@@ -1601,7 +1601,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             NmStatus status = s_patchCode(pNative, (uint)native.Length);
             if (status != NmStatus.Ok)
             {
-                throw new InvalidOperationException($"nm_patch_code failed: {status}");
+                throw new CodePatchException(status);
             }
         }
     }
