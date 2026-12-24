@@ -321,7 +321,7 @@ VfxValidationResult vfxCheck = VfxAssetParser.ValidateFile("Metadata/Effects/Mod
 
 ### Looping & 3D World-Positioned Custom `.ogg` Audio + FMOD 2.03 Events (`IAudioService`)
 
-`IAudioService` dynamically loads PoE's `fmod.dll` **2.03** (automatically falling back to `FMOD_OUTPUTTYPE_NOSOUND` on headless machines; active channel limit `0x200` = `512`). As of **`1.2.0`** (upgraded to true FMOD 2.03 3D spatial attributes + Gram-Schmidt orthogonalized camera listener axes with clean single-rolloff attenuation fallback in **`1.6.0`**), it supports both 2D audio and **3D spatialized world-positioned audio** (`PlaySoundAtPosition` / `SetChannelPosition`) with automatic cleanup on mod unload:
+`IAudioService` dynamically loads PoE's `fmod.dll` **2.03** (initializing with default left-handed `FMOD_INIT_NORMAL = 0x0` and keeping that flag if falling back to `FMOD_OUTPUTTYPE_NOSOUND` on headless machines; `LiveAudioManager`'s Core instance uses `max_channels = 64`, while PoE's own audio manager limit is `0x200` = `512`). Because PoE 3.29's world space is Z-down with a left-handed camera basis (`world_up = (0, 0, -1)`), listener `up` is set to `(0, 0, -1)` so FMOD's left-handed cross products (`right = up × fwd`, `up_ortho = fwd × right`) match all three live camera axes with zero elevation flip. As of **`1.2.0`** (upgraded to true FMOD 2.03 3D spatial attributes + Gram-Schmidt orthogonalized camera listener axes with clean single-rolloff attenuation fallback in **`1.6.0`**), it supports both 2D audio and **3D spatialized world-positioned audio** (`PlaySoundAtPosition` / `SetChannelPosition`) with automatic cleanup on mod unload:
 
 ```csharp
 IAudioService audio = context.Game.Audio;

@@ -13,6 +13,7 @@
 #include <vector>
 
 #if defined(_WIN32)
+#  include <cstdio>
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
 #endif
@@ -22,9 +23,25 @@ namespace nativemods {
 namespace {
 
 float clamp_volume(float v) {
-    if (v < 0.0f) return 0.0f;
+    if (!std::isfinite(v) || v < 0.0f) return 0.0f;
     if (v > 1.0f) return 1.0f;
     return v;
+}
+
+#if defined(_WIN32)
+void log_nothrow(const char* level, const char* msg) noexcept {
+    try {
+        logger_logf(level, "%s", msg);
+    } catch (...) {
+    }
+}
+#endif
+
+void logf_nothrow(const char* level, const char* fmt, int32_t rc) noexcept {
+    try {
+        logger_logf(level, fmt, rc);
+    } catch (...) {
+    }
 }
 
 // proceed (when given) is asked before every native call, so a retired capture session starts no new one.
@@ -55,8 +72,6 @@ bool read_slider(void* studio_system, const char* path, void** cached_vca,
 //   FMOD_System_Create checks (headerversion - 0x00020300u) <= 0xFFu
 //   FMOD_System_CreateSound checks exinfo->cbsize <= 0xE0 (224 bytes) & multiple of 4
 constexpr uint32_t kFmodVersion203       = 0x00020300u;
-constexpr uint32_t kFmodInitNormal       = 0x00000000u;
-constexpr uint32_t kFmodOutputNoSound    = 3u;
 constexpr uint32_t kFmodModeLoopOff         = 0x00000001u;
 constexpr uint32_t kFmodModeLoopNormal      = 0x00000002u;
 constexpr uint32_t kFmodMode2D              = 0x00000008u;
@@ -79,8 +94,8 @@ struct FmodCreateSoundExInfo203 {
 static_assert(sizeof(FmodCreateSoundExInfo203) == 224, "FMOD 2.03 x64 FMOD_CREATESOUNDEXINFO must be 0xE0 bytes");
 
 using FmodSystemCreateFn              = int32_t(NM_CALL*)(void** system, uint32_t header_version);
-using FmodSystemSetOutputFn           = int32_t(NM_CALL*)(void* system, uint32_t output_type);
-using FmodSystemInitFn                = int32_t(NM_CALL*)(void* system, int32_t max_channels, uint32_t flags, void* extra);
+using FmodSystemSetOutputFn           = LiveAudioManager::FmodSystemSetOutputFn;
+using FmodSystemInitFn                = LiveAudioManager::FmodSystemInitFn;
 using FmodSystemUpdateFn              = int32_t(NM_CALL*)(void* system);
 using FmodSystemReleaseFn             = int32_t(NM_CALL*)(void* system);
 using FmodSystemCreateSoundFn         = int32_t(NM_CALL*)(void* system, const char* name_or_data, uint32_t mode, FmodCreateSoundExInfo203* exinfo, void** out_sound);
@@ -114,8 +129,10 @@ struct FmodApi {
     FmodSoundReleaseFn            Sound_Release = nullptr;
     FmodChannelSetVolumeFn        Channel_SetVolume = nullptr;
     FmodChannelSetPausedFn        Channel_SetPaused = nullptr;
-    FmodChannelSet3DAttrFn        Channel_Set3DAttributes = nullptr;
-    FmodChannelSet3DMinMaxDistFn  Channel_Set3DMinMaxDistance = nullptr;
+    std::atomic<FmodChannelSet3DAttrFn> Channel_Set3DAttributes{nullptr};
+    std::atomic<FmodChannelSet3DAttrFn> real_Channel_Set3DAttributes{nullptr};
+    std::atomic<FmodChannelSet3DMinMaxDistFn> Channel_Set3DMinMaxDistance{nullptr};
+    std::atomic<FmodChannelSet3DMinMaxDistFn> real_Channel_Set3DMinMaxDistance{nullptr};
     FmodChannelStopFn             Channel_Stop = nullptr;
     FmodChannelIsPlayingFn        Channel_IsPlaying = nullptr;
     FmodSystemGetMasterGroupFn    System_GetMasterChannelGroup = nullptr;
@@ -548,7 +565,7 @@ void LiveAudioManager::stop_game_studio_capture() noexcept {
             !exchange_import_slot(g_studio_update_slot, current, g_studio_export);
     }
     if (restore_failed) {
-        logger_logf("WARN", "[AUDIO] Could not restore the Studio update slot; forwarding without sampling");
+        log_nothrow("WARN", "[AUDIO] Could not restore the Studio update slot; forwarding without sampling");
     }
 #endif
 }
@@ -696,6 +713,35 @@ void LiveAudioManager::apply_game_volume_locked() {
 #endif
 }
 
+int32_t LiveAudioManager::init_fmod_system_with_fallback(
+    void*                 system,
+    int32_t               max_channels,
+    FmodSystemInitFn      system_init,
+    FmodSystemSetOutputFn system_set_output,
+    bool*                 out_nosound) noexcept {
+    if (out_nosound) {
+        *out_nosound = false;
+    }
+    if (!system || !system_init || max_channels <= 0) {
+        return -1;
+    }
+    const uint32_t init_flags = fmod_init_flags();
+    int32_t rc = system_init(system, max_channels, init_flags, nullptr);
+    if (rc != 0 && system_set_output) {
+        logf_nothrow("WARN", "[AUDIO] FMOD_System_Init(default) failed rc=%d; retrying with FMOD_OUTPUTTYPE_NOSOUND", rc);
+        const int32_t out_rc = system_set_output(system, kFmodOutputNoSound);
+        if (out_rc != 0) {
+            logf_nothrow("WARN", "[AUDIO] FMOD_System_SetOutput(NOSOUND) failed rc=%d", out_rc);
+            return rc;
+        }
+        rc = system_init(system, max_channels, init_flags, nullptr);
+        if (rc == 0 && out_nosound) {
+            *out_nosound = true;
+        }
+    }
+    return rc;
+}
+
 bool LiveAudioManager::ensure_fmod_ready_locked() {
 #if defined(_WIN32)
     if (fmod_system_ != nullptr) {
@@ -734,8 +780,12 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     g_fmod.Sound_Release      = load_fmod_proc<FmodSoundReleaseFn>(mod, "FMOD_Sound_Release");
     g_fmod.Channel_SetVolume  = load_fmod_proc<FmodChannelSetVolumeFn>(mod, "FMOD_Channel_SetVolume");
     g_fmod.Channel_SetPaused  = load_fmod_proc<FmodChannelSetPausedFn>(mod, "FMOD_Channel_SetPaused");
-    g_fmod.Channel_Set3DAttributes = load_fmod_proc<FmodChannelSet3DAttrFn>(mod, "FMOD_Channel_Set3DAttributes");
-    g_fmod.Channel_Set3DMinMaxDistance = load_fmod_proc<FmodChannelSet3DMinMaxDistFn>(mod, "FMOD_Channel_Set3DMinMaxDistance");
+    auto* loaded_set_3d_attr = load_fmod_proc<FmodChannelSet3DAttrFn>(mod, "FMOD_Channel_Set3DAttributes");
+    g_fmod.real_Channel_Set3DAttributes.store(loaded_set_3d_attr, std::memory_order_release);
+    g_fmod.Channel_Set3DAttributes.store(loaded_set_3d_attr, std::memory_order_release);
+    auto* loaded_set_3d_minmax = load_fmod_proc<FmodChannelSet3DMinMaxDistFn>(mod, "FMOD_Channel_Set3DMinMaxDistance");
+    g_fmod.real_Channel_Set3DMinMaxDistance.store(loaded_set_3d_minmax, std::memory_order_release);
+    g_fmod.Channel_Set3DMinMaxDistance.store(loaded_set_3d_minmax, std::memory_order_release);
     g_fmod.Channel_Stop       = load_fmod_proc<FmodChannelStopFn>(mod, "FMOD_Channel_Stop");
     g_fmod.Channel_IsPlaying  = load_fmod_proc<FmodChannelIsPlayingFn>(mod, "FMOD_Channel_IsPlaying");
     g_fmod.System_GetMasterChannelGroup = load_fmod_proc<FmodSystemGetMasterGroupFn>(mod, "FMOD_System_GetMasterChannelGroup");
@@ -755,13 +805,9 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     }
 
     bool nosound = false;
-    rc = g_fmod.System_Init(sys, 64, kFmodInitNormal, nullptr);
-    if (rc != 0 && g_fmod.System_SetOutput) {
-        logger_logf("WARN", "[AUDIO] FMOD_System_Init(default) failed rc=%d; retrying with FMOD_OUTPUTTYPE_NOSOUND", rc);
-        (void)g_fmod.System_SetOutput(sys, kFmodOutputNoSound);
-        rc = g_fmod.System_Init(sys, 64, kFmodInitNormal, nullptr);
-        nosound = true;
-    }
+    const uint32_t init_flags = LiveAudioManager::fmod_init_flags();
+    rc = LiveAudioManager::init_fmod_system_with_fallback(
+        sys, 64, g_fmod.System_Init, g_fmod.System_SetOutput, &nosound);
 
     if (rc != 0) {
         logger_logf("ERROR", "[AUDIO] FMOD_System_Init failed even on NOSOUND fallback (rc=%d)", rc);
@@ -776,21 +822,27 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     fmod_nosound_ = nosound;
     fmod_3d_ready_ =
         (g_fmod.System_Set3DListenerAttributes != nullptr) &&
-        (g_fmod.Channel_Set3DAttributes != nullptr) &&
-        (g_fmod.Channel_Set3DMinMaxDistance != nullptr) &&
+        (g_fmod.Channel_Set3DAttributes.load(std::memory_order_acquire) != nullptr) &&
+        (g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire) != nullptr) &&
         (g_fmod.Channel_SetPaused != nullptr);
     if (fmod_3d_ready_) {
         if (g_fmod.System_Set3DSettings) {
-            (void)g_fmod.System_Set3DSettings(sys, 1.0f, 1.0f, 1.0f);
+            const int32_t settings_rc = g_fmod.System_Set3DSettings(sys, 1.0f, 1.0f, 1.0f);
+            if (settings_rc != 0) {
+                logger_logf("WARN", "[AUDIO] FMOD_System_Set3DSettings failed rc=%d", settings_rc);
+            }
         }
         const FmodVec3 pos{listener_pos_[0], listener_pos_[1], listener_pos_[2]};
         const FmodVec3 vel{0.0f, 0.0f, 0.0f};
         const FmodVec3 fwd{listener_fwd_[0], listener_fwd_[1], listener_fwd_[2]};
         const FmodVec3 up{listener_up_[0], listener_up_[1], listener_up_[2]};
-        (void)g_fmod.System_Set3DListenerAttributes(sys, 0, &pos, &vel, &fwd, &up);
+        const int32_t listener_rc = g_fmod.System_Set3DListenerAttributes(sys, 0, &pos, &vel, &fwd, &up);
+        if (listener_rc != 0) {
+            logger_logf("WARN", "[AUDIO] FMOD_System_Set3DListenerAttributes (init) failed rc=%d", listener_rc);
+        }
     }
-    logger_logf("INFO", "[AUDIO] FMOD 2.03 initialized (output=%s, 3d=%d, sys=%p)",
-                nosound ? "nosound" : "default", fmod_3d_ready_ ? 1 : 0, sys);
+    logger_logf("INFO", "[AUDIO] FMOD 2.03 initialized (output=%s, 3d=%d, flags=0x%08X, sys=%p)",
+                nosound ? "nosound" : "default", fmod_3d_ready_ ? 1 : 0, init_flags, sys);
     apply_game_volume_locked();
     return true;
 #else
@@ -801,10 +853,10 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
 void LiveAudioManager::release_fmod_locked() {
 #if defined(_WIN32)
     for (auto& kv : tracks_) {
-        if (kv.second.fmod_channel && g_fmod.Channel_Stop) {
+        if (kv.second.owns_fmod_handles && !kv.second.is_fake_for_tests && kv.second.fmod_channel && g_fmod.Channel_Stop) {
             (void)g_fmod.Channel_Stop(kv.second.fmod_channel);
         }
-        if (kv.second.fmod_sound && g_fmod.Sound_Release) {
+        if (kv.second.owns_fmod_handles && !kv.second.is_fake_for_tests && kv.second.fmod_sound && g_fmod.Sound_Release) {
             (void)g_fmod.Sound_Release(kv.second.fmod_sound);
         }
     }
@@ -886,9 +938,7 @@ nm_status_t LiveAudioManager::play_ogg(
                 if (g_fmod.Channel_SetVolume) {
                     (void)g_fmod.Channel_SetVolume(channel, clamped_vol);
                 }
-                if (g_fmod.System_Update) {
-                    (void)g_fmod.System_Update(fmod_system_);
-                }
+                update_fmod_system_locked("2D");
                 ActiveTrack tr{};
                 tr.handle = handle;
                 tr.fmod_sound = sound;
@@ -910,7 +960,9 @@ nm_status_t LiveAudioManager::play_ogg(
                 return NM_OK;
             }
             logger_logf("WARN", "[AUDIO] FMOD_System_PlaySound failed for '%s' rc=%d", virtual_or_disk_path_utf8, rc);
-            (void)g_fmod.Sound_Release(sound);
+            if (g_fmod.Sound_Release) {
+                (void)g_fmod.Sound_Release(sound);
+            }
         } else {
             logger_logf("WARN", "[AUDIO] FMOD_System_CreateSound failed for '%s' (bytes=%zu) rc=%d",
                         virtual_or_disk_path_utf8, audio_bytes.size(), rc);
@@ -940,6 +992,159 @@ nm_status_t LiveAudioManager::play_ogg(
     return NM_OK;
 }
 
+nm_status_t LiveAudioManager::map_fmod_status(int32_t rc) noexcept {
+    switch (rc) {
+        case 29: // FMOD_ERR_INVALID_FLOAT
+        case 30: // FMOD_ERR_INVALID_HANDLE
+        case 31: // FMOD_ERR_INVALID_PARAM
+        case 36: // FMOD_ERR_INVALID_VECTOR
+            return NM_ERR_INVALID_ARG;
+        case 67: // FMOD_ERR_UNINITIALIZED
+            return NM_ERR_NOT_INITIALIZED;
+        default:
+            return NM_ERR_INVALID_DATA;
+    }
+}
+
+void LiveAudioManager::resolve_play_3d_distances(
+    float min_distance,
+    float max_distance,
+    float& out_min,
+    float& out_max) noexcept {
+    const float kDenormMin = std::numeric_limits<float>::denorm_min();
+    const float kFltMax = std::numeric_limits<float>::max();
+    if (std::isfinite(max_distance) && max_distance > 0.0f) {
+        const double mx_d = std::min(static_cast<double>(max_distance), static_cast<double>(kFltMax));
+        out_max = static_cast<float>(mx_d);
+        if (std::isfinite(min_distance) && min_distance > 0.0f) {
+            out_min = std::min(min_distance, kFltMax);
+            if (out_min >= out_max) {
+                const float mx_prev = std::nextafter(out_max, 0.0f);
+                if (mx_prev > 0.0f) {
+                    out_min = mx_prev;
+                } else {
+                    out_min = kDenormMin;
+                    out_max = std::nextafter(kDenormMin, std::numeric_limits<float>::infinity());
+                }
+            }
+        } else {
+            double mn_d = std::min(100.0, mx_d * 0.1);
+            out_min = static_cast<float>(mn_d);
+            if (out_min <= 0.0f) {
+                out_min = kDenormMin;
+            }
+            const float mx_prev = std::nextafter(out_max, 0.0f);
+            if (mx_prev > 0.0f && out_min > mx_prev) {
+                out_min = mx_prev;
+            } else if (mx_prev <= 0.0f) {
+                // Keep strict min < max even when max_distance == denorm_min().
+                out_max = std::nextafter(out_min, std::numeric_limits<float>::infinity());
+            }
+        }
+        return;
+    }
+    out_min = (std::isfinite(min_distance) && min_distance > 0.0f) ? min_distance : 100.0f;
+    const double mx_d = std::max(static_cast<double>(out_min) * 10.0, 1000.0);
+    out_max = static_cast<float>(std::min(mx_d, static_cast<double>(kFltMax)));
+    if (out_min >= out_max) {
+        // Keep min < max even when min_distance == FLT_MAX and max_distance == 0.0f.
+        out_min = std::nextafter(out_max, 0.0f);
+    }
+}
+
+bool LiveAudioManager::resolve_channel_3d_distances(
+    float cur_min,
+    float cur_max,
+    float min_distance,
+    float max_distance,
+    float& out_min,
+    float& out_max) noexcept {
+    out_min = cur_min;
+    out_max = cur_max;
+    const bool has_min = std::isfinite(min_distance) && min_distance > 0.0f;
+    const bool has_max = std::isfinite(max_distance) && max_distance > 0.0f;
+    if (!has_min && !has_max) {
+        return true;
+    }
+    if (has_min) {
+        out_min = min_distance;
+    }
+    if (has_max) {
+        if (max_distance <= out_min) {
+            return false;
+        }
+        out_max = max_distance;
+    } else if (out_min >= out_max) {
+        // When max_distance == 0.0f and min_distance >= existing max_dist, bump max_dist to keep min < max.
+        const double bumped = std::max(static_cast<double>(out_min) * 10.0, static_cast<double>(out_max));
+        out_max = static_cast<float>(std::min(bumped, static_cast<double>(std::numeric_limits<float>::max())));
+        if (out_min >= out_max) {
+            out_min = std::nextafter(out_max, 0.0f);
+        }
+    }
+    return true;
+}
+
+LiveAudioManager::ChannelSet3DAttrTestFn LiveAudioManager::set_channel_3d_attr_fn_for_tests(ChannelSet3DAttrTestFn fn) noexcept {
+#if defined(_WIN32)
+    auto* cast_fn = reinterpret_cast<FmodChannelSet3DAttrFn>(fn);
+    auto* prev = g_fmod.Channel_Set3DAttributes.exchange(
+        cast_fn,
+        std::memory_order_acq_rel);
+    return reinterpret_cast<ChannelSet3DAttrTestFn>(prev);
+#else
+    (void)fn;
+    return nullptr;
+#endif
+}
+
+LiveAudioManager::ChannelSet3DMinMaxDistTestFn LiveAudioManager::set_channel_3d_minmax_fn_for_tests(ChannelSet3DMinMaxDistTestFn fn) noexcept {
+#if defined(_WIN32)
+    auto* cast_fn = reinterpret_cast<FmodChannelSet3DMinMaxDistFn>(fn);
+    auto* prev = g_fmod.Channel_Set3DMinMaxDistance.exchange(
+        cast_fn,
+        std::memory_order_acq_rel);
+    return reinterpret_cast<ChannelSet3DMinMaxDistTestFn>(prev);
+#else
+    (void)fn;
+    return nullptr;
+#endif
+}
+
+int32_t LiveAudioManager::seed_native_3d_track_for_tests(float x, float y, float z, float min_dist, float max_dist,
+                                                         bool is_fake_for_tests) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int32_t handle = next_handle_++;
+    ActiveTrack tr{};
+    tr.handle = handle;
+    tr.fmod_channel = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234));
+    tr.active = true;
+    tr.is_3d = true;
+    tr.native_3d = true;
+    tr.is_fake_for_tests = is_fake_for_tests;
+    tr.owns_fmod_handles = false;
+    tr.pos_x = x;
+    tr.pos_y = y;
+    tr.pos_z = z;
+    tr.min_dist = min_dist;
+    tr.max_dist = max_dist;
+    tracks_[handle] = std::move(tr);
+    return handle;
+}
+
+bool LiveAudioManager::get_track_3d_for_tests(int32_t handle, float& out_x, float& out_y, float& out_z,
+                                              float& out_min, float& out_max) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = tracks_.find(handle);
+    if (it == tracks_.end()) return false;
+    out_x = it->second.pos_x;
+    out_y = it->second.pos_y;
+    out_z = it->second.pos_z;
+    out_min = it->second.min_dist;
+    out_max = it->second.max_dist;
+    return true;
+}
+
 float LiveAudioManager::compute_3d_attenuation(
     float base_volume,
     float src_x, float src_y, float src_z,
@@ -948,17 +1153,54 @@ float LiveAudioManager::compute_3d_attenuation(
     float max_distance) noexcept {
     const float vol = clamp_volume(base_volume);
     if (vol <= 0.0f) return 0.0f;
-    const float mn = (std::isfinite(min_distance) && min_distance > 0.0f) ? min_distance : 100.0f;
-    const float mx = (std::isfinite(max_distance) && max_distance > mn) ? max_distance : (mn * 10.0f);
-    const float dx = src_x - listener_x;
-    const float dy = src_y - listener_y;
-    const float dz = src_z - listener_z;
-    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (!std::isfinite(dist) || dist <= mn) return vol;
-    if (dist >= mx) return 0.0f;
-    const float t = (dist - mn) / (mx - mn);
-    return clamp_volume(vol * (1.0f - t));
+    if (!std::isfinite(src_x) || !std::isfinite(src_y) || !std::isfinite(src_z) ||
+        !std::isfinite(listener_x) || !std::isfinite(listener_y) || !std::isfinite(listener_z)) {
+        return 0.0f;
+    }
+    const bool has_min = std::isfinite(min_distance) && min_distance > 0.0f;
+    const bool has_max = std::isfinite(max_distance) && max_distance > 0.0f;
+    const double mn = has_min
+        ? static_cast<double>(min_distance)
+        : (has_max ? std::max(static_cast<double>(std::numeric_limits<float>::denorm_min()),
+                              std::min(100.0, static_cast<double>(max_distance) * 0.1))
+                   : 100.0);
+    const double mx = (has_max && static_cast<double>(max_distance) >= mn)
+        ? static_cast<double>(max_distance)
+        : (mn * 10.0);
+    const double dx = static_cast<double>(src_x) - static_cast<double>(listener_x);
+    const double dy = static_cast<double>(src_y) - static_cast<double>(listener_y);
+    const double dz = static_cast<double>(src_z) - static_cast<double>(listener_z);
+    const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (!std::isfinite(dist) || dist >= mx) return 0.0f;
+    if (dist <= mn) return vol;
+    const double t = (dist - mn) / (mx - mn);
+    return clamp_volume(static_cast<float>(static_cast<double>(vol) * (1.0 - t)));
 }
+
+#if defined(_WIN32)
+void LiveAudioManager::update_fmod_system_locked(const char* context) noexcept {
+    if (!fmod_system_ || !g_fmod.System_Update) return;
+    const int32_t upd_rc = g_fmod.System_Update(fmod_system_);
+    if (upd_rc != 0) {
+        const uint64_t fails = ++system_update_fail_count_;
+        if (fails == 1 || (fails % 60) == 0) {
+            char msg[192];
+            if (context && context[0] != '\0') {
+                std::snprintf(msg, sizeof(msg),
+                              "[AUDIO] FMOD_System_Update(%s) failed rc=%d (failures=%llu)",
+                              context, upd_rc, static_cast<unsigned long long>(fails));
+            } else {
+                std::snprintf(msg, sizeof(msg),
+                              "[AUDIO] FMOD_System_Update failed rc=%d (failures=%llu)",
+                              upd_rc, static_cast<unsigned long long>(fails));
+            }
+            log_nothrow("WARN", msg);
+        }
+    } else {
+        system_update_fail_count_ = 0;
+    }
+}
+#endif
 
 void LiveAudioManager::update_fallback_3d_volumes_locked() {
     for (auto& kv : tracks_) {
@@ -970,8 +1212,11 @@ void LiveAudioManager::update_fallback_3d_volumes_locked() {
             listener_pos_[0], listener_pos_[1], listener_pos_[2],
             tr.min_dist, tr.max_dist);
 #if defined(_WIN32)
-        if (tr.fmod_channel && g_fmod.Channel_SetVolume) {
-            (void)g_fmod.Channel_SetVolume(tr.fmod_channel, tr.effective_volume);
+        if (!tr.is_fake_for_tests && tr.owns_fmod_handles && tr.fmod_channel && g_fmod.Channel_SetVolume) {
+            const int32_t vol_rc = g_fmod.Channel_SetVolume(tr.fmod_channel, tr.effective_volume);
+            if (vol_rc != 0) {
+                logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(fallback-3D) failed rc=%d", vol_rc);
+            }
         }
 #endif
     }
@@ -999,8 +1244,9 @@ nm_status_t LiveAudioManager::play_ogg_3d(
     *out_handle = 0;
 
     const float clamped_vol = clamp_volume(volume);
-    const float mn = (std::isfinite(min_distance) && min_distance > 0.0f) ? min_distance : 100.0f;
-    const float mx = (std::isfinite(max_distance) && max_distance > mn) ? max_distance : std::max(mn * 10.0f, 1000.0f);
+    float mn = 0.0f;
+    float mx = 0.0f;
+    resolve_play_3d_distances(min_distance, max_distance, mn, mx);
     const bool do_loop = (loop != 0);
 
     std::vector<uint8_t> audio_bytes;
@@ -1049,10 +1295,16 @@ nm_status_t LiveAudioManager::play_ogg_3d(
             &sound);
         if (rc == 0 && sound) {
             if (do_loop && g_fmod.Sound_SetLoopCount) {
-                (void)g_fmod.Sound_SetLoopCount(sound, -1);
+                const int32_t loop_rc = g_fmod.Sound_SetLoopCount(sound, -1);
+                if (loop_rc != 0) {
+                    logf_nothrow("WARN", "[AUDIO] FMOD_Sound_SetLoopCount(3D) failed rc=%d", loop_rc);
+                }
             }
             if (use_native_3d && g_fmod.Sound_Set3DMinMaxDistance) {
-                (void)g_fmod.Sound_Set3DMinMaxDistance(sound, mn, mx);
+                const int32_t sdist_rc = g_fmod.Sound_Set3DMinMaxDistance(sound, mn, mx);
+                if (sdist_rc != 0) {
+                    logf_nothrow("WARN", "[AUDIO] FMOD_Sound_Set3DMinMaxDistance(3D) failed rc=%d", sdist_rc);
+                }
             }
             void* channel = nullptr;
             rc = g_fmod.System_PlaySound(fmod_system_, sound, nullptr, use_native_3d ? 1 : 0, &channel);
@@ -1060,18 +1312,56 @@ nm_status_t LiveAudioManager::play_ogg_3d(
                 if (use_native_3d) {
                     const FmodVec3 pos{x, y, z};
                     const FmodVec3 vel{0.0f, 0.0f, 0.0f};
-                    (void)g_fmod.Channel_Set3DMinMaxDistance(channel, mn, mx);
-                    (void)g_fmod.Channel_Set3DAttributes(channel, &pos, &vel);
-                    if (g_fmod.Channel_SetVolume) {
-                        (void)g_fmod.Channel_SetVolume(channel, clamped_vol);
+                    int32_t setup_rc = 0;
+                    if (auto set_dist_fn = g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire)) {
+                        const int32_t dist_rc = set_dist_fn(channel, mn, mx);
+                        if (dist_rc != 0) {
+                            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DMinMaxDistance(3D) failed rc=%d", dist_rc);
+                            setup_rc = dist_rc;
+                        }
                     }
-                    (void)g_fmod.Channel_SetPaused(channel, 0);
+                    if (setup_rc == 0) {
+                        if (auto set_attr_fn = g_fmod.Channel_Set3DAttributes.load(std::memory_order_acquire)) {
+                            const int32_t attr_rc = set_attr_fn(channel, &pos, &vel);
+                            if (attr_rc != 0) {
+                                logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DAttributes(3D) failed rc=%d", attr_rc);
+                                setup_rc = attr_rc;
+                            }
+                        } else {
+                            setup_rc = 67; // FMOD_ERR_UNINITIALIZED -> NM_ERR_NOT_INITIALIZED
+                            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DAttributes(3D) unavailable rc=%d", setup_rc);
+                        }
+                    }
+                    if (setup_rc == 0 && g_fmod.Channel_SetVolume) {
+                        const int32_t vol_rc = g_fmod.Channel_SetVolume(channel, clamped_vol);
+                        if (vol_rc != 0) {
+                            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(3D) failed rc=%d", vol_rc);
+                            setup_rc = vol_rc;
+                        }
+                    }
+                    if (setup_rc == 0 && g_fmod.Channel_SetPaused) {
+                        const int32_t pause_rc = g_fmod.Channel_SetPaused(channel, 0);
+                        if (pause_rc != 0) {
+                            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetPaused(3D) failed rc=%d", pause_rc);
+                            setup_rc = pause_rc;
+                        }
+                    }
+                    if (setup_rc != 0) {
+                        if (g_fmod.Channel_Stop) {
+                            (void)g_fmod.Channel_Stop(channel);
+                        }
+                        if (g_fmod.Sound_Release) {
+                            (void)g_fmod.Sound_Release(sound);
+                        }
+                        return map_fmod_status(setup_rc);
+                    }
                 } else if (g_fmod.Channel_SetVolume) {
-                    (void)g_fmod.Channel_SetVolume(channel, fallback_eff);
+                    const int32_t vol_rc = g_fmod.Channel_SetVolume(channel, fallback_eff);
+                    if (vol_rc != 0) {
+                        logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(3D-fallback) failed rc=%d", vol_rc);
+                    }
                 }
-                if (g_fmod.System_Update) {
-                    (void)g_fmod.System_Update(fmod_system_);
-                }
+                update_fmod_system_locked("3D");
                 ActiveTrack tr{};
                 tr.handle = handle;
                 tr.fmod_sound = sound;
@@ -1102,7 +1392,9 @@ nm_status_t LiveAudioManager::play_ogg_3d(
                 return NM_OK;
             }
             logger_logf("WARN", "[AUDIO] FMOD_System_PlaySound(3D) failed for '%s' rc=%d", virtual_or_disk_path_utf8, rc);
-            (void)g_fmod.Sound_Release(sound);
+            if (g_fmod.Sound_Release) {
+                (void)g_fmod.Sound_Release(sound);
+            }
         } else {
             logger_logf("WARN", "[AUDIO] FMOD_System_CreateSound(3D) failed for '%s' (bytes=%zu) rc=%d",
                         virtual_or_disk_path_utf8, audio_bytes.size(), rc);
@@ -1158,37 +1450,77 @@ nm_status_t LiveAudioManager::set_channel_3d_attributes(
         return NM_ERR_NOT_FOUND;
     }
     auto& tr = it->second;
+    float new_min = tr.min_dist;
+    float new_max = tr.max_dist;
+    if (!resolve_channel_3d_distances(tr.min_dist, tr.max_dist, min_distance, max_distance, new_min, new_max)) {
+        return NM_ERR_INVALID_ARG;
+    }
+    const bool min_max_changed = (new_min != tr.min_dist) || (new_max != tr.max_dist);
+#if defined(_WIN32)
+    auto set_attr_fn = g_fmod.Channel_Set3DAttributes.load(std::memory_order_acquire);
+    if (tr.native_3d && tr.fmod_channel && set_attr_fn) {
+        const bool is_test_override = (set_attr_fn != g_fmod.real_Channel_Set3DAttributes.load(std::memory_order_acquire));
+        if ((tr.is_fake_for_tests || !tr.owns_fmod_handles) && !is_test_override) {
+            return NM_OK;
+        }
+        auto set_dist_fn = g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire);
+        const bool is_dist_override = (set_dist_fn != g_fmod.real_Channel_Set3DMinMaxDistance.load(std::memory_order_acquire));
+        if (!tr.owns_fmod_handles && !is_dist_override) {
+            set_dist_fn = nullptr;
+        }
+        bool dist_applied = false;
+        if (!tr.is_fake_for_tests && min_max_changed && set_dist_fn) {
+            const int32_t dist_rc = set_dist_fn(tr.fmod_channel, new_min, new_max);
+            if (dist_rc != 0) {
+                logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DMinMaxDistance failed rc=%d", dist_rc);
+                return map_fmod_status(dist_rc);
+            }
+            dist_applied = true;
+        }
+        const FmodVec3 pos{x, y, z};
+        const FmodVec3 vel{0.0f, 0.0f, 0.0f};
+        const int32_t attr_rc = set_attr_fn(tr.fmod_channel, &pos, &vel);
+        if (attr_rc != 0) {
+            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DAttributes failed rc=%d", attr_rc);
+            if (dist_applied) {
+                const int32_t rb_rc = set_dist_fn(tr.fmod_channel, tr.min_dist, tr.max_dist);
+                if (rb_rc != 0) {
+                    logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DMinMaxDistance rollback failed rc=%d", rb_rc);
+                    tr.min_dist = new_min;
+                    tr.max_dist = new_max;
+                }
+            }
+            return map_fmod_status(attr_rc);
+        }
+        tr.is_3d = true;
+        tr.pos_x = x;
+        tr.pos_y = y;
+        tr.pos_z = z;
+        if (dist_applied || tr.is_fake_for_tests) {
+            tr.min_dist = new_min;
+            tr.max_dist = new_max;
+        }
+        update_fmod_system_locked("set_channel_3d");
+        return NM_OK;
+    }
+#endif
+    (void)min_max_changed;
     tr.is_3d = true;
     tr.pos_x = x;
     tr.pos_y = y;
     tr.pos_z = z;
-    if (std::isfinite(min_distance) && min_distance > 0.0f) {
-        tr.min_dist = min_distance;
-    }
-    if (std::isfinite(max_distance) && max_distance > tr.min_dist) {
-        tr.max_dist = max_distance;
-    }
-#if defined(_WIN32)
-    if (tr.native_3d && tr.fmod_channel && g_fmod.Channel_Set3DAttributes) {
-        const FmodVec3 pos{x, y, z};
-        const FmodVec3 vel{0.0f, 0.0f, 0.0f};
-        (void)g_fmod.Channel_Set3DAttributes(tr.fmod_channel, &pos, &vel);
-        if (g_fmod.Channel_Set3DMinMaxDistance) {
-            (void)g_fmod.Channel_Set3DMinMaxDistance(tr.fmod_channel, tr.min_dist, tr.max_dist);
-        }
-        if (fmod_system_ && g_fmod.System_Update) {
-            (void)g_fmod.System_Update(fmod_system_);
-        }
-        return NM_OK;
-    }
-#endif
+    tr.min_dist = new_min;
+    tr.max_dist = new_max;
     tr.effective_volume = compute_3d_attenuation(
         tr.volume, tr.pos_x, tr.pos_y, tr.pos_z,
         listener_pos_[0], listener_pos_[1], listener_pos_[2],
         tr.min_dist, tr.max_dist);
 #if defined(_WIN32)
-    if (tr.fmod_channel && g_fmod.Channel_SetVolume) {
-        (void)g_fmod.Channel_SetVolume(tr.fmod_channel, tr.effective_volume);
+    if (!tr.is_fake_for_tests && tr.owns_fmod_handles && tr.fmod_channel && g_fmod.Channel_SetVolume) {
+        const int32_t vol_rc = g_fmod.Channel_SetVolume(tr.fmod_channel, tr.effective_volume);
+        if (vol_rc != 0) {
+            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(set_channel_3d) failed rc=%d", vol_rc);
+        }
     }
 #endif
     return NM_OK;
@@ -1198,6 +1530,12 @@ void LiveAudioManager::orthogonalize_listener_axes(
     float& fwd_x, float& fwd_y, float& fwd_z,
     float& up_x,  float& up_y,  float& up_z) noexcept {
     auto normalize3 = [](float& vx, float& vy, float& vz, float dx, float dy, float dz) -> bool {
+        const float scale = std::max(std::fabs(vx), std::max(std::fabs(vy), std::fabs(vz)));
+        if (!std::isfinite(scale) || scale <= 1e-6f) {
+            vx = dx; vy = dy; vz = dz;
+            return false;
+        }
+        vx /= scale; vy /= scale; vz /= scale;
         const float len = std::sqrt(vx * vx + vy * vy + vz * vz);
         if (std::isfinite(len) && len > 1e-6f) {
             vx /= len; vy /= len; vz /= len;
@@ -1207,24 +1545,34 @@ void LiveAudioManager::orthogonalize_listener_axes(
         return false;
     };
     (void)normalize3(fwd_x, fwd_y, fwd_z, 0.0f, 1.0f, 0.0f);
+    // Normalize `up` before Gram-Schmidt projection to avoid catastrophic cancellation or ±Inf
+    // overflow when callers pass large unnormalized vectors nearly parallel to `fwd`.
+    (void)normalize3(up_x, up_y, up_z, 0.0f, 0.0f, -1.0f);
     // Gram-Schmidt orthogonalization: remove any component of `up` parallel to `fwd`
-    // (FMOD_System_Set3DListenerAttributes rejects non-perpendicular vectors with FMOD_ERR_INVALID_PARAM).
+    // (FMOD_System_Set3DListenerAttributes rejects non-perpendicular vectors with FMOD_ERR_INVALID_VECTOR (36 / 0x24)).
+    // Trigger the perpendicular fallback axis when |dot| > 0.99f (matching EngineServices.cs) to avoid
+    // float32 cancellation on non-axis-aligned near-collinear inputs.
     const float dot = up_x * fwd_x + up_y * fwd_y + up_z * fwd_z;
-    up_x -= dot * fwd_x;
-    up_y -= dot * fwd_y;
-    up_z -= dot * fwd_z;
-    if (!normalize3(up_x, up_y, up_z, 0.0f, 0.0f, 1.0f)) {
-        // Input `up` was zero or collinear with `fwd` — pick a guaranteed perpendicular fallback axis.
+    bool use_fallback = (std::fabs(dot) > 0.99f);
+    if (!use_fallback) {
+        up_x -= dot * fwd_x;
+        up_y -= dot * fwd_y;
+        up_z -= dot * fwd_z;
+        use_fallback = !normalize3(up_x, up_y, up_z, 0.0f, 0.0f, -1.0f);
+    }
+    if (use_fallback) {
+        // Input `up` was zero or near-collinear with `fwd` — pick PoE's Z-down world_up (0, 0, -1)
+        // when non-collinear, otherwise fall back to (0, 1, 0).
         if (std::fabs(fwd_z) < 0.9f) {
-            up_x = 0.0f; up_y = 0.0f; up_z = 1.0f;
+            up_x = 0.0f; up_y = 0.0f; up_z = -1.0f;
         } else {
-            up_x = 1.0f; up_y = 0.0f; up_z = 0.0f;
+            up_x = 0.0f; up_y = 1.0f; up_z = 0.0f;
         }
         const float d2 = up_x * fwd_x + up_y * fwd_y + up_z * fwd_z;
         up_x -= d2 * fwd_x;
         up_y -= d2 * fwd_y;
         up_z -= d2 * fwd_z;
-        (void)normalize3(up_x, up_y, up_z, 0.0f, 0.0f, 1.0f);
+        (void)normalize3(up_x, up_y, up_z, 0.0f, 0.0f, -1.0f);
     }
 }
 
@@ -1240,22 +1588,36 @@ nm_status_t LiveAudioManager::set_listener_3d_attributes(
     orthogonalize_listener_axes(fwd_x, fwd_y, fwd_z, up_x, up_y, up_z);
 
     std::lock_guard<std::mutex> lock(mutex_);
-    listener_pos_[0] = pos_x; listener_pos_[1] = pos_y; listener_pos_[2] = pos_z;
-    listener_fwd_[0] = fwd_x; listener_fwd_[1] = fwd_y; listener_fwd_[2] = fwd_z;
-    listener_up_[0]  = up_x;  listener_up_[1]  = up_y;  listener_up_[2]  = up_z;
-
 #if defined(_WIN32)
     if (fmod_system_ && fmod_3d_ready_ && g_fmod.System_Set3DListenerAttributes) {
         const FmodVec3 pos{pos_x, pos_y, pos_z};
         const FmodVec3 vel{0.0f, 0.0f, 0.0f};
         const FmodVec3 fwd{fwd_x, fwd_y, fwd_z};
         const FmodVec3 up{up_x, up_y, up_z};
-        (void)g_fmod.System_Set3DListenerAttributes(fmod_system_, 0, &pos, &vel, &fwd, &up);
-        if (g_fmod.System_Update) {
-            (void)g_fmod.System_Update(fmod_system_);
+        const int32_t rc = g_fmod.System_Set3DListenerAttributes(fmod_system_, 0, &pos, &vel, &fwd, &up);
+        if (rc != 0) {
+            const uint64_t fails = ++listener_attr_fail_count_;
+            if (fails == 1 || (fails % 60) == 0) {
+                char msg[160];
+                std::snprintf(msg, sizeof(msg),
+                              "[AUDIO] FMOD_System_Set3DListenerAttributes failed rc=%d (failures=%llu)",
+                              rc, static_cast<unsigned long long>(fails));
+                log_nothrow("WARN", msg);
+            }
+            return map_fmod_status(rc);
         }
+        listener_attr_fail_count_ = 0;
+        listener_pos_[0] = pos_x; listener_pos_[1] = pos_y; listener_pos_[2] = pos_z;
+        listener_fwd_[0] = fwd_x; listener_fwd_[1] = fwd_y; listener_fwd_[2] = fwd_z;
+        listener_up_[0]  = up_x;  listener_up_[1]  = up_y;  listener_up_[2]  = up_z;
+        update_fmod_system_locked(nullptr);
+        update_fallback_3d_volumes_locked();
+        return NM_OK;
     }
 #endif
+    listener_pos_[0] = pos_x; listener_pos_[1] = pos_y; listener_pos_[2] = pos_z;
+    listener_fwd_[0] = fwd_x; listener_fwd_[1] = fwd_y; listener_fwd_[2] = fwd_z;
+    listener_up_[0]  = up_x;  listener_up_[1]  = up_y;  listener_up_[2]  = up_z;
     update_fallback_3d_volumes_locked();
     return NM_OK;
 }
@@ -1406,20 +1768,21 @@ nm_status_t LiveAudioManager::stop(int32_t channel_handle) {
 #if defined(_WIN32)
     int32_t stop_rc = 0;
     int32_t release_rc = 0;
-    if (it->second.fmod_channel) {
+    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_channel) {
         if (g_fmod.Channel_SetVolume) {
-            (void)g_fmod.Channel_SetVolume(it->second.fmod_channel, 0.0f);
+            const int32_t vol_rc = g_fmod.Channel_SetVolume(it->second.fmod_channel, 0.0f);
+            if (vol_rc != 0) {
+                logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(stop) failed rc=%d", vol_rc);
+            }
         }
         if (g_fmod.Channel_Stop) {
             stop_rc = g_fmod.Channel_Stop(it->second.fmod_channel);
         }
     }
-    if (it->second.fmod_sound && g_fmod.Sound_Release) {
+    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_sound && g_fmod.Sound_Release) {
         release_rc = g_fmod.Sound_Release(it->second.fmod_sound);
     }
-    if (fmod_system_ && g_fmod.System_Update) {
-        (void)g_fmod.System_Update(fmod_system_);
-    }
+    update_fmod_system_locked(nullptr);
     tracks_.erase(it);
     logger_logf("INFO", "[AUDIO] Stopped handle=%d (fmod_rc=%d, release_rc=%d)",
                 channel_handle, stop_rc, release_rc);
@@ -1450,8 +1813,11 @@ nm_status_t LiveAudioManager::set_volume(int32_t channel_handle, float volume) {
         it->second.effective_volume = clamped;
     }
 #if defined(_WIN32)
-    if (it->second.fmod_channel && g_fmod.Channel_SetVolume) {
-        (void)g_fmod.Channel_SetVolume(it->second.fmod_channel, it->second.effective_volume);
+    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_channel && g_fmod.Channel_SetVolume) {
+        const int32_t vol_rc = g_fmod.Channel_SetVolume(it->second.fmod_channel, it->second.effective_volume);
+        if (vol_rc != 0) {
+            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(set_volume) failed rc=%d", vol_rc);
+        }
     }
 #endif
     return NM_OK;
@@ -1471,7 +1837,7 @@ nm_status_t LiveAudioManager::is_playing(int32_t channel_handle, int32_t* out_pl
         return NM_OK;
     }
 #if defined(_WIN32)
-    if (it->second.fmod_channel && g_fmod.Channel_IsPlaying) {
+    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_channel && g_fmod.Channel_IsPlaying) {
         int32_t playing = 0;
         const int32_t rc = g_fmod.Channel_IsPlaying(it->second.fmod_channel, &playing);
         if (rc == 0 && playing != 0) {
@@ -1496,12 +1862,10 @@ void LiveAudioManager::tick_update() {
 #if defined(_WIN32)
     std::lock_guard<std::mutex> lock(mutex_);
     apply_game_volume_locked();
-    if (fmod_system_ && g_fmod.System_Update) {
-        (void)g_fmod.System_Update(fmod_system_);
-    }
+    update_fmod_system_locked(nullptr);
     if (g_fmod.Channel_IsPlaying) {
         for (auto it = tracks_.begin(); it != tracks_.end();) {
-            if (!it->second.loop && it->second.fmod_channel != nullptr) {
+            if (!it->second.loop && !it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_channel != nullptr) {
                 int32_t playing = 0;
                 const int32_t rc = g_fmod.Channel_IsPlaying(it->second.fmod_channel, &playing);
                 if (rc != 0 || playing == 0) {
@@ -1526,6 +1890,13 @@ void LiveAudioManager::reset() {
     build_id_ = NM_BUILD_UNKNOWN;
     overlay_ = nullptr;
     next_handle_ = 1;
+    listener_pos_[0] = 0.0f; listener_pos_[1] = 0.0f; listener_pos_[2] = 0.0f;
+    listener_fwd_[0] = 0.0f; listener_fwd_[1] = 1.0f; listener_fwd_[2] = 0.0f;
+    // -Z is PoE 3.29's true world_up, matching FMOD Core 2.03 default LH (FMOD_INIT_NORMAL = 0x0)
+    // across all three camera axes (right, up, forward) with zero elevation flip.
+    listener_up_[0]  = 0.0f; listener_up_[1]  = 0.0f; listener_up_[2]  = -1.0f;
+    listener_attr_fail_count_ = 0;
+    system_update_fail_count_ = 0;
 }
 
 } // namespace nativemods
