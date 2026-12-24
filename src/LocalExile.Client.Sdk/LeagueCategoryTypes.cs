@@ -19,8 +19,9 @@ public interface ILeagueCategoryService
 {
     /// <summary>
     /// <see langword="true"/> when this client build supports the overrides (never under Wine or Proton) and no change to the
-    /// client failed (one that can pass is tried three times). After a failure every override, also one that was live, stops applying until the client restarts; a
-    /// part that cannot be put back keeps its last category, which is tried again when another override ends.
+    /// client failed (one that can pass is tried three times). After a failure every override, also one that was live, stops
+    /// applying until the client restarts; a part that cannot be put back keeps its last category, which is tried again when
+    /// another override ends.
     /// </summary>
     bool IsAvailable { get; }
 
@@ -31,7 +32,8 @@ public interface ILeagueCategoryService
     /// </summary>
     /// <remarks>
     /// Keep the handle and dispose it before asking for another category: every handle stays live until it is disposed or
-    /// the mod unloads. When two mods override the same use, the newest one applies and the host logs a warning.
+    /// the mod unloads. When two mods give the same use different categories, the newest one applies and the host logs a
+    /// warning.
     /// </remarks>
     /// <param name="use">The part of the client to change.</param>
     /// <param name="category">The league category, 1 to 60 (60 is no league).</param>

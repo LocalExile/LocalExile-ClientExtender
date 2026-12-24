@@ -1792,8 +1792,9 @@ public sealed class ClientModLoader : IDisposable
                 mod.LastFault = ex;
                 if (mod.FaultCount >= _maxFaultsBeforeDisable && !mod.IsDisabled)
                 {
-                    mod.IsDisabled = true;
+                    // The reason first: IsDisabled is read without the lock.
                     mod.DisabledReason = $"Disabled after {mod.FaultCount} unhandled exception(s): {ex.GetType().Name}: {ex.Message}";
+                    mod.IsDisabled = true;
                     disabledNow = true;
                 }
 
