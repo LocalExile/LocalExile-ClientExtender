@@ -7487,6 +7487,76 @@ int test_abi_090_stage1_services() {
                 CHECK(gmin == 50.0f && gmax == 200.0f);
                 mgr_rb.reset();
             }
+
+            // When rollback of Channel_Set3DMinMaxDistance also fails after Channel_Set3DAttributes fails,
+            // cached (min_dist, max_dist) must reflect what FMOD last accepted so a subsequent call with the
+            // old distances sees min_max_changed == true and restores FMOD.
+            {
+                static int g_rb_fail_dist_calls = 0;
+                static float g_rb_fail_min[4] = {};
+                static float g_rb_fail_max[4] = {};
+                static int32_t g_rb_fail_attr_rc = 30;
+                g_rb_fail_dist_calls = 0;
+                g_rb_fail_attr_rc = 30;
+                LiveAudioManager mgr_rb_fail;
+                const int32_t rh = mgr_rb_fail.seed_native_3d_track_for_tests(10.0f, 20.0f, 30.0f, 50.0f, 200.0f, false);
+                const auto prev_dist = LiveAudioManager::set_channel_3d_minmax_fn_for_tests(
+                    +[](void*, float mn, float mx) -> int32_t {
+                        const int idx = g_rb_fail_dist_calls++;
+                        if (idx < 4) {
+                            g_rb_fail_min[idx] = mn;
+                            g_rb_fail_max[idx] = mx;
+                        }
+                        return idx == 1 ? 30 : 0; // forward succeeds, rollback fails, later restore succeeds
+                    });
+                const auto prev_attr = LiveAudioManager::set_channel_3d_attr_fn_for_tests(
+                    +[](void*, const void*, const void*) -> int32_t { return g_rb_fail_attr_rc; });
+                struct RestoreHooksRbFail {
+                    LiveAudioManager::ChannelSet3DMinMaxDistTestFn prev_dist;
+                    LiveAudioManager::ChannelSet3DAttrTestFn prev_attr;
+                    ~RestoreHooksRbFail() {
+                        (void)LiveAudioManager::set_channel_3d_attr_fn_for_tests(prev_attr);
+                        (void)LiveAudioManager::set_channel_3d_minmax_fn_for_tests(prev_dist);
+                    }
+                } restore_hooks{prev_dist, prev_attr};
+                CHECK(mgr_rb_fail.set_channel_3d_attributes(rh, 99.0f, 88.0f, 77.0f, 75.0f, 300.0f) == NM_ERR_INVALID_ARG);
+                CHECK(g_rb_fail_dist_calls == 2);
+                float gx = 0, gy = 0, gz = 0, gmin = 0, gmax = 0;
+                CHECK(mgr_rb_fail.get_track_3d_for_tests(rh, gx, gy, gz, gmin, gmax));
+                CHECK(gx == 10.0f && gy == 20.0f && gz == 30.0f);
+                CHECK(gmin == 75.0f && gmax == 300.0f);
+                g_rb_fail_attr_rc = 0;
+                CHECK(mgr_rb_fail.set_channel_3d_attributes(rh, 15.0f, 25.0f, 35.0f, 50.0f, 200.0f) == NM_OK);
+                CHECK(g_rb_fail_dist_calls == 3);
+                CHECK(g_rb_fail_min[2] == 50.0f && g_rb_fail_max[2] == 200.0f);
+                CHECK(mgr_rb_fail.get_track_3d_for_tests(rh, gx, gy, gz, gmin, gmax));
+                CHECK(gx == 15.0f && gy == 25.0f && gz == 35.0f);
+                CHECK(gmin == 50.0f && gmax == 200.0f);
+                mgr_rb_fail.reset();
+            }
+
+            // When Channel_Set3DMinMaxDistance is null on a real-path track, cached distances must not be updated.
+            {
+                LiveAudioManager mgr_null_dist;
+                const int32_t rh = mgr_null_dist.seed_native_3d_track_for_tests(10.0f, 20.0f, 30.0f, 50.0f, 200.0f, false);
+                const auto prev_dist = LiveAudioManager::set_channel_3d_minmax_fn_for_tests(nullptr);
+                const auto prev_attr = LiveAudioManager::set_channel_3d_attr_fn_for_tests(
+                    +[](void*, const void*, const void*) -> int32_t { return 0; });
+                struct RestoreHooksNullDist {
+                    LiveAudioManager::ChannelSet3DMinMaxDistTestFn prev_dist;
+                    LiveAudioManager::ChannelSet3DAttrTestFn prev_attr;
+                    ~RestoreHooksNullDist() {
+                        (void)LiveAudioManager::set_channel_3d_attr_fn_for_tests(prev_attr);
+                        (void)LiveAudioManager::set_channel_3d_minmax_fn_for_tests(prev_dist);
+                    }
+                } restore_hooks{prev_dist, prev_attr};
+                CHECK(mgr_null_dist.set_channel_3d_attributes(rh, 12.0f, 22.0f, 32.0f, 75.0f, 300.0f) == NM_OK);
+                float gx = 0, gy = 0, gz = 0, gmin = 0, gmax = 0;
+                CHECK(mgr_null_dist.get_track_3d_for_tests(rh, gx, gy, gz, gmin, gmax));
+                CHECK(gx == 12.0f && gy == 22.0f && gz == 32.0f);
+                CHECK(gmin == 50.0f && gmax == 200.0f);
+                mgr_null_dist.reset();
+            }
 #endif
 
             // LiveAudioManager::reset() must restore default listener position and clear tracks.

@@ -1741,7 +1741,6 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                         Y = y,
                         Z = z,
                         MaxDistance = nativeMax,
-                        LastAppliedVolume = current.BaseVolume,
                     };
                 }
             }
@@ -1766,14 +1765,13 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                     Y = y,
                     Z = z,
                     MaxDistance = maxDistance,
-                    LastAppliedVolume = attenuated,
                 };
                 volumeToApply = QueueChannelVolumeLocked(handle, attenuated);
             }
             else if (!wasTracked)
             {
                 _activeChannels.Add(handle);
-                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, attenuated, IsNative3d: false);
+                _spatialChannels[handle] = new SpatialChannelState(x, y, z, baseVolume, maxDistance, float.NaN, IsNative3d: false);
                 volumeToApply = QueueChannelVolumeLocked(handle, attenuated);
             }
         }
@@ -1803,7 +1801,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                 {
                     if (_spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? current))
                     {
-                        _spatialChannels[channelHandle] = current with { BaseVolume = clamped, LastAppliedVolume = clamped };
+                        _spatialChannels[channelHandle] = current with { BaseVolume = clamped };
                         volumeToApply = QueueChannelVolumeLocked(channelHandle, clamped);
                     }
                 }
@@ -1828,7 +1826,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                         attenuated = ComputeAttenuatedVolume(current.X, current.Y, current.Z, clamped, current.MaxDistance, listener);
                     }
 
-                    _spatialChannels[channelHandle] = current with { BaseVolume = clamped, LastAppliedVolume = attenuated };
+                    _spatialChannels[channelHandle] = current with { BaseVolume = clamped };
                     fallbackVolumeToApply = QueueChannelVolumeLocked(channelHandle, attenuated);
                 }
             }
@@ -1925,7 +1923,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             }
 
             float nextVolume = ComputeAttenuatedVolume(state.X, state.Y, state.Z, state.BaseVolume, state.MaxDistance, listener);
-            if (MathF.Abs(nextVolume - state.LastAppliedVolume) >= 1e-4f)
+            if (!float.IsFinite(state.LastAppliedVolume) || MathF.Abs(nextVolume - state.LastAppliedVolume) >= 1e-4f)
             {
                 ChannelVolumeSync? volumeToApply = null;
                 lock (_gate)
@@ -1938,9 +1936,8 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                             nextVolume = ComputeAttenuatedVolume(current.X, current.Y, current.Z, current.BaseVolume, current.MaxDistance, listener);
                         }
 
-                        if (MathF.Abs(nextVolume - current.LastAppliedVolume) >= 1e-4f)
+                        if (!float.IsFinite(current.LastAppliedVolume) || MathF.Abs(nextVolume - current.LastAppliedVolume) >= 1e-4f)
                         {
-                            _spatialChannels[handle] = current with { LastAppliedVolume = nextVolume };
                             volumeToApply = QueueChannelVolumeLocked(handle, nextVolume);
                         }
                     }
@@ -1994,6 +1991,19 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         return sync;
     }
 
+    /// <summary>
+    /// Drains queued volume updates for <paramref name="channelHandle"/> outside <c>_gate</c>.
+    /// </summary>
+    /// <remarks>
+    /// Coalescing and error-attribution contract: concurrent callers that find <c>Applying == true</c>
+    /// update <c>DesiredVolume</c> and return immediately without blocking or observing later drain errors.
+    /// The draining thread advances <c>LastAppliedVolume</c> only after <c>bridge.SetAudioVolume</c> returns
+    /// cleanly (guarded by <c>ReferenceEquals(cur, sync)</c> so recycled handles are never overwritten).
+    /// On exception, <c>LastAppliedVolume</c> is invalidated to <see cref="float.NaN"/> so the next tick
+    /// retries, the first exception is captured via <see cref="ExceptionDispatchInfo"/> (later exceptions
+    /// during the same drain are discarded), draining continues for any concurrently queued update, and
+    /// <c>firstError</c> is rethrown on the draining thread.
+    /// </remarks>
     private void DrainChannelVolume(int channelHandle, ChannelVolumeSync sync)
     {
         ExceptionDispatchInfo? firstError = null;
@@ -2002,11 +2012,14 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             float vol;
             lock (_gate)
             {
-                if (!_spatialChannels.ContainsKey(channelHandle) || !sync.HasPending)
+                if (!_volumeSync.TryGetValue(channelHandle, out ChannelVolumeSync? cur) ||
+                    !ReferenceEquals(cur, sync) ||
+                    !_spatialChannels.ContainsKey(channelHandle) ||
+                    !sync.HasPending)
                 {
                     sync.Applying = false;
                     sync.HasPending = false;
-                    if (_volumeSync.TryGetValue(channelHandle, out ChannelVolumeSync? cur) && ReferenceEquals(cur, sync))
+                    if (ReferenceEquals(cur, sync))
                     {
                         _volumeSync.Remove(channelHandle);
                     }
@@ -2020,9 +2033,28 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             try
             {
                 bridge.SetAudioVolume(channelHandle, vol);
+                lock (_gate)
+                {
+                    if (_volumeSync.TryGetValue(channelHandle, out ChannelVolumeSync? cur) &&
+                        ReferenceEquals(cur, sync) &&
+                        _spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? current))
+                    {
+                        _spatialChannels[channelHandle] = current with { LastAppliedVolume = vol };
+                    }
+                }
             }
             catch (Exception ex)
             {
+                lock (_gate)
+                {
+                    if (_volumeSync.TryGetValue(channelHandle, out ChannelVolumeSync? cur) &&
+                        ReferenceEquals(cur, sync) &&
+                        _spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? current))
+                    {
+                        _spatialChannels[channelHandle] = current with { LastAppliedVolume = float.NaN };
+                    }
+                }
+
                 firstError ??= ExceptionDispatchInfo.Capture(ex);
             }
         }

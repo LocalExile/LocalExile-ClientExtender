@@ -1957,4 +1957,104 @@ public sealed class Phase7Abi090AndGameState160Tests
         Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
         Assert.Equal(0.1f, simVol, 4);
     }
+
+    [Fact]
+    public void AudioService_TickSpatialChannels_TransientThrowRetriesOnNextStationaryTick()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/retry-after-throw.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+
+        int callCount = 0;
+        sim.OnBeforeSetAudioVolume = (_, _) =>
+        {
+            if (Interlocked.Increment(ref callCount) == 1)
+            {
+                throw new InvalidOperationException("transient bridge failure");
+            }
+        };
+
+        Assert.Throws<InvalidOperationException>(() => audio.SetChannelPosition(ch, 250f, 0f, 0f, maxDistance: 500f));
+        Assert.Equal(1, callCount);
+
+        // Next stationary tick must retry because LastAppliedVolume was invalidated on throw rather than pre-committed.
+        audio.TickSpatialChannels();
+        Assert.Equal(2, callCount);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        // Distance from listener (0,0,0) to (250,0,0) with max=500 => 0.8 * (1 - 250/500) = 0.4.
+        Assert.Equal(0.4f, simVol, 4);
+    }
+
+    [Fact]
+    public async Task AudioService_DrainChannelVolume_DoesNotClobberRecycledHandle()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch1 = audio.PlaySoundAtPosition("Audio/Mods/Test/old.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch1.Value > 0);
+
+        using var enteredOldDrain = new ManualResetEventSlim(false);
+        using var allowOldDrainToFinish = new ManualResetEventSlim(false);
+        int oldCalls = 0;
+        int stalePendingCalls = 0;
+
+        sim.OnBeforeSetAudioVolume = (handle, vol) =>
+        {
+            if (handle == ch1.Value && MathF.Abs(vol - 0.1f) < 1e-4f && Interlocked.Increment(ref oldCalls) == 1)
+            {
+                enteredOldDrain.Set();
+                Assert.True(allowOldDrainToFinish.Wait(TimeSpan.FromSeconds(5)));
+            }
+            else if (handle == ch1.Value && MathF.Abs(vol - 0.2f) < 1e-4f)
+            {
+                Interlocked.Increment(ref stalePendingCalls);
+            }
+        };
+
+        // Start a drain on ch1 that will block inside bridge.SetAudioVolume(ch1, 0.1f).
+        Task oldDrain = Task.Run(() => audio.SetChannelVolume(ch1.Value, 0.1f));
+        Assert.True(enteredOldDrain.Wait(TimeSpan.FromSeconds(5)));
+
+        // Queue a pending update (0.2f) onto ch1's in-flight sync so oldSync.HasPending == true.
+        audio.SetChannelVolume(ch1.Value, 0.2f);
+
+        // Stop ch1 and recycle the exact same handle id for a new channel with volume 0.9f.
+        audio.StopChannel(ch1.Value);
+        System.Reflection.FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField(
+            "_nextAudioChannel",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(nextChField);
+        nextChField!.SetValue(sim, ch1.Value);
+
+        AudioChannelHandle ch2 = audio.PlaySoundAtPosition("Audio/Mods/Test/new.ogg", 0f, 0f, 0f, volume: 0.9f, maxDistance: 500f, loop: true);
+        Assert.Equal(ch1.Value, ch2.Value);
+
+        // Release the old drain: because _volumeSync no longer maps ch1.Value to oldSync,
+        // oldDrain must NOT loop and apply the stale pending volume (0.2f) to ch2.
+        allowOldDrainToFinish.Set();
+        await oldDrain.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, stalePendingCalls);
+    }
 }

@@ -169,6 +169,7 @@ private:
         bool        is_3d = false;
         bool        native_3d = false;
         bool        is_fake_for_tests = false;
+        bool        owns_fmod_handles = true;
         float       pos_x = 0.0f;
         float       pos_y = 0.0f;
         float       pos_z = 0.0f;
