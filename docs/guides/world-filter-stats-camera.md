@@ -205,9 +205,9 @@ leagues' interfaces work together. The instance's category and the generated lev
 | `LeagueContent` | League quests, the World panel's league pins and the party member's travel button |
 
 The newest live override of a use applies, at once and from any thread: the native shim changes the client's instructions with
-the other threads suspended (`nm_patch_code`). The host ends a mod's overrides on unload. Every handle stays live until then,
-so dispose the old one before asking for another category. The host logs a warning once for each pair of mods that give one
-use different categories.
+the other threads suspended (`nm_patch_code`). The host ends a mod's overrides on unload. Every handle stays live until then.
+To change the category, start the new override first and then dispose the old handle, so the use never falls back to the
+instance's category in between. The host logs a warning once for each pair of mods that give one use different categories.
 `IsAvailable` is `false`, and overrides do nothing, on a client build without all eleven verified patch sites (today every
 build but 3.29.3d), with an older native shim, under Wine or Proton (the shim does not suspend threads there), or after a
 change failed. A failure that can pass (the pages cannot be made writable, the threads cannot be suspended, or one stands

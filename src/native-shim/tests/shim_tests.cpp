@@ -8718,8 +8718,12 @@ int test_patch_code() {
     const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
     const bool is_wine = ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr;
     CHECK(nm_patch_code(nullptr, 0) == (is_wine ? NM_ERR_NOT_SUPPORTED_ON_PLATFORM : NM_ERR_INVALID_ARG));
-    ScopedForceThreadFreeze force_freeze;
     namespace ht = nativemods::hook_test;
+    ht::assume_wine.store(true);
+    const nm_status_t under_wine = nm_patch_code(nullptr, 0);
+    ht::assume_wine.store(false);
+    CHECK(under_wine == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    ScopedForceThreadFreeze force_freeze;
     using nativemods::HookEngine;
     auto* page = static_cast<uint8_t*>(HookEngine::alloc_exec_page(4096));
     CHECK(page != nullptr);

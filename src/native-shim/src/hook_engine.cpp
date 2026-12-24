@@ -1711,7 +1711,8 @@ nm_status_t HookEngine::patch_code(const nm_code_patch_t* patches, uint32_t coun
     // be run half done.
     const NtApi& nt = nt_api();
     if (!nt.next_thread || !nt.query_system ||
-        (nt.is_wine && !hook_test::force_thread_freeze.load(std::memory_order_relaxed))) {
+        ((nt.is_wine || hook_test::assume_wine.load(std::memory_order_relaxed)) &&
+         !hook_test::force_thread_freeze.load(std::memory_order_relaxed))) {
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
     if (!patches || count == 0 || count > kMaxCodePatches) return NM_ERR_INVALID_ARG;

@@ -31,9 +31,9 @@ public interface ILeagueCategoryService
     /// <see cref="IsAvailable"/> is <see langword="false"/>.
     /// </summary>
     /// <remarks>
-    /// Keep the handle and dispose it before asking for another category: every handle stays live until it is disposed or
-    /// the mod unloads. When two mods give the same use different categories, the newest one applies and the host logs a
-    /// warning.
+    /// Every handle stays live until it is disposed or the mod unloads, so keep it. To change the category, start the new
+    /// override first and then dispose the old handle: the use then never falls back to the instance's category in between.
+    /// When two mods give the same use different categories, the newest one applies and the host logs a warning.
     /// </remarks>
     /// <param name="use">The part of the client to change.</param>
     /// <param name="category">The league category, 1 to 60 (60 is no league).</param>
