@@ -282,10 +282,12 @@ public sealed class DualModManifestAndSemVerTests
             "NPCTextAudio",
             "Topologies",
             // Cosmetic visual/slot links (live-verified 281 B on 3.29.3d):
-            "ItemisedVisualEffect"
+            "ItemisedVisualEffect",
+            // Detached ascendancy rows (live-verified on 3.29.3d):
+            "Ascendancy"
         ];
 
-        Assert.Equal(79, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(81, DualModPackageValidator.AppendableRegistryTables.Count);
         Assert.DoesNotContain("PassiveSkills", DualModPackageValidator.AppendableRegistryTables);
         Assert.DoesNotContain("PassiveJewelSlots", DualModPackageValidator.AppendableRegistryTables);
         foreach (string table in expected)

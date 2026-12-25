@@ -30,6 +30,11 @@ public static class Program
                 throw new ArgumentException("--textures is only supported by convert-glb-fmt and convert-glb-smd.");
             }
 
+            if ((opts.ContainsKey("--bc7") || opts.ContainsKey("--max-texture-size")) && !opts.ContainsKey("--textures"))
+            {
+                throw new ArgumentException("--bc7 and --max-texture-size need convert-glb-fmt or convert-glb-smd with --textures.");
+            }
+
             return cmd switch
             {
                 "build-maxwell" => RunBuildMaxwell(opts),
@@ -782,6 +787,22 @@ public static class Program
         return value;
     }
 
+    private static int ReadMaxTextureSize(Dictionary<string, string> opts)
+    {
+        if (!opts.TryGetValue("--max-texture-size", out string? text))
+        {
+            return 0;
+        }
+
+        if (!int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int value)
+            || value < 4 || value > GlbTextureWriter.MaxImageDimension)
+        {
+            throw new InvalidDataException($"--max-texture-size must be between 4 and {GlbTextureWriter.MaxImageDimension}.");
+        }
+
+        return value;
+    }
+
     private static int RunConvertGlbFmt(Dictionary<string, string> opts)
     {
         string input = RequireOption(opts, "--in");
@@ -793,6 +814,7 @@ public static class Program
         float? span = ReadSpan(opts);
         bool emitAo = !opts.ContainsKey("--no-ao");
         bool centerBase = opts.ContainsKey("--center") || span.HasValue;
+        int maxTextureSize = ReadMaxTextureSize(opts);
 
         GlbScene scene = GlbParser.ParseFile(input);
         PoeFmtAssetBundle bundle = GlbToFmtConverter.Convert(scene, new PoeFmtMeshOptions
@@ -804,9 +826,10 @@ public static class Program
             TargetLongestHorizontalSpan = span,
             CenterBase = centerBase,
             EmitAoWrapper = emitAo,
+            Bc7Textures = opts.ContainsKey("--bc7"),
         });
 
-        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
+        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath, maxTextureSize) : null, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
 
         Report(Console.Out,
             $"Converted '{input}' -> {bundle.Files.Count} static mesh file(s) in '{outDir}': " +
@@ -831,6 +854,7 @@ public static class Program
         float? span = ReadSpan(opts);
         bool emitAo = !opts.ContainsKey("--no-ao");
         bool centerBase = opts.ContainsKey("--center") || span.HasValue;
+        int maxTextureSize = ReadMaxTextureSize(opts);
         AstSkeleton? bindTo = null;
         string? bindAst = null;
         string? bindAmd = null;
@@ -873,9 +897,10 @@ public static class Program
             BindAstPath = bindAst,
             BindAmdPath = bindAmd,
             ClipSettings = clipSettings,
+            Bc7Textures = opts.ContainsKey("--bc7"),
         });
 
-        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath) : null, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
+        WriteBundle(outDir, bundle.Files, opts.ContainsKey("--textures") ? BuildMaterialTextures(scene, bundle.MaterialBindings, bundle.FlatNormalTexturePath, maxTextureSize) : null, bundle.MaterialBindings, bundle.FlatNormalTexturePath);
 
         Report(Console.Out,
             $"Converted '{input}' -> {bundle.Files.Count} skinned mesh file(s) in '{outDir}': " +
@@ -1302,8 +1327,8 @@ public static class Program
         }
     }
 
-    private static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding>? bindings, string flatNormalPath) =>
-        GlbTextureWriter.BuildMaterialTextures(scene, bindings ?? [], flatNormalPath);
+    private static GlbTextureSet BuildMaterialTextures(GlbScene scene, IReadOnlyList<PoeMaterialTextureBinding>? bindings, string flatNormalPath, int maxTextureSize) =>
+        GlbTextureWriter.BuildMaterialTextures(scene, bindings ?? [], flatNormalPath, 0, maxTextureSize);
 
     /// <summary>Writes the mesh files and, when given, the textures; everything was converted before the first write.</summary>
     private static void WriteBundle(
@@ -1875,6 +1900,7 @@ public static class Program
     private static readonly HashSet<string> BooleanSwitchOptions = new(StringComparer.OrdinalIgnoreCase)
     {
         "--textures",
+        "--bc7",
         "--center",
         "--no-ao",
         "--border-slice",
@@ -1949,8 +1975,8 @@ public static class Program
         Console.WriteLine("  patch-dat          --client <PoE Client or Dat dir> --out <outDir>");
         Console.WriteLine("  merge-dat-patches  --client <PoE Client or Dat dir> --patches <dir-or-files> --out <outDir> [--schema <schema.min.json>]");
         Console.WriteLine("  convert-glb        --in <model.glb> --out <outDir>");
-        Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao] [--textures]");
-        Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao] [--textures] [--clips <clips.json> | --bind-to <stock.ast> --bind-ast-path <Art/...ast> [--bind-amd-path <Art/...amd>]]");
+        Console.WriteLine("  convert-glb-fmt    --in <model.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--span <units>] [--center] [--no-ao] [--textures [--bc7] [--max-texture-size <px>]]");
+        Console.WriteLine("  convert-glb-smd    --in <rigged.glb> --out <outDir> [--name <id>] [--art-base <path>] [--meta-base <path>] [--fps 30] [--span <units>] [--center] [--no-ao] [--textures [--bc7] [--max-texture-size <px>]] [--clips <clips.json> | --bind-to <stock.ast> --bind-ast-path <Art/...ast> [--bind-amd-path <Art/...amd>]]");
         Console.WriteLine("  export-glb         --in <file.fmt|file.smd|file.sm> --out <file.glb> [--ast <rig.ast>] [--sm <file.sm>] [--root <folder containing Art>] [--lod <n>] [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  copy-clip          --ast <rig.ast> --amd <rig.amd> --from <clip> --name <new clip> --contact <fraction> --out <outDir> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");

@@ -494,6 +494,10 @@ public static partial class DatPatchMerger
         var touchedTableNames = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenEntryKeys = new Dictionary<(string Table, string Key), string>(TupleKeyComparer.Instance);
         int totalDeadStatRequests = 0;
+        // Mods whose PassiveSkills patch adds Atlas ascendancy nodes, and node tables that keep the merge offline.
+        var ascendancyNodeMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var runtimeNodeTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var offlineNodeTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (DatPatchDocument mod in orderedMods)
         {
@@ -544,6 +548,33 @@ public static partial class DatPatchMerger
                 if (tablePatch.Modify.Count > 0 && Dat64SchemaRegistry.ReferenceOnlyTables.Contains(canonicalName))
                 {
                     throw new InvalidOperationException($"Table '{canonicalName}' is read-only and cannot be modified by '{mod.ModId}'.");
+                }
+
+                if (AscendancyAppendRules.IsAscendancyTable(canonicalName) &&
+                    AscendancyAppendRules.Validate(tablePatch, tableSchema) is [string ascendancyError, ..])
+                {
+                    throw AscendancyAppendRules.Error(mod.ModId, ascendancyError);
+                }
+
+                if (AscendancyArtAppendRules.IsAscendancyArtTable(canonicalName) &&
+                    AscendancyArtAppendRules.Validate(tablePatch, tableSchema) is [string artError, ..])
+                {
+                    throw AscendancyArtAppendRules.Error(mod.ModId, artError);
+                }
+
+                if (AscendancyNodeAppendRules.IsAscendancyNodePatch(canonicalName, tablePatch))
+                {
+                    if (AscendancyNodeAppendRules.Validate(tablePatch, tableSchema) is [string nodeError, ..])
+                    {
+                        throw AscendancyNodeAppendRules.Error(mod.ModId, nodeError);
+                    }
+
+                    ascendancyNodeMods.Add(mod.ModId);
+                    runtimeNodeTables.Add(canonicalName);
+                }
+                else if (IsNodeTable(canonicalName))
+                {
+                    offlineNodeTables.Add(canonicalName);
                 }
 
                 if (tablePatch.Append.Count > 0)
@@ -705,6 +736,14 @@ public static partial class DatPatchMerger
                 {
                     if (state.NextReservedRowIndex >= schema.Policy.MaxTotalRows)
                     {
+                        if (schema.Policy.RowCap is int cap)
+                        {
+                            string message = $"Table '{schema.Name}' exceeds its limit of {cap} total rows ({schema.Policy.RowCapReason}) while appending '{entry.Key}'.";
+                            throw AscendancyAppendRules.IsAscendancyTable(schema.Name)
+                                ? AscendancyAppendRules.Error(mod.ModId, message)
+                                : new InvalidOperationException($"{message} Mod '{mod.ModId}'.");
+                        }
+
                         throw new InvalidOperationException(
                             $"Table '{schema.Name}' exceeds PoE 3.29's {schema.Policy.RowIndexWidth.ToString().ToLowerInvariant()} index ceiling of {schema.Policy.MaxTotalRows} total rows while appending '{entry.Key}' for mod '{mod.ModId}'.");
                     }
@@ -720,7 +759,7 @@ public static partial class DatPatchMerger
 
         // 5. Pass 2a — Apply allocated dead stats on Stats.datc64 & stage Route A StatDescriptions overlays.
         var statDescriptionBlocksByPath = new SortedDictionary<string, List<(IReadOnlyList<string> StatIds, DeadStatDescriptionSpec Spec)>>(StringComparer.OrdinalIgnoreCase);
-        bool nodeMerge = tableStates.Values.Any(state => IsNodeTable(state.Schema.Name));
+        bool nodeMerge = tableStates.Values.Any(state => IsOfflineNodeTable(state.Schema.Name));
 
         foreach (var (mod, spec, rowIndex, stockId) in allocatedDeadSlots)
         {
@@ -1053,6 +1092,7 @@ public static partial class DatPatchMerger
         // 7. Pass 2c — Apply append entries in exact reserved order, deep-copying variable slices & auto-allocating hashes.
         // MtxTypes first: an appended MtxTypeGameSpecific row (or deferred modify) copies HASH32 from its MtxTypes row, which must exist by then.
         var areaRows = new List<AreaRow>();
+        var ascendancyNodes = new AscendancyNodeTally(orderedMods);
         bool resolvedDeferredMtx = false;
         foreach (var (mod, state, entry, reservedRowIndex) in stagedAppends
                      .OrderBy(a => a.State.Schema.Name.Equals("MtxTypes", StringComparison.OrdinalIgnoreCase) ? 0 : 1))
@@ -1142,6 +1182,13 @@ public static partial class DatPatchMerger
                 CheckNodeColumnOverlap(state.Schema.Name, explicitlyWrittenOffsets, arrayOpOffsets, mod.ModId, ctx);
             }
             explicitlyWrittenOffsets.UnionWith(arrayOpOffsets);
+            ApplyAscendancyRules(state, rowBytes, explicitlyWrittenOffsets, mod.ModId, entry.Key.Trim());
+            ApplyAscendancyArtRules(state, rowBytes, explicitlyWrittenOffsets, mod.ModId, entry.Key.Trim());
+            if (AscendancyNodeAppendRules.IsPassiveSkillsTable(state.Schema.Name) && ascendancyNodeMods.Contains(mod.ModId))
+            {
+                ApplyAscendancyNodeRules(state, rowBytes, explicitlyWrittenOffsets, mod, entry, reservedSymbols, ascendancyNodes);
+            }
+
             ApplySkillRules(state, rowBytes, explicitlyWrittenOffsets, lookupContext, mod.ModId, ctx, append: true);
             ValidateMapConnection(state, rowBytes, explicitlyWrittenOffsets, stockTemplateRow, mod.ModId, ctx, lookupContext);
 
@@ -1353,6 +1400,7 @@ public static partial class DatPatchMerger
         {
             ResolveDeferredMtxGameSpecificModifies(tableStates, registry, source, auxReadTables, deferredMtxAutoHashRows);
         }
+        ascendancyNodes.VerifyStartingNodes();
         ValidateFinalMtxTypeCoherence(tableStates, registry, source, auxReadTables);
 
         // 8. Finalize, round-trip verify, and run schema-wide zero-aliasing verification on every merged table.
@@ -1477,7 +1525,7 @@ public static partial class DatPatchMerger
         };
         string rowMapJson = rowMap.ToJson();
 
-        bool offlineNodeOutput = mergedTableBytes.Keys.Any(IsNodeTable);
+        bool offlineNodeOutput = mergedTableBytes.Keys.Any(IsOfflineNodeTable);
 
         // 11. Emit the requested directory layout.
         if (!string.IsNullOrWhiteSpace(outputDirectory))
@@ -1486,6 +1534,10 @@ public static partial class DatPatchMerger
         }
 
         return new DatPatchMergeResult(mergedTableBytes, generatedOverlays, rowMap, rowMapJson) { Warnings = warnings };
+
+        // A node table reaches the runtime cache only when every patch to it adds Atlas ascendancy nodes (DAT038).
+        bool IsOfflineNodeTable(string tableName) =>
+            IsNodeTable(tableName) && (!runtimeNodeTables.Contains(tableName) || offlineNodeTables.Contains(tableName));
     }
 
     /// <summary>

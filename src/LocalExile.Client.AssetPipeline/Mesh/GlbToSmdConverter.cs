@@ -26,6 +26,13 @@ public sealed record PoeSmdMeshOptions
     public bool DoubleSidedAlphaBackFaces { get; init; } = true;
 
     /// <summary>
+    /// Declares BC7 instead of uncompressed RGBA8 for the normal, metallic-roughness and MASK/BLEND albedo textures
+    /// (a quarter of the size, slightly lossy). The <c>.mat</c> files and material bindings carry it, so
+    /// <see cref="GlbTextureWriter"/> writes the matching data; hand-made textures must be BC7 too.
+    /// </summary>
+    public bool Bc7Textures { get; init; }
+
+    /// <summary>
     /// A stock skeleton to bind the mesh to (for example a stock <c>.ast</c> read with
     /// <see cref="PoeAstWriter.Read"/> and <c>skipTracks: true</c>), so an edited stock mesh keeps the stock animations.
     /// When set, each glTF joint is matched to the stock bone of the same name, which must have the same parent and the
@@ -216,7 +223,8 @@ public static class GlbToSmdConverter
             bool isAlphaMask = string.Equals(mat.AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase);
             bool needsAlphaChannel = isAlphaBlend || isAlphaMask;
             string texSuffix = needsAlphaChannel ? "rgba" : "dxt1";
-            string formatLabel = needsAlphaChannel ? "Uncompressed" : "DXT1";
+            string rgbaFormat = options.Bc7Textures ? "BC7" : "Uncompressed";
+            string formatLabel = needsAlphaChannel ? rgbaFormat : "DXT1";
             string albedoPath = $"{artBase}/textures/{options.ModelBaseName}_{cleanName}_{texSuffix}.dds";
             string matPath = $"{artBase}/textures/{options.ModelBaseName}_{cleanName}.mat";
             if (!materialOwners.TryAdd(matPath, mat) && materialOwners[matPath] != mat)
@@ -246,8 +254,9 @@ public static class GlbToSmdConverter
                     formatLabel,
                     metallicRoughnessPath: mrPath,
                     occlusionPath: occPath,
-                    emissivePath: emissivePath);
-                files[matPath] = PoeMeshHelpers.BuildMatJson(matSpec);
+                    emissivePath: emissivePath,
+                    normalFormat: rgbaFormat);
+                files[matPath] = PoeMeshHelpers.BuildMatJson(matSpec with { MetallicRoughnessFormat = rgbaFormat });
             }
 
             albedoPaths.Add(albedoPath);
@@ -272,7 +281,8 @@ public static class GlbToSmdConverter
                 mat.MetallicFactor,
                 mat.RoughnessFactor,
                 mat.OcclusionStrength,
-                mat.EmissiveFactor));
+                mat.EmissiveFactor)
+            { UseBc7 = options.Bc7Textures });
         }
 
         PoeBounds bounds = PoeBounds.Compute([.. allVertices]);

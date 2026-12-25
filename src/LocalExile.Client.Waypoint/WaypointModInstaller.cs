@@ -1731,7 +1731,7 @@ public sealed class WaypointModInstaller
                 throw new InvalidDataException($"Cannot read DAT patch '{normalized}' from installed mod '{installed.Id}': {ex.Message}", ex);
             }
 
-            if (doc.Tables.Keys.FirstOrDefault(Dat64SchemaRegistry.IsOfflineOnlyTable) is { } offlineTable)
+            if (doc.Tables.FirstOrDefault(table => Dat64SchemaRegistry.IsOfflineOnlyPatch(table.Key, table.Value)).Key is { } offlineTable)
             {
                 throw new InvalidDataException(
                     $"DAT patch '{normalized}' from installed mod '{installed.Id}' declares offline-only table '{offlineTable}'.");

@@ -360,7 +360,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 570u);
+    CHECK(host.symbol_count == 612u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -529,7 +529,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 570u);
+    CHECK(host.symbol_count == 612u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -587,7 +587,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 570u);
+    CHECK(host.symbol_count == 612u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -596,16 +596,16 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 570u);
+        CHECK(tbl != nullptr && cnt == 612u);
+        uint32_t unverified_code = 0;
         for (uint32_t i = 0; i < cnt; ++i) {
             CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
-            if (tbl[i].kind == NM_SYM_CODE && !tbl[i].rva)
-                CHECK(std::strncmp(tbl[i].name, "skills.action_", 14) == 0 ||
-                      std::strncmp(tbl[i].name, "patch.league_category_", 22) == 0);
+            if (tbl[i].kind == NM_SYM_CODE && !tbl[i].rva) ++unverified_code;
             if (tbl[i].kind == NM_SYM_VTABLE || tbl[i].kind == NM_SYM_DATA) {
                 CHECK(tbl[i].expected_bytes_hex == nullptr);
             }
         }
+        CHECK(unverified_code == 59u);  // 14 skill actions, 11 league category, 34 functions of the Atlas ascendancies
     }
     CHECK(nm_shutdown() == NM_OK);
 
@@ -6035,7 +6035,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 570u);
+    CHECK(host.symbol_count == 612u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -6140,7 +6140,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 570u);
+    CHECK(host.symbol_count == 612u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -11618,6 +11618,11 @@ static int test_passive_tree_find_connected_nodes_patch() {
 int test_atlas_cluster_jewels() {
     using namespace nativemods;
 
+    // An ascendancy wheel bound to the Atlas graph does not take the cluster renderer over; every other control does.
+    CHECK(atlas_tracks_renderer(0x1000u, 0u) && atlas_tracks_renderer(0u, 0u));
+    CHECK(atlas_tracks_renderer(0x1000u, 0x2000u) && !atlas_tracks_renderer(0x2000u, 0x2000u));
+    CHECK(nm_atlas_set_renderer_skip_vtable(nullptr) == NM_ERR_NOT_INITIALIZED);
+
     {
         int a = 0, b = 0;
         AtlasPendingSync sync;
@@ -12345,6 +12350,7 @@ int test_atlas_cluster_jewels() {
             CHECK(atlas_should_unbind_on_set_graph(&rend, &atlas2, &atlas1_clone, state.snapshot()));
             CHECK(atlas_should_unbind_on_set_graph(&rend, nullptr, rend_bound, state.snapshot()));
             CHECK(!atlas_should_unbind_on_set_graph(&other_rend, &atlas2, rend_bound, state.snapshot()));
+            CHECK(!atlas_should_unbind_on_set_graph(&other_rend, nullptr, rend_bound, state.snapshot()));
             CHECK(state.is_cg_attached(&rend, &cg1));
             CHECK(!state.is_cg_attached(&other_rend, &cg1));
             CHECK(!state.mark_cg_attached(&other_rend, &cg2));

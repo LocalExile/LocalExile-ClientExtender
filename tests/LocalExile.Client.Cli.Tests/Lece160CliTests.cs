@@ -84,6 +84,80 @@ public sealed class Lece160CliTests
         }
     }
 
+    [Theory]
+    [InlineData("""{"key":"AscMod_One","cloneFromId":"Elementalist","fields":{"Name":"One","BackgroundImage":"Art/One"}}""", 0)]
+    [InlineData("""{"key":"AscMod_One","cloneFromId":"Elementalist","fields":{"Name":"One","BackgroundImage":"Art/One","ClassNo":2}}""", 1)]
+    [InlineData("""{"key":"AscMod_One","fields":{"Id":"Other","Character":1}}""", 5)]
+    public void DatPatchValidator_ReportsAscendancyAppendRulesAsDat037(string entry, int expected)
+    {
+        string tempDir = CreateTempDir("dpv-ascendancy");
+        try
+        {
+            string path = Path.Combine(tempDir, "asc.datpatch.json");
+            File.WriteAllText(path, "{\"schemaVersion\":1,\"modId\":\"m\",\"tables\":{\"Ascendancy\":{\"append\":[" + entry + "]}}}");
+
+            DatPatchValidationResult res = DatPatchValidator.ValidateFiles([path], [], Dat64SchemaRegistry.LoadDefault329());
+            ValidationDiagnostic[] errors = res.Diagnostics.Where(d => d.Code == AscendancyAppendRules.DiagnosticCode).ToArray();
+            Assert.Equal(expected, errors.Length);
+            Assert.All(errors, d => Assert.StartsWith("Mod 'm': Ascendancy", d.Message, StringComparison.Ordinal));
+            Assert.Equal(expected == 0, res.IsValid);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"key":"AscMod_One","cloneFromId":"Default","fields":{"StartNode":"Art/One/Start"}}""", 0)]
+    [InlineData("""{"key":"AscMod_One","cloneFromId":"Default","fields":{"StartNode":""}}""", 1)]
+    [InlineData("""{"key":"AscMod_One","fields":{"Id":"Other"}}""", 2)]
+    public void DatPatchValidator_ReportsAscendancyArtAppendRulesAsDat039(string entry, int expected)
+    {
+        string tempDir = CreateTempDir("dpv-ascendancy-art");
+        try
+        {
+            string path = Path.Combine(tempDir, "art.datpatch.json");
+            File.WriteAllText(path, "{\"schemaVersion\":1,\"modId\":\"m\",\"tables\":{\"PassiveSkillTreeUIArtAscendancy\":{\"append\":[" + entry + "]}}}");
+
+            DatPatchValidationResult res = DatPatchValidator.ValidateFiles([path], [], Dat64SchemaRegistry.LoadDefault329());
+            ValidationDiagnostic[] errors = res.Diagnostics.Where(d => d.Code == AscendancyArtAppendRules.DiagnosticCode).ToArray();
+            Assert.Equal(expected, errors.Length);
+            Assert.All(errors, d => Assert.StartsWith("Mod 'm': PassiveSkillTreeUIArtAscendancy", d.Message, StringComparison.Ordinal));
+            Assert.Equal(expected == 0, res.IsValid);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"key":"AscMod_One_Start","cloneFromId":"atlas_map_tier_1_3","fields":{"PassiveSkillGraphId":45960,"AscendancyKey":"$ref:Ascendancy:AscMod_One","IsAscendancyStartingNode":true}}""", 0)]
+    [InlineData("""{"key":"AscMod_One_Start","cloneFromId":"atlas_map_tier_1_3","fields":{"PassiveSkillGraphId":45960,"AscendancyKey":"$ref:Ascendancy:AscMod_One","IsAscendancyStartingNode":true,"IsJewelSocket":true}}""", 1)]
+    [InlineData("""{"key":"AscMod_One_Start","fields":{"Id":"Other","AscendancyKey":"$ref:Ascendancy:AscMod_One","SkillType":0}}""", 4)]
+    public void DatPatchValidator_ReportsAtlasAscendancyNodeRulesAsDat038(string node, int expected)
+    {
+        string tempDir = CreateTempDir("dpv-ascendancy-nodes");
+        try
+        {
+            string path = Path.Combine(tempDir, "nodes.datpatch.json");
+            File.WriteAllText(path, "{\"schemaVersion\":1,\"modId\":\"m\",\"tables\":{\"Ascendancy\":{\"append\":[" +
+                """{"key":"AscMod_One","cloneFromId":"Pathfinder","fields":{"Name":"One","BackgroundImage":"Art/One"}}""" +
+                "]},\"PassiveSkills\":{\"append\":[" + node + "]}}}");
+
+            DatPatchValidationResult res = DatPatchValidator.ValidateFiles([path], [], Dat64SchemaRegistry.LoadDefault329());
+            ValidationDiagnostic[] errors = res.Diagnostics.Where(d => d.Code == AscendancyNodeAppendRules.DiagnosticCode).ToArray();
+            Assert.Equal(expected, errors.Length);
+            Assert.All(errors, d => Assert.StartsWith("Mod 'm': PassiveSkills", d.Message, StringComparison.Ordinal));
+            Assert.Equal(expected == 0, res.IsValid);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     [Fact]
     public void DatPatchValidator_RegistersVoiceLinesInPass1_EnablingRef_AgainstAndMultiPatchCollisions()
     {

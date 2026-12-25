@@ -767,6 +767,7 @@ std::atomic<uint64_t>                  g_vt_console_add{0};
 std::atomic<NotifyUnspentPointsFn>     g_notify_unspent_points{nullptr};
 AtlasBindingState                      g_binding;
 thread_local void*                     g_last_built_atlas_cg = nullptr;
+std::atomic<uint64_t>                  g_renderer_skip_vtable{0}; // host setting; survives a hook reset
 
 std::mutex g_pending_mutex;
 AtlasPendingSync g_pending;
@@ -1656,6 +1657,18 @@ void __fastcall detour_graph_remove_cluster_graph(void* renderer, void* graph, v
     }
 }
 
+// Whether a control bound to the Atlas graph may become the Atlas renderer. An unreadable control may not.
+bool tracks_atlas_renderer(const void* renderer) noexcept {
+    bool tracked = false;
+    guarded_access([&] {
+        if (ptr_readable(renderer, sizeof(uint64_t))) {
+            tracked = atlas_tracks_renderer(
+                *static_cast<const uint64_t*>(renderer), g_renderer_skip_vtable.load(std::memory_order_acquire));
+        }
+    });
+    return tracked;
+}
+
 void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
     ActiveCallGuard guard;
     const auto total_t0 = std::chrono::steady_clock::now();
@@ -1678,6 +1691,13 @@ void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
                             "[ATLAS-CLUSTER] Blocked cross-tree SetGraph(atlas) on main passive tree renderer=%p bound_psg=%p atlas=%p",
                             renderer, bound_psg, graph);
             } catch (...) {
+            }
+            return;
+        }
+        if (have_vt && vt == g_vtable_atlas.load(std::memory_order_relaxed) && !tracks_atlas_renderer(renderer)) {
+            // An ascendancy wheel shares the Atlas graph with the tree: leave the tree's binding and clusters alone.
+            if (auto orig = g_orig_graph_set_graph.load()) {
+                orig(renderer, graph);
             }
             return;
         }
@@ -1730,6 +1750,9 @@ void __fastcall detour_graph_set_graph(void* renderer, void* graph) {
     }
     if (have_vt) {
         if (vt == g_vtable_atlas.load(std::memory_order_relaxed)) {
+            if (!tracks_atlas_renderer(renderer)) {
+                return;
+            }
             const AtlasBindingSnapshot prev = g_binding.bind_renderer_atlas(renderer, graph);
             if (prev.active_atlas != graph || prev.atlas_renderer != renderer) {
                 try {
@@ -4452,6 +4475,14 @@ bool uninstall_atlas_cluster_hooks(HookEngine* hooks) noexcept {
     (void)hooks;
     atlas_cluster_reset_registrations();
     return true;
+#endif
+}
+
+void atlas_set_renderer_skip_vtable(uint64_t vtable) noexcept {
+#if defined(_WIN32)
+    g_renderer_skip_vtable.store(vtable, std::memory_order_release);
+#else
+    (void)vtable;
 #endif
 }
 

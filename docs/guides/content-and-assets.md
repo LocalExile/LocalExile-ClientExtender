@@ -1,6 +1,6 @@
 # Brand-New Content, Assets, Overlays, Audio & Packaging
 
-Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **101 appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
+Add **brand-new** 3D models (with PBR normal/roughness/metallic/emissive maps), textures (pure-C# PNG/BMP/TGA/DDS decoding + BC1/BC3/BC4/BC5/BC7 & sRGB encoding), looping `.ogg` audio, `.pet`/`.epk`/`.trl` VFX, FMOD `.bank` inspection, Pet MTXs, Custom Currencies with natural world drops, composable multi-mod `.datpatch.json` content packs across **103 appendable tables**, multi-mod `art/uiimages1.txt` sprite sheets (`spritePatches`), and structural `.ui`/`.ot`/`.ao` text patches (`textPatches`) to Path of Exile 3.29 without replacing stock content or mutating `Client/` files.
 
 [← Documentation Home](../README.md) · [AssetPipeline API Reference](../api/asset-pipeline.md) · [Waypoint API Reference](../api/waypoint.md) · [Capabilities & Limits](capabilities-and-limits.md)
 
@@ -88,6 +88,8 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     embedded image the .mat files name, plus the shared flat normal when one is needed (GlbTextureWriter): albedo BC1 (RGBA8 for alpha MASK/BLEND materials), NormalGlossAO packed
 #     from normal + metallic-roughness (G = roughness x roughnessFactor) + occlusion (1 + strength x (sample - 1)), or a shared flat
 #     normal when the material has none of those maps; metallic-roughness RGBA8, occlusion BC4, emissive BC1.
+#     The emissive map of an OPAQUE or MASK material glows in game (stock GlowAdd.fxgraph, scaled by the strongest
+#     channel of emissiveFactor; bake a tint into the image). A BLEND material gets no glow, with a WARNING.
 #     Without it no .dds is written: the .mat files still name the paths, and you supply each .dds and its
 #     .dds.header yourself. A material that samples through TEXCOORD_1+ or KHR_texture_transform, or has a
 #     baseColorFactor other than 1, gets a WARNING: the mesh keeps only TEXCOORD_0 and the factor is not
@@ -113,6 +115,13 @@ dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
 #     If a .mat expects the shared flat normal, copy both the .dds and its .dds.header to the new names,
 #     or regenerate both with --textures.
 #     (A material named "flat" with its own maps keeps "<name>_flat_normal.dds" as its own normal; no warning then.)
+#
+#     Smaller textures, both opt-in and only with --textures (without them the output does not change):
+#       --bc7                    normal (packed and flat), metallic-roughness and MASK/BLEND albedo as BC7 instead of
+#                                RGBA8, a quarter of the size; the .mat files declare "BC7". Normal and
+#                                metallic-roughness maps use BC7 modes 5 and 6 per block, alpha albedo mode 6. Lossy.
+#       --max-texture-size <px>  area-average every larger texture down so its longest side is <px> (4..8192). A side that
+#                                was a multiple of 4 stays one. Alpha weighs the colours only for MASK/BLEND albedo.
 
 # 1c. Rigged glTF 2.0 .glb -> native 3.29.3d 4-bone skinned .smd (v3 DOLm) + .smd.header + multi-bone .ast v7 + .amd v5 + .sm + .mat + .ao
 dotnet run --project src/LocalExile.Client.AssetPipeline -c Release -- \
@@ -347,14 +356,14 @@ Instead of shipping conflicting whole-file `.datc64` binaries or overriding stoc
 
 ### What `.datpatch.json` Supports (`1.6.0`)
 
-Waypoint and `nativemods deploy` support 79 appendable tables. The 22 additional [node tables](#node-tables) are supported only by standalone merge commands.
+Waypoint and `nativemods deploy` support 81 appendable tables. The 22 additional [node tables](#node-tables) are supported only by standalone merge commands.
 
 | Operation / Feature | Semantics & Automatic Safety Invariants |
 |---|---|
-| **`append`** | Appends rows to any of the **101 appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines), `Topologies` for [mod layouts](#mod-layouts-topologies), `ItemisedVisualEffect` for cosmetic visual/slot links, the [skill and art tables](#skills-gems-and-tooltip-filters), [gated ActionTypes](#action-aliases-and-client-prediction), and the [node tables](#node-tables)) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling except on the two 32-bit level tables. Hard-rejects closed `Stats`/`ItemClasses` appends. |
+| **`append`** | Appends rows to any of the **103 appendable tables** (`BaseItemTypes`, `ItemVisualIdentity`, `CurrencyItems`, `MtxTypes`, `MtxTypeGameSpecific`, `Pet`, `MonsterVarieties`, `NPCs`, `Chests`, `Projectiles`, `MiscObjects`, `MiscAnimated`, `HideoutDoodads`, `ExecuteGEAL`, `ClientStrings`, `Mods`, `ModType`, `BuffDefinitions`, `MinimapIcons`, `BuffVisuals`, `NPCTalk`, `Words`, plus **`1.6.0` additions**: `Tags`, `FlavourText`, `SoundEffects`, `UniqueStashLayout`, `ItemVisualEffect`, `DivinationCardStashTabLayout`, `HarvestCraftOptions`, `UniqueStashTypes`, `DropEffects`, plus `WorldAreas`, `Maps`, `AtlasNode` for [mod areas](#mod-areas-worldareas-maps-atlasnode), `NPCTextAudio` for [voice lines](#new-npc-voice-lines-voicelines), `Topologies` for [mod layouts](#mod-layouts-topologies), `ItemisedVisualEffect` for cosmetic visual/slot links, `Ascendancy` for [detached ascendancies](#mod-ascendancies-ascendancy), `PassiveSkillTreeUIArtAscendancy` for [their frames](#atlas-ascendancy-frames-passiveskilltreeuiartascendancy), the [skill and art tables](#skills-gems-and-tooltip-filters), [gated ActionTypes](#action-aliases-and-client-prediction), and the [node tables](#node-tables)) via `cloneFromRow` / `cloneFromId` (deep-copying every `foreignrow[]`, `row[]`, `string[]`, `bool[]`, `i8[]`/`u8[]`/`i16[]`/`u16[]`/`i32[]`/`u32[]`/`i64[]`/`u64[]`/`f32[]`/`f64[]`, `enumrow[]`, `IsInterval` `[min, max]` pairs, and `string` via `CloneRowDeep` + schema-wide `VerifyNoPointerArrayAliasing`). Resolves cross-table **`$ref:TableName:EntryKey`** references across two passes and **`$lookup:TableName:RowId`** (`1.6.0`) stock foreign-key lookups by string `Id` (so mods no longer hardcode `ItemClassesKey: 30` or `InventorySoundEffect: 33`!). Auto-computes `HASH32`, allocates collision-free `HASH16` & unique `MtxTypes.__col18`, and enforces the `65,535` row ceiling except on the two 32-bit level tables (`Ascendancy` stops at `255`). Hard-rejects closed `Stats`/`ItemClasses` appends. |
 | **`modify` & `arrayOps`** | In-place column updates by `rowIndex` or `id` (e.g., raising currency `StackSize` / `CurrencyTab_StackSize` to `65535`, or safe non-ID edits on existing `Mods` / `Stats` rows), plus **`1.6.0` incremental array operations** (`DatArrayOperation`: `appendItems`, `removeItems`, `setIndex` inline in `fields` or via `arrayOps`, preserving `IsInterval` 2-element pairs and zero `foreignrow[]` aliasing). Protects `Stats.Id` and `Stats.HASH32` from mutation. Cross-mod collisions on `(Table, Row/Id, Column)` are caught at validation (`CNF010` / `DPF006`). |
 | **`allocateDeadStat` & Multi-Stat `StatDescriptions`** | Allocates a deterministic slot from the **30 verified dead stock `Stats` rows** (`old_do_not_use_*` / `currently_unused_*`, strictly excluding row `464`), **preserves each row's stock `Stats[row].Id` & `HASH32`**, wires `$ref:Stats:<key>` into `Mods.datc64`, and emits UTF-16LE BOM+CRLF **`Metadata/StatDescriptions/<mod>_custom_stats.txt`** overlays — including **`1.6.0` multi-stat templates** (`\t2 <stat1> <stat2>` min/max ranges via `statDescriptions` and `allocateDeadStat.additionalStats`). |
-| **Upfront Type & Range Validation (`1.6.0`)** | `DatPatchValidator` catches field type mismatches (`DAT027`), numeric overflow/underflow (`DAT028`), invalid `$lookup` syntax/table mismatches (`DAT029`), `arrayOps`/`IsInterval` errors (`DAT030`), `statDescriptions` errors (`DAT031`) and malformed `voiceLines` (`DAT032`) at `nativemods validate` time. |
+| **Upfront Type & Range Validation (`1.6.0`)** | `DatPatchValidator` catches field type mismatches (`DAT027`), numeric overflow/underflow (`DAT028`), invalid `$lookup` syntax/table mismatches (`DAT029`), `arrayOps`/`IsInterval` errors (`DAT030`), `statDescriptions` errors (`DAT031`), malformed `voiceLines` (`DAT032`), [`Ascendancy` rule violations](#mod-ascendancies-ascendancy) (`DAT037`), [Atlas ascendancy node violations](#atlas-ascendancy-nodes-passiveskills) (`DAT038`) and [ascendancy frame violations](#atlas-ascendancy-frames-passiveskilltreeuiartascendancy) (`DAT039`) at `nativemods validate` time. |
 
 ### Skills, gems and tooltip filters
 
@@ -575,15 +584,93 @@ A mod can add a new area that reuses an existing area's tileset, topology and le
 - Append area rows with `cloneFromId` / `cloneFromRow`; a blank row (no clone source) has no tileset, topology or level and is not verified in the client. `Maps` has no string `Id`: clone it with `cloneFromRow`.
 - `Maps` and `AtlasNode` rows can point at the new area with `"$ref:WorldAreas:<key>"`. `Maps.BaseItemTypesKey` is unique, so a map row needs its own base item. Atlas placement and unlocks also need server support.
 
+### Mod Ascendancies (`Ascendancy`)
+
+A mod can add an ascendancy that belongs to no class, for example for a separate passive tree that the client draws with an ascendancy background. The new row is detached: it has no class, so it never appears among a class's Labyrinth choices.
+
+```json
+{
+  "schemaVersion": 1,
+  "modId": "my-ascendancy",
+  "tables": {
+    "Ascendancy": {
+      "append": [
+        { "key": "MyAsc_Wanderer", "cloneFromId": "Elementalist", "fields": { "Name": "Wanderer", "FlavourText": "", "BackgroundImage": "Art/2DArt/UIImages/InGame/Classes/Int/Elementalist/PassiveSkillScreenBackground" } }
+      ]
+    }
+  }
+}
+```
+
+The validators and the merger reject violations of these rules with `DAT037`:
+
+- `Ascendancy` is append-only; a `modify` entry is rejected, so stock ascendancies keep their class and slot.
+- Clone a stock ascendancy with `cloneFromId` or `cloneFromRow`; only such clones were verified in the 3.29.3d client. Columns the append does not set keep the template's values, including `CoordinateRect`, `PassiveTreeImage`, `OGGFile` and `LeagueIcon`.
+- `Character` stays `null` and `ClassNo` stays `0`; the merger writes both over the clone. Any other value is rejected because a class reference or slot adds the row to that class's Labyrinth choices.
+- `Disabled` stays `false`; the merger writes it over the clone, and `true` is rejected, because the host does not open the choice window while an Atlas ascendancy row is disabled.
+- `Id` equals the entry key (omit it or repeat the key). Refer to the new row with `"$ref:Ascendancy:<key>"` and to stock rows with `"$lookup:Ascendancy:<Id>"`, never with a row index. An `Id` already used by a stock row or another mod is rejected (case-insensitive).
+- `Name` and `BackgroundImage` must not be empty. Unless the append sets them, `LeagueName`, `LeagueFlavourText`, `LeagueBackgroundImage` and `LeaguePassiveTreeImage` copy `Name`, `FlavourText`, `BackgroundImage` and `PassiveTreeImage`; the template's values belong to its alternate-league ascendancy.
+- New rows follow the stock rows in mod order (dependencies first, then mod ID) and in file order within a mod. The table holds at most 255 rows because the server's `0x39` reply carries the row index in one byte. `content-row-map.json` lists each new row's index for the server.
+- The localized variants (`Data/Ascendancy.datcl64` and `Data/<language>/Ascendancy.*`) get the new rows with the English text.
+
+`PassiveSkills` is a [node table](#node-tables). It reaches the runtime cache only as [Atlas ascendancy nodes](#atlas-ascendancy-nodes-passiveskills) of such a row.
+
+### Atlas ascendancy nodes (`PassiveSkills`)
+
+A mod ascendancy can have its own nodes in the Atlas tree. Append them to `PassiveSkills` and ship the matching Atlas graph as a whole-file replacement of `Metadata/AtlasSkillGraphs/AtlasSkillGraph.psg` (`replaces`); LECE does not merge `.psg` files.
+
+```json
+"PassiveSkills": {
+  "append": [
+    { "key": "MyAsc_Wanderer_Start", "cloneFromId": "atlas_map_tier_1_3", "fields": { "Name": "Wanderer", "PassiveSkillGraphId": 45960, "AscendancyKey": "$ref:Ascendancy:MyAsc_Wanderer", "IsAscendancyStartingNode": true, "Stats": [] } },
+    { "key": "MyAsc_Wanderer_A1", "cloneFromId": "atlas_map_tier_1_3", "fields": { "Name": "First Step", "PassiveSkillGraphId": 45961, "AscendancyKey": "$ref:Ascendancy:MyAsc_Wanderer", "FlavourText": "Node text", "Stats": [] } }
+  ]
+}
+```
+
+A `PassiveSkills` patch follows these rules as soon as one appended row sets `AscendancyKey` to `$ref:Ascendancy:<key>`. Other `PassiveSkills` patches stay offline-only. The validators and the merger reject violations with `DAT038`:
+
+- The patch only appends; a `modify` entry is rejected. Every row sets `AscendancyKey` to `"$ref:Ascendancy:<key>"` of an `Ascendancy` row appended by the same mod or by a mod it depends on, directly or indirectly. Stock ascendancies cannot be referenced.
+- Clone a stock Atlas node with `cloneFromId` or `cloneFromRow`. The merged row keeps `SkillType` 1 (Atlas).
+- A patch can set only `Id`, `Name`, `Icon_DDSFile`, `FlavourText`, `PassiveSkillGraphId`, `AscendancyKey`, `IsAscendancyStartingNode`, `IsNotable`, `SkillType` (1), `SoundEffect`, `ReminderStrings`, the stat columns (`Stats`, `Stat1Value`–`Stat5Value`) and their hardmode variants (`NameHardmode`, `HasHardmodeAlternate`, `StatsHardmode`, `Stat1ValueHardmode`–`Stat5ValueHardmode`). Every other column must stay false, 0, `null` or empty in the merged row, whether the patch or the clone fills it. This excludes keystones, jewel sockets, masteries, Atlas groups and wormholes, buffs, granted skills, skill points, classes, cluster and anointment data. Stats only change the tooltip; the server applies the node's effect.
+- `Id` equals the entry key (omit it or repeat the key) and must not be used by a stock row or another mod.
+- `PassiveSkillGraphId` is required, from 1 to 65534 (the client reads 65535 as "no node") and unique across the stock trees and all mods. It must match the node in the shipped `.psg`. LECE checks only for collisions and does not reserve ranges. Keep a mod's graph ids stable across versions, because players' Atlas allocations store them.
+- Each ascendancy has exactly one row with `IsAscendancyStartingNode` and at most 128 rows. The largest 3.29.3d ascendancy has 104.
+- New rows follow the stock rows in mod order (dependencies first, then mod ID), and in file order within a mod. The localized variants get the new rows with the English text, as for `Ascendancy`.
+
+Waypoint installs such a patch and publishes the merged table to the runtime `.merged-cache` with the other rows of `content-row-map.json`. The server then needs the mod to join. The node layout and the wheels are verified on 3.29.3d only, and the merge does not check the client build, so do not ship such a patch for 3.29.3c. If another mod's `PassiveSkills` patch in the same merge is offline-only, the whole merge stays offline.
+
+### Atlas ascendancy frames (`PassiveSkillTreeUIArtAscendancy`)
+
+This table holds the start node art and node frames of an ascendancy wheel. The client draws every ascendancy with the stock `Default` row. For an ascendancy registered with `IAtlasAscendancyService`, the host uses the row whose `Id` equals the `AscendancyId` instead, both on the Atlas and in the ascendancy chooser. Without such a row it keeps `Default` and logs that once per ascendancy.
+
+```json
+"PassiveSkillTreeUIArtAscendancy": {
+  "append": [
+    { "key": "MyAsc_Wanderer", "cloneFromId": "Default", "fields": { "StartNode": "Art/2DArt/UIImages/InGame/MyAsc/Start", "NotableFrameNormal": "Art/2DArt/UIImages/InGame/MyAsc/NotableNormal" } }
+  ]
+}
+```
+
+The columns are `Id`, `StartNode`, then `Normal`, `CanAllocate`, `Active` and `Mask` for `PassiveFrame`, `NotableFrame` and `SocketFrame`. `StartNode` and the frames are sprite names (ship new ones with `spritePatches`); the masks are `.dds` paths.
+
+The validators and the merger reject violations of these rules with `DAT039`:
+
+- The table is append-only; a `modify` entry is rejected, so stock ascendancies keep their art.
+- Clone a stock row with `cloneFromId` or `cloneFromRow`. Columns the append does not set keep the template's values.
+- `Id` equals the entry key (omit it or repeat the key) and must not be used by a stock row or another mod. Use the ascendancy's `Id` as the key.
+- `StartNode` and the three passive and notable frames must not be empty. Masks and socket columns may be empty, as they are in `Default`.
+- The localized variants get the new rows with the English values.
+
 ### Node tables
 
-Node DAT patches are offline-only. Use `nativemods merge --stock <stock> --out <new-directory> <patch>` or AssetPipeline's `merge-dat-patches` to validate against stock and write the offline output. Use a new or empty standalone output directory. Each DAT patch file, including packaged and installed patches, must be at most 16 MiB and contain valid UTF-8 or BOM-marked UTF-16 or UTF-32. Edit each column of a stock node row at most once per merge; combine its array changes in a single `arrayOps` entry. Custom schemas may add lookup tables; the bundled node layouts must be preserved. The output is marked as offline and is not a runtime cache. The ClientExtender Waypoint library and `nativemods deploy` reject these declarations, and packages that ship a raw `.datc64` for a node table or one of its reference tables (`DAT033`), before installation; their deployable set still contains 79 appendable tables.
+Node DAT patches are offline-only, except [Atlas ascendancy nodes](#atlas-ascendancy-nodes-passiveskills). Use `nativemods merge --stock <stock> --out <new-directory> <patch>` or AssetPipeline's `merge-dat-patches` to validate against stock and write the offline output. Use a new or empty standalone output directory. Each DAT patch file, including packaged and installed patches, must be at most 16 MiB and contain valid UTF-8 or BOM-marked UTF-16 or UTF-32. Edit each column of a stock node row at most once per merge; combine its array changes in a single `arrayOps` entry. Custom schemas may add lookup tables; the bundled node layouts must be preserved. The output is marked as offline and is not a runtime cache. The ClientExtender Waypoint library and `nativemods deploy` reject these declarations, and packages that ship a raw `.datc64` or `.datcl64` for a node table or one of its reference tables (`DAT033`), before installation; their deployable set still contains 81 appendable tables, plus `PassiveSkills` for Atlas ascendancy nodes.
 
 `append` accepts `PassiveSkills`, `PassiveSkillMasteryGroups`, `PassiveSkillMasteryEffects`, `PassiveSkillOverrides`, `PassiveSkillTattoos`, `AlternatePassiveSkills`, `PassiveTreeExpansionSkills`, `MapDeviceRecipes`, `MapPins`, `MapConnections`, `PassiveJewelSlots`, `MemoryLineType`, `DelveRooms`, `LabyrinthSection`, `LabyrinthSectionLayout`, `PantheonPanelLayout`, `VillageShippingPorts`, `DeepwaterRooms`, `SanctumRoomTypes`, `SanctumRooms`, `IncursionRooms` and `DelveFeatures`. Use `$ref` for links between appended rows, such as a mastery group and its effects. Integer row references must point at stock rows of a known target table. Preserve `PassiveSkills.SkillType` and `AlternatePassiveSkills.PassiveType` by cloning: their engine enum values are not validated as row indices. Use `null` for an absent reference where the game permits it. A `MapConnections` row needs two map-pin references; cloning a row with a populated opaque array is rejected.
 
 Use 3.29.3d stock data for these layouts; other builds have not been qualified for offline node merging. An appended `PassiveSkills` row needs an explicit, unused nonzero `PassiveSkillGraphId`. For a static character or Atlas tree, this ID must match its separately supplied `.psg` entry. Expansion rows also depend on the appropriate table-driven cluster behavior and server support. Graph-enabled multiplayer is outside this offline workflow; the content row-map digest does not verify the mounted graph or jewel-distance data.
 
-Named `$lookup` requires a schema for the target table. The bundled schema cannot look up names in `Ascendancy`, `QuestFlags`, `PassiveSkillTattooTargetSets`, or `GrantedEffectsPerLevel`. Clone a row with a suitable stock link, use a verified stock row index, or supply a custom schema via `--schema`.
+Named `$lookup` requires a schema for the target table. The bundled schema cannot look up names in `QuestFlags`, `PassiveSkillTattooTargetSets`, or `GrantedEffectsPerLevel`. Clone a row with a suitable stock link, use a verified stock row index, or supply a custom schema via `--schema`.
 
 ### Mod Layouts (`Topologies`)
 

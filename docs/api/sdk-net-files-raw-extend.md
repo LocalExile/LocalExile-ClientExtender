@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `173`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `187`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -13,6 +13,20 @@
 
 | Type | Kind | Namespace | Summary |
 |---|---|---|---|
+| [`AtlasAscendancyUnavailable`](#atlasascendancyunavailable) | `enum` | `LocalExile.Client.Sdk` | Why native Atlas ascendancy wheels are not available (see `Reason`). |
+| [`AtlasTreeClickMode`](#atlastreeclickmode) | `enum` | `LocalExile.Client.Sdk` | Mode of the Atlas passive tree view when a node was clicked (the view's mode byte; 3.29.3d `view+0x17b8`). Values the host does not know are passed through unchanged. |
+| [`AtlasAscendancyDetachReason`](#atlasascendancydetachreason) | `enum` | `LocalExile.Client.Sdk` | Why an Atlas ascendancy wheel was detached (see `Detached`). |
+| [`AtlasAscendancyDefinition`](#atlasascendancydefinition) | `record` | `LocalExile.Client.Sdk` | Registration of one Atlas ascendancy wheel. |
+| [`AtlasAscendancyNode`](#atlasascendancynode) | `record` | `LocalExile.Client.Sdk` | One node of a resolved wheel. |
+| [`AtlasAscendancyWheelState`](#atlasascendancywheelstate) | `record` | `LocalExile.Client.Sdk` | What the wheel draws. The host applies the three sets as given and holds no allocation rules: it never derives one set from another, never checks links or points, and never adds the start node. |
+| [`AtlasAscendancyNodeClick`](#atlasascendancynodeclick) | `record` | `LocalExile.Client.Sdk` | Facts about a click on a wheel node. The stock Atlas staged nothing and sent nothing for it. |
+| [`IAtlasAscendancyWheel`](#iatlasascendancywheel) | `interface` | `LocalExile.Client.Sdk` | Handle to a registered Atlas ascendancy wheel. At most one wheel (across all mods) is shown at a time. |
+| [`AtlasAscendancyChooserCloseReason`](#atlasascendancychooserclosereason) | `enum` | `LocalExile.Client.Sdk` | Why a native ascendancy chooser closed (see `Closed`). |
+| [`AtlasAscendancyChooserRequest`](#atlasascendancychooserrequest) | `record` | `LocalExile.Client.Sdk` | What a native Atlas ascendancy chooser offers. |
+| [`AtlasAscendancyChoice`](#atlasascendancychoice) | `record` | `LocalExile.Client.Sdk` | The player's choice in a native ascendancy chooser (see `Confirmed`). |
+| [`IAtlasAscendancyChooser`](#iatlasascendancychooser) | `interface` | `LocalExile.Client.Sdk` | Handle to a native ascendancy chooser request (`ShowChooser`). At most one request (across all mods) is active; a new one replaces it. |
+| [`IAtlasAscendancyService`](#iatlasascendancyservice) | `interface` | `LocalExile.Client.Sdk` | Native Atlas ascendancy wheels: the stock passive tree view's ascendancy panel, attached to the Atlas passive tree and driven by mod-supplied state. |
+| [`NullAtlasAscendancyService`](#nullatlasascendancyservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback implementation of `IAtlasAscendancyService`; its handles are inert. |
 | [`AtlasWidgetKind`](#atlaswidgetkind) | `enum` | `LocalExile.Client.Sdk` | Kind of custom widget rendered in the central Atlas of Worlds boss-tracker area. |
 | [`AtlasBeaconOptions`](#atlasbeaconoptions) | `record` | `LocalExile.Client.Sdk` | Configuration for registering or updating a custom Central Atlas beacon widget. |
 | [`AtlasCounterOptions`](#atlascounteroptions) | `record` | `LocalExile.Client.Sdk` | Configuration for registering or updating a custom Central Atlas counter plaque widget. |
@@ -188,6 +202,391 @@
 | [`IRawMemory`](#irawmemory) | `interface` | `LocalExile.Client.Sdk.Raw` | Low-level raw memory, native call, and hook surface. Only accessible to mods that explicitly declare `rawAccess: true` in their manifest. |
 
 ## Namespace `LocalExile.Client.Sdk`
+
+### `AtlasAscendancyUnavailable`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+Why native Atlas ascendancy wheels are not available (see `Reason`).
+
+```csharp
+public enum AtlasAscendancyUnavailable
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | Wheels are available. |
+| `NotSupported = 1` | This host has no native wheel support (older host, simulated bridge, or the `NullAtlasAscendancyService`). |
+| `UnsupportedClientBuild = 2` | The running client build has no wheel addresses (only 3.29.3d is supported for now). |
+| `SignatureMismatch = 3` | A required client function or table no longer matches its expected bytes; nothing was hooked. |
+| `NativeSupportMissing = 4` | The native shim lacks a capability the wheel needs (for example the Atlas renderer skip for wheel controls). |
+| `Faulted = 5` | A native fault happened at runtime. Wheels are hidden and stay detached; clicks on wheel nodes are still swallowed so the stock Atlas never stages them. |
+| `Disposed = 6` | The host is shutting down. |
+
+---
+
+### `AtlasTreeClickMode`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+Mode of the Atlas passive tree view when a node was clicked (the view's mode byte; 3.29.3d `view+0x17b8`). Values the host does not know are passed through unchanged.
+
+```csharp
+public enum AtlasTreeClickMode: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Allocate = 0` | Normal mode: a click on an unallocated node allocates it. |
+| `Refund = 1` | Refund mode (Atlas refund points): a click refunds an allocated node. |
+| `GoldRespec = 2` | Gold respec mode: a click refunds an allocated node for gold. |
+
+---
+
+### `AtlasAscendancyDetachReason`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+Why an Atlas ascendancy wheel was detached (see `Detached`).
+
+```csharp
+public enum AtlasAscendancyDetachReason
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Hidden = 0` | The mod called `Hide` or disposed the handle. |
+| `ViewDestroyed = 1` | The Atlas tree view was destroyed while the session goes on. The handle stays shown with its state and the host attaches the wheel again (raising `Attached`) when a new view exists. |
+| `SessionEnded = 2` | Disconnect or character change. The host cleared the state and the handle is no longer shown; call `Show` again once the server sent the new character's state. Not raised when the client is back in an area within 1.5 seconds (see the remarks of `IAtlasAscendancyWheel`). |
+| `Unavailable = 3` | The service became unavailable (see `Reason`). |
+| `InvalidDefinition = 4` | The definition could not be resolved against the client data when the host tried to attach it (missing Ascendancy row, no start node in the Atlas graph, ...). `LastError` says why. Raised once per `Show` even if the wheel was never attached. |
+
+---
+
+### `AtlasAscendancyDefinition`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+Registration of one Atlas ascendancy wheel.
+
+```csharp
+public sealed record AtlasAscendancyDefinition(string AscendancyId, float? CentreX = null, float? CentreY = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string AscendancyId` | Id of the Ascendancy row the wheel shows (a mod-appended row, for example `"AtlasAsc_Cartographer"`). Its PassiveSkills rows (those whose `AscendancyKey` is this row) must be in the Atlas passive graph, one of them with `IsAscendancyStartingNode`. |
+| `float? CentreX = null` | Wheel centre in Atlas passive graph coordinates, or `null` for the host default. |
+| `float? CentreY = null` | Wheel centre in Atlas passive graph coordinates, or `null` for the host default (3.29.3d: 1500 units below the Atlas origin, live-checked to sit clear of the main tree, the origin's point label and the stock button on the wheel's edge). |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool ShowButton { get; init; }` | Whether the host adds the stock ascendancy button (the round button of the character tree's ascendancy panel) on the wheel's edge facing the Atlas origin. Clicking it opens or closes the wheel like in the character tree and raises `VisibleChanged`. Defaults to `false` (the mod opens the wheel through `Visible`). |
+
+---
+
+### `AtlasAscendancyNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+One node of a resolved wheel.
+
+```csharp
+public sealed record AtlasAscendancyNode(ushort GraphId, string RowId, bool IsStart)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ushort GraphId` | The node's Atlas passive graph id (`PassiveSkills.PassiveSkillGraphId`); the ids used in `AtlasAscendancyWheelState`. |
+| `string RowId` | The PassiveSkills row `Id`, for mapping to the mod's own node ids. |
+| `bool IsStart` | Whether this is the ascendancy start node (`IsAscendancyStartingNode`). |
+
+---
+
+### `AtlasAscendancyWheelState`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+What the wheel draws. The host applies the three sets as given and holds no allocation rules: it never derives one set from another, never checks links or points, and never adds the start node.
+
+```csharp
+public sealed record AtlasAscendancyWheelState(IReadOnlyCollection<ushort> Allocated, IReadOnlyCollection<ushort> Allocatable, IReadOnlyCollection<ushort> Refundable, long Tag = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyCollection<ushort> Allocated` | Graph ids drawn allocated. Include the start node to draw it allocated, as stock ascendancy trees do. |
+| `IReadOnlyCollection<ushort> Allocatable` | Graph ids drawn allocatable (frame, glow, "Click to allocate"); only consulted for ids not in `Allocated`. |
+| `IReadOnlyCollection<ushort> Refundable` | Graph ids the view treats as refundable in refund mode; only consulted for ids in `Allocated`. |
+| `long Tag = 0` | Opaque value echoed in `Tag` for clicks made while this state was drawn (for example the server revision). The host never compares tags; the last `Show` call wins. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static AtlasAscendancyWheelState Empty { get; }` | A state with nothing allocated, allocatable or refundable. |
+| `public int? PointsLeft { get; init; }` | Unspent points the host shows in its own box in the Atlas tree header, styled like the stock "Points Left" box and worded like the character tree's ascendancy counter ("{0} Ascendancy Points Left", client language). 0 is shown; `null` (the default) shows no box. The value is display only; the host never checks it. |
+
+---
+
+### `AtlasAscendancyNodeClick`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+Facts about a click on a wheel node. The stock Atlas staged nothing and sent nothing for it.
+
+```csharp
+public sealed record AtlasAscendancyNodeClick(AtlasAscendancyNode Node, bool WasAllocated, AtlasTreeClickMode Mode, long Tag)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `AtlasAscendancyNode Node` | The clicked node. |
+| `bool WasAllocated` | Whether the node was in `Allocated` of the drawn state. |
+| `AtlasTreeClickMode Mode` | The Atlas tree view's mode at the click; a refund belongs to `Refund` or `GoldRespec`. |
+| `long Tag` | The `Tag` of the drawn state. |
+
+---
+
+### `IAtlasAscendancyWheel`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+Handle to a registered Atlas ascendancy wheel. At most one wheel (across all mods) is shown at a time.
+
+> Threading: `Show`, `Hide`, `Visible` and `Dispose` may be called from any thread. The host takes a snapshot and applies it on the next game-thread frame drain, so a frame never mixes two states. Events are raised on the game thread from the frame drain, never from inside a native hook; exceptions thrown by handlers are caught and logged. Lifecycle: the host attaches the wheel to the Atlas passive tree view whenever the handle is shown and a view exists, re-applies `Visible` after every attach, and clears the state on disconnect or character change (`SessionEnded`). A reconnect or character change within 1.5 seconds counts as an area change: the wheel keeps its old state (for the choice window see `SessionEnded`). Ask the server for the state on every `AreaEntered`, and call `Hide` or ignore clicks until it answers. The host can add the stock open/close button (`ShowButton`) and a points box in the Atlas header (`PointsLeft`), and the stock ascendancy choice window (`ShowChooser`). Refusal messages and the rules for choosing or switching belong to the mod.
+
+```csharp
+public interface IAtlasAscendancyWheel: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `AtlasAscendancyDefinition Definition { get; }` | The definition this handle was registered with. |
+| `bool IsShown { get; }` | Whether this handle holds the single shown slot (a `Show` succeeded and no `Hide`, session end or dispose since). |
+| `bool IsAttached { get; }` | Whether the wheel is currently attached to a live Atlas passive tree view. |
+| `string? LastError { get; }` | The last problem with this wheel (data, conflict or fault), or `null`. Registration never throws for data. |
+| `IReadOnlyList<AtlasAscendancyNode> Nodes { get; }` | The wheel's nodes, resolved from the client data. Empty until the host first resolves the definition (at the latest when it attaches). |
+| `bool Visible { get; set; }` | Whether the wheel is open (drawn) while attached. The mod sets it, or the player toggles it with the stock button (`ShowButton`; the new value is then readable here and raised through `VisibleChanged`). Kept across re-attaches. Defaults to `true`. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<bool>? VisibleChanged` | Raised on the game thread when the player opened (`true`) or closed the wheel with the stock button. Not raised for changes the mod makes through `Visible`. |
+| `event Action<AtlasAscendancyNodeClick>? NodeClicked` | Raised when the player clicks a node of this wheel while it is attached. |
+| `event Action? Attached` | Raised after the wheel was attached to a view (also after every re-attach). |
+| `event Action<AtlasAscendancyDetachReason>? Detached` | Raised after the wheel was detached, or when an attach attempt failed (`InvalidDefinition`). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `bool Show(AtlasAscendancyWheelState state)` | Shows this wheel with `state`, or replaces the state if it is already shown. Ids not in `Nodes` are ignored. Returns: `false` if another wheel is shown, the handle is disposed or the service is unavailable (`LastError` says which); otherwise `true`. |
+| `void Hide()` | Removes the wheel from the view, clears its state and releases the shown slot. Idempotent. |
+
+---
+
+### `AtlasAscendancyChooserCloseReason`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+Why a native ascendancy chooser closed (see `Closed`).
+
+> Unreleased (Atlas ascendancy native chooser).
+
+```csharp
+public enum AtlasAscendancyChooserCloseReason
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Confirmed = 0` | The player confirmed an ascendancy; `Confirmed` was raised just before. The request is finished. |
+| `Cancelled = 1` | The player closed the window without confirming (its close button, "Choose Later", or the Atlas passive tree closed). With `ReopenWithAtlas` the request stays active and the window opens again the next time the player opens the Atlas passive tree; otherwise the request is finished. |
+| `Hidden = 2` | The mod disposed the handle, or another chooser request replaced it. |
+| `SessionEnded = 3` | Disconnect or character change. The request is finished; show a new one for the new character's state. Not raised when the client is back in an area within 1.5 seconds. A request that was waiting then stays active, and an open window ends with `Cancelled`, as if the player had closed it; dispose or replace the request. |
+| `Unavailable = 4` | The service or the native chooser became unavailable (see `SupportsNativeChooser`). |
+| `InvalidRequest = 5` | The request does not match the client data (for example an id that is not an Atlas Ascendancy row); `LastError` says why. The request is finished. |
+
+---
+
+### `AtlasAscendancyChooserRequest`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+What a native Atlas ascendancy chooser offers.
+
+> Unreleased (Atlas ascendancy native chooser). The host shows the stock "choose your Ascendancy class" window with these rows, over the Atlas passive tree. Confirming never sends the stock ascendancy packet; it raises `Confirmed` and the mod asks its server. Limit on 3.29.3d: the ids must be exactly the Atlas Ascendancy rows of the client data.
+
+```csharp
+public sealed record AtlasAscendancyChooserRequest(IReadOnlyList<string> AscendancyIds)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<string> AscendancyIds` | Ids of the Ascendancy rows to offer (mod-appended Atlas rows: `Character` null, as for `AscendancyId`). One to three entries (the stock window lays out at most three); the window shows them in the client's row order. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? CurrentId { get; init; }` | The ascendancy already chosen, or `null` for a first choice. When set, the window opens on this entry with its "Change" button (switching), like the stock window for an ascended character. |
+| `public bool CanChange { get; init; }` | Whether the player may confirm. `false` greys out the "Change" button and blocks "Ascend" (the stock "you cannot change" state). Defaults to `true`. |
+| `public string? Description { get; init; }` | The text on the window's info plate (instead of the stock "Choose your Ascendancy class..." line), for example the unlock condition or the price of a switch. `null` keeps the stock text. |
+| `public bool ReopenWithAtlas { get; init; }` | When the player cancels, open the window again the next time they open the Atlas passive tree (until the mod disposes the handle or the player confirms). Defaults to `false`: one appearance. |
+
+---
+
+### `AtlasAscendancyChoice`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+The player's choice in a native ascendancy chooser (see `Confirmed`).
+
+> Unreleased (Atlas ascendancy native chooser).
+
+```csharp
+public sealed record AtlasAscendancyChoice(string AscendancyId, AtlasTreeClickMode Mode)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string AscendancyId` | The Ascendancy row the player confirmed. |
+| `AtlasTreeClickMode Mode` | The Atlas passive tree's mode when the player confirmed; `GoldRespec` when the gold respec toggle in the Atlas header was on (a mod may use it to pick the payment for a switch). |
+
+---
+
+### `IAtlasAscendancyChooser`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+Handle to a native ascendancy chooser request (`ShowChooser`). At most one request (across all mods) is active; a new one replaces it.
+
+> Unreleased (Atlas ascendancy native chooser). The host opens the window when the Atlas passive tree is open (at once, or the next time the player opens it). Events are raised on the game thread from the frame drain; exceptions thrown by handlers are caught and logged. `Dispose` closes the window and may be called from any thread.
+
+```csharp
+public interface IAtlasAscendancyChooser: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `AtlasAscendancyChooserRequest Request { get; }` | The request this handle was created with. |
+| `bool IsActive { get; }` | Whether the request still waits for the player (not confirmed, closed for good, replaced or disposed). |
+| `bool IsOpen { get; }` | Whether the window is on screen now. |
+| `string? LastError { get; }` | The last problem with this request, or `null`. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action<AtlasAscendancyChoice>? Confirmed` | Raised when the player confirmed an ascendancy (before `Closed` with `Confirmed`). |
+| `event Action<AtlasAscendancyChooserCloseReason>? Closed` | Raised when the window closed or the request ended without being shown (see the reasons). |
+
+---
+
+### `IAtlasAscendancyService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+Native Atlas ascendancy wheels: the stock passive tree view's ascendancy panel, attached to the Atlas passive tree and driven by mod-supplied state.
+
+> Unreleased; requires a matching host and shim and, for now, client 3.29.3d. A mod built against an SDK with this member must declare a matching `sdkVersionRange`, because an older host has no `AtlasAscendancy` and the access fails with `MissingMethodException`. When `IsAvailable` is `false`, mods fall back to their own panel.
+
+```csharp
+public interface IAtlasAscendancyService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool IsAvailable { get; }` | Whether wheels can be shown on this host, client build and shim. |
+| `AtlasAscendancyUnavailable Reason { get; }` | Why `IsAvailable` is `false`; `None` when available. |
+| `bool SupportsNativeUi { get; }` | Whether the host draws the stock ascendancy button (`ShowButton`) and the header points box (`PointsLeft`) on this host and client build: their addresses and signatures are verified and the feature is enabled. Implies `IsAvailable`. |
+| `bool SupportsNativeChooser { get; }` | Whether the host shows the stock ascendancy choice window for Atlas ascendancies (`ShowChooser`) on this host and client build: addresses and signatures verified and the feature enabled. Implies `IsAvailable`. |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `event Action? AvailabilityChanged` | Raised on the game thread when `IsAvailable`, `Reason`, `SupportsNativeUi` or `SupportsNativeChooser` changes. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IAtlasAscendancyWheel Register(AtlasAscendancyDefinition definition)` | Registers a wheel. Never throws for data problems (they show up in `LastError`); when the service is unavailable the returned handle is inert. Returns: A handle; dispose it to remove the wheel. |
+| `IAtlasAscendancyChooser ShowChooser(AtlasAscendancyChooserRequest request)` | Asks the host to show the stock ascendancy choice window with `request` over the Atlas passive tree (now if the tree is open, else the next time the player opens it). Replaces an active request. Never throws for data problems (they close the handle with `InvalidRequest`). Returns: A handle; dispose it to withdraw the request and close the window. |
+
+---
+
+### `NullAtlasAscendancyService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasAscendancyTypes.cs`
+
+No-op fallback implementation of `IAtlasAscendancyService`; its handles are inert.
+
+```csharp
+public sealed class NullAtlasAscendancyService: IAtlasAscendancyService
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public static readonly NullAtlasAscendancyService Instance` | Singleton instance. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsAvailable { get; }` | — |
+| `public AtlasAscendancyUnavailable Reason { get; }` | — |
+| `public bool SupportsNativeUi { get; }` | — |
+| `public bool SupportsNativeChooser { get; }` | — |
+
+**Events:**
+
+| Event | Summary |
+|---|---|
+| `public event Action? AvailabilityChanged` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IAtlasAscendancyWheel Register(AtlasAscendancyDefinition definition)` | — |
+| `public static void ValidateDefinition(AtlasAscendancyDefinition definition)` | Checks the arguments the way every implementation of `Register` does. |
+| `public IAtlasAscendancyChooser ShowChooser(AtlasAscendancyChooserRequest request)` | — |
+| `public static void ValidateChooserRequest(AtlasAscendancyChooserRequest request)` | Checks the arguments the way every implementation of `ShowChooser` does. |
+
+---
 
 ### `AtlasWidgetKind`
 

@@ -2717,6 +2717,12 @@ NM_API uint32_t NM_CALL nm_atlas_cluster_get_marker_stat_id(void) {
     return atlas_cluster_get_marker_stat_id();
 }
 
+NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    atlas_set_renderer_skip_vtable(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(vtable)));
+    return NM_OK;
+}
+
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,
     const char* runtimeconfig_path_utf8,

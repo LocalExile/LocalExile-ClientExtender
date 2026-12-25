@@ -98,6 +98,12 @@ public interface INativeBridge : IDisposable
     /// <summary>Writes raw bytes to process (or simulated) memory.</summary>
     void WriteMemory(nint address, ReadOnlySpan<byte> data);
 
+    /// <summary>
+    /// Writes raw bytes only if the whole range is committed, writable memory; returns <c>false</c> instead of faulting.
+    /// Bridges that cannot check it return <c>false</c>.
+    /// </summary>
+    bool TryWriteMemory(nint address, ReadOnlySpan<byte> data) => false;
+
     /// <summary>Invokes a native symbol inside the SEH/C++ exception wall.</summary>
     nint InvokeNative(string symbolName, ReadOnlySpan<nint> args);
 
@@ -1680,14 +1686,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             NmStatus status;
             fixed (byte* pDest = destination)
             {
-                NmNativeCallDesc desc = default;
-                desc.TargetAddress = unchecked((ulong)memmove);
-                desc.ArgCount = 3;
-                desc.Args[0] = (ulong)pDest;
-                desc.Args[1] = unchecked((ulong)address);
-                desc.Args[2] = (ulong)destination.Length;
-                NmExceptionInfo exInfo = default;
-                status = _table->CallNativeGuarded(&desc, &exInfo);
+                status = CopyGuarded(memmove, (nint)pDest, address, destination.Length);
             }
 
             if (status == NmStatus.Ok)
@@ -1715,6 +1714,48 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
     private static readonly Lazy<nint> s_memmove = new(() =>
         NativeLibrary.TryLoad("ntdll.dll", out nint ntdll) && NativeLibrary.TryGetExport(ntdll, "memmove", out nint fn) ? fn : nint.Zero);
+
+    /// <inheritdoc/>
+    public bool TryWriteMemory(nint address, ReadOnlySpan<byte> data)
+    {
+        // Uncached, unlike the reads: writes are rare, and a page can be readable without being writable.
+        if (data.IsEmpty || !MemoryProbe.IsWritable(address, data.Length))
+        {
+            return false;
+        }
+
+        nint memmove = s_memmove.Value;
+        if (_table->CallNativeGuarded is not null && memmove != nint.Zero)
+        {
+            NmStatus status;
+            fixed (byte* pData = data)
+            {
+                status = CopyGuarded(memmove, address, (nint)pData, data.Length);
+            }
+
+            if (status is NmStatus.Ok or NmStatus.ErrGameException)
+            {
+                return status == NmStatus.Ok;
+            }
+
+            // Any other status means the shim refused the call itself (nothing ran).
+        }
+
+        data.CopyTo(new Span<byte>((void*)address, data.Length));
+        return true;
+    }
+
+    private NmStatus CopyGuarded(nint memmove, nint destination, nint source, int length)
+    {
+        NmNativeCallDesc desc = default;
+        desc.TargetAddress = unchecked((ulong)memmove);
+        desc.ArgCount = 3;
+        desc.Args[0] = unchecked((ulong)destination);
+        desc.Args[1] = unchecked((ulong)source);
+        desc.Args[2] = (ulong)length;
+        NmExceptionInfo exInfo = default;
+        return _table->CallNativeGuarded(&desc, &exInfo);
+    }
 
     /// <inheritdoc/>
     public void WriteMemory(nint address, ReadOnlySpan<byte> data)

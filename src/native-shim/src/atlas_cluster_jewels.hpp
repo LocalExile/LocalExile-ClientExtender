@@ -880,6 +880,15 @@ bool atlas_remove_all_guarded(size_t count, RemoveOne&& remove_one, IsValid&& is
     return all_ok;
 }
 
+// Returns true iff a graph control bound to the Atlas graph is the one that draws the Atlas tree. Controls with the skip
+// vtable (an ascendancy wheel on the tree) share the graph but must not take the cluster renderer over.
+constexpr bool atlas_tracks_renderer(uint64_t control_vtable, uint64_t skip_vtable) noexcept {
+    return skip_vtable == 0 || control_vtable != skip_vtable;
+}
+
+// Sets the control vtable that the SetGraph detour does not track as the Atlas renderer; 0 clears it.
+void atlas_set_renderer_skip_vtable(uint64_t vtable) noexcept;
+
 // Live Win64 hook lifecycle (fail-closed, gated on NM_BUILD_3_29_3D_328228).
 bool install_atlas_cluster_hooks(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks) noexcept;
 bool uninstall_atlas_cluster_hooks(HookEngine* hooks) noexcept;

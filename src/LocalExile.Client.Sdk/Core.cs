@@ -668,6 +668,9 @@ public interface IGameServices
     /// <summary>Custom Central Atlas beacons and counter plaques service (unreleased, requires matching SDK, host and shim).</summary>
     IAtlasWidgetService AtlasWidgets => NullAtlasWidgetService.Instance;
 
+    /// <summary>Native Atlas ascendancy wheels in the Atlas passive tree (unreleased, requires matching SDK, host and shim; 3.29.3d).</summary>
+    IAtlasAscendancyService AtlasAscendancy => NullAtlasAscendancyService.Instance;
+
     /// <summary>League category overrides for single parts of the client (unreleased, requires matching SDK, host and shim).</summary>
     ILeagueCategoryService LeagueCategory => NullLeagueCategoryService.Instance;
 

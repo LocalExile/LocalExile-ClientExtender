@@ -22,6 +22,13 @@ public sealed record PoeFmtMeshOptions
     public bool CenterBase { get; init; }
     public bool EmitAoWrapper { get; init; } = true;
     public bool DoubleSidedAlphaBackFaces { get; init; } = true;
+
+    /// <summary>
+    /// Declares BC7 instead of uncompressed RGBA8 for the normal, metallic-roughness and MASK/BLEND albedo textures
+    /// (a quarter of the size, slightly lossy). The <c>.mat</c> files and material bindings carry it, so
+    /// <see cref="GlbTextureWriter"/> writes the matching data; hand-made textures must be BC7 too.
+    /// </summary>
+    public bool Bc7Textures { get; init; }
 }
 
 public sealed record PoeMaterialTextureBinding(
@@ -42,7 +49,11 @@ public sealed record PoeMaterialTextureBinding(
     float MetallicFactor,
     float RoughnessFactor,
     float OcclusionStrength,
-    Vector3 EmissiveFactor);
+    Vector3 EmissiveFactor)
+{
+    /// <summary>The <c>.mat</c> declares BC7 for this material's normal, metallic-roughness and MASK/BLEND albedo textures.</summary>
+    public bool UseBc7 { get; init; }
+}
 
 public sealed record PoePbrMaterialSpec(
     string AlbedoPath,
@@ -216,7 +227,8 @@ public static class GlbToFmtConverter
             bool isAlphaMask = string.Equals(mat.AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase);
             bool needsAlphaChannel = isAlphaBlend || isAlphaMask;
             string texSuffix = needsAlphaChannel ? "rgba" : "dxt1";
-            string formatLabel = needsAlphaChannel ? "Uncompressed" : "DXT1";
+            string rgbaFormat = options.Bc7Textures ? "BC7" : "Uncompressed";
+            string formatLabel = needsAlphaChannel ? rgbaFormat : "DXT1";
             string albedoPath = $"{artBase}/textures/{options.ModelBaseName}_{cleanName}_{texSuffix}.dds";
             string matPath = $"{artBase}/textures/{options.ModelBaseName}_{cleanName}.mat";
             if (!materialOwners.TryAdd(matPath, mat) && materialOwners[matPath] != mat)
@@ -249,8 +261,9 @@ public static class GlbToFmtConverter
                     formatLabel,
                     metallicRoughnessPath: mrPath,
                     occlusionPath: occPath,
-                    emissivePath: emissivePath);
-                files[matPath] = PoeMeshHelpers.BuildMatJson(matSpec);
+                    emissivePath: emissivePath,
+                    normalFormat: rgbaFormat);
+                files[matPath] = PoeMeshHelpers.BuildMatJson(matSpec with { MetallicRoughnessFormat = rgbaFormat });
             }
 
             albedoPaths.Add(albedoPath);
@@ -275,7 +288,8 @@ public static class GlbToFmtConverter
                 mat.MetallicFactor,
                 mat.RoughnessFactor,
                 mat.OcclusionStrength,
-                mat.EmissiveFactor));
+                mat.EmissiveFactor)
+            { UseBc7 = options.Bc7Textures });
         }
 
         IReadOnlyList<PoeFmtAttachment> attachments = ReadAttachments(scene, gltfCenter, scale);
@@ -505,6 +519,9 @@ public static class PoeMeshHelpers
     /// <summary>
     /// Builds a PoE 3.29 v4 <c>.mat</c> JSON file (BOM-less UTF-16LE CRLF) with full PBR channels:
     /// albedo, tangent-space normal/roughness/AO, metallic-roughness, occlusion, emissive, and <c>MASK</c> alpha cutoff.
+    /// The emissive map of an <c>OPAQUE</c> or <c>MASK</c> material becomes the <c>Glow_TEX</c> of the stock
+    /// <c>GlowAdd.fxgraph</c>, scaled by the strongest channel of the emissive factor (the graph takes no tint). A
+    /// <c>BLEND</c> material gets no glow.
     /// </summary>
     public static byte[] BuildMatJson(PoePbrMaterialSpec spec)
     {
@@ -620,30 +637,11 @@ public static class PoeMeshHelpers
             });
         }
 
-        if (!string.IsNullOrWhiteSpace(spec.EmissivePath))
+        // DielectricSpecGloss has no emissive input, so a parameter there is ignored; the stock glow is a graph of its own.
+        bool hasGlow = !isAlphaBlend && !string.IsNullOrWhiteSpace(spec.EmissivePath);
+        if (hasGlow)
         {
             textures.Add(new { filename = spec.EmissivePath, format = spec.EmissiveFormat, count = 1 });
-            customParams.Add(new
-            {
-                name = "Emissive_TEX",
-                parameters = new object[]
-                {
-                    new { path = spec.EmissivePath, format = spec.EmissiveFormat, srgb = true },
-                    new { value = "SamplerDynamicWrap" },
-                },
-            });
-        }
-
-        if (!string.IsNullOrWhiteSpace(spec.EmissivePath) || emissiveFactor.LengthSquared() > 1e-6f)
-        {
-            customParams.Add(new
-            {
-                name = "EmissiveFactor",
-                parameters = new object[]
-                {
-                    new { value = new[] { emissiveFactor.X, emissiveFactor.Y, emissiveFactor.Z } },
-                },
-            });
         }
 
         if (isAlphaMask)
@@ -672,6 +670,33 @@ public static class PoeMeshHelpers
         }
 
         graphs.Add(dielectricGraph);
+        if (hasGlow)
+        {
+            graphs.Add(new
+            {
+                parent = "Metadata/Materials/GlowAdd.fxgraph",
+                custom_parameters = new object[]
+                {
+                    new
+                    {
+                        name = "Glow_MULT1",
+                        parameters = new object[]
+                        {
+                            new { value = MathF.Max(emissiveFactor.X, MathF.Max(emissiveFactor.Y, emissiveFactor.Z)) },
+                        },
+                    },
+                    new
+                    {
+                        name = "Glow_TEX",
+                        parameters = new object[]
+                        {
+                            new { path = spec.EmissivePath, format = spec.EmissiveFormat, srgb = true },
+                            new { value = "SamplerDynamicWrap" },
+                        },
+                    },
+                },
+            });
+        }
 
         object defaultGraph = isAlphaBlend
             ? new { version = 3, shader_group = new[] { "Material" } }
