@@ -794,8 +794,19 @@ public sealed class Lece160AssetPipelineTests
         Assert.DoesNotContain("_flat_normal.dds", matJson, StringComparison.Ordinal);
         Assert.Contains("MetallicRoughness_TEX", matJson, StringComparison.Ordinal);
         Assert.Contains("Occlusion_TEX", matJson, StringComparison.Ordinal);
-        Assert.Contains("Emissive_TEX", matJson, StringComparison.Ordinal);
+        JsonElement glow = Assert.Single(doc.RootElement.GetProperty("graphinstances").EnumerateArray(),
+            g => g.GetProperty("parent").GetString() == "Metadata/Materials/GlowAdd.fxgraph").GetProperty("custom_parameters");
+        Assert.Equal("Glow_MULT1", glow[0].GetProperty("name").GetString());
+        Assert.Equal(0.9, glow[0].GetProperty("parameters")[0].GetProperty("value").GetDouble(), precision: 3);
+        Assert.Equal("Glow_TEX", glow[1].GetProperty("name").GetString());
+        Assert.EndsWith("relic_pbr_mat_emissive.dds", glow[1].GetProperty("parameters")[0].GetProperty("path").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Emissive_TEX", matJson, StringComparison.Ordinal);
         Assert.Contains("AlphaCutoff", matJson, StringComparison.Ordinal);
+
+        string blendJson = Encoding.Unicode.GetString(PoeMeshHelpers.BuildMatJson(
+            new PoePbrMaterialSpec("Art/a.dds", "Art/n.dds", AlphaMode: "BLEND", EmissivePath: "Art/e.dds", EmissiveFactor: Vector3.One)));
+        Assert.DoesNotContain("GlowAdd", blendJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("Art/e.dds", blendJson, StringComparison.Ordinal);
 
         // Also test RgbaImage.PackNormalRoughnessAo channel packing
         RgbaImage normalImg = RgbaImage.CreateSolid(4, 4, 200, 100, 255, 255);
@@ -2211,6 +2222,7 @@ public sealed class Lece160AssetPipelineTests
     [InlineData("\"baseColorTexture\": { \"index\": 0 }", "\"baseColorTexture\": { \"index\": 0, \"texCoord\": 1 }", "TEXCOORD_1+")]
     [InlineData("\"baseColorTexture\": { \"index\": 0 }", "\"baseColorTexture\": { \"index\": 0, \"extensions\": { \"KHR_texture_transform\": { \"scale\": [2, 2] } } }", "KHR_texture_transform")]
     [InlineData("\"baseColorTexture\": { \"index\": 0 }", "\"baseColorFactor\": [1, 0.5, 1, 1], \"baseColorTexture\": { \"index\": 0 }", "baseColorFactor")]
+    [InlineData("\"emissiveTexture\"", "\"unusedTexture\"", "emissiveFactor but no emissive map")]
     public void GlbTextureWriter_WarnsAboutMappingAndFactorItDoesNotApply(string before, string after, string expected)
     {
         GlbScene scene = GlbParser.Parse(ReplaceGlbJson(BuildSyntheticPbrGlb(), before, after));
@@ -2520,13 +2532,11 @@ public sealed class Lece160AssetPipelineTests
             JsonElement customParams = doc.RootElement.GetProperty("graphinstances")[1].GetProperty("custom_parameters");
             float matAlpha = customParams.EnumerateArray().Single(p => p.GetProperty("name").GetString() == "AlphaCutoff").GetProperty("parameters")[0].GetProperty("value").GetSingle();
             float matMetal = customParams.EnumerateArray().Single(p => p.GetProperty("name").GetString() == "MetallicFactor").GetProperty("parameters")[0].GetProperty("value").GetSingle();
-            JsonElement matEmissive = customParams.EnumerateArray().Single(p => p.GetProperty("name").GetString() == "EmissiveFactor").GetProperty("parameters")[0].GetProperty("value");
-            float expectedEmissive = Math.Clamp(raw, 0f, 16f);
+            JsonElement glowParams = doc.RootElement.GetProperty("graphinstances")[2].GetProperty("custom_parameters");
+            float matGlow = glowParams.EnumerateArray().Single(p => p.GetProperty("name").GetString() == "Glow_MULT1").GetProperty("parameters")[0].GetProperty("value").GetSingle();
             Assert.Equal(expectedUnit, matAlpha, precision: 3);
             Assert.Equal(expectedUnit, matMetal, precision: 3);
-            Assert.Equal(expectedEmissive, matEmissive[0].GetSingle(), precision: 3);
-            Assert.Equal(0.2f, matEmissive[1].GetSingle(), precision: 3);
-            Assert.Equal(expectedEmissive, matEmissive[2].GetSingle(), precision: 3);
+            Assert.Equal(Math.Max(0.2f, Math.Clamp(raw, 0f, 16f)), matGlow, precision: 3); // the strongest channel, each clamped to 0..16
         }
         finally
         {
@@ -3433,7 +3443,7 @@ public sealed class Lece160AssetPipelineTests
         return ms.ToArray();
     }
 
-    private static byte[] BuildSyntheticPbrGlb() => BuildSyntheticPbrGlb("pbr_mat", null, null);
+    internal static byte[] BuildSyntheticPbrGlb() => BuildSyntheticPbrGlb("pbr_mat", null, null);
 
     /// <param name="images">Per image slot (0 base colour, 1 normal, 2 MR, 3 occlusion, 4 emissive): bytes, or null for a 2x2 PNG.</param>
     /// <param name="mimes">Per image slot MIME type, or null for image/png.</param>

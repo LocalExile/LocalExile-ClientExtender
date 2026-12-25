@@ -342,7 +342,8 @@ public static class DualModPackageValidator
                 if (virtualPath.Equals(".offline-node-dat", StringComparison.OrdinalIgnoreCase) ||
                     // Also covers the localized Data/<Language>/ layout the host reads first.
                     (virtualPath.StartsWith("Data/", StringComparison.OrdinalIgnoreCase) &&
-                     virtualPath.EndsWith(".datc64", StringComparison.OrdinalIgnoreCase) &&
+                     (virtualPath.EndsWith(".datc64", StringComparison.OrdinalIgnoreCase) ||
+                      virtualPath.EndsWith(".datcl64", StringComparison.OrdinalIgnoreCase)) &&
                      Dat64SchemaRegistry.IsOfflineOnlyTable(Path.GetFileNameWithoutExtension(virtualPath))))
                 {
                     diagnostics.Add(new(DiagnosticSeverity.Error, "DAT033",
@@ -1155,7 +1156,8 @@ public static class DualModPackageValidator
 
         foreach (var (rawTableName, tablePatch) in doc.Tables)
         {
-            if (Dat64SchemaRegistry.IsOfflineOnlyTable(rawTableName))
+            // Atlas ascendancy nodes are the one PassiveSkills patch Waypoint installs; DAT038 checks them below.
+            if (Dat64SchemaRegistry.IsOfflineOnlyPatch(rawTableName, tablePatch))
             {
                 diagnostics.Add(new(DiagnosticSeverity.Error, "DAT033",
                     $"Table '{rawTableName}' is supported only by the standalone DAT merger; Waypoint cannot install it.", filePath));
@@ -1184,6 +1186,24 @@ public static class DualModPackageValidator
             }
 
             string canonicalName = tableSchema.Name;
+
+            if (AscendancyAppendRules.IsAscendancyTable(canonicalName))
+            {
+                foreach (string error in AscendancyAppendRules.Validate(tablePatch, tableSchema))
+                    diagnostics.Add(new(DiagnosticSeverity.Error, AscendancyAppendRules.DiagnosticCode, error, filePath));
+            }
+
+            if (AscendancyArtAppendRules.IsAscendancyArtTable(canonicalName))
+            {
+                foreach (string error in AscendancyArtAppendRules.Validate(tablePatch, tableSchema))
+                    diagnostics.Add(new(DiagnosticSeverity.Error, AscendancyArtAppendRules.DiagnosticCode, error, filePath));
+            }
+
+            if (AscendancyNodeAppendRules.IsAscendancyNodePatch(canonicalName, tablePatch))
+            {
+                foreach (string error in AscendancyNodeAppendRules.Validate(tablePatch, tableSchema))
+                    diagnostics.Add(new(DiagnosticSeverity.Error, AscendancyNodeAppendRules.DiagnosticCode, error, filePath));
+            }
 
             if (tablePatch.Append.Count > 0)
             {

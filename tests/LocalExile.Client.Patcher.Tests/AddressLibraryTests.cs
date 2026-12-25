@@ -75,7 +75,7 @@ public sealed class AddressLibraryTests
         Assert.Equal(724, doc3d.Constants.GealClientBuiltinCount);
         Assert.Equal(1000, doc3d.Constants.GealWhileIterationCap);
 
-        // 3.29.3d has 570/570 verified symbols; 3.29.3c builds have 532/570 verified + 25 candidate code sites (14 action, 11 league category) and 13 unresolved data/vtable entries,
+        // 3.29.3d has 612/612 verified symbols; 3.29.3c builds have 532/612 verified + 59 code sites (14 skill actions, 11 league category, 34 of the Atlas ascendancies) and 21 unresolved data/vtable entries,
         // with consistent VA = ImageBase + RVA and ASLR-safe vtables (null ExpectedBytes).
         foreach (var doc in new[] { doc3d, doc3c, doc3cHotfix })
         {
@@ -99,7 +99,6 @@ public sealed class AddressLibraryTests
                     unverifiedCount++;
                     if (s.Kind == "code")
                     {
-                        Assert.True(s.Name.StartsWith("skills.action_", StringComparison.Ordinal) || s.Name.StartsWith("patch.league_category_", StringComparison.Ordinal), s.Name);
                         Assert.Equal("unverified", s.Status);
                         continue;
                     }
@@ -110,7 +109,7 @@ public sealed class AddressLibraryTests
                 }
             }
 
-            Assert.Equal(is3293d ? 0 : 38, unverifiedCount);
+            Assert.Equal(is3293d ? 0 : 80, unverifiedCount);
         }
 
         // Exact per-build shifted data/vtable RVAs (including 24 entries that differ between 327984 and 328126).

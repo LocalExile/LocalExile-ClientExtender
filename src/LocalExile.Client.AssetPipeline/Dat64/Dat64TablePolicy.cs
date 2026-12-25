@@ -10,7 +10,14 @@ public enum Dat64Hash16Policy { None, FoldMurmur2SeedC58F1A7BUnique, FoldMurmur2
 public sealed record Dat64TablePolicy
 {
     public Dat64RowIndexWidth RowIndexWidth { get; private init; }
-    public int MaxTotalRows => RowIndexWidth == Dat64RowIndexWidth.U32 ? int.MaxValue : ushort.MaxValue;
+
+    /// <summary>Total row limit below the index width, set when another consumer stores the row index in fewer bits.</summary>
+    public int? RowCap { get; private init; }
+
+    /// <summary>Why <see cref="RowCap"/> applies; shown in merge errors.</summary>
+    public string? RowCapReason { get; private init; }
+
+    public int MaxTotalRows => RowCap ?? (RowIndexWidth == Dat64RowIndexWidth.U32 ? int.MaxValue : ushort.MaxValue);
     public Dat64Hash32Policy Hash32 { get; private init; }
     public bool IsUniqueHash32 { get; private init; }
     public Dat64Hash16Policy Hash16 { get; private init; }
@@ -74,6 +81,11 @@ public sealed record Dat64TablePolicy
         Register(new() { EnumColumn = "SkillTotemsKey", CompositeUniqueColumns = ["SkillTotemsKey", "TotemSkinId"] }, "SkillTotemVariations");
         Register(new() { EnumColumn = "SkillMinesKey", CompositeUniqueColumns = ["SkillMinesKey", "__col1"] }, "SkillMineVariations");
         Register(new() { ArrayMaxLengths = new Dictionary<string, int> { ["ProjectileArt"] = 4 } }, "SkillArtVariations");
+        Register(new()
+        {
+            RowCap = AscendancyAppendRules.MaxTotalRows,
+            RowCapReason = "the server's 0x39 ascendancy reply carries the row index as one byte",
+        }, AscendancyAppendRules.TableName);
 
         const Dat64Hash32Policy content = Dat64Hash32Policy.Murmur2Utf8SeedC58F1A7B;
         const Dat64Hash16Policy fold = Dat64Hash16Policy.FoldMurmur2SeedC58F1A7BUnique;
@@ -110,7 +122,7 @@ public static class Dat64TableClassification
     private static readonly FrozenSet<string> CosmeticTables = new[]
     {
         "ClientStrings", "ClientStrings2", "SoundEffects", "Music", "MinimapIcons", "BuffVisualSetEntries",
-        "MiscEffectPacks", "NPCTalk", "FlavourText",
+        "MiscEffectPacks", "NPCTalk", "FlavourText", AscendancyArtAppendRules.TableName,
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenSet<string> CosmeticColumns = new[]

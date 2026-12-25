@@ -890,7 +890,7 @@ public static class LeceCacheBridge
                     string full = ResolveModFile(modDir, rel, manifest.NativeClient.PayloadDir)
                         ?? throw new FileNotFoundException($"Enabled mod '{manifest.Id}' declares missing datPatch '{rel}'.");
                     DatPatchDocument doc = DatPatchDocument.LoadFromFile(full);
-                    if (doc.Tables.Keys.FirstOrDefault(Dat64SchemaRegistry.IsOfflineOnlyTable) is { } offlineTable)
+                    if (doc.Tables.FirstOrDefault(table => Dat64SchemaRegistry.IsOfflineOnlyPatch(table.Key, table.Value)).Key is { } offlineTable)
                     {
                         throw new InvalidDataException(
                             $"DAT patch '{rel}' from enabled mod '{manifest.Id}' declares offline-only table '{offlineTable}'.");

@@ -3330,6 +3330,10 @@ NM_API nm_status_t NM_CALL nm_atlas_cluster_set_marker_stat_id(uint32_t stat_id)
 /* Returns 0 when uninitialized or when the marker stat ID is disabled. */
 NM_API uint32_t    NM_CALL nm_atlas_cluster_get_marker_stat_id(void);
 
+/* Graph controls with this vtable are not tracked as the Atlas tree's renderer when they are bound to the Atlas graph
+ * (an ascendancy wheel placed on the tree). NULL clears it. Optional export: resolve it by name. */
+NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable);
+
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,

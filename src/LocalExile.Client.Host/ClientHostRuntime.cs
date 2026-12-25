@@ -292,6 +292,9 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Custom Central Atlas beacons and counter plaques service (unreleased).</summary>
     public AtlasWidgetService AtlasWidgets { get; }
 
+    /// <summary>Native Atlas ascendancy wheels (unreleased; 3.29.3d).</summary>
+    public AtlasAscendancyService AtlasAscendancy { get; }
+
     /// <summary>League category overrides for single parts of the client (unreleased).</summary>
     public LeagueCategoryService LeagueCategory { get; }
 
@@ -350,6 +353,7 @@ public sealed class ClientHostRuntime : IDisposable
         Input = new InputService(_bridge, Keybinds);
         Screens.AttachInput(Input);
         _inputOptionsRows = InputOptionsKeybindRows.TryInstall(_bridge, Addresses, Keybinds, Log, Input);
+        AtlasAscendancy = new AtlasAscendancyService(_bridge, Addresses, Log, id => DatTables.GetClientString(id));
         Hover = new HoverService(_bridge, Ui);
         Camera = new CameraService(_bridge);
         Tooltips = new TooltipService(_bridge, Ui, FileOverlayService, Hover);
@@ -949,6 +953,7 @@ public sealed class ClientHostRuntime : IDisposable
         StackExtension.HandleDisconnected();
         Toasts.HandleDisconnected();
         Tooltips.HandleDisconnected();
+        AtlasAscendancy.HandleDisconnected();
         Lifecycle.RaiseDisconnected(reason);
     }
 
@@ -1111,6 +1116,7 @@ public sealed class ClientHostRuntime : IDisposable
         Audio.TickSpatialChannels();
         Lifecycle.RaiseFrame(deltaSeconds);
         Loader.TickAllMods(deltaSeconds);
+        AtlasAscendancy.Tick();
         Ui.TickCustomControls(deltaSeconds);
         Rulesets.NotifyFrame(deltaSeconds);
         StartupChatBanner.Tick();
@@ -1396,6 +1402,7 @@ public sealed class ClientHostRuntime : IDisposable
         Player.Dispose();
         Buffs.Dispose();
         AtlasWidgets.Dispose();
+        AtlasAscendancy.Dispose();
         LeagueCategory.Dispose();
         World.Dispose();
         Stats.Dispose();

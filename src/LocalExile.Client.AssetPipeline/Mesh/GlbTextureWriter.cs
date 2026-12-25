@@ -14,7 +14,8 @@ public sealed record GlbTextureSet(IReadOnlyList<KeyValuePair<string, DdsOutput>
 /// <see cref="GlbToSmdConverter"/> bundle name, from the GLB's embedded images: albedo (BC1, or RGBA8 for MASK/BLEND
 /// materials), the packed <c>NormalGlossAO_TEX</c> (normal + roughness + occlusion via
 /// <see cref="RgbaImage.PackNormalRoughnessAo"/>, or the shared flat normal), metallic-roughness (RGBA8), occlusion (BC4)
-/// and emissive (BC1). Formats match the ones the <c>.mat</c> declares (<see cref="PoePbrMaterialSpec"/> defaults).
+/// and emissive (BC1). A binding with <see cref="PoeMaterialTextureBinding.UseBc7"/> gets BC7 where this list says RGBA8.
+/// Formats match the ones the <c>.mat</c> declares.
 /// Nothing is written to disk, so a caller can convert everything before writing anything.
 /// The GLB parser supplies PNG images from BIN buffer views, not file or data URIs. Decoding runs in process
 /// after checking the PNG header. See <see cref="GlbTextureSet.Warnings"/> for skipped images, including
@@ -43,13 +44,38 @@ public static class GlbTextureWriter
         GlbScene scene,
         IReadOnlyList<PoeMaterialTextureBinding> bindings,
         string flatNormalPath,
-        long maxTotalPixels = 0)
+        long maxTotalPixels = 0) =>
+        BuildMaterialTextures(scene, bindings, flatNormalPath, maxTotalPixels, maxTextureSize: 0);
+
+    /// <summary>
+    /// <see cref="BuildMaterialTextures(GlbScene, IReadOnlyList{PoeMaterialTextureBinding}, string, long)"/> with a limit
+    /// on the size of the written textures.
+    /// </summary>
+    /// <param name="scene">The parsed GLB the bundle was converted from.</param>
+    /// <param name="bindings">The bundle's <c>MaterialBindings</c>.</param>
+    /// <param name="flatNormalPath">The bundle's <c>FlatNormalTexturePath</c>.</param>
+    /// <param name="maxTotalPixels">Pixel budget; 0 means <see cref="DefaultMaxTotalPixels"/>.</param>
+    /// <param name="maxTextureSize">Longest side of a written texture (at least 4), or 0 to keep the source size. A larger
+    /// image is area-averaged down, keeping its aspect ratio; a side that was a multiple of 4 stays one, as block
+    /// compression needs.</param>
+    public static GlbTextureSet BuildMaterialTextures(
+        GlbScene scene,
+        IReadOnlyList<PoeMaterialTextureBinding> bindings,
+        string flatNormalPath,
+        long maxTotalPixels,
+        int maxTextureSize)
     {
         ArgumentNullException.ThrowIfNull(scene);
         ArgumentNullException.ThrowIfNull(bindings);
         ArgumentException.ThrowIfNullOrEmpty(flatNormalPath);
         flatNormalPath = VirtualPath(flatNormalPath);
         ArgumentOutOfRangeException.ThrowIfNegative(maxTotalPixels);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxTextureSize);
+        if (maxTextureSize is > 0 and < 4)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxTextureSize), maxTextureSize, "Use 0 (no limit) or at least 4.");
+        }
+
         if (maxTotalPixels == 0)
         {
             maxTotalPixels = DefaultMaxTotalPixels;
@@ -72,7 +98,17 @@ public static class GlbTextureWriter
         for (int i = 0; i < scene.Materials.Count; i++)
         {
             GlbMaterial m = scene.Materials[i];
-            if (!(m.BaseColorImageIndex.HasValue || m.HasPbrMaps) || !usedMaterials.Contains(i))
+            if (!usedMaterials.Contains(i))
+            {
+                continue;
+            }
+
+            if (!m.EmissiveImageIndex.HasValue && m.EmissiveFactor != System.Numerics.Vector3.Zero)
+            {
+                warnings.Add($"GLB material #{i} has an emissiveFactor but no emissive map; it does not glow. Add an emissive image.");
+            }
+
+            if (!(m.BaseColorImageIndex.HasValue || m.HasPbrMaps))
             {
                 continue;
             }
@@ -133,6 +169,14 @@ public static class GlbTextureWriter
                 return;
             }
 
+            (int limitW, int limitH) = LimitSize(image.Width, image.Height, maxTextureSize);
+            if (limitW != image.Width || limitH != image.Height)
+            {
+                Spend((long)limitW * limitH, $"Downscaling '{path}' ({image.Width}x{image.Height})");
+                // Same rule as the mips: alpha weighs the colours only where it is opacity.
+                image = image.ResizeArea(limitW, limitH, weightByAlpha);
+            }
+
             // Count thin chains and partial blocks too. RGBA writes the mip itself; BC encodes a block buffer.
             long cost = 2048; // DDS headers and the embedded <=20px RGBA tail.
             int w = image.Width, h = image.Height;
@@ -147,7 +191,7 @@ public static class GlbTextureWriter
 
             Spend(cost, $"Converting '{path}' ({image.Width}x{image.Height})");
             // Only MASK/BLEND albedo uses alpha as opacity. Packed normals store roughness there.
-            files.Add(new(path, DdsTextureConverter.ConvertFromRgba(image, format, generateMipmaps: true, weightByAlpha)));
+            files.Add(new(path, DdsTextureConverter.ConvertFromRgba(image, format, generateMipmaps: true, weightByAlpha, bc7Mode5: !weightByAlpha)));
             sources.Add(path, source!);
             built.Add(path);
         }
@@ -158,6 +202,7 @@ public static class GlbTextureWriter
             ArgumentException.ThrowIfNullOrEmpty(b.MaterialPath, nameof(bindings));
             ArgumentException.ThrowIfNullOrEmpty(b.AlbedoPath, nameof(bindings));
             ArgumentException.ThrowIfNullOrEmpty(b.NormalPath, nameof(bindings));
+            PoeDdsFormat rgba = b.UseBc7 ? PoeDdsFormat.Bc7 : PoeDdsFormat.Rgba8;
             string mat = VirtualPath(b.MaterialPath);
             if (!doneMats.TryAdd(mat, b))
             {
@@ -171,7 +216,7 @@ public static class GlbTextureWriter
 
             bool alpha = string.Equals(b.AlphaMode, "MASK", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(b.AlphaMode, "BLEND", StringComparison.OrdinalIgnoreCase);
-            Add(b.AlbedoPath, b.BaseColorImageIndex, () => Image(b.BaseColorImageIndex), alpha ? PoeDdsFormat.Rgba8 : PoeDdsFormat.Bc1, alpha);
+            Add(b.AlbedoPath, b.BaseColorImageIndex, () => Image(b.BaseColorImageIndex), alpha ? rgba : PoeDdsFormat.Bc1, alpha);
 
             bool hasNormalInputs = b.NormalImageIndex.HasValue || b.MetallicRoughnessImageIndex.HasValue || b.OcclusionImageIndex.HasValue;
             bool isFlat = string.Equals(VirtualPath(b.NormalPath), flatNormalPath, StringComparison.OrdinalIgnoreCase);
@@ -183,7 +228,7 @@ public static class GlbTextureWriter
 
             if (isFlat)
             {
-                Add(b.NormalPath, "flat", () => RgbaImage.CreateFlatNormalGlossAo(64, 64), PoeDdsFormat.Rgba8, hasInput: () => true);
+                Add(b.NormalPath, "flat", () => RgbaImage.CreateFlatNormalGlossAo(64, 64), rgba, hasInput: () => true);
             }
             else
             {
@@ -192,13 +237,13 @@ public static class GlbTextureWriter
                     (b.NormalImageIndex, b.MetallicRoughnessImageIndex, b.OcclusionImageIndex,
                         b.NormalScale, b.RoughnessFactor, b.OcclusionStrength),
                     () => Pack(b, Image(b.NormalImageIndex), Image(b.MetallicRoughnessImageIndex), Image(b.OcclusionImageIndex), Spend),
-                    PoeDdsFormat.Rgba8,
+                    rgba,
                     hasInput: () => Image(b.NormalImageIndex) is not null || Image(b.MetallicRoughnessImageIndex) is not null || Image(b.OcclusionImageIndex) is not null);
             }
 
             if (b.MetallicRoughnessPath is { } mrPath)
             {
-                Add(mrPath, b.MetallicRoughnessImageIndex, () => Image(b.MetallicRoughnessImageIndex), PoeDdsFormat.Rgba8);
+                Add(mrPath, b.MetallicRoughnessImageIndex, () => Image(b.MetallicRoughnessImageIndex), rgba);
             }
 
             if (b.OcclusionPath is { } occPath)
@@ -206,9 +251,13 @@ public static class GlbTextureWriter
                 Add(occPath, b.OcclusionImageIndex, () => Image(b.OcclusionImageIndex), PoeDdsFormat.Bc4);
             }
 
-            if (b.EmissivePath is { } emPath)
+            if (b.EmissivePath is { } emPath && string.Equals(b.AlphaMode, "BLEND", StringComparison.OrdinalIgnoreCase))
             {
-                Add(emPath, b.EmissiveImageIndex, () => Image(b.EmissiveImageIndex), PoeDdsFormat.Bc1);
+                warnings.Add($"The emissive map '{emPath}' is not used: a BLEND material gets no glow. Use OPAQUE or MASK for the glowing part.");
+            }
+            else if (b.EmissivePath is not null)
+            {
+                Add(b.EmissivePath, b.EmissiveImageIndex, () => Image(b.EmissiveImageIndex), PoeDdsFormat.Bc1);
             }
         }
 
@@ -245,6 +294,7 @@ public static class GlbTextureWriter
         && SameOptionalPath(a.OcclusionPath, b.OcclusionPath)
         && SameOptionalPath(a.EmissivePath, b.EmissivePath)
         && string.Equals(a.AlphaMode, b.AlphaMode, StringComparison.OrdinalIgnoreCase)
+        && a.UseBc7 == b.UseBc7
         && a.BaseColorImageIndex == b.BaseColorImageIndex
         && a.NormalImageIndex == b.NormalImageIndex
         && a.MetallicRoughnessImageIndex == b.MetallicRoughnessImageIndex
@@ -294,6 +344,23 @@ public static class GlbTextureWriter
         // Non-finite or absurd glTF factors would give CPU-dependent bytes; keep them in a sane range.
         return RgbaImage.PackNormalRoughnessAo(n, mr, ao,
             Finite(b.RoughnessFactor, 0f, 1f, 1f), Finite(b.NormalScale, 0f, 16f, 1f), Finite(b.OcclusionStrength, 0f, 1f, 1f));
+    }
+
+    private static (int Width, int Height) LimitSize(int width, int height, int max)
+    {
+        int longest = Math.Max(width, height);
+        if (max == 0 || longest <= max)
+        {
+            return (width, height);
+        }
+
+        int Side(int side)
+        {
+            int scaled = (int)Math.Max(1, (((long)side * max) + (longest / 2)) / longest);
+            return side % 4 == 0 ? Math.Max(4, scaled / 4 * 4) : scaled;
+        }
+
+        return (Side(width), Side(height));
     }
 
     private static float Finite(float value, float min, float max, float fallback) =>

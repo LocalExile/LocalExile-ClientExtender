@@ -347,6 +347,11 @@ public sealed class Dat64SchemaRegistry
         "Topologies",
         // Live-verified 3.29.3d: 281 B, 4,545 stock rows (links MtxTypeGameSpecific to visual identities/effects/slots).
         "ItemisedVisualEffect",
+        // Live-verified 3.29.3d: a detached row (Character null, ClassNo 0) cloned from a stock ascendancy loads through
+        // login, character select, the Atlas and relog. Appends only, with the rules in AscendancyAppendRules.
+        AscendancyAppendRules.TableName,
+        // Start node and frame art for a mod's Atlas ascendancy wheel; the host looks its row up by ascendancy id.
+        AscendancyArtAppendRules.TableName,
         // Passive graph data, Atlas recipes and act map pins.
         "PassiveSkills",
         "PassiveSkillMasteryGroups",
@@ -391,6 +396,13 @@ public sealed class Dat64SchemaRegistry
     /// <summary>Whether a table is available for offline node-data tooling only.</summary>
     public static bool IsOfflineOnlyTable(string tableName) =>
         DatPatchMerger.IsNodeTable(tableName.Trim()) || ReferenceOnlyTables.Contains(tableName.Trim());
+
+    /// <summary>
+    /// Whether a table patch is available for offline node-data tooling only. Atlas ascendancy nodes
+    /// (<see cref="AscendancyNodeAppendRules"/>) are the one <c>PassiveSkills</c> patch that may reach the runtime cache.
+    /// </summary>
+    public static bool IsOfflineOnlyPatch(string tableName, DatTablePatch? patch) =>
+        IsOfflineOnlyTable(tableName) && !AscendancyNodeAppendRules.IsAscendancyNodePatch(tableName, patch);
 
     /// <summary>
     /// Closed tables that MUST NEVER accept appended rows in 3.29.3d
@@ -692,7 +704,7 @@ public sealed class Dat64SchemaRegistry
     /// Builds exact 3.29.3d stride-verified schemas for supplementary appendable tables:
     /// <c>ItemVisualEffect</c> (131 B, 336 stock rows), <c>DivinationCardStashTabLayout</c> (18 B, 470 stock rows),
     /// <c>HarvestCraftOptions</c> (112 B, 74 stock rows), <c>UniqueStashTypes</c> (53 B, 23 stock rows),
-    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), <c>NPCTextAudio</c> (127 B, 27,828 stock rows), and <c>Topologies</c> (48 B, 2,655 stock rows).
+    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), <c>NPCTextAudio</c> (127 B, 27,828 stock rows), <c>Topologies</c> (48 B, 2,655 stock rows), <c>Ascendancy</c> (141 B, 21 stock rows), and <c>PassiveSkillTreeUIArtAscendancy</c> (112 B, 15 stock rows).
     /// </summary>
     private static IReadOnlyList<Dat64TableSchema> BuildSupplementaryVerified329Schemas()
     {
@@ -871,6 +883,47 @@ public sealed class Dat64SchemaRegistry
                 (null, Dat64ColumnType.I32, false, false, false, null),
                 ("Orientations", Dat64ColumnType.I32, true, false, false, null),
                 ("Variant", Dat64ColumnType.I32, false, false, false, null)),
+
+            // 141 B, 21 stock rows. The client builds an ascendancy wheel per row; Character/ClassNo select the
+            // Labyrinth class choice, so appended rows stay detached (see AscendancyAppendRules).
+            Build(AscendancyAppendRules.TableName, 1,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("ClassNo", Dat64ColumnType.I32, false, false, false, null),
+                ("Character", Dat64ColumnType.ForeignRow, false, false, false, "Characters"),
+                ("CoordinateRect", Dat64ColumnType.String, false, false, false, null),
+                ("RGBFlavourTextColour", Dat64ColumnType.String, false, false, false, null),
+                ("Name", Dat64ColumnType.String, false, false, false, null),
+                ("FlavourText", Dat64ColumnType.String, false, false, false, null),
+                ("OGGFile", Dat64ColumnType.String, false, false, false, null),
+                ("PassiveTreeImage", Dat64ColumnType.String, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                ("BackgroundImage", Dat64ColumnType.String, false, false, false, null),
+                ("LeagueName", Dat64ColumnType.String, false, false, false, null),
+                ("LeagueFlavourText", Dat64ColumnType.String, false, false, false, null),
+                ("LeagueBackgroundImage", Dat64ColumnType.String, false, false, false, null),
+                ("LeaguePassiveTreeImage", Dat64ColumnType.String, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                ("LeagueIcon", Dat64ColumnType.String, false, false, false, null),
+                ("Disabled", Dat64ColumnType.Bool, false, false, false, null)),
+
+            // 112 B, 15 stock rows. Frames are sprite names, masks are .dds paths.
+            Build(AscendancyArtAppendRules.TableName, 1,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("StartNode", Dat64ColumnType.String, false, false, false, null),
+                ("PassiveFrameNormal", Dat64ColumnType.String, false, false, false, null),
+                ("PassiveFrameCanAllocate", Dat64ColumnType.String, false, false, false, null),
+                ("PassiveFrameActive", Dat64ColumnType.String, false, false, false, null),
+                ("PassiveFrameMask", Dat64ColumnType.String, false, false, false, null),
+                ("NotableFrameNormal", Dat64ColumnType.String, false, false, false, null),
+                ("NotableFrameCanAllocate", Dat64ColumnType.String, false, false, false, null),
+                ("NotableFrameActive", Dat64ColumnType.String, false, false, false, null),
+                ("NotableFrameMask", Dat64ColumnType.String, false, false, false, null),
+                ("SocketFrameNormal", Dat64ColumnType.String, false, false, false, null),
+                ("SocketFrameCanAllocate", Dat64ColumnType.String, false, false, false, null),
+                ("SocketFrameActive", Dat64ColumnType.String, false, false, false, null),
+                ("SocketFrameMask", Dat64ColumnType.String, false, false, false, null)),
         ];
     }
 }
