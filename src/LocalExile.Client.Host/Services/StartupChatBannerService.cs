@@ -252,9 +252,9 @@ public sealed class StartupChatBannerService : IDisposable
         }
 
         int clampedCount = Math.Max(0, activeModCount);
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"LECE v{ver} Initialized. {clampedCount} mod(s) loaded.");
+        return LeceText.IsZh
+            ? string.Create(CultureInfo.InvariantCulture, $"LECE v{ver} 已初始化，已加载 {clampedCount} 个模组。")
+            : string.Create(CultureInfo.InvariantCulture, $"LECE v{ver} Initialized. {clampedCount} mod(s) loaded.");
     }
 
     /// <summary>

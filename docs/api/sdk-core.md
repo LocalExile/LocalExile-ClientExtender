@@ -113,6 +113,8 @@ public sealed record ClientModManifest(string Id, string Name, string Version, s
 
 | Property | Summary |
 |---|---|
+| `public IReadOnlyDictionary<string, string>? LocalizedNames { get; init; }` | Optional display names by language tag (for example `zh-Hans`); the upstream `Name` stays the default. |
+| `public IReadOnlyDictionary<string, string>? LocalizedDescriptions { get; init; }` | Optional descriptions by language tag (for example `zh-Hans`); the upstream `Description` stays the default. |
 | `public IReadOnlyList<string>? OptionalDepends { get; init; }` | Optional soft dependency mod identifiers that load before this mod when present, without preventing load when absent (SDK 1.6.0+). |
 | `public IReadOnlyList<string>? Conflicts { get; init; }` | Optional mod identifiers that are incompatible with this mod (SDK 1.6.0+). |
 | `public IReadOnlyList<string>? LoadAfter { get; init; }` | Optional ordering hints requesting this mod to load after the listed mod identifiers when present (SDK 1.6.0+). |
@@ -132,6 +134,10 @@ public sealed record ClientModManifest(string Id, string Name, string Version, s
 |---|---|
 | `public static ClientModManifest LoadFromFile(string path)` | Reads and parses a `ClientModManifest` from a JSON file on disk. Returns: The parsed manifest. |
 | `public static ClientModManifest Parse(string json)` | Parses a `ClientModManifest` from JSON, supporting both flat client manifests and LocalExile dual-side `mod.json` files containing a `nativeClient` object. Returns: The parsed manifest. |
+| `public string DisplayNameFor(string? language)` | Returns the localized display name for a language tag, or the upstream English name when absent. |
+| `public string DescriptionFor(string? language)` | Returns the localized description for a language tag, or the upstream English description when absent. |
+| `public string? LocalizedName(string? language)` | Looks up a localized display name by exact tag, then by language prefix, without changing the upstream name. |
+| `public string? LocalizedDescription(string? language)` | Looks up a localized description by exact tag, then by language prefix, without changing the upstream description. |
 
 ---
 

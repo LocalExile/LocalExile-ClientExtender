@@ -324,7 +324,12 @@ public sealed class LoadedClientMod
         Profiler: Profiler.ToSnapshot(),
         Depends: Manifest.EffectiveDepends,
         OptionalDepends: Manifest.EffectiveOptionalDepends,
-        Conflicts: Manifest.EffectiveConflicts);
+        Conflicts: Manifest.EffectiveConflicts)
+    {
+        // The upstream name/description stay canonical; the host UI reads the display fields.
+        DisplayName = LeceModText.Name(Manifest),
+        DisplayDescription = LeceModText.Description(Manifest),
+    };
 }
 
 /// <summary>
@@ -823,7 +828,7 @@ public sealed class ClientModLoader : IDisposable
         }
 
         string modDataDir = _runtime.ResolveModDataDirectory(manifest.Id, fullDir);
-        var settingsService = new ModSettingsService(manifest.Id, manifest.Name, fullDir, modDataDir, _runtime.Log, _runtime.RefreshBuiltInModSettingsTab);
+        var settingsService = new ModSettingsService(manifest.Id, LeceModText.Name(manifest), fullDir, modDataDir, _runtime.Log, _runtime.RefreshBuiltInModSettingsTab);
         var loaded = new LoadedClientMod(manifest, fullDir, modDataDir, assemblyPath, generation, settingsService, reloadState);
 
         // Register loose payload directory if present.
@@ -1226,7 +1231,7 @@ public sealed class ClientModLoader : IDisposable
 
         string resolvedModDir = modDirectory ?? Environment.CurrentDirectory;
         string modDataDir = _runtime.ResolveModDataDirectory(manifest.Id, resolvedModDir);
-        var settingsService = new ModSettingsService(manifest.Id, manifest.Name, resolvedModDir, modDataDir, _runtime.Log, _runtime.RefreshBuiltInModSettingsTab);
+        var settingsService = new ModSettingsService(manifest.Id, LeceModText.Name(manifest), resolvedModDir, modDataDir, _runtime.Log, _runtime.RefreshBuiltInModSettingsTab);
         var loaded = new LoadedClientMod(manifest, resolvedModDir, modDataDir, null, generation, settingsService, reloadState)
         {
             Instance = instance,

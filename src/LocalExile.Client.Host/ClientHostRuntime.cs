@@ -141,6 +141,7 @@ public sealed class ClientHostRuntime : IDisposable
     private IDisposable? _customUiDrawableRenderer;
     private IDisposable? _hotReloadWatcherHandle;
     private IDisposable? _builtInModSettingsTabHandle;
+    private readonly LeceCjkFont _builtInSettingsCjkFont;
     private bool _started;
     private bool _disposed;
     private long _frameCount;
@@ -152,6 +153,9 @@ public sealed class ClientHostRuntime : IDisposable
     private readonly LinkedList<string?> _areaSendAttempts = new();
     private bool _warnedEffectiveAreaMismatch;
     private bool _isLiveConnected;
+
+    /// <summary>Test hook: the MCM mod entries exactly as the live registry-backed adapter reports them.</summary>
+    internal IReadOnlyList<McmModEntry> McmEntriesForTests => _mcmHostAdapter is null ? [] : _mcmHostAdapter.GetMods();
 
     internal bool IsDisposed => Volatile.Read(ref _disposed);
 
@@ -447,6 +451,7 @@ public sealed class ClientHostRuntime : IDisposable
             () => [.. Loader!.LoadedMods.Select(static m => $"{m.Manifest.Id} v{m.Manifest.Version} (gen={m.Generation})")],
             files: FileOverlayService,
             defaultIniPath: defaultOverlayIniPath);
+        _builtInSettingsCjkFont = new LeceCjkFont(Overlay, Log);
         FileOverlayService.AssetInvalidated += HandleOverlayTextureInvalidated;
         _customUiDrawableRenderer = Overlay.RegisterRenderer(
             "lece.ui.custom_drawables",
@@ -589,12 +594,26 @@ public sealed class ClientHostRuntime : IDisposable
                 _builtInModSettingsTabHandle = Overlay.RegisterTab(
                     new OverlayTabDescriptor(
                         Id: "lece.mod_settings",
-                        Label: "Mod Settings",
+                        Label: LeceText.T("Mod Settings", "模组设置"),
                         Group: "MODS",
                         Order: 50,
-                        Summary: "Auto-generated settings editor for loaded LECE mods",
+                        Summary: LeceText.T("Auto-generated settings editor for loaded LECE mods", "为已加载的 LECE 模组自动生成的设置编辑器"),
                         OwnerModId: "host"),
-                    ui => ModSettingsService.DrawModSettingsImGuiTab(ui, Mods));
+                    ui =>
+                    {
+                        bool pushed = _builtInSettingsCjkFont.Push(ui);
+                        try
+                        {
+                            ModSettingsService.DrawModSettingsImGuiTab(ui, Mods);
+                        }
+                        finally
+                        {
+                            if (pushed)
+                            {
+                                ui.PopFont();
+                            }
+                        }
+                    });
             }
         }
         else
@@ -1379,6 +1398,7 @@ public sealed class ClientHostRuntime : IDisposable
         _frameSub.Dispose();
         Interlocked.Exchange(ref _hotReloadWatcherHandle, null)?.Dispose();
         Interlocked.Exchange(ref _builtInModSettingsTabHandle, null)?.Dispose();
+        _builtInSettingsCjkFont.Dispose();
         lock (_mergedCacheGate)
         {
             Content.SetRowMap(null);
@@ -1457,10 +1477,10 @@ public sealed class ClientHostRuntime : IDisposable
                 McmSettingsSchema? schema = GetSettingsSchema(mod.Id);
                 list.Add(new McmModEntry(
                     Id: mod.Id,
-                    Name: string.IsNullOrWhiteSpace(mod.Name) ? mod.Id : mod.Name,
+                    Name: string.IsNullOrWhiteSpace(mod.DisplayNameOrName) ? mod.Id : mod.DisplayNameOrName,
                     Version: mod.Version,
                     Author: mod.Author,
-                    Description: mod.Description,
+                    Description: mod.DisplayDescriptionOrDescription,
                     ModDirectory: mod.ModDirectory,
                     ModDataDirectory: mod.ModDataDirectory,
                     Generation: mod.Generation,
