@@ -195,6 +195,9 @@ public static class EscapeMenuPatcher
     /// <summary>Display text shown on the Pause Menu button.</summary>
     public const string ModsButtonLabel = "Mods";
 
+    /// <summary>Optional host-UI caption; public ModsButtonLabel stays the upstream English const for API/ABI compatibility.</summary>
+    public static string LocalizedModsButtonLabel => LeceText.T(ModsButtonLabel, "模组");
+
     private static readonly Regex ExistingModsButtonPattern = new(
         @"\bid\s*=\s*lece_mods_button\s*;",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -631,7 +634,7 @@ public static class McmSettingsSchemaParser
         ArgumentNullException.ThrowIfNull(field);
         if (value is null)
         {
-            return "Value cannot be null.";
+            return LeceText.T("Value cannot be null.", "值不能为空。");
         }
 
         switch (field.Kind)
@@ -639,12 +642,12 @@ public static class McmSettingsSchemaParser
             case McmSettingKind.Bool:
                 return value.GetValueKind() is JsonValueKind.True or JsonValueKind.False
                     ? null
-                    : "Must be true or false.";
+                    : LeceText.T("Must be true or false.", "必须为 true 或 false。");
 
             case McmSettingKind.Integer:
                 if (!TryReadDouble(value, out double intNum) || !double.IsFinite(intNum) || Math.Floor(intNum) != intNum)
                 {
-                    return "Must be a whole integer.";
+                    return LeceText.T("Must be a whole integer.", "必须是整数。");
                 }
 
                 return ValidateRangeLimits(field, intNum);
@@ -652,7 +655,7 @@ public static class McmSettingsSchemaParser
             case McmSettingKind.Number:
                 if (!TryReadDouble(value, out double fltNum) || !double.IsFinite(fltNum))
                 {
-                    return "Must be a finite number.";
+                    return LeceText.T("Must be a finite number.", "必须是有限数值。");
                 }
 
                 return ValidateRangeLimits(field, fltNum);
@@ -660,18 +663,22 @@ public static class McmSettingsSchemaParser
             case McmSettingKind.String:
                 if (value.GetValueKind() != JsonValueKind.String)
                 {
-                    return "Must be text.";
+                    return LeceText.T("Must be text.", "必须是文本。");
                 }
 
                 string text = value.GetValue<string>();
                 if (field.MinLength is int minLen && text.Length < minLen)
                 {
-                    return string.Create(CultureInfo.InvariantCulture, $"Must be at least {minLen} character(s).");
+                    return LeceText.IsZh
+                        ? string.Create(CultureInfo.InvariantCulture, $"至少需要 {minLen} 个字符。")
+                        : string.Create(CultureInfo.InvariantCulture, $"Must be at least {minLen} character(s).");
                 }
 
                 if (field.MaxLength is int maxLen && text.Length > maxLen)
                 {
-                    return string.Create(CultureInfo.InvariantCulture, $"Must be at most {maxLen} character(s).");
+                    return LeceText.IsZh
+                        ? string.Create(CultureInfo.InvariantCulture, $"最多 {maxLen} 个字符。")
+                        : string.Create(CultureInfo.InvariantCulture, $"Must be at most {maxLen} character(s).");
                 }
 
                 return null;
@@ -681,7 +688,7 @@ public static class McmSettingsSchemaParser
                 if (field.EffectiveOptions.Count > 0 &&
                     !field.EffectiveOptions.Any(o => string.Equals(o.Value, choiceStr, StringComparison.Ordinal)))
                 {
-                    return $"'{choiceStr}' is not a valid option.";
+                    return LeceText.IsZh ? $"'{choiceStr}' 不是有效选项。" : $"'{choiceStr}' is not a valid option.";
                 }
 
                 return null;
@@ -689,7 +696,7 @@ public static class McmSettingsSchemaParser
             case McmSettingKind.Choices:
                 if (value is not JsonArray choiceArr)
                 {
-                    return "Must be an array of options.";
+                    return LeceText.T("Must be an array of options.", "必须是选项数组。");
                 }
 
                 if (field.EffectiveOptions.Count > 0)
@@ -699,7 +706,7 @@ public static class McmSettingsSchemaParser
                         string val = NodeToScalarString(item);
                         if (!field.EffectiveOptions.Any(o => string.Equals(o.Value, val, StringComparison.Ordinal)))
                         {
-                            return $"'{val}' is not a valid option.";
+                            return LeceText.IsZh ? $"'{val}' 不是有效选项。" : $"'{val}' is not a valid option.";
                         }
                     }
                 }
@@ -712,17 +719,17 @@ public static class McmSettingsSchemaParser
                     !TryReadDouble(pair[1], out double high) ||
                     !double.IsFinite(low) || !double.IsFinite(high))
                 {
-                    return "Must be a [low, high] numeric pair.";
+                    return LeceText.T("Must be a [low, high] numeric pair.", "必须是 [下限, 上限] 数值对。");
                 }
 
                 if (field.IsIntegerRange && (Math.Floor(low) != low || Math.Floor(high) != high))
                 {
-                    return "Range endpoints must be whole integers.";
+                    return LeceText.T("Range endpoints must be whole integers.", "范围端点必须为整数。");
                 }
 
                 if (low > high)
                 {
-                    return "Low bound cannot exceed high bound.";
+                    return LeceText.T("Low bound cannot exceed high bound.", "下限不能大于上限。");
                 }
 
                 return ValidateRangeLimits(field, low) ?? ValidateRangeLimits(field, high);
@@ -886,12 +893,16 @@ public static class McmSettingsSchemaParser
     {
         if (field.Min is double min && value < min)
         {
-            return string.Create(CultureInfo.InvariantCulture, $"Must be >= {min}.");
+            return LeceText.IsZh
+                ? string.Create(CultureInfo.InvariantCulture, $"必须 >= {min}。")
+                : string.Create(CultureInfo.InvariantCulture, $"Must be >= {min}.");
         }
 
         if (field.Max is double max && value > max)
         {
-            return string.Create(CultureInfo.InvariantCulture, $"Must be <= {max}.");
+            return LeceText.IsZh
+                ? string.Create(CultureInfo.InvariantCulture, $"必须 <= {max}。")
+                : string.Create(CultureInfo.InvariantCulture, $"Must be <= {max}.");
         }
 
         return null;
@@ -1259,10 +1270,10 @@ public sealed class LoaderMcmHostAdapter : IMcmHostAdapter, IDisposable
             string hostDataDir = ResolveDataDirectory(HostModId, AppContext.BaseDirectory);
             list.Add(new McmModEntry(
                 Id: HostModId,
-                Name: "LECE Host",
+                Name: LeceText.T("LECE Host", "LECE 宿主"),
                 Version: SdkVersion.Current,
                 Author: "LocalExile Contributors",
-                Description: "Core LocalExile Client Extender runtime settings (startup chat greeting, Pause Menu MCM).",
+                Description: LeceText.T("Core LocalExile Client Extender runtime settings (startup chat greeting, Pause Menu MCM).", "LocalExile 客户端扩展核心运行时设置（启动聊天问候、暂停菜单 MCM）。"),
                 ModDirectory: _modsRootDirectory ?? AppContext.BaseDirectory,
                 ModDataDirectory: hostDataDir,
                 Generation: 1,
@@ -1465,14 +1476,14 @@ public sealed class LoaderMcmHostAdapter : IMcmHostAdapter, IDisposable
 
         return new McmSettingsSchema(
             HostModId,
-            "LECE Host",
+            LeceText.T("LECE Host", "LECE 宿主"),
             [
                 new McmSettingField(
                     Key: StartupBannerSettingKey,
-                    Label: "Startup World-Entry Chat Greeting",
+                    Label: LeceText.T("Startup World-Entry Chat Greeting", "启动时世界进入聊天问候"),
                     Kind: McmSettingKind.Bool,
                     DefaultValue: JsonValue.Create(true),
-                    Description: "Show the local client-side LECE initialization greeting in chat once per login session.",
+                    Description: LeceText.T("Show the local client-side LECE initialization greeting in chat once per login session.", "每次登录会话在聊天中显示一次本地客户端 LECE 初始化问候。"),
                     Category: "General",
                     Applies: "now"),
             ]);
@@ -1578,6 +1589,7 @@ public sealed class ModConfigMenuService : IDisposable
     private readonly Func<string, Func<string, string>, int, IDisposable>? _textPatchRegistrar;
     private readonly Action<string, string, string>? _log;
     private readonly bool _injectEscapeMenuButton;
+    private readonly LeceCjkFont _cjkFont;
 
     private readonly Lock _gate = new();
     private readonly List<IDisposable> _lifetimeSubs = [];
@@ -1613,7 +1625,7 @@ public sealed class ModConfigMenuService : IDisposable
     private readonly List<McmSettingField> _nativeDisplayedFields = [];
     private IDisposable? _nativeKeyCaptureSub;
 
-    private bool _disposed;
+    private volatile bool _disposed;
 
     /// <summary>Creates a new <see cref="ModConfigMenuService"/> attached to <paramref name="runtime"/>.</summary>
     public ModConfigMenuService(ClientHostRuntime runtime, McmServiceOptions? options = null)
@@ -1650,6 +1662,7 @@ public sealed class ModConfigMenuService : IDisposable
         _keybinds = keybinds ?? throw new ArgumentNullException(nameof(keybinds));
         ArgumentNullException.ThrowIfNull(loader);
         _log = log;
+        _cjkFont = new LeceCjkFont(_overlay, log);
 
         McmServiceOptions opts = options ?? new McmServiceOptions();
         _escapeMenuControlProvider = opts.EscapeMenuControlProvider;
@@ -1689,10 +1702,10 @@ public sealed class ModConfigMenuService : IDisposable
         _lifetimeSubs.Add(_overlay.RegisterTab(
             new OverlayTabDescriptor(
                 Id: OverlayTabId,
-                Label: "Mods (MCM)",
+                Label: LeceText.T("Mods (MCM)", "模组 (MCM)"),
                 Group: "MODS",
                 Order: 0,
-                Summary: "Centralized Mod List, Settings & Keybinds",
+                Summary: LeceText.T("Centralized Mod List, Settings & Keybinds", "集中管理模组列表、设置与按键绑定"),
                 OwnerModId: LoaderMcmHostAdapter.HostModId),
             DrawMcmTabBody));
 
@@ -1726,6 +1739,10 @@ public sealed class ModConfigMenuService : IDisposable
     {
         get { lock (_gate) { return _isOpen; } }
     }
+
+    internal int CjkFontLoadAttempts => _cjkFont.LoadAttempts;
+
+    internal bool HasCjkFont => _cjkFont.HasFont;
 
     /// <summary>Gets the active rendering mode (<see cref="McmRenderMode.ImGui"/>, <see cref="McmRenderMode.NativeUiFallback"/>, or <see cref="McmRenderMode.Closed"/>).</summary>
     public McmRenderMode ActiveRenderMode
@@ -1817,11 +1834,11 @@ public sealed class ModConfigMenuService : IDisposable
         {
             IDisposable sub = _textPatchRegistrar(
                 EscapeMenuPatcher.EscapeMenuVirtualPath,
-                static text => EscapeMenuPatcher.PatchEscapeMenuUi(text),
+                static text => EscapeMenuPatcher.PatchEscapeMenuUi(text, EscapeMenuPatcher.LocalizedModsButtonLabel),
                 50);
             IDisposable hotCoolSub = _textPatchRegistrar(
                 EscapeMenuPatcher.HotCoolEscapeMenuVirtualPath,
-                static text => EscapeMenuPatcher.PatchEscapeMenuUi(text),
+                static text => EscapeMenuPatcher.PatchEscapeMenuUi(text, EscapeMenuPatcher.LocalizedModsButtonLabel),
                 50);
 
             lock (_gate)
@@ -1850,7 +1867,7 @@ public sealed class ModConfigMenuService : IDisposable
             return false;
         }
 
-        string patched = EscapeMenuPatcher.PatchEscapeMenuUi(stockText);
+        string patched = EscapeMenuPatcher.PatchEscapeMenuUi(stockText, EscapeMenuPatcher.LocalizedModsButtonLabel);
         IDisposable overlaySub = _files.RegisterVirtualTextFileForMod(
             "lece.mcm",
             EscapeMenuPatcher.EscapeMenuVirtualPath,
@@ -1861,7 +1878,7 @@ public sealed class ModConfigMenuService : IDisposable
         byte[]? hotCoolStock = _files.ReadStockGameFile(EscapeMenuPatcher.HotCoolEscapeMenuVirtualPath);
         if (hotCoolStock is not null)
         {
-            string hotCoolPatched = EscapeMenuPatcher.PatchEscapeMenuUi(ClientTextEncoding.DecodeText(hotCoolStock));
+            string hotCoolPatched = EscapeMenuPatcher.PatchEscapeMenuUi(ClientTextEncoding.DecodeText(hotCoolStock), EscapeMenuPatcher.LocalizedModsButtonLabel);
             hotCoolOverlay = _files.RegisterVirtualTextFileForMod(
                 "lece.mcm",
                 EscapeMenuPatcher.HotCoolEscapeMenuVirtualPath,
@@ -2325,7 +2342,9 @@ public sealed class ModConfigMenuService : IDisposable
 
             if (state.ValidationErrors.Count > 0)
             {
-                _statusBannerText = $"Cannot save: {state.ValidationErrors.Count} invalid setting(s).";
+                _statusBannerText = LeceText.IsZh
+                    ? $"无法保存：{state.ValidationErrors.Count} 项设置无效。"
+                    : $"Cannot save: {state.ValidationErrors.Count} invalid setting(s).";
                 _statusBannerIsError = true;
                 return false;
             }
@@ -2346,7 +2365,9 @@ public sealed class ModConfigMenuService : IDisposable
             state.Draft = CloneMap(toSave);
             state.TextBuffers.Clear();
             state.IsDirty = false;
-            _statusBannerText = $"Saved settings for '{state.Schema.Title}'.";
+            _statusBannerText = LeceText.IsZh
+                ? $"已保存「{state.Schema.Title}」的设置。"
+                : $"Saved settings for '{state.Schema.Title}'.";
             _statusBannerIsError = false;
         }
 
@@ -2372,7 +2393,7 @@ public sealed class ModConfigMenuService : IDisposable
                 state.ValidationErrors.Clear();
                 state.TextBuffers.Clear();
                 state.IsDirty = false;
-                _statusBannerText = "Discarded unsaved changes.";
+                _statusBannerText = LeceText.T("Discarded unsaved changes.", "已放弃未保存的更改。");
                 _statusBannerIsError = false;
             }
         }
@@ -2403,7 +2424,9 @@ public sealed class ModConfigMenuService : IDisposable
             state.ValidationErrors.Clear();
             state.TextBuffers.Clear();
             state.IsDirty = false;
-            _statusBannerText = $"Reset '{state.Schema.Title}' settings to defaults.";
+            _statusBannerText = LeceText.IsZh
+                ? $"已将「{state.Schema.Title}」的设置恢复为默认值。"
+                : $"Reset '{state.Schema.Title}' settings to defaults.";
             _statusBannerIsError = false;
         }
 
@@ -2443,7 +2466,7 @@ public sealed class ModConfigMenuService : IDisposable
             }
 
             _capturingKeybindId = trimmedId;
-            _statusBannerText = "Press any key (with optional Ctrl/Shift/Alt), or Escape to cancel...";
+            _statusBannerText = LeceText.T("Press any key (with optional Ctrl/Shift/Alt), or Escape to cancel...", "请按任意键（可带 Ctrl/Shift/Alt），按 Esc 取消…");
             _statusBannerIsError = false;
             needNativeKeySub = _activeRenderMode == McmRenderMode.NativeUiFallback;
         }
@@ -2522,8 +2545,12 @@ public sealed class ModConfigMenuService : IDisposable
             if (ok)
             {
                 _statusBannerText = conflicts.Count > 0
-                    ? $"Bound '{keybindId}' to {newChord} (conflict with '{conflicts[0].ConflictingKeybindId}')."
-                    : $"Bound '{keybindId}' to {newChord}.";
+                    ? (LeceText.IsZh
+                        ? $"已将「{keybindId}」绑定为 {newChord}（与「{conflicts[0].ConflictingKeybindId}」冲突）。"
+                        : $"Bound '{keybindId}' to {newChord} (conflict with '{conflicts[0].ConflictingKeybindId}').")
+                    : (LeceText.IsZh
+                        ? $"已将「{keybindId}」绑定为 {newChord}。"
+                        : $"Bound '{keybindId}' to {newChord}.");
                 _statusBannerIsError = conflicts.Count > 0;
             }
         }
@@ -2544,7 +2571,9 @@ public sealed class ModConfigMenuService : IDisposable
         {
             lock (_gate)
             {
-                _statusBannerText = $"Reset keybind '{keybindId}' to default.";
+                _statusBannerText = LeceText.IsZh
+                    ? $"已将按键绑定「{keybindId}」恢复默认。"
+                    : $"Reset keybind '{keybindId}' to default.";
                 _statusBannerIsError = false;
             }
 
@@ -2723,6 +2752,57 @@ public sealed class ModConfigMenuService : IDisposable
     private void DrawMcmWindow(IOverlayDraw ui)
     {
         bool open;
+        lock (_gate)
+        {
+            open = !_disposed && _isOpen && _activeRenderMode == McmRenderMode.ImGui;
+        }
+
+        if (!open)
+        {
+            return;
+        }
+
+        bool pushed = _cjkFont.Push(ui);
+        try
+        {
+            DrawMcmWindowCore(ui);
+        }
+        finally
+        {
+            if (pushed)
+            {
+                ui.PopFont();
+            }
+        }
+    }
+
+    internal void DrawMcmTabBody(IOverlayDraw ui)
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+        }
+
+        bool pushed = _cjkFont.Push(ui);
+        try
+        {
+            DrawMcmTabBodyCore(ui);
+        }
+        finally
+        {
+            if (pushed)
+            {
+                ui.PopFont();
+            }
+        }
+    }
+
+    private void DrawMcmWindowCore(IOverlayDraw ui)
+    {
+        bool open;
         bool focus;
         lock (_gate)
         {
@@ -2747,8 +2827,10 @@ public sealed class ModConfigMenuService : IDisposable
         ui.SetNextWindowBgAlpha(1.0f);
 
         bool stillOpen = true;
-        ui.BeginWindow($"LECE Mod Configuration Menu (v{SdkVersion.Current})###lece_mcm_window", ref stillOpen);
-        DrawMcmTabBody(ui);
+        ui.BeginWindow(LeceText.IsZh
+            ? $"LECE 模组配置菜单 (v{SdkVersion.Current})###lece_mcm_window"
+            : $"LECE Mod Configuration Menu (v{SdkVersion.Current})###lece_mcm_window", ref stillOpen);
+        DrawMcmTabBodyCore(ui);
         ui.EndWindow();
 
         if (!stillOpen)
@@ -2758,7 +2840,7 @@ public sealed class ModConfigMenuService : IDisposable
     }
 
     /// <summary>Renders the full Skyrim-MCM two-pane interface into any <see cref="IOverlayDraw"/> container.</summary>
-    internal void DrawMcmTabBody(IOverlayDraw ui)
+    internal void DrawMcmTabBodyCore(IOverlayDraw ui)
     {
         EnsureValidSelection();
 
@@ -2775,17 +2857,23 @@ public sealed class ModConfigMenuService : IDisposable
         int keybindCount = _keybinds.Entries.Count;
 
         // Top summary header strip
-        ui.BadgeChip(string.Create(CultureInfo.InvariantCulture, $"{allMods.Count} Mod(s)"), OverlayColors.ChipOkBg, OverlayColors.Ok);
+        ui.BadgeChip(LeceText.IsZh
+            ? string.Create(CultureInfo.InvariantCulture, $"{allMods.Count} 个模组")
+            : string.Create(CultureInfo.InvariantCulture, $"{allMods.Count} Mod(s)"), OverlayColors.ChipOkBg, OverlayColors.Ok);
         ui.SameLine();
         if (faultedCount > 0)
         {
-            ui.BadgeChip(string.Create(CultureInfo.InvariantCulture, $"{faultedCount} Issue(s)"), OverlayColors.ChipBadBg, OverlayColors.Bad);
+            ui.BadgeChip(LeceText.IsZh
+                ? string.Create(CultureInfo.InvariantCulture, $"{faultedCount} 个异常")
+                : string.Create(CultureInfo.InvariantCulture, $"{faultedCount} Issue(s)"), OverlayColors.ChipBadBg, OverlayColors.Bad);
             ui.SameLine();
         }
 
-        ui.BadgeChip(string.Create(CultureInfo.InvariantCulture, $"{keybindCount} Keybind(s)"), OverlayColors.ChipBg, OverlayColors.Accent);
+        ui.BadgeChip(LeceText.IsZh
+            ? string.Create(CultureInfo.InvariantCulture, $"{keybindCount} 个按键绑定")
+            : string.Create(CultureInfo.InvariantCulture, $"{keybindCount} Keybind(s)"), OverlayColors.ChipBg, OverlayColors.Accent);
         ui.SameLine();
-        if (ui.SmallButton("Refresh##mcm_refresh"))
+        if (ui.SmallButton(LeceText.T("Refresh##mcm_refresh", "刷新##mcm_refresh")))
         {
             HandleModsChanged();
         }
@@ -2793,7 +2881,7 @@ public sealed class ModConfigMenuService : IDisposable
         if (IsOpen)
         {
             ui.SameLine();
-            if (ui.SmallButton("Close##mcm_close_top"))
+            if (ui.SmallButton(LeceText.T("Close##mcm_close_top", "关闭##mcm_close_top")))
             {
                 Close();
             }
@@ -2819,7 +2907,7 @@ public sealed class ModConfigMenuService : IDisposable
         ui.BeginChild("mcm_sidebar", 290f, 0f, OverlayChildFlags.Borders);
         string search = SearchQuery;
         ui.SetNextItemWidth(-1f);
-        OverlayInputTextResult searchRes = ui.InputText("##mcm_search", ref search, hint: "Search mods...", maxLength: 128);
+        OverlayInputTextResult searchRes = ui.InputText("##mcm_search", ref search, hint: LeceText.T("Search mods...", "搜索模组…"), maxLength: 128);
         if (searchRes.Changed)
         {
             SearchQuery = search;
@@ -2829,7 +2917,7 @@ public sealed class ModConfigMenuService : IDisposable
         {
             bool onlyFaulted;
             lock (_gate) { onlyFaulted = _faultedOnlyFilter; }
-            if (ui.Checkbox("Show issues only##mcm_fault_filter", ref onlyFaulted))
+            if (ui.Checkbox(LeceText.T("Show issues only##mcm_fault_filter", "仅显示异常##mcm_fault_filter"), ref onlyFaulted))
             {
                 lock (_gate) { _faultedOnlyFilter = onlyFaulted; }
             }
@@ -2841,7 +2929,7 @@ public sealed class ModConfigMenuService : IDisposable
         string? selectedId = SelectedModId;
         if (filtered.Count == 0)
         {
-            ui.TextDisabled("No matching mods.");
+            ui.TextDisabled(LeceText.T("No matching mods.", "没有匹配的模组。"));
         }
         else
         {
@@ -2851,9 +2939,11 @@ public sealed class ModConfigMenuService : IDisposable
                 bool isSelected = string.Equals(mod.Id, selectedId, StringComparison.OrdinalIgnoreCase);
                 bool hasUnsaved = HasUnsavedChanges(mod.Id);
                 string suffix = hasUnsaved ? " *" : string.Empty;
-                string statusTag = mod.IsDisabled ? " [DISABLED]"
-                    : mod.FaultCount > 0 ? string.Create(CultureInfo.InvariantCulture, $" [FAULT x{mod.FaultCount}]")
-                    : mod.IsHostBuiltIn ? " [HOST]"
+                string statusTag = mod.IsDisabled ? LeceText.T(" [DISABLED]", " [已禁用]")
+                    : mod.FaultCount > 0 ? (LeceText.IsZh
+                        ? string.Create(CultureInfo.InvariantCulture, $" [故障 x{mod.FaultCount}]")
+                        : string.Create(CultureInfo.InvariantCulture, $" [FAULT x{mod.FaultCount}]"))
+                    : mod.IsHostBuiltIn ? LeceText.T(" [HOST]", " [宿主]")
                     : string.Empty;
                 string rowLabel = $"{mod.Name} v{mod.Version}{statusTag}{suffix}##sel_{mod.Id}";
 
@@ -2867,7 +2957,7 @@ public sealed class ModConfigMenuService : IDisposable
                 ui.TextColored(OverlayColors.Gold, $"{mod.Name} ({mod.Id})");
                 if (!string.IsNullOrWhiteSpace(mod.Author))
                 {
-                    ui.TextDisabled($"Author: {mod.Author}");
+                    ui.TextDisabled(LeceText.IsZh ? $"作者：{mod.Author}" : $"Author: {mod.Author}");
                 }
 
                 if (!string.IsNullOrWhiteSpace(mod.Description))
@@ -2888,7 +2978,7 @@ public sealed class ModConfigMenuService : IDisposable
         McmModEntry? selectedMod = allMods.FirstOrDefault(m => string.Equals(m.Id, selectedId, StringComparison.OrdinalIgnoreCase));
         if (selectedMod is null)
         {
-            ui.TextDisabled("Select a mod from the list to inspect metadata, keybinds, and settings.");
+            ui.TextDisabled(LeceText.T("Select a mod from the list to inspect metadata, keybinds, and settings.", "从左侧列表选择一个模组，查看元数据、按键绑定与设置。"));
         }
         else
         {
@@ -2909,28 +2999,34 @@ public sealed class ModConfigMenuService : IDisposable
         ui.SameLine();
         if (mod.IsDisabled)
         {
-            ui.BadgeChip("DISABLED", OverlayColors.ChipBadBg, OverlayColors.Bad);
+            ui.BadgeChip(LeceText.T("DISABLED", "已禁用"), OverlayColors.ChipBadBg, OverlayColors.Bad);
         }
         else if (mod.FaultCount > 0)
         {
-            ui.BadgeChip(string.Create(CultureInfo.InvariantCulture, $"FAULT x{mod.FaultCount}"), OverlayColors.ChipWarnBg, OverlayColors.Warn);
+            ui.BadgeChip(LeceText.IsZh
+                ? string.Create(CultureInfo.InvariantCulture, $"故障 x{mod.FaultCount}")
+                : string.Create(CultureInfo.InvariantCulture, $"FAULT x{mod.FaultCount}"), OverlayColors.ChipWarnBg, OverlayColors.Warn);
         }
         else if (mod.IsHostBuiltIn)
         {
-            ui.BadgeChip("HOST", OverlayColors.ChipBg, OverlayColors.Accent);
+            ui.BadgeChip(LeceText.T("HOST", "宿主"), OverlayColors.ChipBg, OverlayColors.Accent);
         }
         else
         {
-            ui.BadgeChip("ACTIVE", OverlayColors.ChipOkBg, OverlayColors.Ok);
+            ui.BadgeChip(LeceText.T("ACTIVE", "已启用"), OverlayColors.ChipOkBg, OverlayColors.Ok);
         }
 
         if (!string.IsNullOrWhiteSpace(mod.Author))
         {
-            ui.TextDisabled($"ID: {mod.Id}  |  Author: {mod.Author}  |  Gen: {mod.Generation}");
+            ui.TextDisabled(LeceText.IsZh
+                ? $"ID：{mod.Id}  |  作者：{mod.Author}  |  世代：{mod.Generation}"
+                : $"ID: {mod.Id}  |  Author: {mod.Author}  |  Gen: {mod.Generation}");
         }
         else
         {
-            ui.TextDisabled($"ID: {mod.Id}  |  Gen: {mod.Generation}");
+            ui.TextDisabled(LeceText.IsZh
+                ? $"ID：{mod.Id}  |  世代：{mod.Generation}"
+                : $"ID: {mod.Id}  |  Gen: {mod.Generation}");
         }
 
         if (!string.IsNullOrWhiteSpace(mod.Description))
@@ -2941,23 +3037,25 @@ public sealed class ModConfigMenuService : IDisposable
 
         if (mod.Depends.Count > 0)
         {
-            ui.TextDisabled($"Depends: {string.Join(", ", mod.Depends)}");
+            ui.TextDisabled(LeceText.IsZh
+                ? $"依赖：{string.Join("、", mod.Depends)}"
+                : $"Depends: {string.Join(", ", mod.Depends)}");
         }
 
         if (mod.AvgFrameMicroseconds > 0.0 || mod.PeakFrameMicroseconds > 0.0)
         {
-            ui.TextDisabled(string.Create(
-                CultureInfo.InvariantCulture,
-                $"Frame CPU: avg {mod.AvgFrameMicroseconds:F1} us / peak {mod.PeakFrameMicroseconds:F1} us"));
+            ui.TextDisabled(LeceText.IsZh
+                ? string.Create(CultureInfo.InvariantCulture, $"帧 CPU：平均 {mod.AvgFrameMicroseconds:F1} 微秒 / 峰值 {mod.PeakFrameMicroseconds:F1} 微秒")
+                : string.Create(CultureInfo.InvariantCulture, $"Frame CPU: avg {mod.AvgFrameMicroseconds:F1} us / peak {mod.PeakFrameMicroseconds:F1} us"));
         }
 
         if (mod.IsDisabled && !string.IsNullOrWhiteSpace(mod.DisabledReason))
         {
-            ui.TextColored(OverlayColors.Bad, $"Disabled: {mod.DisabledReason}");
+            ui.TextColored(OverlayColors.Bad, LeceText.IsZh ? $"已禁用：{mod.DisabledReason}" : $"Disabled: {mod.DisabledReason}");
         }
         else if (!string.IsNullOrWhiteSpace(mod.LastFaultMessage))
         {
-            ui.TextColored(OverlayColors.Warn, $"Last fault: {mod.LastFaultMessage}");
+            ui.TextColored(OverlayColors.Warn, LeceText.IsZh ? $"上次故障：{mod.LastFaultMessage}" : $"Last fault: {mod.LastFaultMessage}");
         }
 
         ui.Separator();
@@ -2977,10 +3075,10 @@ public sealed class ModConfigMenuService : IDisposable
     private void DrawModSettingsSection(IOverlayDraw ui, McmModEntry mod)
     {
         ModDraftState? state = EnsureDraftLoaded(mod.Id);
-        ui.SeparatorText("Settings");
+        ui.SeparatorText(LeceText.T("Settings", "设置"));
         if (state is null || state.Schema.Fields.Count == 0)
         {
-            ui.TextDisabled("This mod does not declare any editable settings (no settings.json).");
+            ui.TextDisabled(LeceText.T("This mod does not declare any editable settings (no settings.json).", "此模组没有声明任何可编辑的设置（无 settings.json）。"));
             return;
         }
 
@@ -3007,9 +3105,12 @@ public sealed class ModConfigMenuService : IDisposable
             bool useHeader = categories.Count > 1 || !string.Equals(catName, "General", StringComparison.OrdinalIgnoreCase);
             if (useHeader)
             {
+                string displayName = string.Equals(catName, "General", StringComparison.OrdinalIgnoreCase)
+                    ? LeceText.T("General", "通用")
+                    : catName;
                 // LOV1 BeginCollapsingHeader uses a skip-offset jump in the native replayer;
                 // always emit body commands between BeginCollapsingHeader and EndCollapsingHeader.
-                ui.BeginCollapsingHeader($"{catName}##cat_{mod.Id}_{catName}", OverlayTreeNodeFlags.DefaultOpen);
+                ui.BeginCollapsingHeader($"{displayName}##cat_{mod.Id}_{catName}", OverlayTreeNodeFlags.DefaultOpen);
             }
 
             foreach (McmSettingField field in fields)
@@ -3039,7 +3140,7 @@ public sealed class ModConfigMenuService : IDisposable
         int errorCount = GetValidationErrors(mod.Id).Count;
 
         ui.BeginDisabled(!isDirty || errorCount > 0);
-        if (ui.Button($"Apply / Save##save_{mod.Id}", 135f, 0f))
+        if (ui.Button(LeceText.IsZh ? $"应用/保存##save_{mod.Id}" : $"Apply / Save##save_{mod.Id}", 135f, 0f))
         {
             ApplyAndSave(mod.Id);
         }
@@ -3048,7 +3149,7 @@ public sealed class ModConfigMenuService : IDisposable
 
         ui.SameLine();
         ui.BeginDisabled(!isDirty);
-        if (ui.Button($"Discard##discard_{mod.Id}", 95f, 0f))
+        if (ui.Button(LeceText.IsZh ? $"放弃##discard_{mod.Id}" : $"Discard##discard_{mod.Id}", 95f, 0f))
         {
             DiscardDraft(mod.Id);
         }
@@ -3056,7 +3157,7 @@ public sealed class ModConfigMenuService : IDisposable
         ui.EndDisabled();
 
         ui.SameLine();
-        if (ui.Button($"Reset to Defaults##reset_{mod.Id}", 155f, 0f))
+        if (ui.Button(LeceText.IsZh ? $"恢复默认##reset_{mod.Id}" : $"Reset to Defaults##reset_{mod.Id}", 155f, 0f))
         {
             ResetToDefaults(mod.Id);
         }
@@ -3064,7 +3165,7 @@ public sealed class ModConfigMenuService : IDisposable
         if (isDirty)
         {
             ui.SameLine();
-            ui.TextColored(OverlayColors.Warn, "Unsaved changes");
+            ui.TextColored(OverlayColors.Warn, LeceText.T("Unsaved changes", "有未保存的更改"));
         }
     }
 
@@ -3154,7 +3255,7 @@ public sealed class ModConfigMenuService : IDisposable
                         {
                             lock (_gate)
                             {
-                                state.ValidationErrors[field.Key] = "Must be a finite number.";
+                                state.ValidationErrors[field.Key] = LeceText.T("Must be a finite number.", "必须是有限数值。");
                                 state.IsDirty = true;
                             }
                         }
@@ -3270,17 +3371,17 @@ public sealed class ModConfigMenuService : IDisposable
                     ui.SetNextItemWidth(130f);
                     if (field.Min is double rMin && field.Max is double rMax && rMax > rMin && (rMax - rMin) <= 100_000.0)
                     {
-                        changedLo = ui.SliderInt("Min##lo", ref lo, (int)Math.Round(rMin), (int)Math.Round(rMax));
+                        changedLo = ui.SliderInt(LeceText.T("Min##lo", "最小##lo"), ref lo, (int)Math.Round(rMin), (int)Math.Round(rMax));
                         ui.SameLine();
                         ui.SetNextItemWidth(130f);
-                        changedHi = ui.SliderInt("Max##hi", ref hi, (int)Math.Round(rMin), (int)Math.Round(rMax));
+                        changedHi = ui.SliderInt(LeceText.T("Max##hi", "最大##hi"), ref hi, (int)Math.Round(rMin), (int)Math.Round(rMax));
                     }
                     else
                     {
-                        changedLo = ui.InputInt("Min##lo", ref lo);
+                        changedLo = ui.InputInt(LeceText.T("Min##lo", "最小##lo"), ref lo);
                         ui.SameLine();
                         ui.SetNextItemWidth(130f);
-                        changedHi = ui.InputInt("Max##hi", ref hi);
+                        changedHi = ui.InputInt(LeceText.T("Max##hi", "最大##hi"), ref hi);
                     }
 
                     if (changedLo || changedHi)
@@ -3300,10 +3401,10 @@ public sealed class ModConfigMenuService : IDisposable
                     float hi = (float)high;
                     (float rMin, float rMax) = ComputeFloatRangeSliderBounds(field, low, high);
                     ui.SetNextItemWidth(130f);
-                    bool changedLo = ui.SliderFloat("Min##lo", ref lo, rMin, rMax, "%.2f");
+                    bool changedLo = ui.SliderFloat(LeceText.T("Min##lo", "最小##lo"), ref lo, rMin, rMax, "%.2f");
                     ui.SameLine();
                     ui.SetNextItemWidth(130f);
-                    bool changedHi = ui.SliderFloat("Max##hi", ref hi, rMin, rMax, "%.2f");
+                    bool changedHi = ui.SliderFloat(LeceText.T("Max##hi", "最大##hi"), ref hi, rMin, rMax, "%.2f");
                     if (changedLo || changedHi)
                     {
                         if (lo > hi)
@@ -3352,7 +3453,7 @@ public sealed class ModConfigMenuService : IDisposable
                     {
                         lock (_gate)
                         {
-                            state.ValidationErrors[field.Key] = $"Invalid JSON: {ex.Message}";
+                            state.ValidationErrors[field.Key] = LeceText.IsZh ? $"无效的 JSON：{ex.Message}" : $"Invalid JSON: {ex.Message}";
                             state.IsDirty = true;
                         }
                     }
@@ -3385,12 +3486,17 @@ public sealed class ModConfigMenuService : IDisposable
 
         if (field.DefaultValue is not null)
         {
-            ui.TextDisabled($"Default: {field.DefaultValue.ToJsonString()}");
+            ui.TextDisabled(LeceText.IsZh
+                ? $"默认值：{field.DefaultValue.ToJsonString()}"
+                : $"Default: {field.DefaultValue.ToJsonString()}");
         }
 
         if (!string.IsNullOrWhiteSpace(field.Applies))
         {
-            ui.TextDisabled($"Applies: {field.Applies}");
+            string applies = string.Equals(field.Applies, "now", StringComparison.OrdinalIgnoreCase)
+                ? LeceText.T("now", "立即")
+                : field.Applies;
+            ui.TextDisabled(LeceText.IsZh ? $"适用于：{applies}" : $"Applies: {applies}");
         }
 
         ui.EndTooltip();
@@ -3398,11 +3504,11 @@ public sealed class ModConfigMenuService : IDisposable
 
     private void DrawModKeybindsSection(IOverlayDraw ui, McmModEntry mod)
     {
-        ui.SeparatorText("Keybinds");
+        ui.SeparatorText(LeceText.T("Keybinds", "按键绑定"));
         IReadOnlyList<KeybindEntry> modKeybinds = GetModKeybinds(mod.Id);
         if (modKeybinds.Count == 0)
         {
-            ui.TextDisabled("No registered keybinds for this mod.");
+            ui.TextDisabled(LeceText.T("No registered keybinds for this mod.", "此模组没有注册任何按键绑定。"));
             return;
         }
 
@@ -3412,10 +3518,10 @@ public sealed class ModConfigMenuService : IDisposable
         IReadOnlyList<KeybindConflict> allConflicts = _keybinds.Conflicts;
 
         ui.BeginTable($"kb_table_{mod.Id}", 4, OverlayTableFlags.DataTable, outerWidth: 0f, outerHeight: Math.Min(220f, 34f + (modKeybinds.Count * 28f)));
-        ui.TableSetupColumn("Action", OverlayTableColumnFlags.WidthStretch, 0.36f);
-        ui.TableSetupColumn("Binding", OverlayTableColumnFlags.WidthStretch, 0.24f);
-        ui.TableSetupColumn("Default", OverlayTableColumnFlags.WidthStretch, 0.18f);
-        ui.TableSetupColumn("Controls", OverlayTableColumnFlags.WidthStretch, 0.22f);
+        ui.TableSetupColumn(LeceText.T("Action", "动作"), OverlayTableColumnFlags.WidthStretch, 0.36f);
+        ui.TableSetupColumn(LeceText.T("Binding", "绑定"), OverlayTableColumnFlags.WidthStretch, 0.24f);
+        ui.TableSetupColumn(LeceText.T("Default", "默认"), OverlayTableColumnFlags.WidthStretch, 0.18f);
+        ui.TableSetupColumn(LeceText.T("Controls", "控制"), OverlayTableColumnFlags.WidthStretch, 0.22f);
         ui.TableHeadersRow();
 
         foreach (KeybindEntry entry in modKeybinds)
@@ -3434,7 +3540,7 @@ public sealed class ModConfigMenuService : IDisposable
 
             if (isCapturing)
             {
-                ui.BadgeChip("Press key...", OverlayColors.ChipWarnBg, OverlayColors.Warn);
+                ui.BadgeChip(LeceText.T("Press key...", "请按键…"), OverlayColors.ChipWarnBg, OverlayColors.Warn);
             }
             else if (hasConflict)
             {
@@ -3451,20 +3557,20 @@ public sealed class ModConfigMenuService : IDisposable
             ui.TableNextColumn();
             if (isCapturing)
             {
-                if (ui.SmallButton("Cancel##cancel"))
+                if (ui.SmallButton(LeceText.T("Cancel##cancel", "取消##cancel")))
                 {
                     CancelKeybindCapture();
                 }
             }
             else
             {
-                if (ui.SmallButton("Rebind##rebind"))
+                if (ui.SmallButton(LeceText.T("Rebind##rebind", "重新绑定##rebind")))
                 {
                     StartKeybindCapture(entry.Id);
                 }
 
                 ui.SameLine();
-                if (ui.SmallButton("Reset##reset"))
+                if (ui.SmallButton(LeceText.T("Reset##reset", "重置##reset")))
                 {
                     ResetKeybind(entry.Id);
                 }
@@ -3901,7 +4007,9 @@ public sealed class ModConfigMenuService : IDisposable
 
             if (win.Find<ILabel>("mcm_title") is { } titleLabel)
             {
-                titleLabel.Text = $"LECE Mod Configuration Menu v{SdkVersion.Current} ({filtered.Count} mod(s))";
+                titleLabel.Text = LeceText.IsZh
+                    ? $"LECE 模组配置菜单 v{SdkVersion.Current}（{filtered.Count} 个模组）"
+                    : $"LECE Mod Configuration Menu v{SdkVersion.Current} ({filtered.Count} mod(s))";
             }
 
             if (win.Find<ITextBox>("mcm_search_box") is { } searchBox && !string.Equals(searchBox.Text, SearchQuery, StringComparison.Ordinal))
@@ -3940,14 +4048,16 @@ public sealed class ModConfigMenuService : IDisposable
 
             if (win.Find<ILabel>("mcm_detail_name") is { } nameLabel)
             {
-                nameLabel.Text = selected is null ? "No mod selected" : $"{selected.Name} v{selected.Version}";
+                nameLabel.Text = selected is null ? LeceText.T("No mod selected", "未选择模组") : $"{selected.Name} v{selected.Version}";
             }
 
             if (win.Find<ILabel>("mcm_detail_meta") is { } metaLabel)
             {
                 metaLabel.Text = selected is null
                     ? string.Empty
-                    : $"ID: {selected.Id} | Author: {(string.IsNullOrWhiteSpace(selected.Author) ? "Unknown" : selected.Author)} | Status: {(selected.IsDisabled ? "Disabled" : selected.FaultCount > 0 ? $"Fault x{selected.FaultCount}" : "Active")}";
+                    : LeceText.IsZh
+                        ? $"ID：{selected.Id} | 作者：{(string.IsNullOrWhiteSpace(selected.Author) ? "未知" : selected.Author)} | 状态：{(selected.IsDisabled ? "已禁用" : selected.FaultCount > 0 ? $"故障 x{selected.FaultCount}" : "已启用")}"
+                        : $"ID: {selected.Id} | Author: {(string.IsNullOrWhiteSpace(selected.Author) ? "Unknown" : selected.Author)} | Status: {(selected.IsDisabled ? "Disabled" : selected.FaultCount > 0 ? $"Fault x{selected.FaultCount}" : "Active")}";
             }
 
             if (win.Find<ILabel>("mcm_detail_desc") is { } descLabel)
@@ -4041,8 +4151,8 @@ public sealed class ModConfigMenuService : IDisposable
                 {
                     IReadOnlyList<KeybindEntry> kbs = GetModKeybinds(selected.Id);
                     kbLabel.Text = kbs.Count == 0
-                        ? "Keybinds: None"
-                        : "Keybinds: " + string.Join(" | ", kbs.Select(static k => $"{k.DisplayName}: {k.CurrentChord}"));
+                        ? LeceText.T("Keybinds: None", "按键绑定：无")
+                        : LeceText.T("Keybinds: ", "按键绑定：") + string.Join(" | ", kbs.Select(static k => $"{k.DisplayName}: {k.CurrentChord}"));
                 }
             }
 
@@ -4071,11 +4181,11 @@ public sealed class ModConfigMenuService : IDisposable
             }
             else if (SelectedModId is { } mid && HasUnsavedChanges(mid))
             {
-                statusLabel.Text = "Unsaved changes — click Apply / Save.";
+                statusLabel.Text = LeceText.T("Unsaved changes — click Apply / Save.", "有未保存的更改 — 点击「应用/保存」。");
             }
             else
             {
-                statusLabel.Text = "Ready";
+                statusLabel.Text = LeceText.T("Ready", "就绪");
             }
         }
     }
@@ -4209,13 +4319,24 @@ public sealed class ModConfigMenuService : IDisposable
         "    id = lece_mods_button;\n" +
         "    location = 0, 0;\n" +
         "    size = 450, 59;\n" +
-        "    text = \"Mods\";\n" +
+        LeceText.T("    text = \"Mods\";\n", "    text = \"模组\";\n") +
         "  end\n" +
         "end\n";
 
     internal static string BuildNativeFallbackUi()
     {
         var sb = new StringBuilder();
+        bool isZh = LeceText.IsZh;
+        string normalFont = isZh ? "Fonts.NormalSC" : "Fonts.Normal";
+        string smallFont = isZh ? "Fonts.SmallNormalSC" : "Fonts.SmallNormal";
+        void AppendButtonFont(string indent = "    ")
+        {
+            if (isZh)
+            {
+                sb.AppendLine(indent + "font = Fonts.NormalSC;");
+            }
+        }
+
         sb.AppendLine("// LECE Mod Configuration Menu native fallback panel");
         sb.AppendLine("<DEFINITIONS>");
         sb.AppendLine();
@@ -4240,21 +4361,22 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    text_align = MiddleLeft;");
         sb.AppendLine("    font = Fonts.NormalSC;");
         sb.AppendLine("    foreground_colour = rgb( 255, 224, 130 );");
-        sb.AppendLine("    text = \"LECE Mod Configuration Menu\";");
+        sb.AppendLine(LeceText.T("    text = \"LECE Mod Configuration Menu\";", "    text = \"LECE 模组配置菜单\";"));
         sb.AppendLine("  end");
         sb.AppendLine();
         sb.AppendLine("  begin Button");
         sb.AppendLine("    id = mcm_close_btn;");
         sb.AppendLine("    location = 1430, 24;");
         sb.AppendLine("    size = 130, 48;");
-        sb.AppendLine("    text = \"Close\";");
+        AppendButtonFont();
+        sb.AppendLine(LeceText.T("    text = \"Close\";", "    text = \"关闭\";"));
         sb.AppendLine("  end");
         sb.AppendLine();
         sb.AppendLine("  begin TextBox");
         sb.AppendLine("    id = mcm_search_box;");
         sb.AppendLine("    location = 40, 88;");
         sb.AppendLine("    size = 420, 44;");
-        sb.AppendLine("    font = Fonts.Normal;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    font = {normalFont};");
         sb.AppendLine("    foreground_colour = rgb( 245, 245, 245 );");
         sb.AppendLine("    caret_colour = Colours.White;");
         sb.AppendLine("    background_colour = argb( 230, 8, 9, 13 );");
@@ -4270,6 +4392,7 @@ public sealed class ModConfigMenuService : IDisposable
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    id = mcm_mod_btn_{i};"));
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"    location = 40, {y};"));
             sb.AppendLine("    size = 420, 58;");
+            AppendButtonFont();
             sb.AppendLine("    visible = false;");
             sb.AppendLine("    text = \"\";");
             sb.AppendLine("  end");
@@ -4279,13 +4402,15 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    id = mcm_mod_prev;");
         sb.AppendLine("    location = 40, 710;");
         sb.AppendLine("    size = 200, 48;");
-        sb.AppendLine("    text = \"Prev Mods\";");
+        AppendButtonFont();
+        sb.AppendLine(LeceText.T("    text = \"Prev Mods\";", "    text = \"上一页模组\";"));
         sb.AppendLine("  end");
         sb.AppendLine("  begin Button");
         sb.AppendLine("    id = mcm_mod_next;");
         sb.AppendLine("    location = 260, 710;");
         sb.AppendLine("    size = 200, 48;");
-        sb.AppendLine("    text = \"Next Mods\";");
+        AppendButtonFont();
+        sb.AppendLine(LeceText.T("    text = \"Next Mods\";", "    text = \"下一页模组\";"));
         sb.AppendLine("  end");
         sb.AppendLine();
 
@@ -4305,7 +4430,7 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    size = 1050, 32;");
         sb.AppendLine("    auto_size = false;");
         sb.AppendLine("    text_align = MiddleLeft;");
-        sb.AppendLine("    font = Fonts.SmallNormal;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    font = {smallFont};");
         sb.AppendLine("    foreground_colour = rgb( 186, 198, 214 );");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
@@ -4315,7 +4440,7 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    size = 1050, 54;");
         sb.AppendLine("    auto_size = false;");
         sb.AppendLine("    text_align = MiddleLeft;");
-        sb.AppendLine("    font = Fonts.Normal;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    font = {normalFont};");
         sb.AppendLine("    foreground_colour = rgb( 224, 222, 216 );");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
@@ -4337,7 +4462,7 @@ public sealed class ModConfigMenuService : IDisposable
             sb.AppendLine("      size = 552, 38;");
             sb.AppendLine("      auto_size = false;");
             sb.AppendLine("      text_align = MiddleLeft;");
-            sb.AppendLine("      font = Fonts.Normal;");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"      font = {normalFont};");
             sb.AppendLine("      foreground_colour = rgb( 236, 232, 224 );");
             sb.AppendLine("      text = \"\";");
             sb.AppendLine("    end");
@@ -4349,13 +4474,13 @@ public sealed class ModConfigMenuService : IDisposable
             sb.AppendLine("      foreground_colour = Colours.LabelTextColour;");
             sb.AppendLine("      text_side = right;");
             sb.AppendLine("      visible = false;");
-            sb.AppendLine("      text = \"Enabled\";");
+            sb.AppendLine(LeceText.T("      text = \"Enabled\";", "      text = \"启用\";"));
             sb.AppendLine("    end");
             sb.AppendLine("    begin TextBox");
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"      id = mcm_set_txt_{i};"));
             sb.AppendLine("      location = 580, 10;");
             sb.AppendLine("      size = 440, 46;");
-            sb.AppendLine("      font = Fonts.Normal;");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"      font = {normalFont};");
             sb.AppendLine("      foreground_colour = rgb( 245, 245, 245 );");
             sb.AppendLine("      caret_colour = Colours.White;");
             sb.AppendLine("      background_colour = argb( 230, 8, 9, 13 );");
@@ -4367,6 +4492,7 @@ public sealed class ModConfigMenuService : IDisposable
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"      id = mcm_set_cycle_{i};"));
             sb.AppendLine("      location = 580, 10;");
             sb.AppendLine("      size = 440, 46;");
+            AppendButtonFont("      ");
             sb.AppendLine("      visible = false;");
             sb.AppendLine("      text = \"\";");
             sb.AppendLine("    end");
@@ -4377,13 +4503,15 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    id = mcm_set_prev;");
         sb.AppendLine("    location = 500, 710;");
         sb.AppendLine("    size = 200, 48;");
-        sb.AppendLine("    text = \"Prev Page\";");
+        AppendButtonFont();
+        sb.AppendLine(LeceText.T("    text = \"Prev Page\";", "    text = \"上一页\";"));
         sb.AppendLine("  end");
         sb.AppendLine("  begin Button");
         sb.AppendLine("    id = mcm_set_next;");
         sb.AppendLine("    location = 720, 710;");
         sb.AppendLine("    size = 200, 48;");
-        sb.AppendLine("    text = \"Next Page\";");
+        AppendButtonFont();
+        sb.AppendLine(LeceText.T("    text = \"Next Page\";", "    text = \"下一页\";"));
         sb.AppendLine("  end");
         sb.AppendLine();
         sb.AppendLine("  begin Label");
@@ -4392,7 +4520,7 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    size = 1050, 80;");
         sb.AppendLine("    auto_size = false;");
         sb.AppendLine("    text_align = MiddleLeft;");
-        sb.AppendLine("    font = Fonts.SmallNormal;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    font = {smallFont};");
         sb.AppendLine("    foreground_colour = rgb( 196, 210, 224 );");
         sb.AppendLine("    text = \"\";");
         sb.AppendLine("  end");
@@ -4402,28 +4530,31 @@ public sealed class ModConfigMenuService : IDisposable
         sb.AppendLine("    size = 1050, 44;");
         sb.AppendLine("    auto_size = false;");
         sb.AppendLine("    text_align = MiddleLeft;");
-        sb.AppendLine("    font = Fonts.Normal;");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"    font = {normalFont};");
         sb.AppendLine("    foreground_colour = rgb( 168, 228, 176 );");
-        sb.AppendLine("    text = \"Ready\";");
+        sb.AppendLine(LeceText.T("    text = \"Ready\";", "    text = \"就绪\";"));
         sb.AppendLine("  end");
         sb.AppendLine();
         sb.AppendLine("  begin Button");
         sb.AppendLine("    id = mcm_apply_btn;");
         sb.AppendLine("    location = 500, 945;");
         sb.AppendLine("    size = 240, 56;");
-        sb.AppendLine("    text = \"Apply / Save\";");
+        AppendButtonFont();
+        sb.AppendLine(LeceText.T("    text = \"Apply / Save\";", "    text = \"应用/保存\";"));
         sb.AppendLine("  end");
         sb.AppendLine("  begin Button");
         sb.AppendLine("    id = mcm_reset_btn;");
         sb.AppendLine("    location = 770, 945;");
         sb.AppendLine("    size = 260, 56;");
-        sb.AppendLine("    text = \"Reset to Defaults\";");
+        AppendButtonFont();
+        sb.AppendLine(LeceText.T("    text = \"Reset to Defaults\";", "    text = \"恢复默认\";"));
         sb.AppendLine("  end");
         sb.AppendLine("  begin Button");
         sb.AppendLine("    id = mcm_close_footer_btn;");
         sb.AppendLine("    location = 1320, 945;");
         sb.AppendLine("    size = 230, 56;");
-        sb.AppendLine("    text = \"Close\";");
+        AppendButtonFont();
+        sb.AppendLine(LeceText.T("    text = \"Close\";", "    text = \"关闭\";"));
         sb.AppendLine("  end");
         sb.AppendLine("end");
         return sb.ToString();
@@ -4432,12 +4563,16 @@ public sealed class ModConfigMenuService : IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
         }
 
-        _disposed = true;
         Close();
         DetachEscapeMenu();
 
@@ -4466,6 +4601,9 @@ public sealed class ModConfigMenuService : IDisposable
         }
 
         _lifetimeSubs.Clear();
+
+        // Release the font only after the renderer and tab callbacks above are unregistered.
+        _cjkFont.Dispose();
 
         if (_ownsHostAdapter && _hostAdapter is IDisposable dispAdapter)
         {

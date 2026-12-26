@@ -903,7 +903,9 @@ public sealed class ModSettingsService : IModSettingsService
     internal static void DrawModSettingsImGuiTab(IOverlayDraw ui, IModRegistryService registry)
     {
         IReadOnlyList<ModInfo> mods = registry.GetLoadedMods();
-        ui.TextDisabled($"LECE Mod Settings ({mods.Count} loaded mod(s))");
+        ui.TextDisabled(LeceText.IsZh
+            ? $"LECE 模组设置（已加载 {mods.Count} 个模组）"
+            : $"LECE Mod Settings ({mods.Count} loaded mod(s))");
         ui.Separator();
 
         bool drewAny = false;
@@ -941,7 +943,7 @@ public sealed class ModSettingsService : IModSettingsService
                 }
 
                 ui.Spacing();
-                if (ui.SmallButton("Reset to Defaults"))
+                if (ui.SmallButton(LeceText.T("Reset to Defaults", "恢复默认")))
                 {
                     svc.Reset();
                 }
@@ -953,7 +955,7 @@ public sealed class ModSettingsService : IModSettingsService
 
         if (!drewAny)
         {
-            ui.TextDisabled("No loaded mods currently expose editable settings.");
+            ui.TextDisabled(LeceText.T("No loaded mods currently expose editable settings.", "当前没有已加载的模组提供可编辑设置。"));
         }
     }
 
