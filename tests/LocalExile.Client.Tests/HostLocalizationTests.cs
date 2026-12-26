@@ -1,6 +1,7 @@
 using System.Reflection;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
+using LocalExile.Client.Sdk;
 using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Sdk.Extend;
@@ -413,6 +414,222 @@ public sealed class HostLocalizationTests
         });
     }
 
+    [Fact]
+    public void ClientModManifest_ParsesLocalizedMetadata_AndKeepsEnglishDefault()
+    {
+        const string json = """
+            {
+              "id": "mirage",
+              "name": "Mirage",
+              "description": "The Mirage league (3.28): Faridun's captive djinn, Wishes and mirage areas in maps.",
+              "author": "ShadowGhost31",
+              "version": "0.3.0",
+              "localizedNames": { "zh-Hans": "沙海幻境" },
+              "localizedDescriptions": { "zh-Hans": "沙海幻境联盟（3.28）：法里顿人囚禁的巨灵、愿景，以及地图中的沙海幻境区域。" }
+            }
+            """;
+
+        ClientModManifest manifest = ClientModManifest.Parse(json);
+        Assert.Equal("Mirage", manifest.Name);
+        Assert.Equal("The Mirage league (3.28): Faridun's captive djinn, Wishes and mirage areas in maps.", manifest.Description);
+        Assert.Equal("Mirage", manifest.DisplayNameFor(null));
+        Assert.Equal("Mirage", manifest.DisplayNameFor("en"));
+        Assert.Equal("Mirage", manifest.DisplayNameFor("zh-Hant"));
+        Assert.Equal("沙海幻境", manifest.DisplayNameFor("zh-Hans"));
+        Assert.Equal("沙海幻境", manifest.DisplayNameFor("zh-Hans-CN"));
+        Assert.Equal("沙海幻境", manifest.DisplayNameFor("zh-CN"));
+        Assert.Equal("The Mirage league (3.28): Faridun's captive djinn, Wishes and mirage areas in maps.", manifest.DescriptionFor("en"));
+        Assert.Equal("沙海幻境联盟（3.28）：法里顿人囚禁的巨灵、愿景，以及地图中的沙海幻境区域。", manifest.DescriptionFor("zh-Hans"));
+        Assert.Equal("沙海幻境联盟（3.28）：法里顿人囚禁的巨灵、愿景，以及地图中的沙海幻境区域。", manifest.DescriptionFor("zh-CN"));
+    }
+
+    [Fact]
+    public void ClientModManifest_KeepsPrimaryConstructorSignature_ForLocalizedMetadata()
+    {
+        // Localized metadata is additive: the upstream 16-parameter primary constructor must stay
+        // exactly as it is so already-compiled mods keep binding to it (no ABI break).
+        ConstructorInfo primary = Assert.Single(typeof(ClientModManifest).GetConstructors());
+        ParameterInfo[] parameters = primary.GetParameters();
+        Assert.Equal(16, parameters.Length);
+        string[] names = [.. parameters.Select(static p => p.Name ?? string.Empty)];        Assert.Equal(["Id", "Name", "Version", "Author", "Description", "SdkVersionRange", "Assembly", "PayloadDir", "Depends", "Replaces", "RawAccess", "RawAccessJustification", "PayloadHash", "Enabled", "BundleSha256", "DatPatches"], names);
+
+        // The localized members are init-only properties, never constructor parameters.
+        foreach (string name in (string[])["LocalizedNames", "LocalizedDescriptions"])
+        {
+            PropertyInfo property = typeof(ClientModManifest).GetProperty(name, BindingFlags.Public | BindingFlags.Instance)!;
+            Assert.NotNull(property);
+            Assert.True(property.CanWrite);
+            MethodInfo? setter = property.SetMethod;
+            Assert.NotNull(setter);
+            Assert.Contains("IsExternalInit", setter.ReturnParameter.GetRequiredCustomModifiers().Select(static m => m.Name));
+            Assert.DoesNotContain(name, parameters.Select(static p => p.Name));
+        }
+    }
+    [Fact]
+    public void ModRegistry_ModInfo_UsesLocalizedMetadataOnlyInSimplifiedChineseMode()
+    {
+        void Verify(string? language, string expectedName, string expectedDescription)
+        {
+            WithLanguage(language, () =>
+            {
+                string tempRoot = Path.Combine(Path.GetTempPath(), "lece-modinfo-i18n-" + Guid.NewGuid().ToString("N"));
+                string modDir = Path.Combine(tempRoot, "mirage");
+                Directory.CreateDirectory(modDir);
+                try
+                {
+                    File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+                        {
+                          "id": "mirage",
+                          "name": "Mirage",
+                          "description": "The Mirage league (3.28).",
+                          "author": "ShadowGhost31",
+                          "version": "0.3.0",
+                          "localizedNames": { "zh-Hans": "沙海幻境" },
+                          "localizedDescriptions": { "zh-Hans": "沙海幻境联盟（3.28）。" },
+                          "sdkVersionRange": ">=1.0.0 <2.0.0",
+                          "enabled": true
+                        }
+                        """);
+
+                    var bridge = new SimulatedNativeBridge();
+                    using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+                    {
+                        ModsRootDirectory = tempRoot,
+                        AutoMountMergedCache = false,
+                        EnableModConfigMenu = true,
+                    });
+                    runtime.Start();
+                    runtime.Loader.LoadModsFromDirectory(tempRoot);
+
+                    // ModInfo is the single metadata source every host surface reads (MCM, the built-in
+                    // Mod Settings tab, mod events), so it must already carry the localized text.
+                    ModInfo info = Assert.Single(runtime.Mods.GetLoadedMods(), m => m.Id == "mirage");
+                    // The canonical name/description stay the upstream English ones (logs, diagnostics, matching).
+                    Assert.Equal("Mirage", info.Name);
+                    Assert.Equal("The Mirage league (3.28).", info.Description);
+                    // Every host surface renders the display fields, which carry the localized text.
+                    Assert.Equal(expectedName, info.DisplayNameOrName);
+                    Assert.Equal(expectedDescription, info.DisplayDescriptionOrDescription);
+                }
+                finally
+                {
+                    TryDeleteDirectory(tempRoot);
+                }
+            });
+        }
+
+        Verify(null, "Mirage", "The Mirage league (3.28).");
+        Verify("en", "Mirage", "The Mirage league (3.28).");
+        Verify("zh-Hant", "Mirage", "The Mirage league (3.28).");
+        Verify("zh-Hans", "沙海幻境", "沙海幻境联盟（3.28）。");
+    }
+    [Fact]
+    public void McmEntries_LiveRegistryAdapter_UsesLocalizedMetadataOnlyInSimplifiedChineseMode()
+    {
+        void Verify(string? language, string expectedName, string expectedDescription)
+        {
+            WithLanguage(language, () =>
+            {
+                string tempRoot = Path.Combine(Path.GetTempPath(), "lece-registry-i18n-" + Guid.NewGuid().ToString("N"));
+                string modDir = Path.Combine(tempRoot, "mirage");
+                Directory.CreateDirectory(modDir);
+                try
+                {
+                    File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+                        {
+                          "id": "mirage",
+                          "name": "Mirage",
+                          "description": "The Mirage league (3.28).",
+                          "author": "ShadowGhost31",
+                          "version": "0.3.0",
+                          "localizedNames": { "zh-Hans": "沙海幻境" },
+                          "localizedDescriptions": { "zh-Hans": "沙海幻境联盟（3.28）。" },
+                          "sdkVersionRange": ">=1.0.0 <2.0.0",
+                          "enabled": true
+                        }
+                        """);
+
+                    var bridge = new SimulatedNativeBridge();
+                    using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+                    {
+                        ModsRootDirectory = tempRoot,
+                        AutoMountMergedCache = false,
+                        EnableModConfigMenu = true,
+                    });
+                    runtime.Start();
+                    runtime.Loader.LoadModsFromDirectory(tempRoot);
+
+                    // The live host path uses the registry-backed adapter, not LoaderMcmHostAdapter.
+                    McmModEntry entry = Assert.Single(runtime.McmEntriesForTests, m => m.Id == "mirage");
+                    Assert.Equal(expectedName, entry.Name);
+                    Assert.Equal(expectedDescription, entry.Description);
+                }
+                finally
+                {
+                    TryDeleteDirectory(tempRoot);
+                }
+            });
+        }
+
+        Verify(null, "Mirage", "The Mirage league (3.28).");
+        Verify("en", "Mirage", "The Mirage league (3.28).");
+        Verify("zh-Hant", "Mirage", "The Mirage league (3.28).");
+        Verify("zh-Hans", "沙海幻境", "沙海幻境联盟（3.28）。");
+    }
+    [Fact]
+    public void McmModEntries_UseLocalizedMetadataOnlyInSimplifiedChineseMode()
+    {
+        void Verify(string? language, string expectedName, string expectedDescription)
+        {
+            WithLanguage(language, () =>
+            {
+                string tempRoot = Path.Combine(Path.GetTempPath(), "lece-metadata-i18n-" + Guid.NewGuid().ToString("N"));
+                string modDir = Path.Combine(tempRoot, "mirage");
+                Directory.CreateDirectory(modDir);
+                try
+                {
+                    File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+                        {
+                          "id": "mirage",
+                          "name": "Mirage",
+                          "description": "The Mirage league (3.28).",
+                          "author": "ShadowGhost31",
+                          "version": "0.3.0",
+                          "localizedNames": { "zh-Hans": "沙海幻境" },
+                          "localizedDescriptions": { "zh-Hans": "沙海幻境联盟（3.28）。" },
+                          "sdkVersionRange": ">=1.0.0 <2.0.0",
+                          "enabled": true
+                        }
+                        """);
+
+                    var bridge = new SimulatedNativeBridge();
+                    using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+                    {
+                        ModsRootDirectory = tempRoot,
+                        AutoMountMergedCache = false,
+                        EnableModConfigMenu = false,
+                        EnableBuiltInModSettingsTab = true,
+                    });
+                    runtime.Start();
+                    runtime.Loader.LoadModsFromDirectory(tempRoot);
+
+                    var adapter = new LoaderMcmHostAdapter(runtime.Loader, tempRoot, includeHostEntry: false);
+                    McmModEntry entry = Assert.Single(adapter.GetMods(), m => m.Id == "mirage");
+                    Assert.Equal(expectedName, entry.Name);
+                    Assert.Equal(expectedDescription, entry.Description);
+                }
+                finally
+                {
+                    TryDeleteDirectory(tempRoot);
+                }
+            });
+        }
+
+        Verify(null, "Mirage", "The Mirage league (3.28).");
+        Verify("en", "Mirage", "The Mirage league (3.28).");
+        Verify("zh-Hant", "Mirage", "The Mirage league (3.28).");
+        Verify("zh-Hans", "沙海幻境", "沙海幻境联盟（3.28）。");
+    }
     [Fact]
     public void EscapeMenuPatcher_PreservesOriginalPublicConstAndPatchSignature()
     {

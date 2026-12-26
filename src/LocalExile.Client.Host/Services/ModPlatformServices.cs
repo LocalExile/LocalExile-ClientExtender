@@ -919,7 +919,7 @@ public sealed class ModSettingsService : IModSettingsService
 
             drewAny = true;
             ui.PushId(mod.Id);
-            if (ui.BeginCollapsingHeader($"{mod.Name} v{mod.Version}##hdr", OverlayTreeNodeFlags.DefaultOpen))
+            if (ui.BeginCollapsingHeader($"{mod.DisplayNameOrName} v{mod.Version}##hdr", OverlayTreeNodeFlags.DefaultOpen))
             {
                 IReadOnlyDictionary<string, object?> raw = svc.GetRawValues();
                 foreach (ModSettingField field in schema.Fields)

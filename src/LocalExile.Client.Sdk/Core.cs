@@ -217,6 +217,12 @@ public sealed record ClientModManifest(
     string? BundleSha256 = null,
     IReadOnlyList<string>? DatPatches = null)
 {
+    /// <summary>Optional display names by language tag (for example <c>zh-Hans</c>); the upstream <see cref="Name"/> stays the default.</summary>
+    public IReadOnlyDictionary<string, string>? LocalizedNames { get; init; }
+
+    /// <summary>Optional descriptions by language tag (for example <c>zh-Hans</c>); the upstream <see cref="Description"/> stays the default.</summary>
+    public IReadOnlyDictionary<string, string>? LocalizedDescriptions { get; init; }
+
     /// <summary>Optional soft dependency mod identifiers that load before this mod when present, without preventing load when absent (SDK 1.6.0+).</summary>
     public IReadOnlyList<string>? OptionalDepends { get; init; }
 
@@ -289,6 +295,8 @@ public sealed record ClientModManifest(
         string version = GetString(root, "version") ?? "0.0.0";
         string author = GetString(root, "author") ?? string.Empty;
         string description = GetString(root, "description") ?? string.Empty;
+        IReadOnlyDictionary<string, string> localizedNames = ReadLocalizedStrings(root, "localizedNames");
+        IReadOnlyDictionary<string, string> localizedDescriptions = ReadLocalizedStrings(root, "localizedDescriptions");
         string sdkRange = GetString(clientSection, "sdkVersionRange")
             ?? GetString(root, "sdkVersionRange")
             ?? "*";
@@ -380,9 +388,81 @@ public sealed record ClientModManifest(
             Conflicts = conflicts,
             LoadAfter = loadAfter,
             LoadBefore = loadBefore,
+            LocalizedNames = localizedNames,
+            LocalizedDescriptions = localizedDescriptions,
         };
     }
 
+    private static Dictionary<string, string> ReadLocalizedStrings(JsonElement root, string propertyName)
+    {
+        if (!TryGetPropertyIgnoreCase(root, propertyName, out JsonElement element) || element.ValueKind != JsonValueKind.Object)
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (JsonProperty prop in element.EnumerateObject())
+        {
+            if (prop.Value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(prop.Name))
+            {
+                string? value = prop.Value.GetString();
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    result[prop.Name] = value;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Returns the localized display name for a language tag, or the upstream English name when absent.</summary>
+    public string DisplayNameFor(string? language) => LocalizedName(language) ?? Name;
+
+    /// <summary>Returns the localized description for a language tag, or the upstream English description when absent.</summary>
+    public string DescriptionFor(string? language) => LocalizedDescription(language) ?? Description;
+
+    /// <summary>Looks up a localized display name by exact tag, then by language prefix, without changing the upstream name.</summary>
+    public string? LocalizedName(string? language) => LookupLocalized(LocalizedNames, language);
+
+    /// <summary>Looks up a localized description by exact tag, then by language prefix, without changing the upstream description.</summary>
+    public string? LocalizedDescription(string? language) => LookupLocalized(LocalizedDescriptions, language);
+
+    /// <summary>
+    /// Looks up a localized value by exact tag, then by canonical Simplified Chinese tag
+    /// (<c>zh-Hans</c> for <c>zh-Hans-*</c>, <c>zh-CN</c> and <c>zh-SG</c>), then by language prefix.
+    /// Traditional Chinese and other locales are not mapped onto Simplified Chinese.
+    /// </summary>
+    private static string? LookupLocalized(IReadOnlyDictionary<string, string>? values, string? language)
+    {
+        if (values is null || values.Count == 0 || string.IsNullOrWhiteSpace(language))
+        {
+            return null;
+        }
+
+        string tag = language.Trim();
+        if (values.TryGetValue(tag, out string? exact))
+        {
+            return exact;
+        }
+
+        bool simplified = tag.Equals("zh-Hans", StringComparison.OrdinalIgnoreCase)
+            || tag.StartsWith("zh-Hans-", StringComparison.OrdinalIgnoreCase)
+            || tag.Equals("zh-CN", StringComparison.OrdinalIgnoreCase)
+            || tag.Equals("zh-SG", StringComparison.OrdinalIgnoreCase);
+        if (simplified && values.TryGetValue("zh-Hans", out string? hans))
+        {
+            return hans;
+        }
+
+        int dash = tag.IndexOf('-');
+        if (dash > 0 && values.TryGetValue(tag[..dash], out string? prefix))
+        {
+            return prefix;
+        }
+
+        return null;
+    }
     private static List<string> ReadModIdList(JsonElement root, JsonElement clientSection, bool hasNativeClient, string propertyName)
     {
         if (hasNativeClient && TryGetStringList(clientSection, propertyName, out List<string> clientList))

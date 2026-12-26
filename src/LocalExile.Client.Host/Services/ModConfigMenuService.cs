@@ -1294,10 +1294,10 @@ public sealed class LoaderMcmHostAdapter : IMcmHostAdapter, IDisposable
             McmSettingsSchema? schema = GetSettingsSchema(mod.Manifest.Id);
             list.Add(new McmModEntry(
                 Id: mod.Manifest.Id,
-                Name: string.IsNullOrWhiteSpace(mod.Manifest.Name) ? mod.Manifest.Id : mod.Manifest.Name,
+                Name: LeceModText.Name(mod.Manifest),
                 Version: mod.Manifest.Version,
                 Author: mod.Manifest.Author,
-                Description: mod.Manifest.Description,
+                Description: LeceModText.Description(mod.Manifest),
                 ModDirectory: mod.ModDirectory,
                 ModDataDirectory: ResolveDataDirectory(mod.Manifest.Id, mod.ModDirectory),
                 Generation: mod.Generation,
@@ -1349,7 +1349,7 @@ public sealed class LoaderMcmHostAdapter : IMcmHostAdapter, IDisposable
         {
             try
             {
-                parsed = McmSettingsSchemaParser.Parse(mod.Manifest.Id, mod.Manifest.Name, File.ReadAllText(schemaPath));
+                parsed = McmSettingsSchemaParser.Parse(mod.Manifest.Id, LeceModText.Name(mod.Manifest), File.ReadAllText(schemaPath));
             }
             catch (IOException)
             {

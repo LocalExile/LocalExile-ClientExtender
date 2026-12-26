@@ -450,7 +450,19 @@ public sealed record ModInfo(
     PerModProfilerStats Profiler,
     IReadOnlyList<string> Depends,
     IReadOnlyList<string> OptionalDepends,
-    IReadOnlyList<string> Conflicts);
+    IReadOnlyList<string> Conflicts)
+{
+    /// <summary>Display name for the current host UI language (the manifest's <c>localizedNames</c> entry when it has one); <c>null</c> means use <see cref="Name"/>.</summary>
+    public string? DisplayName { get; init; }
+
+    /// <summary>Display description for the current host UI language (the manifest's <c>localizedDescriptions</c> entry when it has one); <c>null</c> means use <see cref="Description"/>.</summary>
+    public string? DisplayDescription { get; init; }
+    /// <summary>Gets <see cref="DisplayName"/> when present, else the upstream <see cref="Name"/>.</summary>
+    public string DisplayNameOrName => string.IsNullOrWhiteSpace(DisplayName) ? Name : DisplayName;
+
+    /// <summary>Gets <see cref="DisplayDescription"/> when present, else the upstream <see cref="Description"/>.</summary>
+    public string DisplayDescriptionOrDescription => DisplayDescription ?? Description;
+}
 
 /// <summary>
 /// Host registry exposing structured metadata, health/fault diagnostics, per-mod profiler stats,

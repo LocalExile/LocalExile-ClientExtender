@@ -154,6 +154,9 @@ public sealed class ClientHostRuntime : IDisposable
     private bool _warnedEffectiveAreaMismatch;
     private bool _isLiveConnected;
 
+    /// <summary>Test hook: the MCM mod entries exactly as the live registry-backed adapter reports them.</summary>
+    internal IReadOnlyList<McmModEntry> McmEntriesForTests => _mcmHostAdapter is null ? [] : _mcmHostAdapter.GetMods();
+
     internal bool IsDisposed => Volatile.Read(ref _disposed);
 
     internal int SubscribedUiEventCount => _subscribedUiEvents.Count;
@@ -1474,10 +1477,10 @@ public sealed class ClientHostRuntime : IDisposable
                 McmSettingsSchema? schema = GetSettingsSchema(mod.Id);
                 list.Add(new McmModEntry(
                     Id: mod.Id,
-                    Name: string.IsNullOrWhiteSpace(mod.Name) ? mod.Id : mod.Name,
+                    Name: string.IsNullOrWhiteSpace(mod.DisplayNameOrName) ? mod.Id : mod.DisplayNameOrName,
                     Version: mod.Version,
                     Author: mod.Author,
-                    Description: mod.Description,
+                    Description: mod.DisplayDescriptionOrDescription,
                     ModDirectory: mod.ModDirectory,
                     ModDataDirectory: mod.ModDataDirectory,
                     Generation: mod.Generation,
