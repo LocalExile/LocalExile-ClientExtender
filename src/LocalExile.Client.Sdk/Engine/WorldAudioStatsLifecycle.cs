@@ -30,9 +30,17 @@ public readonly record struct AudioChannelHandle(int Value)
 /// Plays FMOD Studio events and loose/overlaid <c>.ogg</c> audio files through the client's audio manager,
 /// including 3D world-positioned audio with live camera-distance attenuation.
 /// </summary>
+/// <remarks>
+/// When a mod unloads, the host tries to stop every channel the mod owns. If a stop fails,
+/// playback may continue. The host retries on later frames with the same audio backend until
+/// the stop succeeds or another sound reuses the handle.
+/// </remarks>
 public interface IAudioService
 {
-    /// <summary>Gets the number of currently active audio channels (client limit is 0x200).</summary>
+    /// <summary>
+    /// Gets the number of channels the host tracks as active across all mods. Channels being stopped
+    /// or awaiting an unload retry are excluded, so playback can continue even when the count is zero.
+    /// </summary>
     int ActiveChannelCount { get; }
 
     /// <summary>Plays a named FMOD Studio event (for example <c>event:/Harvest/PlotReady</c>).</summary>
@@ -58,7 +66,7 @@ public interface IAudioService
 
     /// <summary>
     /// Plays an FMOD event or <c>.ogg</c> sound anchored at a 3D world coordinate using live camera-distance attenuation.
-    /// Automatically updated each frame on the game thread and stopped when the owning mod unloads.
+    /// The host updates attenuation each frame on the game thread.
     /// Native <c>.ogg</c> 3D audio uses FMOD Core 2.03 default left-handed mode (<c>FMOD_INIT_NORMAL = 0x0</c>)
     /// with true PoE <c>world_up = (0, 0, -1)</c>, matching all three camera axes (right, up, forward) in PoE's Z-down world.
     /// </summary>
@@ -102,7 +110,12 @@ public interface IAudioService
     /// <summary>Returns <c>true</c> while the specified audio channel is actively playing.</summary>
     bool IsChannelPlaying(int channelHandle) => false;
 
-    /// <summary>Stops an active audio channel by handle.</summary>
+    /// <summary>
+    /// Stops a channel owned by this mod. If the audio backend reports failure, the host throws
+    /// <see cref="InvalidOperationException"/>. If the mod is still loaded and the channel is still
+    /// current, the host restores tracking so you can retry.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The audio backend reported that the stop failed.</exception>
     void StopChannel(int channelHandle);
 }
 
