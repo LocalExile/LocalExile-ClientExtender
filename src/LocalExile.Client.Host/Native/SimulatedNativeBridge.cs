@@ -1546,6 +1546,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         OnBeforeStopAudio?.Invoke(channelHandle);
         lock (_gate)
         {
+            if (_disposed) return false;
             if (tokenToStop != 0 &&
                 _audioChannelTokens.TryGetValue(channelHandle, out long currentToken) &&
                 currentToken != tokenToStop)

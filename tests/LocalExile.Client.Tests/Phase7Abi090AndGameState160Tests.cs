@@ -2298,12 +2298,15 @@ public sealed class Phase7Abi090AndGameState160Tests
         Assert.Equal(0, audio.SpatialChannelCount);
     }
 
-    [Fact]
-    public async Task AudioService_RecycledOrdinary2dChannel_OldDrainRepairsBridgeVolume()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AudioService_RecycledOrdinary2dChannel_OldDrainRepairsBridgeVolume(bool beforePublication)
     {
         var sim = new SimulatedNativeBridge();
         // Exercise late-write repair for a bridge without conditional writes.
-        var audio = new AudioService(new UnsupportedQueryAudioBridge(sim));
+        var bridge = new UnsupportedQueryAudioBridge(sim);
+        var audio = new AudioService(bridge);
         int ch1 = audio.PlaySoundFile("Audio/Mods/Test/old2d.ogg", 0.8f, loop: true);
 
         using var enteredOldDrain = new ManualResetEventSlim(false);
@@ -2317,7 +2320,12 @@ public sealed class Phase7Abi090AndGameState160Tests
             }
         };
 
-        Task oldDrain = Task.Run(() => audio.SetChannelVolume(ch1, 0.1f));
+        using var finished = new ManualResetEventSlim(false);
+        Task oldDrain = Task.Run(() =>
+        {
+            try { audio.SetChannelVolume(ch1, 0.1f); }
+            finally { finished.Set(); }
+        });
         Assert.True(enteredOldDrain.Wait(TimeSpan.FromSeconds(5)));
 
         audio.StopChannel(ch1);
@@ -2326,6 +2334,14 @@ public sealed class Phase7Abi090AndGameState160Tests
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
         nextChField!.SetValue(sim, ch1);
 
+        if (beforePublication)
+        {
+            bridge.OnReturningPlay = _ =>
+            {
+                allowOldDrainToFinish.Set();
+                Assert.True(finished.Wait(TimeSpan.FromSeconds(5)));
+            };
+        }
         int ch2 = audio.PlaySoundFile("Audio/Mods/Test/new2d.ogg", 0.9f, loop: true);
         Assert.Equal(ch1, ch2);
 
@@ -3052,6 +3068,91 @@ public sealed class Phase7Abi090AndGameState160Tests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AudioService_ModUnload_RetriesFailedLoopStop(bool explicitStopFirst)
+    {
+        var sim = new SimulatedNativeBridge();
+        var bridge = new UnsupportedQueryAudioBridge(sim) { FailStop = true };
+        var audio = new AudioService(bridge);
+        using var mod = new ScopedGameServices.TrackedAudioService(audio);
+        int handle = mod.PlaySoundAtPosition("Audio/Mods/Test/loop.ogg", 0, 0, 0, 0.8f, loop: true).Value;
+        Assert.True(sim.IsAudioPlaying(handle));
+        if (explicitStopFirst)
+        {
+            Assert.Throws<InvalidOperationException>(() => mod.StopChannel(handle));
+            Assert.Equal(1, audio.SpatialChannelCount);
+            bridge.FailStop = false;
+        }
+
+        mod.Dispose();
+        Assert.Equal(0, audio.ActiveChannelCount);
+        Assert.Equal(0, audio.SpatialChannelCount);
+        Assert.Equal(!explicitStopFirst, sim.IsAudioPlaying(handle));
+        bridge.FailStop = false;
+        audio.TickSpatialChannels();
+        Assert.False(sim.IsAudioPlaying(handle));
+        audio.TickSpatialChannels();
+        Assert.Equal(2, bridge.StopCalls);
+    }
+
+    [Fact]
+    public void AudioService_ModUnload_DuringStopCannotRestoreOrStopReplacement()
+    {
+        var sim = new SimulatedNativeBridge();
+        var audio = new AudioService(sim);
+        using var mod = new ScopedGameServices.TrackedAudioService(audio);
+        int handle = mod.PlaySoundFile("Audio/Mods/Test/old.ogg", 0.8f, loop: true);
+        sim.OnBeforeStopAudio = _ =>
+        {
+            mod.Dispose();
+            throw new InvalidOperationException("stop failed during unload");
+        };
+        Assert.Throws<InvalidOperationException>(() => mod.StopChannel(handle));
+        Assert.Equal(0, audio.ActiveChannelCount);
+        sim.OnBeforeStopAudio = null;
+        typeof(SimulatedNativeBridge).GetField("_nextAudioChannel", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(sim, handle);
+        using var next = new ScopedGameServices.TrackedAudioService(audio);
+        Assert.Equal(handle, next.PlayEvent("event:/Mods/replacement"));
+        audio.TickSpatialChannels();
+        Assert.True(sim.IsAudioPlaying(handle));
+    }
+
+    [Fact]
+    public void AudioService_ModUnload_DuringPlayRetiresLatePublication()
+    {
+        var sim = new SimulatedNativeBridge();
+        var bridge = new UnsupportedQueryAudioBridge(sim) { UseTokens = true };
+        var audio = new AudioService(bridge);
+        using var mod = new ScopedGameServices.TrackedAudioService(audio);
+        int late = 0;
+        bridge.OnReturningPlay = handle =>
+        {
+            late = handle;
+            mod.Dispose();
+        };
+
+        Assert.Equal(0, mod.PlaySoundFile("Audio/Mods/Test/late.ogg", 0.8f, loop: true));
+        Assert.True(late > 0);
+        Assert.False(sim.IsAudioPlaying(late));
+        Assert.Equal(0, audio.ActiveChannelCount);
+        Assert.Equal(0, mod.PlayEvent("event:/Mods/after-unload"));
+    }
+
+    [Fact]
+    public void SimulatedAudio_StopAfterDisposalPreservesChannel()
+    {
+        var sim = new SimulatedNativeBridge();
+        int handle = sim.PlayAudio3d("Audio/Mods/Test/loop.ogg", 0, 0, 0, 0.8f, 10, 200, true);
+        sim.OnBeforeStopAudio = _ => sim.Dispose();
+        Assert.False(sim.TryStopAudio(handle));
+        Assert.True(sim.IsSimulatedAudioChannel3d(handle));
+        Assert.True(sim.TryGetSimulatedAudioChannel(handle, out _, out _, out _, out _, out bool active));
+        Assert.True(active);
+    }
+
     private sealed class UnsupportedQueryAudioBridge(SimulatedNativeBridge inner) : INativeBridge
     {
         public bool UseTokens { get; init; }
@@ -3063,7 +3164,13 @@ public sealed class Phase7Abi090AndGameState160Tests
             OnReturningPlay?.Invoke(handle);
             return handle;
         }
-        public bool TryStopAudio(int channelHandle, long expectedToken) => inner.TryStopAudio(channelHandle, expectedToken);
+        public bool FailStop { get; set; }
+        public int StopCalls { get; private set; }
+        public bool TryStopAudio(int channelHandle, long expectedToken)
+        {
+            StopCalls++;
+            return !FailStop && inner.TryStopAudio(channelHandle, expectedToken);
+        }
         public bool TrySetAudioVolume(int channelHandle, float volume, long expectedToken) =>
             inner.TrySetAudioVolume(channelHandle, volume, expectedToken);
         public bool EnableQuery { get; set; }

@@ -1527,12 +1527,20 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
     private const int Max2dVolumeRepairRetries = 3;
 
+    // A scope carries no reference to the mod or its load context. Ownership follows
+    // each playback generation, including while a stop is in flight.
+    internal sealed class PlaybackOwner
+    {
+        public bool Unloaded;
+    }
+
     private readonly record struct ActiveChannelEntry(
         long Generation,
         float DesiredVolume,
         bool VolumeDirty = false,
         int VolumeRetriesLeft = 0,
-        long BridgeToken = 0);
+        long BridgeToken = 0,
+        PlaybackOwner? Owner = null);
 
     private sealed class StoppingChannelState
     {
@@ -1548,6 +1556,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     private readonly Dictionary<int, StoppingChannelState> _stoppingChannels = [];
     // Remember publications only while another play can still return an older instance.
     private readonly Dictionary<int, long> _publishedTokens = [];
+    private readonly HashSet<int> _legacyWritesDuringPlay = [];
     private int _playsInFlight;
     private long _nextChannelGeneration;
     private readonly Lock _gate = new();
@@ -1629,15 +1638,25 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     public int PlaySoundFile(string virtualOggPath, float volume, bool loop) =>
         PlayNonSpatial(virtualOggPath, isFmodEvent: false, volume, loop);
 
-    private int PlayNonSpatial(string pathOrEvent, bool isFmodEvent, float volume, bool loop)
+    private bool BeginPlay(PlaybackOwner? owner)
+    {
+        lock (_gate)
+        {
+            if (owner?.Unloaded == true) return false;
+            _playsInFlight++;
+            return true;
+        }
+    }
+
+    internal int PlayNonSpatial(string pathOrEvent, bool isFmodEvent, float volume, bool loop, PlaybackOwner? owner = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pathOrEvent);
         float clamped = ClampVolume(volume);
-        lock (_gate) { _playsInFlight++; }
+        if (!BeginPlay(owner)) return default;
         try
         {
             int handle = bridge.PlayAudioWithToken(pathOrEvent, isFmodEvent, clamped, loop, out long token);
-            return PublishChannel(handle, token, clamped, null);
+            return PublishChannel(handle, token, clamped, null, owner);
         }
         finally
         {
@@ -1652,17 +1671,20 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             if (--_playsInFlight == 0)
             {
                 _publishedTokens.Clear();
+                _legacyWritesDuringPlay.Clear();
             }
         }
     }
 
-    private int PublishChannel(int handle, long token, float volume, SpatialChannelState? spatial)
+    private int PublishChannel(int handle, long token, float volume, SpatialChannelState? spatial, PlaybackOwner? owner)
     {
         if (handle <= 0)
         {
             return 0;
         }
 
+        ChannelVolumeSync? repair = null;
+        PlaybackOwner? unloadedOwner;
         lock (_gate)
         {
             if (token != 0)
@@ -1680,7 +1702,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             _stoppingChannels.Remove(handle);
             RemoveChannelLocked(handle);
             long generation = ++_nextChannelGeneration;
-            _activeChannels[handle] = new ActiveChannelEntry(generation, volume, BridgeToken: token);
+            _activeChannels[handle] = new ActiveChannelEntry(generation, volume, BridgeToken: token, Owner: owner);
             if (spatial is not null)
             {
                 _spatialChannels[handle] = spatial with { Generation = generation };
@@ -1689,6 +1711,25 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             {
                 ClearCachedListenerLocked();
             }
+            unloadedOwner = owner is { Unloaded: true } ? owner : null;
+            if (unloadedOwner is null && token == 0 && _legacyWritesDuringPlay.Contains(handle))
+            {
+                repair = QueueChannelVolumeLocked(handle, volume, generation);
+            }
+        }
+
+        if (unloadedOwner is not null)
+        {
+            // The owner unloaded during the bridge call.
+            TryStopUnloadedChannel(handle, unloadedOwner);
+            return 0;
+        }
+        if (repair is not null)
+        {
+            // A tokenless write finished after the bridge recycled this handle but
+            // before we could publish it. Repair outside the gate as for a late drain.
+            try { DrainChannelVolume(handle, repair); }
+            catch { /* The drain marked the volume dirty for the next tick. */ }
         }
         return handle;
     }
@@ -1701,7 +1742,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         float z,
         float volume = 1.0f,
         float maxDistance = 1200f,
-        bool loop = false)
+        bool loop = false) =>
+        PlaySpatial(pathOrEvent, x, y, z, volume, maxDistance, loop, null);
+
+    internal AudioChannelHandle PlaySpatial(
+        string pathOrEvent, float x, float y, float z, float volume, float maxDistance, bool loop, PlaybackOwner? owner)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pathOrEvent);
         ValidateSpatialParams(x, y, z, maxDistance);
@@ -1709,7 +1754,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         float baseVolume = ClampVolume(volume);
         bool isFmodEvent = !pathOrEvent.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase);
 
-        lock (_gate) { _playsInFlight++; }
+        if (!BeginPlay(owner)) return default;
         try
         {
             int handle = 0;
@@ -1751,7 +1796,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
             var spatial = new SpatialChannelState(x, y, z, baseVolume, isNative3d ? nativeMax : maxDistance,
                 initialVolume, isNative3d, Generation: 0);
-            return new AudioChannelHandle(PublishChannel(handle, token, initialVolume, spatial));
+            return new AudioChannelHandle(PublishChannel(handle, token, initialVolume, spatial, owner));
         }
         finally
         {
@@ -1978,23 +2023,28 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         bridge.IsAudioPlaying(channelHandle);
 
     /// <inheritdoc/>
-    public void StopChannel(int channelHandle)
+    public void StopChannel(int channelHandle) => StopChannel(channelHandle, null);
+
+    internal void StopChannel(int channelHandle, PlaybackOwner? owner)
     {
         StoppingChannelState stopState;
         lock (_gate)
         {
             if (_stoppingChannels.TryGetValue(channelHandle, out StoppingChannelState? existingStop))
             {
+                if (owner is not null && existingStop.RemovedActive.Owner != owner) return;
                 stopState = existingStop;
                 stopState.Count++;
             }
             else
             {
-                if (!_activeChannels.Remove(channelHandle, out var active))
+                if (!_activeChannels.TryGetValue(channelHandle, out var active) ||
+                    (owner is not null && active.Owner != owner))
                 {
                     return;
                 }
 
+                _activeChannels.Remove(channelHandle);
                 _spatialChannels.Remove(channelHandle, out SpatialChannelState? spatial);
                 stopState = new StoppingChannelState
                 {
@@ -2033,9 +2083,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                 if (stopState.Count == 0 && _stoppingChannels.TryGetValue(channelHandle, out var current)
                     && ReferenceEquals(current, stopState))
                 {
-                    _stoppingChannels.Remove(channelHandle);
-                    // Only restore when every overlapping stop failed and playback was never replaced.
-                    if (!stopState.Succeeded)
+                    // Keep failed unloads in the stopping set for the next frame. Do not
+                    // restore gain or expose a channel that no longer has a live owner.
+                    bool retryOnUnload = !stopState.Succeeded && stopState.RemovedActive.Owner?.Unloaded == true;
+                    if (!retryOnUnload) _stoppingChannels.Remove(channelHandle);
+                    if (!stopState.Succeeded && !retryOnUnload)
                     {
                         // The backend may have muted playback before failing. Reapply the
                         // desired gain even when the cache was clean before the stop.
@@ -2054,6 +2106,24 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         }
     }
 
+    internal void Unload(PlaybackOwner owner)
+    {
+        int[] handles;
+        lock (_gate)
+        {
+            if (owner.Unloaded) return;
+            owner.Unloaded = true;
+            handles = [.. _activeChannels.Where(pair => pair.Value.Owner == owner).Select(pair => pair.Key)];
+        }
+        foreach (int handle in handles) TryStopUnloadedChannel(handle, owner);
+    }
+
+    private void TryStopUnloadedChannel(int handle, PlaybackOwner owner)
+    {
+        try { StopChannel(handle, owner); }
+        catch { /* Failed stops remain queued until success or replacement. */ }
+    }
+
     /// <summary>
     /// Updates distance attenuation for all active 3D spatial channels on the game thread
     /// and prunes channels that have finished playing.
@@ -2061,11 +2131,20 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     public void TickSpatialChannels()
     {
         KeyValuePair<int, SpatialChannelState>[] snapshot;
+        List<(int Handle, PlaybackOwner Owner)>? pendingStops = null;
         List<(int Handle, long Generation)>? nonSpatialActive = null;
         List<(int Handle, long Generation)>? dirtyNonSpatial = null;
         bool canQueryPlaying = bridge.SupportsAudioPlayingQuery;
         lock (_gate)
         {
+            foreach (var (handle, stop) in _stoppingChannels)
+            {
+                if (stop.Count == 0 && stop.RemovedActive.Owner is { Unloaded: true } owner)
+                {
+                    pendingStops ??= [];
+                    pendingStops.Add((handle, owner));
+                }
+            }
             snapshot = _spatialChannels.Count == 0 ? [] : [.. _spatialChannels];
             if (_activeChannels.Count > _spatialChannels.Count)
             {
@@ -2087,6 +2166,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                     }
                 }
             }
+        }
+
+        if (pendingStops is not null)
+        {
+            foreach (var (handle, owner) in pendingStops) TryStopUnloadedChannel(handle, owner);
         }
 
         if (nonSpatialActive is not null)
@@ -2408,6 +2492,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     private ChannelVolumeSync? ReconcileDrainOutcomeLocked(
         int channelHandle, ChannelVolumeSync sync, long bridgeToken, float appliedOrNaN)
     {
+        if (bridgeToken == 0 && _playsInFlight != 0)
+        {
+            _legacyWritesDuringPlay.Add(channelHandle);
+        }
+
         // Conditional writes cannot have touched a different instance. Leave its cache
         // and any in-flight update alone. Legacy bridges still need late-write repair.
         if (bridgeToken != 0 && _activeChannels.GetValueOrDefault(channelHandle).BridgeToken != bridgeToken)

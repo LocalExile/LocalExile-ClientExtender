@@ -3486,36 +3486,19 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedAudioService(IAudioService inner) : IAudioService, IDisposable
+    internal sealed class TrackedAudioService(AudioService inner) : IAudioService, IDisposable
     {
-        private readonly HashSet<int> _ownedChannels = [];
-        private readonly Lock _gate = new();
+        private readonly AudioService.PlaybackOwner _owner = new();
 
         public int ActiveChannelCount => inner.ActiveChannelCount;
 
-        public int PlayEvent(string fmodEventPath, float volume = 1.0f)
-        {
-            int ch = inner.PlayEvent(fmodEventPath, volume);
-            if (ch > 0)
-            {
-                lock (_gate) { _ownedChannels.Add(ch); }
-            }
-
-            return ch;
-        }
+        public int PlayEvent(string fmodEventPath, float volume = 1.0f) =>
+            inner.PlayNonSpatial(fmodEventPath, isFmodEvent: true, volume, loop: false, _owner);
 
         public int PlaySoundFile(string virtualOggPath, float volume = 1.0f) => PlaySoundFile(virtualOggPath, volume, loop: false);
 
-        public int PlaySoundFile(string virtualOggPath, float volume, bool loop)
-        {
-            int ch = inner.PlaySoundFile(virtualOggPath, volume, loop);
-            if (ch > 0)
-            {
-                lock (_gate) { _ownedChannels.Add(ch); }
-            }
-
-            return ch;
-        }
+        public int PlaySoundFile(string virtualOggPath, float volume, bool loop) =>
+            inner.PlayNonSpatial(virtualOggPath, isFmodEvent: false, volume, loop, _owner);
 
         public AudioChannelHandle PlaySoundAtPosition(
             string pathOrEvent,
@@ -3524,16 +3507,8 @@ internal sealed class ScopedGameServices : IGameServices
             float z,
             float volume = 1.0f,
             float maxDistance = 1200f,
-            bool loop = false)
-        {
-            AudioChannelHandle ch = inner.PlaySoundAtPosition(pathOrEvent, x, y, z, volume, maxDistance, loop);
-            if (ch.IsValid)
-            {
-                lock (_gate) { _ownedChannels.Add(ch.Value); }
-            }
-
-            return ch;
-        }
+            bool loop = false) =>
+            inner.PlaySpatial(pathOrEvent, x, y, z, volume, maxDistance, loop, _owner);
 
         public void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance = 1200f) =>
             inner.SetChannelPosition(channel, x, y, z, maxDistance);
@@ -3542,27 +3517,9 @@ internal sealed class ScopedGameServices : IGameServices
 
         public bool IsChannelPlaying(int channelHandle) => inner.IsChannelPlaying(channelHandle);
 
-        public void StopChannel(int channelHandle)
-        {
-            lock (_gate) { _ownedChannels.Remove(channelHandle); }
-            inner.StopChannel(channelHandle);
-        }
+        public void StopChannel(int channelHandle) => inner.StopChannel(channelHandle, _owner);
 
-        public void Dispose()
-        {
-            int[] channels;
-            lock (_gate)
-            {
-                channels = [.. _ownedChannels];
-                _ownedChannels.Clear();
-            }
-
-            foreach (int ch in channels)
-            {
-                try { inner.StopChannel(ch); }
-                catch { }
-            }
-        }
+        public void Dispose() => inner.Unload(_owner);
     }
 
     private sealed class TrackedWorldService(IWorldService inner, ClientModLoader loader, string modId) : IWorldService, IDisposable
