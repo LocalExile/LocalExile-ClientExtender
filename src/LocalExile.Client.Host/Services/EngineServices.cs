@@ -2182,7 +2182,10 @@ public sealed class AudioService : IAudioService
         long generation;
         lock (_gate)
         {
-            if (!TryGetWritableChannelLocked(channelHandle, owner, out var entry)) return false;
+            // Playback queries take only a handle. Until a play publishes its result,
+            // the bridge may already be playing a replacement under that handle.
+            if (_playback.PlaysInFlight != 0 ||
+                !TryGetWritableChannelLocked(channelHandle, owner, out var entry)) return false;
             generation = entry.Generation;
         }
 
@@ -2190,7 +2193,8 @@ public sealed class AudioService : IAudioService
         if (QueryPlayback(channelHandle) != true) return false;
         lock (_gate)
         {
-            return TryGetWritableChannelLocked(channelHandle, owner, out var current) &&
+            return _playback.PlaysInFlight == 0 &&
+                TryGetWritableChannelLocked(channelHandle, owner, out var current) &&
                 current.Generation == generation;
         }
     }
