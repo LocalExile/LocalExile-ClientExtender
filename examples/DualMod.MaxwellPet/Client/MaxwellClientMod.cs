@@ -618,7 +618,19 @@ public sealed class MaxwellClientMod : IClientMod
     private static bool? QueryLoop(IAudioService audio, int handle)
     {
         try { return QueryOwnedLoop(audio, handle); }
-        catch (MissingMethodException) { return audio.IsOwnedChannelPlaying(handle); }
+        catch (MissingMethodException)
+        {
+            // A newer host can expose the full query even with an older SDK assembly.
+            var method = audio.GetType().GetMethod(nameof(IAudioService.QueryOwnedChannelPlaying), [typeof(int)]);
+            if (method?.ReturnType == typeof(bool?))
+                return method.CreateDelegate<Func<int, bool?>>(audio)(handle);
+
+            // False alone also covers unavailable status. Global playback can
+            // establish loss, but a playing handle could belong to another mod.
+            if (audio.IsOwnedChannelPlaying(handle)) return true;
+            Func<int, bool> global = audio.IsChannelPlaying;
+            return global.Method.DeclaringType == typeof(IAudioService) || global(handle) ? null : false;
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
