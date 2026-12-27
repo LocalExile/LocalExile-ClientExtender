@@ -120,8 +120,58 @@ public sealed record NeutralGraphSpec
 }
 
 /// <summary>
+/// Optional volumetric fluid/smoke simulation settings compatible with PoE <c>volumetricfx.ffx</c> parameters.
+/// </summary>
+public sealed record NeutralVolumetricSpec
+{
+    [JsonPropertyName("mass")]
+    public double Mass { get; init; } = 1.0;
+
+    [JsonPropertyName("temperature")]
+    public double Temperature { get; init; } = 1.0;
+
+    [JsonPropertyName("velocity")]
+    public IReadOnlyList<double> Velocity { get; init; } = [0.0, 1.0, 0.0];
+
+    [JsonPropertyName("viscosity")]
+    public double Viscosity { get; init; } = 0.1;
+
+    [JsonPropertyName("densityTexturePath")]
+    public string? DensityTexturePath { get; init; }
+}
+
+/// <summary>
+/// Optional destruction/cloth Vertex Animation Texture (VAT) settings compiled into a mod-prefixed
+/// custom shader node <c>.ffx</c> fragment plus <c>.fxgraph</c>/<c>.mat</c> wiring.
+/// </summary>
+public sealed record NeutralVatSpec
+{
+    [JsonPropertyName("modId")]
+    public required string ModId { get; init; }
+
+    [JsonPropertyName("positionTexturePath")]
+    public required string PositionTexturePath { get; init; }
+
+    [JsonPropertyName("normalTexturePath")]
+    public string? NormalTexturePath { get; init; }
+
+    [JsonPropertyName("frameCount")]
+    public int FrameCount { get; init; } = 60;
+
+    [JsonPropertyName("fps")]
+    public double Fps { get; init; } = 30.0;
+
+    [JsonPropertyName("boundsMin")]
+    public IReadOnlyList<double> BoundsMin { get; init; } = [-100.0, -100.0, -100.0];
+
+    [JsonPropertyName("boundsMax")]
+    public IReadOnlyList<double> BoundsMax { get; init; } = [100.0, 100.0, 100.0];
+}
+
+/// <summary>
 /// Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and
-/// compiled into validated Path of Exile 3.29 <c>.pet</c>, <c>.mat</c>, <c>.fxgraph</c>, and <c>.trl</c> assets.
+/// compiled into validated Path of Exile 3.29 <c>.pet</c>, <c>.mat</c>, <c>.fxgraph</c>, <c>.trl</c>,
+/// and optional <c>.ffx</c> assets.
 /// </summary>
 public sealed record NeutralVfxSpec
 {
@@ -152,6 +202,12 @@ public sealed record NeutralVfxSpec
     [JsonPropertyName("graph")]
     public NeutralGraphSpec? Graph { get; init; }
 
+    [JsonPropertyName("volumetric")]
+    public NeutralVolumetricSpec? Volumetric { get; init; }
+
+    [JsonPropertyName("vat")]
+    public NeutralVatSpec? Vat { get; init; }
+
     public static NeutralVfxSpec Parse(string json)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
@@ -170,7 +226,16 @@ public sealed record NeutralVfxBuildResult(
     string? TrailVirtualPath,
     VfxValidationResult PetValidation,
     FxGraphValidationResult? GraphValidation,
-    VfxValidationResult? TrailValidation);
+    VfxValidationResult? TrailValidation)
+{
+    /// <summary>
+    /// Virtual path of the generated custom <c>.ffx</c> shader node fragment (when VAT is configured).
+    /// </summary>
+    public string? ShaderNodeVirtualPath { get; init; }
+
+    /// <summary>Mod-prefixed <c>FRAGMENT</c> identifier generated for VAT sampling, if any.</summary>
+    public string? VatFragmentName { get; init; }
+}
 
 /// <summary>
 /// Converts a <see cref="NeutralVfxSpec"/> into validated PoE 3.29 <c>.pet</c> (v4 or v5 <c>gpu_emitters</c>),
@@ -196,27 +261,69 @@ public static class NeutralVfxBuilder
 
         IReadOnlyList<NeutralEmitterSpec> emitters = spec.Emitters ?? [];
         IReadOnlyList<NeutralTrailSpec> trails = spec.Trails ?? [];
-        if (emitters.Count == 0 && trails.Count == 0)
+        if (emitters.Count == 0 && trails.Count == 0
+            && spec.Volumetric is null && spec.Vat is null)
         {
-            throw new ArgumentException("NeutralVfxSpec must declare at least one emitter or trail.", nameof(spec));
+            throw new ArgumentException(
+                "NeutralVfxSpec must declare at least one emitter, trail, volumetric, or VAT section.",
+                nameof(spec));
+        }
+
+        if (spec.Volumetric is not null)
+        {
+            ValidateVolumetricSpec(spec.Volumetric);
         }
 
         string root = ClientTextEncoding.NormalizeVirtualPath(spec.NamespaceRoot).TrimEnd('/');
         string baseName = spec.Name.Trim().ToLowerInvariant();
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
+        string? shaderNodePath = null;
+        string? vatFragmentName = null;
+        if (spec.Vat is not null)
+        {
+            ValidateVatSpec(spec.Vat);
+            vatFragmentName = BuildVatFragmentName(spec.Vat.ModId, baseName);
+            shaderNodePath = $"{root}/{baseName}_vat.ffx";
+            string ffxText = BuildVatFragmentText(vatFragmentName, spec.Vat);
+            IReadOnlyList<ShaderNodeBlock> parsedBlocks =
+                ShaderNodeMerger.ParseBlocks(ffxText, shaderNodePath, strictBlocksOnly: true);
+            if (parsedBlocks.Count != 1
+                || parsedBlocks[0].Kind != ShaderNodeBlockKind.Fragment
+                || !ShaderNodeMerger.HasModIdPrefix(parsedBlocks[0].Name, spec.Vat.ModId))
+            {
+                throw new InvalidDataException(
+                    $"Generated VAT shader node '{shaderNodePath}' failed ShaderNodeMerger validation.");
+            }
+
+            files[shaderNodePath] = ClientTextEncoding.EncodeUtf16LeBomCrlf(ffxText);
+        }
+
         string? graphPath = null;
         FxGraphValidationResult? graphValidation = null;
         string? defaultMatPath = null;
 
-        if (spec.Graph is not null)
+        if (spec.Graph is not null || spec.Volumetric is not null || spec.Vat is not null)
         {
             graphPath = $"{root}/{baseName}.fxgraph";
-            FxGraphDocument graphDoc = BuildGraphDocument(spec.Graph);
+            FxGraphDocument graphDoc = BuildGraphDocument(
+                spec.Graph,
+                spec.Volumetric,
+                spec.Vat,
+                vatFragmentName);
             byte[] graphBytes = FxGraphParser.Write(graphDoc);
+            IReadOnlySet<string>? effectiveKnownNodes = knownNodeTypes;
+            if (knownNodeTypes is not null && vatFragmentName is not null)
+            {
+                effectiveKnownNodes = new HashSet<string>(knownNodeTypes, StringComparer.OrdinalIgnoreCase)
+                {
+                    vatFragmentName,
+                };
+            }
+
             graphValidation = FxGraphParser.Validate(
                 graphBytes,
-                new FxGraphValidationOptions(KnownNodeTypes: knownNodeTypes, RequireStrictEncoding: true));
+                new FxGraphValidationOptions(KnownNodeTypes: effectiveKnownNodes, RequireStrictEncoding: true));
             if (!graphValidation.IsValid)
             {
                 throw new InvalidDataException(
@@ -226,10 +333,14 @@ public static class NeutralVfxBuilder
 
             files[graphPath] = graphBytes;
 
-            if (emitters.Count == 1 && emitters[0] is not null)
+            if (emitters.Count <= 1)
             {
                 defaultMatPath = $"{root}/{baseName}_r.mat";
-                string matText = BuildMaterialText(graphPath, emitters[0].Flipbook);
+                string matText = BuildMaterialText(
+                    graphPath,
+                    emitters.Count == 1 ? emitters[0]?.Flipbook : null,
+                    spec.Volumetric,
+                    spec.Vat);
                 files[defaultMatPath] = ClientTextEncoding.EncodeUtf16LeNoBomCrlf(matText);
             }
         }
@@ -292,7 +403,7 @@ public static class NeutralVfxBuilder
 
             if (string.IsNullOrWhiteSpace(em.RenderMaterial) && !files.ContainsKey(renderMat))
             {
-                string matText = BuildMaterialText(graphPath, em.Flipbook);
+                string matText = BuildMaterialText(graphPath, em.Flipbook, spec.Volumetric, spec.Vat);
                 files[renderMat] = ClientTextEncoding.EncodeUtf16LeNoBomCrlf(matText);
             }
 
@@ -418,7 +529,11 @@ public static class NeutralVfxBuilder
             trailPath,
             petValidation,
             graphValidation,
-            trailValidation);
+            trailValidation)
+        {
+            ShaderNodeVirtualPath = shaderNodePath,
+            VatFragmentName = vatFragmentName,
+        };
     }
 
     /// <summary>
@@ -530,7 +645,153 @@ public static class NeutralVfxBuilder
         }
     }
 
-    private static FxGraphDocument BuildGraphDocument(NeutralGraphSpec graph)
+    private static void ValidateVolumetricSpec(NeutralVolumetricSpec vol)
+    {
+        if (!double.IsFinite(vol.Mass) || vol.Mass < 0)
+        {
+            throw new ArgumentException("NeutralVolumetricSpec.Mass must be a finite non-negative number.");
+        }
+
+        if (!double.IsFinite(vol.Temperature) || vol.Temperature < 0)
+        {
+            throw new ArgumentException("NeutralVolumetricSpec.Temperature must be a finite non-negative number.");
+        }
+
+        if (!double.IsFinite(vol.Viscosity) || vol.Viscosity < 0)
+        {
+            throw new ArgumentException("NeutralVolumetricSpec.Viscosity must be a finite non-negative number.");
+        }
+
+        if (vol.Velocity is null || vol.Velocity.Count != 3 || vol.Velocity.Any(v => !double.IsFinite(v)))
+        {
+            throw new ArgumentException("NeutralVolumetricSpec.Velocity must contain exactly 3 finite numbers.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(vol.DensityTexturePath))
+        {
+            ValidateMaterialLiteral(vol.DensityTexturePath, "Volumetric.DensityTexturePath");
+        }
+    }
+
+    private static void ValidateVatSpec(NeutralVatSpec vat)
+    {
+        if (string.IsNullOrWhiteSpace(vat.ModId))
+        {
+            throw new ArgumentException("NeutralVatSpec.ModId must be non-empty.");
+        }
+
+        string prefix = ShaderNodeMerger.NormalizeModIdPrefix(vat.ModId);
+        if (!char.IsAsciiLetter(prefix[0]) && prefix[0] != '_')
+        {
+            throw new ArgumentException(
+                $"NeutralVatSpec.ModId '{vat.ModId}' must normalize to an identifier starting with a letter or '_'.");
+        }
+
+        if (string.IsNullOrWhiteSpace(vat.PositionTexturePath))
+        {
+            throw new ArgumentException("NeutralVatSpec.PositionTexturePath must be non-empty.");
+        }
+
+        ValidateMaterialLiteral(vat.PositionTexturePath, "Vat.PositionTexturePath");
+        if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
+        {
+            ValidateMaterialLiteral(vat.NormalTexturePath, "Vat.NormalTexturePath");
+        }
+
+        if (vat.FrameCount <= 0)
+        {
+            throw new ArgumentException("NeutralVatSpec.FrameCount must be greater than zero.");
+        }
+
+        if (!double.IsFinite(vat.Fps) || vat.Fps <= 0)
+        {
+            throw new ArgumentException("NeutralVatSpec.Fps must be a finite number greater than zero.");
+        }
+
+        if (vat.BoundsMin is null || vat.BoundsMin.Count != 3 || vat.BoundsMin.Any(v => !double.IsFinite(v)))
+        {
+            throw new ArgumentException("NeutralVatSpec.BoundsMin must contain exactly 3 finite numbers.");
+        }
+
+        if (vat.BoundsMax is null || vat.BoundsMax.Count != 3 || vat.BoundsMax.Any(v => !double.IsFinite(v)))
+        {
+            throw new ArgumentException("NeutralVatSpec.BoundsMax must contain exactly 3 finite numbers.");
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            if (vat.BoundsMax[i] < vat.BoundsMin[i])
+            {
+                throw new ArgumentException(
+                    $"NeutralVatSpec.BoundsMax[{i}] ({vat.BoundsMax[i]}) cannot be less than BoundsMin[{i}] " +
+                    $"({vat.BoundsMin[i]}).");
+            }
+        }
+    }
+
+    private static string BuildVatFragmentName(string modId, string baseName)
+    {
+        string prefix = ShaderNodeMerger.NormalizeModIdPrefix(modId);
+        var clean = new StringBuilder(baseName.Length);
+        foreach (char c in baseName)
+        {
+            clean.Append(char.IsAsciiLetterOrDigit(c) ? c : '_');
+        }
+
+        string suffix = clean.ToString().Trim('_');
+        if (suffix.Length == 0)
+        {
+            suffix = "Mesh";
+        }
+
+        return $"{prefix}_{suffix}_VatSample";
+    }
+
+    private static string BuildVatFragmentText(string fragmentName, NeutralVatSpec vat)
+    {
+        string fps = vat.Fps.ToString("0.######", CultureInfo.InvariantCulture);
+        string frames = vat.FrameCount.ToString(CultureInfo.InvariantCulture);
+        string minX = vat.BoundsMin[0].ToString("0.######", CultureInfo.InvariantCulture);
+        string minY = vat.BoundsMin[1].ToString("0.######", CultureInfo.InvariantCulture);
+        string minZ = vat.BoundsMin[2].ToString("0.######", CultureInfo.InvariantCulture);
+        string maxX = vat.BoundsMax[0].ToString("0.######", CultureInfo.InvariantCulture);
+        string maxY = vat.BoundsMax[1].ToString("0.######", CultureInfo.InvariantCulture);
+        string maxZ = vat.BoundsMax[2].ToString("0.######", CultureInfo.InvariantCulture);
+
+        var sb = new StringBuilder();
+        sb.Append("FRAGMENT ").Append(fragmentName).Append('\n');
+        sb.Append("    cost: cheap\n");
+        sb.Append("    in float3 in_position\n");
+        sb.Append("    in float2 in_uv\n");
+        sb.Append("    in float in_time\n");
+        sb.Append("    out float3 out_position\n");
+        sb.Append("    out float3 out_normal\n");
+        sb.Append("{{\n");
+        sb.Append("    // VAT position texture: ").Append(vat.PositionTexturePath).Append('\n');
+        if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
+        {
+            sb.Append("    // VAT normal texture: ").Append(vat.NormalTexturePath).Append('\n');
+        }
+
+        sb.Append("    float vat_frame = fmod(max(in_time, 0.0f) * ").Append(fps)
+            .Append("f, ").Append(frames).Append(".0f);\n");
+        sb.Append("    float vat_v = (vat_frame + 0.5f) / ").Append(frames).Append(".0f;\n");
+        sb.Append("    float2 vat_uv = float2(in_uv.x, vat_v);\n");
+        sb.Append("    float3 vat_min = float3(").Append(minX).Append("f, ")
+            .Append(minY).Append("f, ").Append(minZ).Append("f);\n");
+        sb.Append("    float3 vat_max = float3(").Append(maxX).Append("f, ")
+            .Append(maxY).Append("f, ").Append(maxZ).Append("f);\n");
+        sb.Append("    out_position = lerp(vat_min, vat_max, saturate(in_position + float3(vat_uv, 0.0f)));\n");
+        sb.Append("    out_normal = float3(0.0f, 0.0f, 1.0f);\n");
+        sb.Append("}}\n");
+        return sb.ToString();
+    }
+
+    private static FxGraphDocument BuildGraphDocument(
+        NeutralGraphSpec? graph,
+        NeutralVolumetricSpec? volumetric,
+        NeutralVatSpec? vat,
+        string? vatFragmentName)
     {
         var nodes = new List<FxGraphNode>
         {
@@ -538,7 +799,7 @@ public static class NeutralVfxBuilder
         };
         var links = new List<FxGraphLink>();
 
-        if (graph.TintRgb is not null)
+        if (graph?.TintRgb is not null)
         {
             if (graph.TintRgb.Count != 3 || graph.TintRgb.Any(v => !double.IsFinite(v)))
             {
@@ -546,7 +807,7 @@ public static class NeutralVfxBuilder
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(graph.CustomNodeType))
+        if (!string.IsNullOrWhiteSpace(graph?.CustomNodeType))
         {
             nodes.Add(new FxGraphNode(graph.CustomNodeType, 0, null, [1050.0, 20.0]));
             links.Add(new FxGraphLink(
@@ -556,7 +817,7 @@ public static class NeutralVfxBuilder
                 new FxGraphEndpoint(graph.CustomNodeType, 0, null, "out_color"),
                 new FxGraphEndpoint("AlbedoColor", 0, "PreLighting", "input", "xyz")));
         }
-        else if (graph.TintRgb is { Count: 3 })
+        else if (graph?.TintRgb is { Count: 3 })
         {
             JsonElement tintValue = JsonSerializer.SerializeToElement(graph.TintRgb);
             JsonElement tintLayout = JsonSerializer.SerializeToElement(new { mode = "ColorPicker" });
@@ -583,7 +844,7 @@ public static class NeutralVfxBuilder
             new FxGraphEndpoint("AlbedoColor", 0, "PreLighting", "input", "w")));
 
         Dictionary<string, JsonElement>? customParams = null;
-        if (graph.CustomParameters is { Count: > 0 })
+        if (graph?.CustomParameters is { Count: > 0 })
         {
             customParams = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             foreach (var (key, value) in graph.CustomParameters)
@@ -592,8 +853,70 @@ public static class NeutralVfxBuilder
             }
         }
 
+        if (volumetric is not null)
+        {
+            customParams ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            customParams["volumetric_mass"] = JsonSerializer.SerializeToElement(new[] { volumetric.Mass });
+            customParams["volumetric_temperature"] =
+                JsonSerializer.SerializeToElement(new[] { volumetric.Temperature });
+            customParams["volumetric_velocity"] = JsonSerializer.SerializeToElement(volumetric.Velocity);
+            customParams["volumetric_viscosity"] =
+                JsonSerializer.SerializeToElement(new[] { volumetric.Viscosity });
+
+            if (!string.IsNullOrWhiteSpace(volumetric.DensityTexturePath))
+            {
+                nodes.Add(new FxGraphNode(
+                    "Texture2D",
+                    0,
+                    null,
+                    [800.0, 180.0],
+                    [new FxGraphParameter(JsonSerializer.SerializeToElement(volumetric.DensityTexturePath))]));
+            }
+        }
+
+        if (vat is not null && vatFragmentName is not null)
+        {
+            var vatParams = new List<FxGraphParameter>
+            {
+                new(JsonSerializer.SerializeToElement(vat.PositionTexturePath)),
+            };
+            if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
+            {
+                vatParams.Add(new FxGraphParameter(JsonSerializer.SerializeToElement(vat.NormalTexturePath)));
+            }
+
+            nodes.Add(new FxGraphNode("InputPosition", 0, "Vertex", [800.0, 320.0]));
+            nodes.Add(new FxGraphNode("InputUv", 0, "Vertex", [800.0, 420.0]));
+            nodes.Add(new FxGraphNode(vatFragmentName, 0, null, [1050.0, 340.0], vatParams));
+            nodes.Add(new FxGraphNode("Position", 0, "Vertex", [1300.0, 320.0]));
+
+            links.Add(new FxGraphLink(
+                new FxGraphEndpoint("InputPosition", 0, "Vertex", "output"),
+                new FxGraphEndpoint(vatFragmentName, 0, null, "in_position")));
+            links.Add(new FxGraphLink(
+                new FxGraphEndpoint("InputUv", 0, "Vertex", "output"),
+                new FxGraphEndpoint(vatFragmentName, 0, null, "in_uv")));
+            links.Add(new FxGraphLink(
+                new FxGraphEndpoint(vatFragmentName, 0, null, "out_position"),
+                new FxGraphEndpoint("Position", 0, "Vertex", "input")));
+
+            if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
+            {
+                nodes.Add(new FxGraphNode("Normal", 0, "Vertex", [1300.0, 420.0]));
+                links.Add(new FxGraphLink(
+                    new FxGraphEndpoint(vatFragmentName, 0, null, "out_normal"),
+                    new FxGraphEndpoint("Normal", 0, "Vertex", "input")));
+            }
+
+            customParams ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            customParams["vat_frame_count"] = JsonSerializer.SerializeToElement(new[] { (double)vat.FrameCount });
+            customParams["vat_fps"] = JsonSerializer.SerializeToElement(new[] { vat.Fps });
+            customParams["vat_bounds_min"] = JsonSerializer.SerializeToElement(vat.BoundsMin);
+            customParams["vat_bounds_max"] = JsonSerializer.SerializeToElement(vat.BoundsMax);
+        }
+
         IReadOnlyList<string> shaderGroup;
-        if (graph.ShaderGroup is { Count: > 0 })
+        if (graph is { ShaderGroup.Count: > 0 })
         {
             foreach (string entry in graph.ShaderGroup)
             {
@@ -608,9 +931,8 @@ public static class NeutralVfxBuilder
         }
         else
         {
-            shaderGroup = ["Material"];
+            shaderGroup = volumetric is not null ? ["Volumetric"] : ["Material"];
         }
-
         return new FxGraphDocument(
             Version: 3,
             ShaderGroup: shaderGroup,
@@ -619,7 +941,11 @@ public static class NeutralVfxBuilder
             CustomParameters: customParams);
     }
 
-    private static string BuildMaterialText(string? graphPath, NeutralFlipbookSpec? flipbook)
+    private static string BuildMaterialText(
+        string? graphPath,
+        NeutralFlipbookSpec? flipbook,
+        NeutralVolumetricSpec? volumetric = null,
+        NeutralVatSpec? vat = null)
     {
         var sb = new StringBuilder();
         sb.Append("version 1\n");
@@ -637,6 +963,47 @@ public static class NeutralVfxBuilder
             {
                 sb.Append("motion_vectors \"").Append(flipbook.MotionVectorTexturePath).Append("\"\n");
             }
+        }
+
+        if (volumetric is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(volumetric.DensityTexturePath))
+            {
+                sb.Append("volumetric_density \"").Append(volumetric.DensityTexturePath).Append("\"\n");
+            }
+
+            sb.Append("volumetric_mass ")
+                .Append(volumetric.Mass.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("volumetric_temperature ")
+                .Append(volumetric.Temperature.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("volumetric_velocity ")
+                .Append(volumetric.Velocity[0].ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(volumetric.Velocity[1].ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(volumetric.Velocity[2].ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("volumetric_viscosity ")
+                .Append(volumetric.Viscosity.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+
+        if (vat is not null)
+        {
+            sb.Append("vat_position \"").Append(vat.PositionTexturePath).Append("\"\n");
+            if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
+            {
+                sb.Append("vat_normal \"").Append(vat.NormalTexturePath).Append("\"\n");
+            }
+
+            sb.Append("vat_frame_count ")
+                .Append(vat.FrameCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("vat_fps ")
+                .Append(vat.Fps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("vat_bounds_min ")
+                .Append(vat.BoundsMin[0].ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(vat.BoundsMin[1].ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(vat.BoundsMin[2].ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("vat_bounds_max ")
+                .Append(vat.BoundsMax[0].ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(vat.BoundsMax[1].ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(vat.BoundsMax[2].ToString(CultureInfo.InvariantCulture)).Append('\n');
         }
 
         return sb.ToString();

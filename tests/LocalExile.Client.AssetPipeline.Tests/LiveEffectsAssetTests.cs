@@ -1351,4 +1351,207 @@ public sealed class LiveEffectsAssetTests
         Assert.False(resNull.IsValid);
         Assert.Contains(resNull.Errors, e => e.Contains("shader_group[0]"));
     }
+
+    [Fact]
+    public void NeutralVfxBuilderGeneratesValidatedVolumetricAssetsAndRoundTripsJson()
+    {
+        var spec = new NeutralVfxSpec
+        {
+            Name = "boss_smoke",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss/smoke",
+            Volumetric = new NeutralVolumetricSpec
+            {
+                Mass = 2.5,
+                Temperature = 800.0,
+                Velocity = [0.25, 4.5, -0.5],
+                Viscosity = 0.35,
+                DensityTexturePath = "Art/Textures/Mods/my-boss/smoke_density.dds",
+            },
+        };
+
+        NeutralVfxSpec reparsed = NeutralVfxSpec.Parse(spec.ToJson());
+        NeutralVfxBuildResult built = NeutralVfxBuilder.Build(reparsed);
+
+        Assert.True(built.PetValidation.IsValid);
+        Assert.NotNull(built.GraphVirtualPath);
+        Assert.NotNull(built.GraphValidation);
+        Assert.True(built.GraphValidation.IsValid, string.Join(" | ", built.GraphValidation.Errors));
+        Assert.Contains("Art/Textures/Mods/my-boss/smoke_density.dds", built.GraphValidation.ReferencedTextures);
+
+        byte[] graphBytes = built.Files[built.GraphVirtualPath];
+        Assert.Equal(0xFF, graphBytes[0]);
+        Assert.Equal(0xFE, graphBytes[1]);
+        Assert.Contains("\r\n", ClientTextEncoding.DecodeText(graphBytes));
+
+        FxGraphDocument graphDoc = FxGraphParser.Parse(graphBytes);
+        Assert.Equal(["Volumetric"], graphDoc.ShaderGroup);
+        Assert.NotNull(graphDoc.CustomParameters);
+        Assert.Equal(2.5, graphDoc.CustomParameters["volumetric_mass"][0].GetDouble());
+        Assert.Equal(800.0, graphDoc.CustomParameters["volumetric_temperature"][0].GetDouble());
+        Assert.Equal(4.5, graphDoc.CustomParameters["volumetric_velocity"][1].GetDouble());
+        Assert.Equal(0.35, graphDoc.CustomParameters["volumetric_viscosity"][0].GetDouble());
+
+        string matKey = built.Files.Keys.First(k => k.EndsWith(".mat", StringComparison.OrdinalIgnoreCase));
+        byte[] matBytes = built.Files[matKey];
+        Assert.False(matBytes[0] == 0xFF && matBytes[1] == 0xFE);
+        string matText = ClientTextEncoding.DecodeText(matBytes);
+        Assert.Contains("volumetric_density \"Art/Textures/Mods/my-boss/smoke_density.dds\"", matText);
+        Assert.Contains("volumetric_mass 2.5", matText);
+        Assert.Contains("volumetric_temperature 800", matText);
+        Assert.Contains("volumetric_velocity 0.25 4.5 -0.5", matText);
+        Assert.Contains("volumetric_viscosity 0.35", matText);
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderGeneratesShaderNodeMergerCompatibleVatAssets()
+    {
+        var spec = new NeutralVfxSpec
+        {
+            Name = "pillar-shatter",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss/shatter",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "Art/Textures/Mods/my-boss/shatter_pos.dds",
+                NormalTexturePath = "Art/Textures/Mods/my-boss/shatter_nrm.dds",
+                FrameCount = 90,
+                Fps = 60.0,
+                BoundsMin = [-150.0, -20.0, -150.0],
+                BoundsMax = [150.0, 220.0, 150.0],
+            },
+        };
+
+        NeutralVfxBuildResult built = NeutralVfxBuilder.Build(
+            spec,
+            knownNodeTypes: new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        Assert.NotNull(built.ShaderNodeVirtualPath);
+        Assert.Equal("my_boss_pillar_shatter_VatSample", built.VatFragmentName);
+        Assert.NotNull(built.GraphVirtualPath);
+        Assert.NotNull(built.GraphValidation);
+        Assert.True(built.GraphValidation.IsValid, string.Join(" | ", built.GraphValidation.Errors));
+        Assert.Contains("Art/Textures/Mods/my-boss/shatter_pos.dds", built.GraphValidation.ReferencedTextures);
+        Assert.Contains("Art/Textures/Mods/my-boss/shatter_nrm.dds", built.GraphValidation.ReferencedTextures);
+        Assert.Contains("my_boss_pillar_shatter_VatSample", built.GraphValidation.UsedNodeTypes);
+
+        byte[] ffxBytes = built.Files[built.ShaderNodeVirtualPath];
+        Assert.Equal(0xFF, ffxBytes[0]);
+        Assert.Equal(0xFE, ffxBytes[1]);
+        string ffxText = ClientTextEncoding.DecodeText(ffxBytes);
+        Assert.Contains("\r\n", ffxText);
+        Assert.Contains("FRAGMENT my_boss_pillar_shatter_VatSample", ffxText);
+
+        byte[] stockBytes = ClientTextEncoding.EncodeUtf16LeBomCrlf(SampleStockFfx);
+        ShaderNodeMergeResult merged = ShaderNodeMerger.Merge(
+            "shaders/renderer/nodes/effects.ffx",
+            stockBytes,
+            [
+                new ShaderNodeSnippet(
+                    "my-boss",
+                    "shaders/renderer/nodes/effects.ffx",
+                    built.ShaderNodeVirtualPath,
+                    ffxText),
+            ]);
+        Assert.Equal(["my_boss_pillar_shatter_VatSample"], merged.AddedFragments);
+
+        string matKey = built.Files.Keys.First(k => k.EndsWith(".mat", StringComparison.OrdinalIgnoreCase));
+        string matText = ClientTextEncoding.DecodeText(built.Files[matKey]);
+        Assert.Contains("vat_position \"Art/Textures/Mods/my-boss/shatter_pos.dds\"", matText);
+        Assert.Contains("vat_normal \"Art/Textures/Mods/my-boss/shatter_nrm.dds\"", matText);
+        Assert.Contains("vat_frame_count 90", matText);
+        Assert.Contains("vat_fps 60", matText);
+        Assert.Contains("vat_bounds_min -150 -20 -150", matText);
+        Assert.Contains("vat_bounds_max 150 220 150", matText);
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderRejectsInvalidVolumetricAndVatInputs()
+    {
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vol",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Volumetric = new NeutralVolumetricSpec { Mass = -1.0 },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vol",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Volumetric = new NeutralVolumetricSpec { Temperature = double.NaN },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vol",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Volumetric = new NeutralVolumetricSpec { Velocity = [1.0, 2.0] },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vol",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Volumetric = new NeutralVolumetricSpec { DensityTexturePath = "a.dds\"\ninjected" },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "123-mod",
+                PositionTexturePath = "pos.dds",
+            },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "pos.dds",
+                FrameCount = 0,
+            },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "pos.dds",
+                Fps = -30.0,
+            },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "pos.dds",
+                BoundsMin = [10.0, 0.0, 0.0],
+                BoundsMax = [5.0, 10.0, 10.0],
+            },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "pos.dds\"\ninjected",
+            },
+        }));
+    }
 }
