@@ -49,7 +49,6 @@ public sealed class MaxwellClientMod : IClientMod
     private IUiWindow? _window;
     private MaxwellStateSync? _lastState;
     private int? _activeAudioHandle;
-    private float _activeAudioVolume = -1f;
     private float? _stopRetrySeconds;
     private float _currentYawDegrees;
     private float _hoverPhaseRadians;
@@ -470,20 +469,12 @@ public sealed class MaxwellClientMod : IClientMod
             _stopRetrySeconds = null;
             if (_activeAudioHandle is int existingHandle && existingHandle > 0)
             {
-                if (MathF.Abs(_activeAudioVolume - state.MusicVolume) > 0.005f)
+                // The setter cannot confirm delivery. Reapply on each state sync so
+                // a later message can recover after the host exhausts its frame retries.
+                try { audio.SetChannelVolume(existingHandle, state.MusicVolume); }
+                catch (Exception ex)
                 {
-                    try
-                    {
-                        audio.SetChannelVolume(existingHandle, state.MusicVolume);
-                        _activeAudioVolume = state.MusicVolume;
-                    }
-                    catch (Exception ex)
-                    {
-                        // The host retries the gain on subsequent frames. Let the panel
-                        // reflect the new state and allow a later sync to reapply it.
-                        _activeAudioVolume = -1f;
-                        context.Logger.Warn($"Could not set Maxwell audio channel {existingHandle} volume. {ex.Message}");
-                    }
+                    context.Logger.Warn($"Could not set Maxwell audio channel {existingHandle} volume. {ex.Message}");
                 }
 
                 return;
@@ -493,7 +484,6 @@ public sealed class MaxwellClientMod : IClientMod
             if (handle > 0)
             {
                 _activeAudioHandle = handle;
-                _activeAudioVolume = state.MusicVolume;
                 if (_window is { IsOpen: true } window)
                     window.SetProperty("maxwell_audio_path", MaxwellProtocol.MusicOggPath);
                 context.Logger.Info($"Started looping Maxwell audio '{MaxwellProtocol.MusicOggPath}' (handle={handle}, volume={state.MusicVolume:0.00}).");
@@ -520,14 +510,12 @@ public sealed class MaxwellClientMod : IClientMod
                     context.Logger.Warn($"Could not stop Maxwell audio channel {handle}. Will retry. {ex.Message}");
 
                 _stopRetrySeconds = 1f;
-                _activeAudioVolume = -1f;
                 try { audio.SetChannelVolume(handle, 0f); }
                 catch (Exception) { /* Still retry the stop if silencing also failed. */ }
                 return;
             }
 
             _activeAudioHandle = null;
-            _activeAudioVolume = -1f;
             _stopRetrySeconds = null;
             if (_window is { IsOpen: true } window)
                 window.SetProperty("maxwell_audio_path", string.Empty);
