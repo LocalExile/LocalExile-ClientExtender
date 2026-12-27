@@ -357,10 +357,10 @@ public static class DualModPackageValidator
                 }
             }
         }
-        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.UiFonts is { Count: > 0 } || nc.AnimationPatches is { Count: > 0 })
+        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.UiFonts is { Count: > 0 } || nc.AnimationPatches is { Count: > 0 } || nc.ShaderNodes is { Count: > 0 })
         {
             diagnostics.Add(new(DiagnosticSeverity.Error, "PAY002",
-                $"Manifest declares overlays/replaces/datPatches/textPatches/uiFonts/animationPatches but payload directory '{payloadDirRel}/' does not exist."));
+                $"Manifest declares overlays/replaces/datPatches/textPatches/uiFonts/animationPatches/shaderNodes but payload directory '{payloadDirRel}/' does not exist."));
         }
 
         var declaredReplaces = new HashSet<string>(
@@ -378,6 +378,108 @@ public static class DualModPackageValidator
         var declaredTextPatches = new HashSet<string>(
             nc.TextPatches.Select(NormalizeVirtualPath),
             StringComparer.OrdinalIgnoreCase);
+
+        var declaredShaderNodeSnippets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var addedModFragmentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (nc.ShaderNodes is { Count: > 0 })
+        {
+            var seenBlocksByTarget = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (targetPath, snippetPaths) in nc.ShaderNodes)
+            {
+                if (!ShaderNodeMerger.IsValidTargetNodePath(targetPath))
+                {
+                    diagnostics.Add(new(
+                        DiagnosticSeverity.Error,
+                        "SHD001",
+                        $"Invalid nativeClient.shaderNodes target path '{targetPath}': must be a safe relative path under '{ShaderNodeMerger.NodesDirectoryPrefix}*.ffx'.",
+                        targetPath));
+                    continue;
+                }
+
+                string normalizedTarget = ShaderNodeMerger.NormalizeTargetPath(targetPath);
+                if (!seenBlocksByTarget.TryGetValue(normalizedTarget, out HashSet<string>? seenBlocks))
+                {
+                    seenBlocks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    seenBlocksByTarget[normalizedTarget] = seenBlocks;
+                }
+
+                foreach (string rawSnippetPath in snippetPaths ?? [])
+                {
+                    if (!IsSafeRelativeVirtualPath(rawSnippetPath))
+                    {
+                        diagnostics.Add(new(
+                            DiagnosticSeverity.Error,
+                            "SHD002",
+                            $"Unsafe shaderNodes snippet path '{rawSnippetPath}' for target '{normalizedTarget}'.",
+                            rawSnippetPath));
+                        continue;
+                    }
+
+                    string snippetPath = NormalizeVirtualPath(rawSnippetPath);
+                    declaredShaderNodeSnippets.Add(snippetPath);
+                    if (!actualPayloadFiles.TryGetValue(snippetPath, out string? fullSnippetPath))
+                    {
+                        diagnostics.Add(new(
+                            DiagnosticSeverity.Error,
+                            "SHD002",
+                            $"Declared shaderNodes snippet '{snippetPath}' for target '{normalizedTarget}' was not found under '{payloadDirRel}/'.",
+                            snippetPath));
+                        continue;
+                    }
+
+                    try
+                    {
+                        string content = ClientTextEncoding.DecodeText(File.ReadAllBytes(fullSnippetPath));
+                        IReadOnlyList<ShaderNodeBlock> blocks = ShaderNodeMerger.ParseBlocks(content, snippetPath, strictBlocksOnly: true);
+                        if (blocks.Count == 0)
+                        {
+                            diagnostics.Add(new(
+                                DiagnosticSeverity.Error,
+                                "SHD003",
+                                $"Shader node snippet '{snippetPath}' contains no DECLARATIONS or FRAGMENT blocks.",
+                                snippetPath));
+                            continue;
+                        }
+
+                        foreach (ShaderNodeBlock block in blocks)
+                        {
+                            string blockKey = $"{block.Kind}:{block.Name}";
+                            if (!seenBlocks.Add(blockKey))
+                            {
+                                diagnostics.Add(new(
+                                    DiagnosticSeverity.Error,
+                                    "SHD005",
+                                    $"Duplicate {block.Kind} '{block.Name}' for target '{normalizedTarget}' in mod '{manifest.Id}' snippet '{snippetPath}'.",
+                                    snippetPath));
+                                continue;
+                            }
+
+                            if (block.Kind == ShaderNodeBlockKind.Fragment)
+                            {
+                                if (!ShaderNodeMerger.HasModIdPrefix(block.Name, manifest.Id))
+                                {
+                                    diagnostics.Add(new(
+                                        DiagnosticSeverity.Error,
+                                        "SHD004",
+                                        $"FRAGMENT '{block.Name}' in '{snippetPath}' (target '{normalizedTarget}') must start with prefix '{ShaderNodeMerger.NormalizeModIdPrefix(manifest.Id)}_'.",
+                                        snippetPath));
+                                }
+
+                                addedModFragmentNames.Add(block.Name);
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+                    {
+                        diagnostics.Add(new(
+                            DiagnosticSeverity.Error,
+                            "SHD003",
+                            $"Invalid shaderNodes snippet '{snippetPath}': {ex.Message}",
+                            snippetPath));
+                    }
+                }
+            }
+        }
 
         var animationFiles = new List<string>();
         try
@@ -401,8 +503,9 @@ public static class DualModPackageValidator
             bool isDeclaredReplace = declaredReplaces.Contains(virtualPath);
             bool isDeclaredDatPatch = declaredDatPatches.Contains(virtualPath);
             bool isDeclaredTextPatch = declaredTextPatches.Contains(virtualPath);
+            bool isDeclaredShaderNode = declaredShaderNodeSnippets.Contains(virtualPath);
 
-            if (!isNamespaced && !isDeclaredReplace && !isDeclaredDatPatch && !isDeclaredTextPatch && !declaredAnimations.Contains(virtualPath))
+            if (!isNamespaced && !isDeclaredReplace && !isDeclaredDatPatch && !isDeclaredTextPatch && !isDeclaredShaderNode && !declaredAnimations.Contains(virtualPath))
             {
                 diagnostics.Add(new(
                     DiagnosticSeverity.Error,
@@ -667,6 +770,12 @@ public static class DualModPackageValidator
             if (IsVfxFile(virtualPath))
             {
                 ValidateVfxPayloadFile(virtualPath, fullPath, manifest.Id, lowerAssetSet, effects, diagnostics);
+                continue;
+            }
+
+            if (virtualPath.EndsWith(".fxgraph", StringComparison.OrdinalIgnoreCase))
+            {
+                ValidateFxGraphPayloadFile(virtualPath, fullPath, manifest.Id, lowerAssetSet, diagnostics);
                 continue;
             }
 
@@ -1552,6 +1661,50 @@ public static class DualModPackageValidator
                     effects.RequiresDeclaration(normalized) ? DiagnosticSeverity.Error : DiagnosticSeverity.Warning,
                     "VFX003",
                     $"VFX file '{virtualPath}' references '{reference}' in this mod's namespace, but the payload has no such file.",
+                    virtualPath));
+            }
+        }
+    }
+
+    private static void ValidateFxGraphPayloadFile(
+        string virtualPath,
+        string fullPath,
+        string modId,
+        HashSet<string> lowerAssetSet,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        FxGraphValidationResult result;
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(fullPath);
+            result = FxGraphParser.Validate(bytes, new FxGraphValidationOptions(RequireStrictEncoding: false));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "FXG001", $"Cannot read .fxgraph file '{virtualPath}': {ex.Message}", virtualPath));
+            return;
+        }
+
+        foreach (string error in result.Errors)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Error, "FXG001", $"Shader graph '{virtualPath}': {error}", virtualPath));
+        }
+
+        foreach (string warning in result.Warnings)
+        {
+            diagnostics.Add(new(DiagnosticSeverity.Warning, "FXG002", $"Shader graph '{virtualPath}': {warning}", virtualPath));
+        }
+
+        foreach (string reference in result.ReferencedMaterials.Concat(result.ReferencedTextures)
+                     .DistinctBy(NormalizeVirtualPath, StringComparer.OrdinalIgnoreCase))
+        {
+            string normalized = NormalizeVirtualPath(reference);
+            if (IsModNamespacedPath(normalized, modId) && !lowerAssetSet.Contains(normalized.ToLowerInvariant()))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Warning,
+                    "FXG003",
+                    $"Shader graph '{virtualPath}' references '{reference}' in this mod's namespace, but the payload has no such file.",
                     virtualPath));
             }
         }

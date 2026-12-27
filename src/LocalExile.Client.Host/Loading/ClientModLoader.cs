@@ -346,9 +346,11 @@ public sealed class ClientModLoader : IDisposable
     private readonly Lock _gate = new();
     private bool _disposed;
 
+    // Native cache invalidation at 0x1010560 directly invalidates .fxgraph and .ffx entries alongside .pet/.epk/.trl.
     private static readonly HashSet<string> HotReloadAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".ui", ".dds", ".ot", ".ao", ".txt", ".xml", ".hlsl", ".fx", ".ogg", ".wav", ".png", ".json", ".mat", ".sm", ".arm", ".tdt",
+        ".ui", ".dds", ".ot", ".ao", ".txt", ".xml", ".hlsl", ".fx", ".fxgraph", ".ffx", ".pet", ".epk", ".trl",
+        ".ogg", ".wav", ".png", ".json", ".mat", ".sm", ".arm", ".tdt",
     };
 
     /// <summary>Raised when a mod throws an unhandled exception inside the host fault wall.</summary>

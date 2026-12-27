@@ -28,6 +28,59 @@ public sealed record PetEmitterBlock(
     string MaterialPath,
     IReadOnlyList<KeyValuePair<string, string>> Properties);
 
+/// <summary>Represents a single keyframe inside a GPU emitter curve (such as <c>particles_per_second</c>).</summary>
+public sealed record GpuCurvePoint(double Time, double Value, string Mode = "Linear");
+
+/// <summary>Represents a typed curve with variance inside a <c>gpu_emitters</c> entry.</summary>
+public sealed record GpuCurve(double Variance, IReadOnlyList<GpuCurvePoint> Points);
+
+/// <summary>Represents the active/pause/start timing interval of a <c>gpu_emitters</c> entry.</summary>
+public sealed record GpuEmitterInterval(
+    double MinActive,
+    double MaxActive,
+    double MinPause = 0.0,
+    double MaxPause = 0.0,
+    double MinStart = 0.0,
+    double MaxStart = 0.0);
+
+/// <summary>Represents a render pass inside a <c>gpu_emitters</c> entry.</summary>
+public sealed record GpuRenderPass(
+    string RenderMaterial,
+    string FaceLock = "Camera_Fixed",
+    bool OverwriteMesh = false,
+    bool Optional = false,
+    bool VertexGroups = false,
+    IReadOnlyDictionary<string, JsonElement>? ExtraFields = null);
+
+/// <summary>Typed representation of one entry inside a <c>.pet</c> v4/v5 <c>gpu_emitters</c> JSON array.</summary>
+public sealed record GpuEmitterDefinition(
+    string UpdateMaterial,
+    IReadOnlyList<GpuRenderPass> RenderPasses)
+{
+    public double EmitterDurationMin { get; init; }
+    public double EmitterDurationMax { get; init; } = 1.0;
+    public double ParticleDurationMin { get; init; } = 0.5;
+    public double ParticleDurationMax { get; init; } = 1.0;
+    public string CountType { get; init; } = "PPS";
+    public bool IsContinuous { get; init; } = true;
+    public double EmitBurst { get; init; }
+    public int GroupSize { get; init; } = 1;
+    public double BoundingSize { get; init; } = 500.0;
+    public string ParticleMesh { get; init; } = string.Empty;
+    public GpuEmitterInterval? Interval { get; init; }
+    public GpuCurve? ParticlesPerSecond { get; init; }
+    public int? ParticlesCountMin { get; init; }
+    public int? ParticlesCountMax { get; init; }
+
+    /// <summary>All other JSON fields preserved losslessly during round-trips.</summary>
+    public IReadOnlyDictionary<string, JsonElement>? ExtraFields { get; init; }
+}
+
+/// <summary>Typed representation of a <c>.pet</c> v4/v5 trailing <c>{"gpu_emitters": [...]}</c> JSON block.</summary>
+public sealed record GpuEmittersDocument(
+    IReadOnlyList<GpuEmitterDefinition> Emitters,
+    IReadOnlyDictionary<string, JsonElement>? ExtraRootFields = null);
+
 /// <summary>
 /// Represents a parsed Path of Exile 3.29 <c>.pet</c> particle system definition: an optional <c>version N</c> line
 /// (<see cref="Version"/>, 0 when the file has none), the emitter count line, the emitter blocks, and an optional
@@ -40,6 +93,10 @@ public sealed record PetDocument(
     /// <summary>The trailing JSON object (<c>{"gpu_emitters": [...]}</c>), or <see langword="null"/> when the file has
     /// none. The writer checks that it is a JSON object with at least one member.</summary>
     public string? GpuJson { get; init; }
+
+    /// <summary>Parses <see cref="GpuJson"/> into a typed <see cref="GpuEmittersDocument"/>, or returns <see langword="null"/> when absent.</summary>
+    public GpuEmittersDocument? ParseGpuEmitters() =>
+        GpuJson is null ? null : VfxAssetParser.ParseGpuEmitters(GpuJson);
 }
 
 /// <summary>
@@ -249,6 +306,7 @@ public static class VfxAssetParser
         var errors = new List<string>();
         var warnings = new List<string>();
         var materials = new List<string>();
+        var files = new List<string>();
 
         string text = DecodeVfxText(bytes, ".pet", requireStrictEncoding, out List<string> encErrors);
         errors.AddRange(encErrors);
@@ -292,13 +350,18 @@ public static class VfxAssetParser
                     }
                 }
             }
+
+            if (doc.GpuJson is not null)
+            {
+                ValidateGpuEmittersJson(doc.GpuJson, errors, warnings, materials, files);
+            }
         }
         catch (InvalidDataException ex)
         {
             errors.Add(ex.Message);
         }
 
-        return new VfxValidationResult(errors.Count == 0, "pet", errors, warnings, materials);
+        return new VfxValidationResult(errors.Count == 0, "pet", errors, warnings, materials) { ReferencedFiles = files };
     }
 
     /// <summary>Serializes a <see cref="PetDocument"/> as strict PoE 3.29 UTF-16LE BOM + CRLF bytes.</summary>
@@ -356,6 +419,369 @@ public static class VfxAssetParser
         AppendGpuJson(sb, doc.GpuJson);
         return WriteUtf16LeWithBom(sb.ToString());
     }
+
+    /// <summary>Parses a <c>{"gpu_emitters": [...]}</c> JSON block (PoE 3.29 <c>.pet</c> v4 and v5) into typed records.</summary>
+    public static GpuEmittersDocument ParseGpuEmitters(string gpuJson)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gpuJson);
+        using JsonDocument doc = JsonDocument.Parse(gpuJson, GameJsonOptions);
+        JsonElement root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException("gpu_emitters JSON root must be an object.");
+        }
+
+        if (!root.TryGetProperty("gpu_emitters", out JsonElement emittersEl) || emittersEl.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidDataException("gpu_emitters JSON must contain a 'gpu_emitters' array.");
+        }
+
+        var emitters = new List<GpuEmitterDefinition>();
+        foreach (JsonElement emEl in emittersEl.EnumerateArray())
+        {
+            if (emEl.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidDataException($".pet gpu_emitters[{emitters.Count}] must be an object.");
+            }
+
+            string updateMat = GetString(emEl, "update_material");
+            var passes = new List<GpuRenderPass>();
+            if (emEl.TryGetProperty("render_passes", out JsonElement passesEl))
+            {
+                if (passesEl.ValueKind != JsonValueKind.Array)
+                {
+                    throw new InvalidDataException($".pet gpu_emitters[{emitters.Count}].render_passes must be an array.");
+                }
+
+                foreach (JsonElement passEl in passesEl.EnumerateArray())
+                {
+                    if (passEl.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    Dictionary<string, JsonElement>? passExtras = null;
+                    foreach (JsonProperty p in passEl.EnumerateObject())
+                    {
+                        if (p.Name is "render_material" or "face_lock" or "overwrite_mesh" or "optional" or "vertex_groups")
+                        {
+                            continue;
+                        }
+
+                        passExtras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                        passExtras[p.Name] = p.Value.Clone();
+                    }
+
+                    passes.Add(new GpuRenderPass(
+                        RenderMaterial: GetString(passEl, "render_material"),
+                        FaceLock: GetString(passEl, "face_lock", "Camera_Fixed"),
+                        OverwriteMesh: GetBool(passEl, "overwrite_mesh"),
+                        Optional: GetBool(passEl, "optional"),
+                        VertexGroups: GetBool(passEl, "vertex_groups"),
+                        ExtraFields: passExtras));
+                }
+            }
+
+            GpuEmitterInterval? interval = null;
+            if (emEl.TryGetProperty("interval", out JsonElement intEl) && intEl.ValueKind == JsonValueKind.Object)
+            {
+                interval = new GpuEmitterInterval(
+                    MinActive: GetDouble(intEl, "min_active"),
+                    MaxActive: GetDouble(intEl, "max_active"),
+                    MinPause: GetDouble(intEl, "min_pause"),
+                    MaxPause: GetDouble(intEl, "max_pause"),
+                    MinStart: GetDouble(intEl, "min_start"),
+                    MaxStart: GetDouble(intEl, "max_start"));
+            }
+
+            GpuCurve? pps = null;
+            if (emEl.TryGetProperty("particles_per_second", out JsonElement ppsEl) && ppsEl.ValueKind == JsonValueKind.Object)
+            {
+                var pts = new List<GpuCurvePoint>();
+                if (ppsEl.TryGetProperty("points", out JsonElement ptsEl) && ptsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement pt in ptsEl.EnumerateArray())
+                    {
+                        if (pt.ValueKind == JsonValueKind.Object)
+                        {
+                            pts.Add(new GpuCurvePoint(
+                                Time: GetDouble(pt, "time"),
+                                Value: GetDouble(pt, "value"),
+                                Mode: GetString(pt, "mode", "Linear")));
+                        }
+                    }
+                }
+
+                pps = new GpuCurve(GetDouble(ppsEl, "variance"), pts);
+            }
+
+            Dictionary<string, JsonElement>? extras = null;
+            foreach (JsonProperty p in emEl.EnumerateObject())
+            {
+                if (p.Name is "emitter_duration_min" or "emitter_duration_max"
+                    or "particle_duration_min" or "particle_duration_max"
+                    or "count_type" or "is_continuous" or "emit_burst"
+                    or "group_size" or "bounding_size" or "particle_mesh"
+                    or "update_material" or "render_passes" or "interval"
+                    or "particles_per_second" or "particles_count_min" or "particles_count_max")
+                {
+                    continue;
+                }
+
+                extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                extras[p.Name] = p.Value.Clone();
+            }
+
+            emitters.Add(new GpuEmitterDefinition(updateMat, passes)
+            {
+                EmitterDurationMin = GetDouble(emEl, "emitter_duration_min"),
+                EmitterDurationMax = GetDouble(emEl, "emitter_duration_max", 1.0),
+                ParticleDurationMin = GetDouble(emEl, "particle_duration_min", 0.5),
+                ParticleDurationMax = GetDouble(emEl, "particle_duration_max", 1.0),
+                CountType = GetString(emEl, "count_type", "PPS"),
+                IsContinuous = GetBool(emEl, "is_continuous", true),
+                EmitBurst = GetDouble(emEl, "emit_burst"),
+                GroupSize = GetInt(emEl, "group_size", 1),
+                BoundingSize = GetDouble(emEl, "bounding_size", 500.0),
+                ParticleMesh = GetString(emEl, "particle_mesh"),
+                Interval = interval,
+                ParticlesPerSecond = pps,
+                ParticlesCountMin = emEl.TryGetProperty("particles_count_min", out JsonElement cMin) && cMin.ValueKind == JsonValueKind.Number ? cMin.GetInt32() : null,
+                ParticlesCountMax = emEl.TryGetProperty("particles_count_max", out JsonElement cMax) && cMax.ValueKind == JsonValueKind.Number ? cMax.GetInt32() : null,
+                ExtraFields = extras,
+            });
+        }
+
+        Dictionary<string, JsonElement>? rootExtras = null;
+        foreach (JsonProperty p in root.EnumerateObject())
+        {
+            if (p.Name == "gpu_emitters")
+            {
+                continue;
+            }
+
+            rootExtras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            rootExtras[p.Name] = p.Value.Clone();
+        }
+
+        return new GpuEmittersDocument(emitters, rootExtras);
+    }
+
+    /// <summary>Serializes a typed <see cref="GpuEmittersDocument"/> into PoE 3.29 <c>gpu_emitters</c> JSON.</summary>
+    public static string SerializeGpuEmitters(GpuEmittersDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions
+        {
+            Indented = true,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }))
+        {
+            writer.WriteStartObject();
+            writer.WritePropertyName("gpu_emitters");
+            writer.WriteStartArray();
+            foreach (GpuEmitterDefinition em in document.Emitters)
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("emitter_duration_min", em.EmitterDurationMin);
+                writer.WriteNumber("emitter_duration_max", em.EmitterDurationMax);
+                writer.WriteNumber("particle_duration_min", em.ParticleDurationMin);
+                writer.WriteNumber("particle_duration_max", em.ParticleDurationMax);
+                writer.WriteString("count_type", em.CountType);
+                writer.WriteBoolean("is_continuous", em.IsContinuous);
+                writer.WriteNumber("emit_burst", em.EmitBurst);
+                writer.WriteNumber("group_size", em.GroupSize);
+                writer.WriteNumber("bounding_size", em.BoundingSize);
+                writer.WriteString("particle_mesh", em.ParticleMesh);
+                writer.WriteString("update_material", em.UpdateMaterial);
+
+                if (em.ExtraFields is not null)
+                {
+                    foreach (var (k, v) in em.ExtraFields)
+                    {
+                        writer.WritePropertyName(k);
+                        v.WriteTo(writer);
+                    }
+                }
+
+                writer.WritePropertyName("render_passes");
+                writer.WriteStartArray();
+                foreach (GpuRenderPass pass in em.RenderPasses)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteBoolean("overwrite_mesh", pass.OverwriteMesh);
+                    writer.WriteString("render_material", pass.RenderMaterial);
+                    writer.WriteString("face_lock", pass.FaceLock);
+                    writer.WriteBoolean("optional", pass.Optional);
+                    writer.WriteBoolean("vertex_groups", pass.VertexGroups);
+                    if (pass.ExtraFields is not null)
+                    {
+                        foreach (var (k, v) in pass.ExtraFields)
+                        {
+                            writer.WritePropertyName(k);
+                            v.WriteTo(writer);
+                        }
+                    }
+
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndArray();
+
+                if (em.Interval is { } iv)
+                {
+                    writer.WritePropertyName("interval");
+                    writer.WriteStartObject();
+                    writer.WriteNumber("min_active", iv.MinActive);
+                    writer.WriteNumber("max_active", iv.MaxActive);
+                    writer.WriteNumber("min_pause", iv.MinPause);
+                    writer.WriteNumber("max_pause", iv.MaxPause);
+                    writer.WriteNumber("min_start", iv.MinStart);
+                    writer.WriteNumber("max_start", iv.MaxStart);
+                    writer.WriteEndObject();
+                }
+
+                if (em.ParticlesPerSecond is { } pps)
+                {
+                    writer.WritePropertyName("particles_per_second");
+                    writer.WriteStartObject();
+                    writer.WriteNumber("variance", pps.Variance);
+                    writer.WritePropertyName("points");
+                    writer.WriteStartArray();
+                    foreach (GpuCurvePoint pt in pps.Points)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteNumber("time", pt.Time);
+                        writer.WriteNumber("value", pt.Value);
+                        writer.WriteString("mode", pt.Mode);
+                        writer.WriteEndObject();
+                    }
+
+                    writer.WriteEndArray();
+                    writer.WriteEndObject();
+                }
+
+                if (em.ParticlesCountMin is { } cMin)
+                {
+                    writer.WriteNumber("particles_count_min", cMin);
+                }
+
+                if (em.ParticlesCountMax is { } cMax)
+                {
+                    writer.WriteNumber("particles_count_max", cMax);
+                }
+
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+
+            if (document.ExtraRootFields is not null)
+            {
+                foreach (var (k, v) in document.ExtraRootFields)
+                {
+                    writer.WritePropertyName(k);
+                    v.WriteTo(writer);
+                }
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray()).ReplaceLineEndings("\n");
+    }
+
+    private static void ValidateGpuEmittersJson(
+        string gpuJson,
+        List<string> errors,
+        List<string> warnings,
+        List<string> materials,
+        List<string> files)
+    {
+        GpuEmittersDocument parsed;
+        try
+        {
+            parsed = ParseGpuEmitters(gpuJson);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException)
+        {
+            errors.Add($".pet gpu_emitters invalid: {ex.Message}");
+            return;
+        }
+
+        if (parsed.Emitters.Count == 0)
+        {
+            warnings.Add(".pet 'gpu_emitters' array is empty (it draws nothing).");
+            return;
+        }
+
+        for (int i = 0; i < parsed.Emitters.Count; i++)
+        {
+            GpuEmitterDefinition em = parsed.Emitters[i];
+            if (em.EmitterDurationMin < 0 || em.EmitterDurationMax < em.EmitterDurationMin)
+            {
+                errors.Add($".pet gpu_emitters[{i}] has invalid emitter duration range [{em.EmitterDurationMin}, {em.EmitterDurationMax}].");
+            }
+
+            if (em.ParticleDurationMin < 0 || em.ParticleDurationMax < em.ParticleDurationMin)
+            {
+                errors.Add($".pet gpu_emitters[{i}] has invalid particle duration range [{em.ParticleDurationMin}, {em.ParticleDurationMax}].");
+            }
+
+            if (string.IsNullOrWhiteSpace(em.UpdateMaterial))
+            {
+                errors.Add($".pet gpu_emitters[{i}] is missing required 'update_material'.");
+            }
+            else
+            {
+                materials.Add(em.UpdateMaterial);
+            }
+
+            if (!string.IsNullOrWhiteSpace(em.ParticleMesh))
+            {
+                files.Add(em.ParticleMesh);
+            }
+
+            if (em.RenderPasses.Count == 0)
+            {
+                warnings.Add($".pet gpu_emitters[{i}] declares no render_passes.");
+            }
+
+            for (int p = 0; p < em.RenderPasses.Count; p++)
+            {
+                GpuRenderPass pass = em.RenderPasses[p];
+                if (string.IsNullOrWhiteSpace(pass.RenderMaterial))
+                {
+                    errors.Add($".pet gpu_emitters[{i}].render_passes[{p}] is missing required 'render_material'.");
+                }
+                else
+                {
+                    materials.Add(pass.RenderMaterial);
+                }
+            }
+        }
+    }
+
+    private static string GetString(JsonElement obj, string name, string fallback = "") =>
+        obj.TryGetProperty(name, out JsonElement el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString() ?? fallback
+            : fallback;
+
+    private static double GetDouble(JsonElement obj, string name, double fallback = 0.0) =>
+        obj.TryGetProperty(name, out JsonElement el) && el.ValueKind == JsonValueKind.Number
+            ? el.GetDouble()
+            : fallback;
+
+    private static int GetInt(JsonElement obj, string name, int fallback = 0) =>
+        obj.TryGetProperty(name, out JsonElement el) && el.ValueKind == JsonValueKind.Number
+            ? el.GetInt32()
+            : fallback;
+
+    private static bool GetBool(JsonElement obj, string name, bool fallback = false) =>
+        obj.TryGetProperty(name, out JsonElement el) && (el.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            ? el.GetBoolean()
+            : fallback;
 
     #endregion
 
@@ -857,6 +1283,7 @@ public static class VfxAssetParser
         AppendGpuJson(sb, doc.GpuJson);
         return WriteUtf16LeWithBom(sb.ToString());
     }
+
 
     #endregion
 
