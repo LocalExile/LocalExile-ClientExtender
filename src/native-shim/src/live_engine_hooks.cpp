@@ -1832,35 +1832,42 @@ void LiveEngineHooks::install_live_hooks(
 #endif
 }
 
-void LiveEngineHooks::reset(HookEngine* hooks) {
-    filesystem_hooks_installed_ = false;
-    filesystem_hooks_armed_ = false;
+bool LiveEngineHooks::reset(HookEngine* hooks) {
     finish_startup_overlay_registration();
     actions::quiesce();
+    bool ok = true;
     if (hooks) {
-        for (nm_hook_handle_t h : installed_handles_) {
-            (void)hooks->remove(h);
-        }
+        if (!hooks->remove_registered(installed_handles_)) ok = false;
 #if defined(_WIN32)
-        if (g_tb_changed_vt_hook != NM_HOOK_INVALID) {
-            (void)hooks->remove(g_tb_changed_vt_hook);
-            g_tb_changed_vt_hook = NM_HOOK_INVALID;
-        }
-        if (g_tb_changed_vt_hook_alt != NM_HOOK_INVALID) {
-            (void)hooks->remove(g_tb_changed_vt_hook_alt);
-            g_tb_changed_vt_hook_alt = NM_HOOK_INVALID;
-        }
-        if (g_tb_submitted_vt_hook != NM_HOOK_INVALID) {
-            (void)hooks->remove(g_tb_submitted_vt_hook);
-            g_tb_submitted_vt_hook = NM_HOOK_INVALID;
-        }
-        if (g_tb_submitted_vt_hook_alt != NM_HOOK_INVALID) {
-            (void)hooks->remove(g_tb_submitted_vt_hook_alt);
-            g_tb_submitted_vt_hook_alt = NM_HOOK_INVALID;
-        }
+        auto remove_tb_hook = [&](nm_hook_handle_t& slot) {
+            if (slot != NM_HOOK_INVALID) {
+                const nm_status_t st = hooks->remove(slot);
+                if (st == NM_OK || st == NM_ERR_HOOK_NOT_FOUND) {
+                    slot = NM_HOOK_INVALID;
+                } else {
+                    ok = false;
+                }
+            }
+        };
+        remove_tb_hook(g_tb_changed_vt_hook);
+        remove_tb_hook(g_tb_changed_vt_hook_alt);
+        remove_tb_hook(g_tb_submitted_vt_hook);
+        remove_tb_hook(g_tb_submitted_vt_hook_alt);
+#endif
+    } else {
+        installed_handles_.clear();
+#if defined(_WIN32)
+        g_tb_changed_vt_hook = NM_HOOK_INVALID;
+        g_tb_changed_vt_hook_alt = NM_HOOK_INVALID;
+        g_tb_submitted_vt_hook = NM_HOOK_INVALID;
+        g_tb_submitted_vt_hook_alt = NM_HOOK_INVALID;
 #endif
     }
-    installed_handles_.clear();
+    if (!ok) {
+        return false;
+    }
+    filesystem_hooks_installed_ = false;
+    filesystem_hooks_armed_ = false;
     actions::reset();
     hooks_ = nullptr;
     build_id_ = NM_BUILD_UNKNOWN;
@@ -1926,6 +1933,7 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
         g_ui_tb_submitted_slots.clear();
     }
 #endif
+    return true;
 }
 
 nm_status_t LiveEngineHooks::send_live_chat_line(const char* text_utf8) {

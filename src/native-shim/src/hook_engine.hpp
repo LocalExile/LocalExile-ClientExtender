@@ -184,6 +184,7 @@ inline std::atomic<int>      fail_protect_check{0};  // the page is no longer wr
 inline std::atomic<int>      fail_enumeration{0};    // NtGetNextThread ends with an error status
 inline std::atomic<int>      fail_thread_context{0}; // GetThreadContext on a frozen thread
 inline std::atomic<int>      fail_move_after{-1};    // moving a thread fails once this many were moved (-1: never)
+inline std::atomic<int>      fail_remove{0};         // HookEngine::remove returns NM_ERR_ALLOC_FAILED without unlinking
 inline std::atomic<uint32_t> hidden_tid{0};          // the thread walk skips this thread, as if created after it
 inline std::atomic<bool>     assume_shadow_stack{false}; // treat the process as enforcing CET shadow stacks
 inline std::atomic<bool>     assume_far_trampoline{false}; // treat the trampoline as out of reach of a 5-byte jump
@@ -262,7 +263,9 @@ public:
         nm_hook_handle_t*        out_handle) noexcept;
 
     nm_status_t remove(nm_hook_handle_t handle) noexcept;
-    void        remove_all() noexcept;
+    // Remove every registration, leaving only failures in the owner's list for retry.
+    bool        remove_registered(std::vector<nm_hook_handle_t>& handles) noexcept;
+    bool        remove_all() noexcept;
 
     // Copies [address, address + len) into buf as it was before any installed inline hook patched it:
     // live bytes, with the pre-patch bytes of every overlapping hooked prologue. The caller guarantees

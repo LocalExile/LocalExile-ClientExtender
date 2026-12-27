@@ -1179,7 +1179,7 @@ void NM_CALL hook_socket_send_locked_post(nm_hook_context_t* /*ctx*/, void* /*ud
 } // namespace
 
 Phase6Services::~Phase6Services() {
-    reset(nullptr);
+    (void)reset(nullptr);
 }
 
 void Phase6Services::configure(nm_build_id_t build_id, uint64_t image_base) noexcept {
@@ -1238,13 +1238,10 @@ void Phase6Services::install_live_hooks(
 #endif
 }
 
-void Phase6Services::reset(HookEngine* hooks) {
-    if (hooks) {
-        for (nm_hook_handle_t h : installed_handles_) {
-            (void)hooks->remove(h);
-        }
-    }
+bool Phase6Services::reset(HookEngine* hooks) {
+    if (hooks && !hooks->remove_registered(installed_handles_)) return false;
     installed_handles_.clear();
+
     {
         std::lock_guard<std::mutex> lock(g_p6_cb_mutex);
         g_entity_lc_cb = nullptr;
@@ -1280,6 +1277,7 @@ void Phase6Services::reset(HookEngine* hooks) {
     allocator_ = nullptr;
     g_p6_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
     g_p6_image_base.store(0, std::memory_order_release);
+    return true;
 }
 
 // ============================================================================

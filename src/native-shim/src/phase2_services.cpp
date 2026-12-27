@@ -899,31 +899,23 @@ bool Phase2Services::reset(HookEngine* hooks) {
     bool ok = true;
     if (hooks) {
         if (init_area_hook_handle_ != NM_HOOK_INVALID) {
-            if (hooks->remove(init_area_hook_handle_) == NM_OK) {
+            const nm_status_t st = hooks->remove(init_area_hook_handle_);
+            if (st == NM_OK || st == NM_ERR_HOOK_NOT_FOUND) {
                 init_area_hook_handle_ = NM_HOOK_INVALID;
             } else {
                 ok = false;
             }
         }
-        size_t write = 0;
-        for (size_t i = 0; i < installed_handles_.size(); ++i) {
-            const nm_hook_handle_t h = installed_handles_[i];
-            if (hooks->remove(h) != NM_OK) {
-                ok = false;
-                installed_handles_[write++] = h;
-            }
-        }
-        installed_handles_.resize(write);
+        if (!hooks->remove_registered(installed_handles_)) ok = false;
     } else {
         init_area_hook_handle_ = NM_HOOK_INVALID;
         installed_handles_.clear();
     }
-    if (ok) {
-        init_area_trampoline_ = nullptr;
+    if (!ok) return false;
+    init_area_trampoline_ = nullptr;
 #if defined(_WIN32)
-        g_orig_client_world_init_area.reset();
+    g_orig_client_world_init_area.reset();
 #endif
-    }
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;
     allocator_ = nullptr;
@@ -940,7 +932,7 @@ bool Phase2Services::reset(HookEngine* hooks) {
     }
     g_has_area_cb.store(false, std::memory_order_release);
     g_has_filter_reload_cb.store(false, std::memory_order_release);
-    return ok;
+    return true;
 }
 
 // --- World (0.4.0) ---

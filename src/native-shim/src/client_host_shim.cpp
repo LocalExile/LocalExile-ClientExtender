@@ -76,6 +76,18 @@ ShimState& state() {
 #endif
 }
 
+// Increment before testing initialized. Teardown closes admission before it
+// checks the count and fails fast instead of waiting under init_mutex.
+std::atomic<uint32_t> g_active_work{0};
+thread_local uint32_t t_work_depth = 0;
+
+struct ActiveWork {
+    ActiveWork() { ++g_active_work; ++t_work_depth; }
+    ~ActiveWork() { --t_work_depth; --g_active_work; }
+    ActiveWork(const ActiveWork&) = delete;
+    ActiveWork& operator=(const ActiveWork&) = delete;
+};
+
 } // namespace
 
 LiveAudioManager& shim_audio_for_tests() { return state().audio; }
@@ -418,6 +430,8 @@ std::atomic<uint64_t> g_frame_work_overlaps{0};
 // Invoked once per frame, on whichever thread runs the pass, by our register-preserving frame.state_stack_pass_a stub.
 // Returns the trampoline address in RAX so the stub can tail-jump directly to the original function.
 extern "C" void* NM_CALL on_live_game_frame_tick() {
+    ActiveWork work;
+    if (!state().initialized) return g_frame_trampoline.load();
     const uint64_t frame_num = g_live_frame_count.fetch_add(1, std::memory_order_relaxed) + 1;
 
     if (frame_num == 1) {
@@ -530,13 +544,60 @@ NM_API nm_status_t NM_CALL nm_get_abi_table(const nm_abi_table_t** out_table) {
     return NM_OK;
 }
 
+// Called with init_mutex held by both shutdown and reinitialization.
+static bool teardown_locked(ShimState& s) {
+    s.initialized = false;
+    ++s.startup.epoch;
+    if (g_active_work.load() != 0 || s.clr.is_booting()) return false;
+    if (s.frame_hook_handle != NM_HOOK_INVALID) {
+        const nm_status_t st = s.hooks.remove(s.frame_hook_handle);
+        if (st != NM_OK && st != NM_ERR_HOOK_NOT_FOUND) return false;
+        s.frame_hook_handle = NM_HOOK_INVALID;
+    }
+    bool teardown_ok = true;
+    if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) teardown_ok = false;
+    LiveAudioManager::stop_game_studio_capture();
+    if (!s.phase6.reset(&s.hooks)) teardown_ok = false;
+    if (!s.phase5.reset(&s.hooks)) teardown_ok = false;
+    overlay::OverlayRuntime::instance().shutdown();
+    if (!s.phase4.reset(&s.hooks)) teardown_ok = false;
+    // Reset phase2 BEFORE uninstall_atlas_cluster_hooks so frame.area_loading_enter stops calling
+    // atlas_cluster_on_area_loading_enter() before Atlas cluster hooks tear down.
+    const bool phase2_ok = s.phase2.reset(&s.hooks);
+    if (!phase2_ok) teardown_ok = false;
+    // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
+    const bool passive_ok = nativemods::passive_tree_patch::uninstall(&s.hooks);
+    if (!passive_ok) teardown_ok = false;
+    if (phase2_ok && passive_ok) {
+        if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) teardown_ok = false;
+    } else {
+        teardown_ok = false;
+    }
+    if (!s.phase1.reset(&s.hooks)) teardown_ok = false;
+    if (!s.live_hooks.reset(&s.hooks)) teardown_ok = false;
+    // Never remove_all(), clear non-hook subsystems, or free live trampoline/stub pages while a
+    // partial uninstall could still have in-flight or armed callbacks.
+    if (!teardown_ok) return false;
+    if (!s.hooks.remove_all()) return false;
+    nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
+    nativemods::atlas_widget_clear_all();
+    s.frame_queue.clear();
+    s.audio.reset();
+    s.channels.clear();
+    s.allocator.reset();
+    s.clr.reset();
+    // A thread can already have fetched the frame stub before entering
+    // on_live_game_frame_tick. Keep the single page mapped and reuse it.
+    return true;
+}
+
 static nm_status_t initialize_for_build(
     nm_build_id_t build_id,
     uint64_t      image_base,
     uint32_t      image_size,
     const char*   exe_sha256_or_null,
     uint64_t*     startup_epoch) {
-    if (actions::in_detour()) {
+    if (t_work_depth || actions::in_detour()) {
         return NM_ERR_INVALID_ARG;
     }
     if (build_id == NM_BUILD_UNKNOWN) {
@@ -553,41 +614,8 @@ static nm_status_t initialize_for_build(
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
-    s.initialized = false;
-    ++s.startup.epoch;
-    bool teardown_ok = true;
-    if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) teardown_ok = false;
-    nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
-    nativemods::atlas_widget_clear_all();
-    LiveAudioManager::stop_game_studio_capture();
-    s.phase6.reset(&s.hooks);
-    s.phase5.reset(&s.hooks);
-    overlay::OverlayRuntime::instance().shutdown();
-    s.phase4.reset(&s.hooks);
-    // Reset phase2 BEFORE uninstall_atlas_cluster_hooks so frame.area_loading_enter stops calling
-    // atlas_cluster_on_area_loading_enter() before Atlas cluster hooks tear down.
-    if (!s.phase2.reset(&s.hooks)) teardown_ok = false;
-    // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
-    if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) teardown_ok = false;
-    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) teardown_ok = false;
-    s.phase1.reset(&s.hooks);
-    s.live_hooks.reset(&s.hooks);
-    // Reset non-hook subsystems regardless of teardown_ok, but never call remove_all() or free
-    // live trampoline/stub pages while a partial uninstall could still have in-flight threads.
-    s.frame_queue.clear();
-    s.audio.reset();
-    s.channels.clear();
-    s.allocator.reset();
-    s.clr.reset();
-    if (!teardown_ok) return NM_ERR_ALLOC_FAILED;
-    s.hooks.remove_all();
-    s.frame_hook_handle = NM_HOOK_INVALID;
-    if (s.frame_stub_page) {
-        HookEngine::free_exec_page(s.frame_stub_page, 4096);
-        s.frame_stub_page = nullptr;
-    }
+    if (!teardown_locked(s)) return NM_ERR_ALLOC_FAILED;
 #if defined(_WIN32)
-    g_frame_trampoline.reset();
     g_live_frame_count.store(0, std::memory_order_relaxed);
     g_auto_clr_triggered.store(false, std::memory_order_release);
 #endif
@@ -667,51 +695,16 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
 }
 
 NM_API nm_status_t NM_CALL nm_shutdown(void) {
-    if (actions::in_detour()) return NM_ERR_INVALID_ARG;
+    if (t_work_depth || actions::in_detour()) return NM_ERR_INVALID_ARG;
     actions::TeardownGuard teardown;
     auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
-    s.initialized = false;
-    ++s.startup.epoch;
-    bool teardown_ok = true;
-    if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) teardown_ok = false;
-    nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
-    nativemods::atlas_widget_clear_all();
-    LiveAudioManager::stop_game_studio_capture();
-    s.phase6.reset(&s.hooks);
-    s.phase5.reset(&s.hooks);
-    overlay::OverlayRuntime::instance().shutdown();
-    s.phase4.reset(&s.hooks);
-    // Reset phase2 BEFORE uninstall_atlas_cluster_hooks so frame.area_loading_enter stops calling
-    // atlas_cluster_on_area_loading_enter() before Atlas cluster hooks tear down.
-    if (!s.phase2.reset(&s.hooks)) teardown_ok = false;
-    // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
-    if (!nativemods::passive_tree_patch::uninstall(&s.hooks)) teardown_ok = false;
-    if (!nativemods::uninstall_atlas_cluster_hooks(&s.hooks)) teardown_ok = false;
-    s.phase1.reset(&s.hooks);
-    s.live_hooks.reset(&s.hooks);
-    // Reset non-hook subsystems regardless of teardown_ok, but never call remove_all() or free
-    // live trampoline/stub pages while a partial uninstall could still have in-flight threads.
-    s.frame_queue.clear();
-    s.audio.reset();
-    s.channels.clear();
-    s.allocator.reset();
-    s.clr.reset();
+    if (!teardown_locked(s)) return NM_ERR_ALLOC_FAILED;
     s.build_id = NM_BUILD_UNKNOWN;
     s.flags = NM_HOST_FLAG_NONE;
     s.image_base = 0;
     s.image_size = 0;
     std::memset(s.exe_sha256, 0, sizeof(s.exe_sha256));
-    if (!teardown_ok) return NM_ERR_ALLOC_FAILED;
-    s.hooks.remove_all();
-    s.frame_hook_handle = NM_HOOK_INVALID;
-    if (s.frame_stub_page) {
-        HookEngine::free_exec_page(s.frame_stub_page, 4096);
-        s.frame_stub_page = nullptr;
-    }
-#if defined(_WIN32)
-    g_frame_trampoline.reset();
-#endif
     return NM_OK;
 }
 
@@ -806,6 +799,7 @@ NM_API nm_status_t NM_CALL nm_install_inline_hook(
     void*             detour_fn,
     void**            out_trampoline,
     nm_hook_handle_t* out_handle) {
+    ActiveWork work;
     if (!symbol_name || !detour_fn || !out_handle) return NM_ERR_INVALID_ARG;
     nm_symbol_info_t info{};
     const nm_status_t lookup_st = nm_lookup_symbol(symbol_name, &info);
@@ -822,6 +816,7 @@ NM_API nm_status_t NM_CALL nm_install_inline_hook_at(
     void*             detour_fn,
     void**            out_trampoline,
     nm_hook_handle_t* out_handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().hooks.install_inline(address, expected_bytes_hex, detour_fn, out_trampoline, out_handle);
 }
@@ -832,6 +827,7 @@ NM_API nm_status_t NM_CALL nm_install_vtable_hook(
     void*             detour_fn,
     void**            out_original_fn,
     nm_hook_handle_t* out_handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().hooks.install_vtable(vtable_address, slot_index, detour_fn, out_original_fn, out_handle);
 }
@@ -844,6 +840,7 @@ NM_API nm_status_t NM_CALL nm_install_inline_chain_hook(
     nm_hook_chain_callback_t cb,
     void*                    user_data,
     nm_hook_handle_t*        out_handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().hooks.install_inline_chain(
         address, expected_bytes_hex, static_cast<nm_hook_phase_t>(phase), priority, cb, user_data, out_handle);
@@ -856,6 +853,7 @@ NM_API nm_status_t NM_CALL nm_install_inline_chain_hook_sym(
     nm_hook_chain_callback_t cb,
     void*                    user_data,
     nm_hook_handle_t*        out_handle) {
+    ActiveWork work;
     if (!symbol_name || !cb || !out_handle) return NM_ERR_INVALID_ARG;
     nm_symbol_info_t info{};
     const nm_status_t lookup_st = nm_lookup_symbol(symbol_name, &info);
@@ -874,6 +872,7 @@ NM_API nm_status_t NM_CALL nm_install_vtable_chain_hook(
     nm_hook_chain_callback_t cb,
     void*                    user_data,
     nm_hook_handle_t*        out_handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().hooks.install_vtable_chain(
         vtable_address, slot_index, static_cast<nm_hook_phase_t>(phase), priority, cb, user_data, out_handle);
@@ -888,6 +887,7 @@ NM_API nm_status_t NM_CALL nm_register_frame_callback(
     nm_frame_callback_t cb,
     void*               user_data,
     uint64_t*           out_token) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().frame_queue.register_frame_callback(cb, user_data, out_token);
 }
@@ -898,11 +898,13 @@ NM_API nm_status_t NM_CALL nm_unregister_frame_callback(uint64_t token) {
 }
 
 NM_API nm_status_t NM_CALL nm_enqueue_main_thread(nm_work_callback_t cb, void* user_data) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().frame_queue.enqueue(cb, user_data);
 }
 
 NM_API nm_status_t NM_CALL nm_drain_main_thread_queue(float delta_seconds, uint32_t max_items) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().frame_queue.drain(delta_seconds, max_items);
 }
@@ -1848,6 +1850,7 @@ NM_API nm_status_t NM_CALL nm_geal_register_builtin(
     nm_geal_builtin_callback_t cb,
     void*                      user_data,
     uint64_t*                  out_handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.geal_register_builtin(name_utf8, min_args, max_args, has_return, cb, user_data, out_handle);
 }
@@ -1873,6 +1876,7 @@ NM_API nm_status_t NM_CALL nm_ruleset_register_native(
     const nm_native_ruleset_callbacks_t* callbacks,
     void*                                user_data,
     uint64_t*                            out_handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ruleset_register_native(ruleset_id, callbacks, user_data, out_handle);
 }
@@ -1887,6 +1891,7 @@ NM_API nm_status_t NM_CALL nm_ui_register_custom_control_kind(
     const nm_custom_ui_control_callbacks_t* callbacks,
     void*                                   user_data,
     uint64_t*                               out_handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_register_custom_control_kind(kind_name_utf8, callbacks, user_data, out_handle);
 }
@@ -2958,7 +2963,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         auto& s = state();
         auto stage = s.startup.enter(s.init_mutex, startup_epoch);
         if (!stage) return 0;
-        void* stub = build_pass_a_frame_stub();
+        void* stub = s.frame_stub_page ? s.frame_stub_page : build_pass_a_frame_stub();
         if (!stub) {
             logger_logf("ERROR", "Failed to allocate executable frame hook stub page");
         } else {
@@ -2983,7 +2988,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                             trampoline,
                             static_cast<unsigned long long>(handle));
             } else {
-                HookEngine::free_exec_page(stub, 4096);
+                if (stub != s.frame_stub_page) HookEngine::free_exec_page(stub, 4096);
                 logger_logf("ERROR", "Failed to install frame hook at 0x%llX (status=%d)",
                             static_cast<unsigned long long>(pass_a_addr),
                             static_cast<int>(hook_st));
@@ -3049,7 +3054,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
                     static_cast<unsigned long long>(g_live_frame_count.load(std::memory_order_relaxed)),
                     static_cast<unsigned long long>(get_msvc_cxx_passthrough_count()),
                     state().clr.is_booted() ? 1 : 0);
-        nm_shutdown();
+        if (nm_shutdown() != NM_OK) return TRUE;
         overlay::OverlayRuntime::destroy_for_unload();
         delete &state();
         logger_destroy_for_unload();

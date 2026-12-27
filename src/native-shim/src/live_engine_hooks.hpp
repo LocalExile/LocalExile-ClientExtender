@@ -94,7 +94,9 @@ public:
         GameAllocator&      allocator,
         OverlayAndChannels& overlay);
 
-    void reset(HookEngine* hooks);
+    bool reset(HookEngine* hooks);
+    void add_handle_for_tests(nm_hook_handle_t handle) { installed_handles_.push_back(handle); }
+    size_t pending_handle_count_for_tests() const noexcept { return installed_handles_.size(); }
 
     // True only when every live FileSystem read route serves overlays.
     bool filesystem_hooks_armed() const { return filesystem_hooks_armed_; }

@@ -10586,8 +10586,9 @@ int test_audio_follows_game_volume() {
     return 0;
 }
 
-#if defined(_WIN32)
 namespace nativemods { LiveAudioManager& shim_audio_for_tests(); }
+
+#if defined(_WIN32)
 
 // Child mode of test_exit_with_audio_lock_held: exits while another thread holds the audio lock.
 int exit_with_audio_lock_held() {
@@ -13545,6 +13546,175 @@ int test_atlas_central_widgets_registry_and_abi() {
     return 0;
 }
 
+int test_shim_reset_failure_propagation() {
+    using namespace nativemods;
+    auto noop_cb = +[](nm_hook_context_t*, void*) {};
+    auto dummy_fn = +[]() {};
+
+    // Ensure HookEngine::remove_all attempts every handle, returns false when one fails,
+    // preserves the failed handle, and succeeds on retry.
+    {
+        void* vt[4] = {
+            reinterpret_cast<void*>(dummy_fn),
+            reinterpret_cast<void*>(dummy_fn),
+            reinterpret_cast<void*>(dummy_fn),
+            reinterpret_cast<void*>(dummy_fn),
+        };
+        HookEngine hooks;
+        nm_hook_handle_t h1 = NM_HOOK_INVALID;
+        nm_hook_handle_t h2 = NM_HOOK_INVALID;
+        CHECK(hooks.install_vtable_chain(vt, 0, NM_HOOK_PHASE_PRE, 0, noop_cb, nullptr, &h1) == NM_OK);
+        CHECK(hooks.install_vtable_chain(vt, 1, NM_HOOK_PHASE_PRE, 0, noop_cb, nullptr, &h2) == NM_OK);
+        hook_test::fail_remove.store(1, std::memory_order_release);
+        CHECK(!hooks.remove_all());
+        hook_test::fail_remove.store(0, std::memory_order_release);
+        // Exactly one handle was removed while the failed one remained; retry clears it.
+        const bool h1_left = (hooks.remove(h1) == NM_OK);
+        const bool h2_left = (hooks.remove(h2) == NM_OK);
+        CHECK(h1_left != h2_left);
+        CHECK(hooks.remove_all());
+    }
+
+    // Verify all phase subsystems and LiveEngineHooks return false on partial uninstall,
+    // attempt remaining handles, retain failed handles for retry, and succeed on retry.
+    auto check_service_reset = [&](auto& svc) {
+        void* vt[4] = {
+            reinterpret_cast<void*>(dummy_fn),
+            reinterpret_cast<void*>(dummy_fn),
+            reinterpret_cast<void*>(dummy_fn),
+            reinterpret_cast<void*>(dummy_fn),
+        };
+        HookEngine hooks;
+        nm_hook_handle_t h1 = NM_HOOK_INVALID;
+        nm_hook_handle_t h2 = NM_HOOK_INVALID;
+        CHECK(hooks.install_vtable_chain(vt, 0, NM_HOOK_PHASE_PRE, 0, noop_cb, nullptr, &h1) == NM_OK);
+        CHECK(hooks.install_vtable_chain(vt, 1, NM_HOOK_PHASE_PRE, 0, noop_cb, nullptr, &h2) == NM_OK);
+        svc.add_handle_for_tests(h1);
+        svc.add_handle_for_tests(h2);
+
+        hook_test::fail_remove.store(1, std::memory_order_release);
+        CHECK(!svc.reset(&hooks));
+        hook_test::fail_remove.store(0, std::memory_order_release);
+        CHECK(svc.pending_handle_count_for_tests() == 1u);
+
+        CHECK(svc.reset(&hooks));
+        CHECK(svc.pending_handle_count_for_tests() == 0u);
+        CHECK(hooks.remove_all());
+        return 0;
+    };
+
+    {
+        Phase1Services p1;
+        if (check_service_reset(p1) != 0) return 1;
+    }
+    {
+        Phase2Services p2;
+        if (check_service_reset(p2) != 0) return 1;
+    }
+    {
+        Phase4Services p4;
+        if (check_service_reset(p4) != 0) return 1;
+    }
+    {
+        Phase5Services p5;
+        if (check_service_reset(p5) != 0) return 1;
+    }
+    {
+        Phase6Services p6;
+        if (check_service_reset(p6) != 0) return 1;
+    }
+    {
+        LiveEngineHooks live;
+        if (check_service_reset(live) != 0) return 1;
+    }
+
+    // nm_drain_main_thread_queue must reject re-entrant nm_shutdown().
+    {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        static nm_status_t s_reentrant_st = NM_OK;
+        s_reentrant_st = NM_OK;
+        auto work_cb = +[](void*) {
+            s_reentrant_st = nm_shutdown();
+        };
+        CHECK(nm_enqueue_main_thread(work_cb, nullptr) == NM_OK);
+        CHECK(nm_drain_main_thread_queue(0.016f, 4) == NM_OK);
+        CHECK(s_reentrant_st == NM_ERR_INVALID_ARG);
+        CHECK(nm_shutdown() == NM_OK);
+    }
+
+    // A concurrent shutdown must fail without waiting for this callback to exit.
+    {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        nm_status_t status = NM_OK;
+        auto work_cb = +[](void* p) {
+            std::thread shutdown([p] { *static_cast<nm_status_t*>(p) = nm_shutdown(); });
+            shutdown.join();
+        };
+        CHECK(nm_enqueue_main_thread(work_cb, &status) == NM_OK);
+        CHECK(nm_drain_main_thread_queue(0.016f, 4) == NM_OK);
+        CHECK(status == NM_ERR_ALLOC_FAILED);
+        CHECK(nm_shutdown() == NM_OK);
+    }
+
+    // Stale NM_ERR_HOOK_NOT_FOUND handles must not trap reset() in permanent failure.
+    {
+        HookEngine hooks;
+        Phase1Services p1;
+        p1.add_handle_for_tests(static_cast<nm_hook_handle_t>(999999));
+        CHECK(p1.reset(&hooks));
+        CHECK(p1.pending_handle_count_for_tests() == 0u);
+    }
+
+    // nm_shutdown() and nm_initialize_for_build() must preserve active audio state while remove_all() fails,
+    // and clear it once the retry succeeds.
+    {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x7ff610000000ull, 0x4d9a000u, nullptr) == NM_OK);
+        int32_t audio_handle = 0;
+        CHECK(nm_audio_play_ogg_3d("Audio/Mods/teardown_guard.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &audio_handle) == NM_OK);
+        CHECK(audio_handle > 0);
+        void* vt[2] = {
+            reinterpret_cast<void*>(dummy_fn),
+            reinterpret_cast<void*>(dummy_fn),
+        };
+        nm_hook_handle_t h = NM_HOOK_INVALID;
+        CHECK(nm_install_vtable_chain_hook(vt, 0, NM_HOOK_PHASE_PRE, 0, noop_cb, nullptr, &h) == NM_OK);
+        hook_test::fail_remove.store(1, std::memory_order_release);
+        CHECK(nm_shutdown() == NM_ERR_ALLOC_FAILED);
+        hook_test::fail_remove.store(0, std::memory_order_release);
+        // Active audio track MUST still be present immediately after the failed shutdown (before retry).
+        int32_t playing_before_retry = 0;
+        CHECK(shim_audio_for_tests().is_playing(audio_handle, &playing_before_retry) == NM_OK && playing_before_retry == 1);
+
+        // Retry nm_shutdown() succeeds cleanly and clears audio state.
+        CHECK(nm_shutdown() == NM_OK);
+        int32_t playing_after_retry = 1;
+        CHECK(shim_audio_for_tests().is_playing(audio_handle, &playing_after_retry) == NM_OK && playing_after_retry == 0);
+
+        // Also test failed nm_initialize_for_build() partial teardown preserves active audio.
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x7ff610000000ull, 0x4d9a000u, nullptr) == NM_OK);
+        int32_t audio_handle2 = 0;
+        CHECK(nm_audio_play_ogg_3d("Audio/Mods/teardown_guard2.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &audio_handle2) == NM_OK);
+        CHECK(audio_handle2 > 0);
+        nm_hook_handle_t h2 = NM_HOOK_INVALID;
+        CHECK(nm_install_vtable_chain_hook(vt, 0, NM_HOOK_PHASE_PRE, 0, noop_cb, nullptr, &h2) == NM_OK);
+        hook_test::fail_remove.store(1, std::memory_order_release);
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x7ff610000000ull, 0x4d9a000u, nullptr) == NM_ERR_ALLOC_FAILED);
+        hook_test::fail_remove.store(0, std::memory_order_release);
+        int32_t playing_reinit_fail = 0;
+        CHECK(shim_audio_for_tests().is_playing(audio_handle2, &playing_reinit_fail) == NM_OK && playing_reinit_fail == 1);
+        CHECK(nm_shutdown() == NM_OK);
+        int32_t playing = 1;
+        CHECK(shim_audio_for_tests().is_playing(audio_handle2, &playing) == NM_OK && playing == 0);
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x7ff610000000ull, 0x4d9a000u, nullptr) == NM_OK);
+        CHECK(nm_audio_set_channel_3d(audio_handle2, 0.0f, 0.0f, 0.0f, 10.0f, 200.0f) == NM_ERR_NOT_FOUND);
+        CHECK(nm_shutdown() == NM_OK);
+    }
+
+    ++g_tests_passed;
+    return 0;
+}
+
+
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (argc >= 2 && std::strcmp(argv[1], "--dx12-restart") == 0) return test_dx12_swapchain_restart();
@@ -13645,6 +13815,7 @@ int main(int argc, char** argv) {
     if (test_atlas_cluster_registration_api() != 0) return 1;
     if (test_atlas_cluster_hardening_guards() != 0) return 1;
     if (test_atlas_central_widgets_registry_and_abi() != 0) return 1;
+    if (test_shim_reset_failure_propagation() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

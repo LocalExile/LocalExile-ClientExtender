@@ -930,7 +930,7 @@ bool HookEngine::relocate_instructions(
 }
 
 HookEngine::~HookEngine() {
-    remove_all();
+    if (remove_all()) sweep_retired_now(true);
 }
 
 void* HookEngine::alloc_exec_page(size_t size) {
@@ -2906,6 +2906,12 @@ nm_status_t HookEngine::remove_locked(nm_hook_handle_t handle) {
     if (hit == handles_.end()) {
         return NM_ERR_HOOK_NOT_FOUND;
     }
+    int fail_n = hook_test::fail_remove.load(std::memory_order_relaxed);
+    while (fail_n > 0) {
+        if (hook_test::fail_remove.compare_exchange_weak(fail_n, fail_n - 1, std::memory_order_relaxed)) {
+            return NM_ERR_ALLOC_FAILED;
+        }
+    }
 
     const HandleLocation loc = hit->second;
     const uint64_t key = make_chain_key(loc.kind, loc.target_address);
@@ -2981,24 +2987,43 @@ nm_status_t HookEngine::remove(nm_hook_handle_t handle) noexcept {
     }
 }
 
-void HookEngine::remove_all() noexcept {
-    // One handle at a time, so this needs no allocation of its own.
-    for (;;) {
-        nm_hook_handle_t h = NM_HOOK_INVALID;
-        try {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (handles_.empty()) break;
-            h = handles_.begin()->first;
-        } catch (...) {
-            return;
-        }
-        if (remove(h) == NM_ERR_ALLOC_FAILED) break; // the handle stays; retrying would spin
+bool HookEngine::remove_registered(std::vector<nm_hook_handle_t>& handles) noexcept {
+    size_t pending = 0;
+    for (nm_hook_handle_t handle : handles) {
+        const nm_status_t st = remove(handle);
+        if (st != NM_OK && st != NM_ERR_HOOK_NOT_FOUND) handles[pending++] = handle;
     }
+    handles.resize(pending);
+    return pending == 0;
+}
+
+bool HookEngine::remove_all() noexcept {
     try {
         std::lock_guard<std::mutex> lock(mutex_);
-        sweep_retired_chains_locked(true);
-        sweep_retired_stubs_locked(true);
+        // Neither operation inserts into the map being visited. Advance before the
+        // erase so we visit every registration once, even if a removal fails.
+        for (auto it = handles_.begin(); it != handles_.end();) {
+            const auto handle = (it++)->first;
+            try {
+                (void)remove_locked(handle);
+            } catch (...) {
+                // Failed reservations leave the handle registered for retry.
+            }
+        }
+        // An empty chain can still be linked after an unsuccessful restoration.
+        for (auto it = chains_.begin(); it != chains_.end();) {
+            auto* chain = (it++)->second;
+            retire_empty_chain_locked(chain);
+        }
+        if (!handles_.empty() || !chains_.empty()) return false;
+        for (const auto& retired : retired_chains_) {
+            if (retired.chain->active_calls.load(std::memory_order_acquire) != 0) return false;
+        }
+        sweep_retired_chains_locked(false);
+        sweep_retired_stubs_locked(false);
+        return true;
     } catch (...) {
+        return false;
     }
 }
 

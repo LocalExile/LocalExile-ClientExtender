@@ -2463,46 +2463,56 @@ void Phase4Services::install_live_hooks(
 #endif
 }
 
-void Phase4Services::reset(HookEngine* hooks) {
+bool Phase4Services::reset(HookEngine* hooks) {
+    bool ok = true;
     // Unregister all active native Extend registrations BEFORE clearing build_id_/image_base_
     // so live native tables (geal.builtin_factory_table, rulesets.creator_table, ui.control_factory_map_global)
     // are restored cleanly to stock state.
     {
-        std::vector<uint64_t> handles;
+        uint64_t handles[kMaxGealBuiltins]{};
+        size_t count = 0;
         {
             std::lock_guard<std::mutex> lock(g_geal_mutex);
             for (const auto& s : g_geal_slots) {
-                if (s.handle != 0) handles.push_back(s.handle);
+                if (s.handle != 0 && count < kMaxGealBuiltins) handles[count++] = s.handle;
             }
         }
-        for (uint64_t h : handles) (void)geal_unregister_builtin(h);
+        for (size_t i = 0; i < count; ++i) {
+            const nm_status_t st = geal_unregister_builtin(handles[i]);
+            if (st != NM_OK && st != NM_ERR_NOT_FOUND) ok = false;
+        }
     }
     {
-        std::vector<uint64_t> handles;
+        uint64_t handles[NM_RULESET_SLOT_COUNT]{};
+        size_t count = 0;
         {
             std::lock_guard<std::mutex> lock(g_ruleset_mutex);
             for (const auto& s : g_ruleset_slots) {
-                if (s.handle != 0) handles.push_back(s.handle);
+                if (s.handle != 0 && count < NM_RULESET_SLOT_COUNT) handles[count++] = s.handle;
             }
         }
-        for (uint64_t h : handles) (void)ruleset_unregister_native(h);
+        for (size_t i = 0; i < count; ++i) {
+            const nm_status_t st = ruleset_unregister_native(handles[i]);
+            if (st != NM_OK && st != NM_ERR_NOT_FOUND) ok = false;
+        }
     }
     {
-        std::vector<uint64_t> handles;
+        uint64_t handles[kMaxCustomUiKinds]{};
+        size_t count = 0;
         {
             std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
             for (const auto& s : g_custom_ui_slots) {
-                if (s.handle != 0) handles.push_back(s.handle);
+                if (s.handle != 0 && count < kMaxCustomUiKinds) handles[count++] = s.handle;
             }
         }
-        for (uint64_t h : handles) (void)ui_unregister_custom_control_kind(h);
-    }
-
-    if (hooks) {
-        for (nm_hook_handle_t h : installed_handles_) {
-            (void)hooks->remove(h);
+        for (size_t i = 0; i < count; ++i) {
+            const nm_status_t st = ui_unregister_custom_control_kind(handles[i]);
+            if (st != NM_OK && st != NM_ERR_NOT_FOUND) ok = false;
         }
     }
+
+    if (hooks && !hooks->remove_registered(installed_handles_)) ok = false;
+    if (!ok) return false;
     installed_handles_.clear();
 
     {
@@ -2532,6 +2542,7 @@ void Phase4Services::reset(HookEngine* hooks) {
     g_p4_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
     g_p4_image_base.store(0, std::memory_order_release);
     g_p4_allocator.store(nullptr, std::memory_order_release);
+    return true;
 }
 
 // ============================================================================

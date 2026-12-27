@@ -973,17 +973,10 @@ void Phase1Services::install_live_hooks(nm_build_id_t build_id, uint64_t image_b
 #endif
 }
 
-void Phase1Services::reset(HookEngine* hooks) {
-    if (hooks) {
-        for (nm_hook_handle_t h : installed_handles_) {
-            (void)hooks->remove(h);
-        }
-    }
+bool Phase1Services::reset(HookEngine* hooks) {
+    if (hooks && !hooks->remove_registered(installed_handles_)) return false;
     installed_handles_.clear();
-    build_id_ = NM_BUILD_UNKNOWN;
-    image_base_ = 0;
-    g_p1_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
-    g_p1_image_base.store(0, std::memory_order_release);
+
 
     {
         std::lock_guard<std::mutex> lock(g_p1_cb_mutex);
@@ -1005,6 +998,12 @@ void Phase1Services::reset(HookEngine* hooks) {
         g_last_create_name.clear();
         g_last_create_league.clear();
     }
+
+    build_id_ = NM_BUILD_UNKNOWN;
+    image_base_ = 0;
+    g_p1_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
+    g_p1_image_base.store(0, std::memory_order_release);
+    return true;
 }
 
 // --- Native Stock-Tree UI Traversal & Layout Helpers (0.3.0) ---

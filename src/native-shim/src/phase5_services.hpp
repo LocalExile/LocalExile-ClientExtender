@@ -33,7 +33,9 @@ public:
         HookEngine&     hooks,
         GameAllocator&  allocator,
         Phase4Services& phase4);
-    void reset(HookEngine* hooks);
+    bool reset(HookEngine* hooks);
+    void add_handle_for_tests(nm_hook_handle_t handle) { installed_handles_.push_back(handle); }
+    size_t pending_handle_count_for_tests() const noexcept { return installed_handles_.size(); }
 
     // ABI 0.6.0 service entry points (slots 139..144)
     nm_status_t stack_set_u32_wire_enabled(int32_t enabled);
