@@ -375,6 +375,8 @@ public static partial class ShaderNodeMerger
         return set;
     }
 
+    private const long MaxShaderNodeFileBytes = 32L * 1024 * 1024;
+
     /// <summary>
     /// Scans all <c>*.ffx</c> files under <paramref name="stockNodesDirectory"/> and returns every stock
     /// <c>FRAGMENT</c> name found (used by <see cref="FxGraphParser"/> for validating node types).
@@ -388,9 +390,24 @@ public static partial class ShaderNodeMerger
             return names;
         }
 
-        foreach (string file in Directory.EnumerateFiles(stockNodesDirectory, "*.ffx", SearchOption.AllDirectories)
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            MatchCasing = MatchCasing.CaseInsensitive,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+
+        foreach (string file in Directory.EnumerateFiles(stockNodesDirectory, "*.ffx", options)
                      .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
         {
+            long length = new FileInfo(file).Length;
+            if (length > MaxShaderNodeFileBytes)
+            {
+                throw new InvalidDataException(
+                    $"Shader node file '{file}' ({length} bytes) exceeds maximum allowed size of " +
+                    $"{MaxShaderNodeFileBytes} bytes.");
+            }
+
             string text = ClientTextEncoding.DecodeText(File.ReadAllBytes(file));
             foreach (ShaderNodeBlock block in ParseBlocks(text, file, strictBlocksOnly: false))
             {

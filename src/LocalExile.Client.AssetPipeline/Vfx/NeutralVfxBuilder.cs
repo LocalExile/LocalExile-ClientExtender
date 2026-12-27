@@ -261,12 +261,23 @@ public static class NeutralVfxBuilder
 
         IReadOnlyList<NeutralEmitterSpec> emitters = spec.Emitters ?? [];
         IReadOnlyList<NeutralTrailSpec> trails = spec.Trails ?? [];
+
         if (emitters.Count == 0 && trails.Count == 0
             && spec.Volumetric is null && spec.Vat is null)
         {
             throw new ArgumentException(
                 "NeutralVfxSpec must declare at least one emitter, trail, volumetric, or VAT section.",
                 nameof(spec));
+        }
+
+        if (emitters.Any(e => e is null))
+        {
+            throw new ArgumentException("NeutralVfxSpec.Emitters cannot contain null entries.", nameof(spec));
+        }
+
+        if (trails.Any(t => t is null))
+        {
+            throw new ArgumentException("NeutralVfxSpec.Trails cannot contain null entries.", nameof(spec));
         }
 
         if (spec.Volumetric is not null)
@@ -383,7 +394,12 @@ public static class NeutralVfxBuilder
             IReadOnlyList<NeutralCurvePoint> rateCurvePoints = em.RateCurve ?? [];
             foreach (NeutralCurvePoint pt in rateCurvePoints)
             {
-                if (pt is null || !double.IsFinite(pt.Time) || !double.IsFinite(pt.Value))
+                if (pt is null)
+                {
+                    throw new ArgumentException($"Emitter '{em.Name}' cannot contain null rateCurve points.");
+                }
+
+                if (!double.IsFinite(pt.Time) || !double.IsFinite(pt.Value))
                 {
                     throw new ArgumentException($"Emitter '{em.Name}' has invalid or non-finite rateCurve point.");
                 }
@@ -543,35 +559,83 @@ public static class NeutralVfxBuilder
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputRootDirectory);
-        string rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputRootDirectory))
-            + Path.DirectorySeparatorChar;
-        StringComparison pathComp = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
+        string rootFull = Path.GetFullPath(outputRootDirectory);
+        ThrowIfReparsePoint(rootFull, outputRootDirectory);
 
+        var plannedWrites = new List<(string FullPath, byte[] Bytes)>(result.Files.Count);
         foreach (var (virtualPath, bytes) in result.Files)
         {
-            if (string.IsNullOrWhiteSpace(virtualPath) || virtualPath.Contains(':') || virtualPath.Any(char.IsControl))
+            if (string.IsNullOrWhiteSpace(virtualPath)
+                || virtualPath.StartsWith('/')
+                || virtualPath.StartsWith('\\')
+                || virtualPath.Contains(':')
+                || virtualPath.Any(char.IsControl))
             {
                 throw new InvalidDataException($"Unsafe output virtual path '{virtualPath}'.");
             }
 
-            string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+            if (bytes is null)
+            {
+                throw new InvalidDataException($"Output entry '{virtualPath}' has null content.");
+            }
+
+            string normalized = virtualPath.Replace('\\', '/');
             string[] segments = normalized.Split('/');
             if (segments.Any(s => s.Length == 0 || s is "." or ".."))
             {
                 throw new InvalidDataException($"Unsafe output virtual path '{virtualPath}'.");
             }
 
-            string fullPath = Path.GetFullPath(Path.Combine(outputRootDirectory, Path.Combine(segments)));
-            if (!fullPath.StartsWith(rootFull, pathComp))
+            string fullPath = Path.GetFullPath(Path.Combine(rootFull, Path.Combine(segments)));
+            string rel = Path.GetRelativePath(rootFull, fullPath);
+            if (rel == "."
+                || rel == ".."
+                || rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                || Path.IsPathRooted(rel))
             {
                 throw new InvalidDataException(
                     $"Output path '{virtualPath}' escapes destination directory '{outputRootDirectory}'.");
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            string current = rootFull;
+            foreach (string part in rel.Split(Path.DirectorySeparatorChar))
+            {
+                current = Path.Combine(current, part);
+                ThrowIfReparsePoint(current, virtualPath);
+                if (!Directory.Exists(current) && !File.Exists(current))
+                {
+                    break;
+                }
+            }
+
+            plannedWrites.Add((fullPath, bytes));
+        }
+
+        foreach (var (fullPath, bytes) in plannedWrites)
+        {
+            string? dir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
             File.WriteAllBytes(fullPath, bytes);
+        }
+    }
+
+    private static void ThrowIfReparsePoint(string path, string context)
+    {
+        if (new FileInfo(path).LinkTarget is not null || new DirectoryInfo(path).LinkTarget is not null)
+        {
+            throw new InvalidDataException(
+                $"Output path '{context}' traverses or targets a symbolic link or reparse point.");
+        }
+
+        if ((Directory.Exists(path) || File.Exists(path))
+            && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidDataException(
+                $"Output path '{context}' traverses or targets a symbolic link or reparse point.");
         }
     }
 
@@ -624,9 +688,17 @@ public static class NeutralVfxBuilder
             throw new ArgumentException($"{fieldName} must be non-empty.");
         }
 
-        if (value.Contains('"') || value.Contains('\r') || value.Contains('\n') || value.Any(char.IsControl))
+        if (value.Contains('"')
+            || value.Contains('\\')
+            || value.Contains('\r')
+            || value.Contains('\n')
+            || value.Contains('\u0085')
+            || value.Contains('\u2028')
+            || value.Contains('\u2029')
+            || value.Any(char.IsControl))
         {
-            throw new ArgumentException($"{fieldName} '{value}' cannot contain quotes or control/newline characters.");
+            throw new ArgumentException(
+                $"{fieldName} '{value}' cannot contain quotes, backslashes, or control/newline characters.");
         }
     }
 
@@ -703,19 +775,22 @@ public static class NeutralVfxBuilder
             throw new ArgumentException("NeutralVatSpec.FrameCount must be greater than zero.");
         }
 
-        if (!double.IsFinite(vat.Fps) || vat.Fps <= 0)
+        float fpsFloat = (float)vat.Fps;
+        if (!double.IsFinite(vat.Fps) || !float.IsFinite(fpsFloat) || fpsFloat <= 0f)
         {
-            throw new ArgumentException("NeutralVatSpec.Fps must be a finite number greater than zero.");
+            throw new ArgumentException("NeutralVatSpec.Fps must be a finite positive float32 value.");
         }
 
-        if (vat.BoundsMin is null || vat.BoundsMin.Count != 3 || vat.BoundsMin.Any(v => !double.IsFinite(v)))
+        if (vat.BoundsMin is null || vat.BoundsMin.Count != 3
+            || vat.BoundsMin.Any(v => !double.IsFinite(v) || !float.IsFinite((float)v)))
         {
-            throw new ArgumentException("NeutralVatSpec.BoundsMin must contain exactly 3 finite numbers.");
+            throw new ArgumentException("NeutralVatSpec.BoundsMin must contain exactly 3 finite float32 numbers.");
         }
 
-        if (vat.BoundsMax is null || vat.BoundsMax.Count != 3 || vat.BoundsMax.Any(v => !double.IsFinite(v)))
+        if (vat.BoundsMax is null || vat.BoundsMax.Count != 3
+            || vat.BoundsMax.Any(v => !double.IsFinite(v) || !float.IsFinite((float)v)))
         {
-            throw new ArgumentException("NeutralVatSpec.BoundsMax must contain exactly 3 finite numbers.");
+            throw new ArgumentException("NeutralVatSpec.BoundsMax must contain exactly 3 finite float32 numbers.");
         }
 
         for (int i = 0; i < 3; i++)
@@ -749,14 +824,14 @@ public static class NeutralVfxBuilder
 
     private static string BuildVatFragmentText(string fragmentName, NeutralVatSpec vat)
     {
-        string fps = vat.Fps.ToString("0.######", CultureInfo.InvariantCulture);
+        string fps = FormatHlslFloat(vat.Fps);
         string frames = vat.FrameCount.ToString(CultureInfo.InvariantCulture);
-        string minX = vat.BoundsMin[0].ToString("0.######", CultureInfo.InvariantCulture);
-        string minY = vat.BoundsMin[1].ToString("0.######", CultureInfo.InvariantCulture);
-        string minZ = vat.BoundsMin[2].ToString("0.######", CultureInfo.InvariantCulture);
-        string maxX = vat.BoundsMax[0].ToString("0.######", CultureInfo.InvariantCulture);
-        string maxY = vat.BoundsMax[1].ToString("0.######", CultureInfo.InvariantCulture);
-        string maxZ = vat.BoundsMax[2].ToString("0.######", CultureInfo.InvariantCulture);
+        string minX = FormatHlslFloat(vat.BoundsMin[0]);
+        string minY = FormatHlslFloat(vat.BoundsMin[1]);
+        string minZ = FormatHlslFloat(vat.BoundsMin[2]);
+        string maxX = FormatHlslFloat(vat.BoundsMax[0]);
+        string maxY = FormatHlslFloat(vat.BoundsMax[1]);
+        string maxZ = FormatHlslFloat(vat.BoundsMax[2]);
 
         var sb = new StringBuilder();
         sb.Append("FRAGMENT ").Append(fragmentName).Append('\n');
@@ -774,17 +849,34 @@ public static class NeutralVfxBuilder
         }
 
         sb.Append("    float vat_frame = fmod(max(in_time, 0.0f) * ").Append(fps)
-            .Append("f, ").Append(frames).Append(".0f);\n");
+            .Append(", ").Append(frames).Append(".0f);\n");
         sb.Append("    float vat_v = (vat_frame + 0.5f) / ").Append(frames).Append(".0f;\n");
         sb.Append("    float2 vat_uv = float2(in_uv.x, vat_v);\n");
-        sb.Append("    float3 vat_min = float3(").Append(minX).Append("f, ")
-            .Append(minY).Append("f, ").Append(minZ).Append("f);\n");
-        sb.Append("    float3 vat_max = float3(").Append(maxX).Append("f, ")
-            .Append(maxY).Append("f, ").Append(maxZ).Append("f);\n");
+        sb.Append("    float3 vat_min = float3(").Append(minX).Append(", ")
+            .Append(minY).Append(", ").Append(minZ).Append(");\n");
+        sb.Append("    float3 vat_max = float3(").Append(maxX).Append(", ")
+            .Append(maxY).Append(", ").Append(maxZ).Append(");\n");
         sb.Append("    out_position = lerp(vat_min, vat_max, saturate(in_position + float3(vat_uv, 0.0f)));\n");
         sb.Append("    out_normal = float3(0.0f, 0.0f, 1.0f);\n");
         sb.Append("}}\n");
         return sb.ToString();
+    }
+
+    private static string FormatHlslFloat(double value)
+    {
+        float f = (float)value;
+        if (f == 0f)
+        {
+            f = 0f;
+        }
+
+        string text = f.ToString("G9", CultureInfo.InvariantCulture);
+        if (!text.Contains('.') && !text.Contains('E') && !text.Contains('e'))
+        {
+            text += ".0";
+        }
+
+        return text + "f";
     }
 
     private static FxGraphDocument BuildGraphDocument(

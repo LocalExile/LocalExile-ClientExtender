@@ -8,6 +8,7 @@ using LocalExile.Client.AssetPipeline.Audio;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Vfx;
 using LocalExile.Client.Sdk;
+using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Waypoint;
 
 namespace LocalExile.Client.Cli;
@@ -215,7 +216,7 @@ public static class NativeModsCliApp
             knownNodeTypes = ShaderNodeMerger.LoadStockFragmentNames(fullStockNodes);
         }
 
-        NeutralVfxSpec spec = NeutralVfxSpec.Parse(File.ReadAllText(fullSpec));
+        NeutralVfxSpec spec = NeutralVfxSpec.Parse(ReadBoundedText(fullSpec, MaxVfxSpecFileBytes, "VFX spec file"));
         NeutralVfxBuildResult result = NeutralVfxBuilder.Build(spec, knownNodeTypes);
         string fullOut = Path.GetFullPath(outDir);
         NeutralVfxBuilder.WriteToDirectory(result, fullOut);
@@ -299,6 +300,22 @@ public static class NativeModsCliApp
                 throw new InvalidDataException(
                     $"No .pet, .fxgraph, .trl, or .epk files found under '{targetPath}'.");
             }
+
+            if (knownNodeTypes is not null)
+            {
+                var combined = new HashSet<string>(knownNodeTypes, StringComparer.OrdinalIgnoreCase);
+                foreach (string ffxFile in EnumerateProjectFiles(fullTarget, "*.ffx"))
+                {
+                    byte[] ffxBytes = ReadBoundedBytes(ffxFile, MaxVfxAssetFileBytes, "Shader node file");
+                    string ffxText = ClientTextEncoding.DecodeText(ffxBytes);
+                    foreach (string fragment in ShaderNodeMerger.ExtractFragmentNames(ffxText))
+                    {
+                        combined.Add(fragment);
+                    }
+                }
+
+                knownNodeTypes = combined;
+            }
         }
         else if (File.Exists(fullTarget))
         {
@@ -330,7 +347,7 @@ public static class NativeModsCliApp
             string displayPath = isDir
                 ? Path.GetRelativePath(fullTarget, file).Replace('\\', '/')
                 : Path.GetFileName(file);
-            byte[] bytes = File.ReadAllBytes(file);
+            byte[] bytes = ReadBoundedBytes(file, MaxVfxAssetFileBytes, "VFX asset file");
             string ext = Path.GetExtension(file).ToLowerInvariant();
 
             IReadOnlyList<string> errors;
@@ -1693,10 +1710,43 @@ public static class NativeModsCliApp
         return files;
     }
 
+    private const long MaxVfxSpecFileBytes = 16L * 1024 * 1024;
+    private const long MaxVfxAssetFileBytes = 32L * 1024 * 1024;
+
+    private static string ReadBoundedText(string path, long maxBytes, string kind)
+    {
+        long length = new FileInfo(path).Length;
+        if (length > maxBytes)
+        {
+            throw new InvalidDataException(
+                $"{kind} '{path}' ({length} bytes) exceeds maximum allowed size of {maxBytes} bytes.");
+        }
+
+        return File.ReadAllText(path);
+    }
+
+    private static byte[] ReadBoundedBytes(string path, long maxBytes, string kind)
+    {
+        long length = new FileInfo(path).Length;
+        if (length > maxBytes)
+        {
+            throw new InvalidDataException(
+                $"{kind} '{path}' ({length} bytes) exceeds maximum allowed size of {maxBytes} bytes.");
+        }
+
+        return File.ReadAllBytes(path);
+    }
+
     private static List<string> EnumerateProjectFiles(string rootDir, string searchPattern)
     {
         var results = new List<string>();
-        foreach (string file in Directory.EnumerateFiles(rootDir, searchPattern, SearchOption.AllDirectories))
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            MatchCasing = MatchCasing.CaseInsensitive,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+        foreach (string file in Directory.EnumerateFiles(rootDir, searchPattern, options))
         {
             string rel = Path.GetRelativePath(rootDir, file);
             string[] segments = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);

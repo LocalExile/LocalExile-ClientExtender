@@ -60,9 +60,9 @@ public sealed class VfxCliTests
             Assert.Contains("boss_beam.trl", buildSummary);
             Assert.Contains("boss_beam_vat.ffx", buildSummary);
 
-            string petFile = Path.Combine(outDir, "Metadata", "Effects", "Mods", "my-boss", "beam", "boss_beam.pet");
+            string petFile = Path.Combine(outDir, "metadata", "effects", "mods", "my-boss", "beam", "boss_beam.pet");
             string graphFile = Path.Combine(
-                outDir, "Metadata", "Effects", "Mods", "my-boss", "beam", "boss_beam.fxgraph");
+                outDir, "metadata", "effects", "mods", "my-boss", "beam", "boss_beam.fxgraph");
             Assert.True(File.Exists(petFile));
             Assert.True(File.Exists(graphFile));
 
@@ -192,6 +192,114 @@ public sealed class VfxCliTests
                 NativeModsCliApp.ExitSuccess,
                 NativeModsCliApp.Run(["validate-vfx", "--help"], helpOut, TextWriter.Null));
             Assert.Contains("nativemods validate-vfx", helpOut.ToString());
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildVfxAndValidateVfxVatBundleWithStockNodesRoundTrip()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-vfx-vat-cli-").FullName;
+        try
+        {
+            string stockNodesDir = Directory.CreateDirectory(Path.Combine(tempRoot, "stock-nodes")).FullName;
+            File.WriteAllBytes(
+                Path.Combine(stockNodesDir, "EFFECTS.FFX"),
+                ClientTextEncoding.EncodeUtf16LeBomCrlf(
+                    "FRAGMENT StockOnly\n{{\n    out_color = in_color;\n}}\n"));
+
+            string specPath = Path.Combine(tempRoot, "pillar.vfx.json");
+            string outDir = Path.Combine(tempRoot, "out");
+            var spec = new NeutralVfxSpec
+            {
+                Name = "PillarShatter",
+                NamespaceRoot = "Metadata/Effects/Mods/my-boss/shatter",
+                Vat = new NeutralVatSpec
+                {
+                    ModId = "my-boss",
+                    PositionTexturePath = "Art/Textures/Mods/my-boss/shatter_pos.dds",
+                    NormalTexturePath = "Art/Textures/Mods/my-boss/shatter_nrm.dds",
+                    FrameCount = 60,
+                    Fps = 30.0,
+                },
+            };
+            File.WriteAllText(specPath, spec.ToJson());
+
+            using var buildOut = new StringWriter();
+            using var buildErr = new StringWriter();
+            int buildCode = NativeModsCliApp.Run(
+                ["build-vfx", specPath, "--out", outDir, "--stock-nodes", stockNodesDir],
+                buildOut,
+                buildErr);
+            Assert.Equal(NativeModsCliApp.ExitSuccess, buildCode);
+            Assert.Empty(buildErr.ToString());
+
+            string upperPet = Path.Combine(outDir, "EXTRA.PET");
+            File.WriteAllBytes(
+                upperPet,
+                VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = "{\"gpu_emitters\":[]}" }));
+
+            using var valOut = new StringWriter();
+            using var valErr = new StringWriter();
+            int valCode = NativeModsCliApp.Run(
+                ["validate-vfx", outDir, "--stock-nodes", stockNodesDir],
+                valOut,
+                valErr);
+            Assert.Equal(NativeModsCliApp.ExitSuccess, valCode);
+            Assert.Empty(valErr.ToString());
+            Assert.Contains("VFX validation VALID: 3 file(s), 0 error(s)", valOut.ToString());
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildAndValidateVfxRejectJsonNullsAndOversizedFiles()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-vfx-limits-").FullName;
+        try
+        {
+            string outDir = Path.Combine(tempRoot, "out");
+            string nullElemSpec = Path.Combine(tempRoot, "null_elem.json");
+            File.WriteAllText(nullElemSpec, """
+                {
+                  "name": "x",
+                  "namespaceRoot": "Metadata/Effects/Mods/m",
+                  "emitters": [ null ]
+                }
+                """);
+
+            using var err1 = new StringWriter();
+            int code1 = NativeModsCliApp.Run(["build-vfx", nullElemSpec, "--out", outDir], TextWriter.Null, err1);
+            Assert.Equal(NativeModsCliApp.ExitFailure, code1);
+            Assert.Contains("Error:", err1.ToString());
+
+            string hugeSpec = Path.Combine(tempRoot, "huge.vfx.json");
+            using (FileStream fs = File.Create(hugeSpec))
+            {
+                fs.SetLength(17L * 1024 * 1024);
+            }
+
+            using var err2 = new StringWriter();
+            int code2 = NativeModsCliApp.Run(["build-vfx", hugeSpec, "--out", outDir], TextWriter.Null, err2);
+            Assert.Equal(NativeModsCliApp.ExitFailure, code2);
+            Assert.Contains("exceeds maximum allowed size", err2.ToString());
+
+            string hugePet = Path.Combine(tempRoot, "huge.pet");
+            using (FileStream fs = File.Create(hugePet))
+            {
+                fs.SetLength(33L * 1024 * 1024);
+            }
+
+            using var err3 = new StringWriter();
+            int code3 = NativeModsCliApp.Run(["validate-vfx", hugePet], TextWriter.Null, err3);
+            Assert.Equal(NativeModsCliApp.ExitFailure, code3);
+            Assert.Contains("exceeds maximum allowed size", err3.ToString());
         }
         finally
         {

@@ -1553,5 +1553,267 @@ public sealed class LiveEffectsAssetTests
                 PositionTexturePath = "pos.dds\"\ninjected",
             },
         }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "Art/Textures/pos.dds\\",
+            },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "Art/Textures/pos.dds",
+                NormalTexturePath = "Art/Textures/nrm.dds\\",
+            },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "Art/Textures/pos\u2028.dds",
+            },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "pos.dds",
+                Fps = 1e40,
+            },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "pos.dds",
+                Fps = 1e-50,
+            },
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "pos.dds",
+                BoundsMax = [1e40, 0.0, 0.0],
+            },
+        }));
+
+        NeutralVfxBuildResult smallFpsResult = NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "small_fps_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "Art/Textures/pos.dds",
+                Fps = 1e-7,
+            },
+        });
+        string smallFpsFfx = ClientTextEncoding.DecodeText(smallFpsResult.Files[smallFpsResult.ShaderNodeVirtualPath!]);
+        Assert.DoesNotContain("* 0f", smallFpsFfx);
+        Assert.DoesNotContain("* 0.0f", smallFpsFfx);
+        Assert.Contains("1E-07f", smallFpsFfx);
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderHandlesExplicitJsonNullsCleanly()
+    {
+        NeutralVfxSpec emptyNulls = NeutralVfxSpec.Parse("""
+            { "name": "x", "namespaceRoot": "Metadata/Effects/Mods/m", "emitters": null, "trails": null }
+            """);
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(emptyNulls));
+
+        NeutralVfxSpec nullEmittersWithVol = NeutralVfxSpec.Parse("""
+            { "name": "x", "namespaceRoot": "Metadata/Effects/Mods/m", "emitters": null, "volumetric": {} }
+            """);
+        Assert.True(NeutralVfxBuilder.Build(nullEmittersWithVol).PetValidation.IsValid);
+
+        NeutralVfxSpec nullEmitterElement = NeutralVfxSpec.Parse("""
+            { "name": "x", "namespaceRoot": "Metadata/Effects/Mods/m", "emitters": [ null ] }
+            """);
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(nullEmitterElement));
+
+        NeutralVfxSpec nullTrailElement = NeutralVfxSpec.Parse("""
+            { "name": "x", "namespaceRoot": "Metadata/Effects/Mods/m", "trails": [ null ] }
+            """);
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(nullTrailElement));
+
+        NeutralVfxSpec nullRateCurve = NeutralVfxSpec.Parse("""
+            {
+              "name": "x",
+              "namespaceRoot": "Metadata/Effects/Mods/m",
+              "emitters": [ { "name": "e", "rateCurve": null } ]
+            }
+            """);
+        Assert.True(NeutralVfxBuilder.Build(nullRateCurve).PetValidation.IsValid);
+
+        NeutralVfxSpec nullRatePoint = NeutralVfxSpec.Parse("""
+            {
+              "name": "x",
+              "namespaceRoot": "Metadata/Effects/Mods/m",
+              "emitters": [ { "name": "e", "rateCurve": [ null ] } ]
+            }
+            """);
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(nullRatePoint));
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderWriteToDirectoryRejectsRootedPathsSymlinksAndPartialWrites()
+    {
+        var okVal = new VfxValidationResult(true, "pet", [], [], []);
+        string tempRoot = Directory.CreateTempSubdirectory("lece-nvfx-safe-").FullName;
+        try
+        {
+            string outDir = Path.Combine(tempRoot, "out");
+            foreach (string rooted in new[] { "/abs/evil.pet", "\\abs\\evil.pet", "//server/share/evil.pet" })
+            {
+                var rootedResult = new NeutralVfxBuildResult(
+                    new Dictionary<string, byte[]> { [rooted] = [1, 2, 3] },
+                    rooted,
+                    null,
+                    null,
+                    okVal,
+                    null,
+                    null);
+                Assert.Throws<InvalidDataException>(() => NeutralVfxBuilder.WriteToDirectory(rootedResult, outDir));
+            }
+
+            var partialResult = new NeutralVfxBuildResult(
+                new Dictionary<string, byte[]>
+                {
+                    ["good/first.pet"] = [1, 2, 3],
+                    ["../escape.pet"] = [4, 5, 6],
+                },
+                "good/first.pet",
+                null,
+                null,
+                okVal,
+                null,
+                null);
+            Assert.Throws<InvalidDataException>(() => NeutralVfxBuilder.WriteToDirectory(partialResult, outDir));
+            Assert.False(File.Exists(Path.Combine(outDir, "good", "first.pet")));
+
+            string mixedOut = Path.Combine(tempRoot, "mixed");
+            NeutralVfxBuildResult mixedBuilt = NeutralVfxBuilder.Build(new NeutralVfxSpec
+            {
+                Name = "BossBeam",
+                NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+                Emitters = [new NeutralEmitterSpec { Name = "Embers" }],
+            });
+            NeutralVfxBuilder.WriteToDirectory(mixedBuilt, mixedOut);
+            string expectedMixedPet = Path.Combine(
+                mixedOut, "metadata", "effects", "mods", "my-boss", "BossBeam.pet");
+            Assert.True(File.Exists(expectedMixedPet));
+
+            string linkOut = Directory.CreateDirectory(Path.Combine(tempRoot, "link-out")).FullName;
+            string externalDir = Directory.CreateDirectory(Path.Combine(tempRoot, "external")).FullName;
+            string linkPath = Path.Combine(linkOut, "metadata");
+            if (TryCreateDirectoryLink(linkPath, externalDir))
+            {
+                try
+                {
+                    var linkResult = new NeutralVfxBuildResult(
+                        new Dictionary<string, byte[]> { ["metadata/pwn.pet"] = [9, 9, 9] },
+                        "metadata/pwn.pet",
+                        null,
+                        null,
+                        okVal,
+                        null,
+                        null);
+                    Assert.Throws<InvalidDataException>(() => NeutralVfxBuilder.WriteToDirectory(linkResult, linkOut));
+                    Assert.False(File.Exists(Path.Combine(externalDir, "pwn.pet")));
+                }
+                finally
+                {
+                    if (Directory.Exists(linkPath))
+                    {
+                        Directory.Delete(linkPath, recursive: false);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ShaderNodeMergerLoadStockFragmentNamesIsCaseInsensitiveAndBounded()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-ffx-scan-").FullName;
+        try
+        {
+            File.WriteAllBytes(
+                Path.Combine(tempRoot, "UPPER.FFX"),
+                ClientTextEncoding.EncodeUtf16LeBomCrlf(
+                    "FRAGMENT UpperCaseNode\n{{\n    out_color = in_color;\n}}\n"));
+
+            IReadOnlySet<string> names = ShaderNodeMerger.LoadStockFragmentNames(tempRoot);
+            Assert.Contains("UpperCaseNode", names);
+
+            string hugeFfx = Path.Combine(tempRoot, "huge.ffx");
+            using (FileStream fs = File.Create(hugeFfx))
+            {
+                fs.SetLength(33L * 1024 * 1024);
+            }
+
+            Assert.Throws<InvalidDataException>(() => ShaderNodeMerger.LoadStockFragmentNames(tempRoot));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static bool TryCreateDirectoryLink(string linkPath, string targetDir)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetDir);
+            return true;
+        }
+        catch (Exception) when (OperatingSystem.IsWindows())
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetDir}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            proc?.WaitForExit();
+            return proc?.ExitCode == 0 && Directory.Exists(linkPath);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 }
