@@ -1152,6 +1152,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         UiTabChanged = 10,
         UiComboBoxChanged = 11,
         UiListBoxChanged = 12,
+        GealBuiltin = 13,
         NativeRuleset = 14,
         CustomUiControl = 15,
     }
@@ -1308,11 +1309,13 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     private int _pendingWorkCount;
     private readonly ConcurrentDictionary<nint, GCHandle> _pendingWorkHandles = new();
     private readonly ConcurrentDictionary<(CallbackKind Kind, ulong Token), GCHandle> _pinnedCallbacks = new();
-    private readonly ConcurrentDictionary<ulong, (string Name, GCHandle Pin)> _gealBuiltins = new();
+
+    private readonly record struct ExtensionKey(CallbackKind Kind, string Name);
+    private readonly ConcurrentDictionary<(CallbackKind Kind, ulong Handle), (string Name, GCHandle Pin)> _extensions = new();
 
     // A failed unregister belongs to the running backend, not to a wrapper.
     // Only the inactive callback slot survives, never the handler or its bridge.
-    private static readonly ConcurrentDictionary<(nint Backend, string Name), (ulong Handle, GCHandle Pin)> PendingGealUnregister = new();
+    private static readonly ConcurrentDictionary<(nint Backend, ExtensionKey Key), (ulong Handle, GCHandle Pin)> PendingUnregister = new();
     private readonly ConcurrentDictionary<(CallbackKind Kind, nint Control), UiEventSlot> _uiEventSlots = new();
     private readonly ConcurrentDictionary<string, int> _localStats = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<uint, WorldObjectInfo> _clientObjects = new();
@@ -5679,11 +5682,8 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         }
 
         string trimmedName = name.Trim();
-        string key = trimmedName.ToUpperInvariant();
-        if (PendingGealUnregister.TryRemove((BackendId, key), out var pending))
-        {
-            EnsureOk(ReleaseGealBuiltin(key, pending.Handle, pending.Pin), $"GealUnregisterBuiltin({trimmedName})");
-        }
+        var key = new ExtensionKey(CallbackKind.GealBuiltin, trimmedName.ToUpperInvariant());
+        RetryUnregister(key, nameof(NmAbiTable.GealUnregisterBuiltin));
 
         GCHandle gcHandle = GCHandle.Alloc(new GealBuiltinWrapper(this, hasReturnValue, handler));
         byte[] nameUtf8 = ToNullTerminatedUtf8(trimmedName);
@@ -5707,40 +5707,58 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             EnsureOk(status, $"GealRegisterBuiltin({name})");
         }
 
-        _gealBuiltins[nativeHandle] = (key, gcHandle);
+        return TrackExtension(key, nativeHandle, gcHandle);
+    }
+
+    private ActionDisposable TrackExtension(ExtensionKey key, ulong handle, GCHandle pin)
+    {
+        var token = (key.Kind, handle);
+        _extensions[token] = (key.Name, pin);
         if (Volatile.Read(ref _disposed))
         {
-            UnregisterGealBuiltin(nativeHandle);
+            UnregisterExtension(token);
             throw new ObjectDisposedException(nameof(NativeShimBridge));
         }
 
-        ulong capturedHandle = nativeHandle;
-        return new ActionDisposable(() => UnregisterGealBuiltin(capturedHandle));
+        return new ActionDisposable(() => UnregisterExtension(token));
     }
 
-    private void UnregisterGealBuiltin(ulong handle)
+    private void UnregisterExtension((CallbackKind Kind, ulong Handle) token)
     {
-        if (!_gealBuiltins.TryRemove(handle, out var registration)) return;
+        if (!_extensions.TryRemove(token, out var registration)) return;
 
-        // Detach the mod immediately. Until the backend confirms removal the
-        // callback still needs a valid slot, but it must return ErrNotFound.
+        // Detach the mod immediately. A backend that retained the reservation
+        // may still deliver callbacks until removal succeeds.
         GCHandle pin = registration.Pin;
         pin.Target = null;
-        ReleaseGealBuiltin(registration.Name, handle, pin);
+        ReleaseExtension(new ExtensionKey(token.Kind, registration.Name), token.Handle, pin);
     }
 
-    private NmStatus ReleaseGealBuiltin(string key, ulong handle, GCHandle pin)
+    private void RetryUnregister(ExtensionKey key, string operation)
     {
-        NmStatus status = _table->GealUnregisterBuiltin is null
-            ? NmStatus.ErrNotSupportedOnPlatform
-            : _table->GealUnregisterBuiltin(handle);
+        if (PendingUnregister.TryRemove((BackendId, key), out var pending))
+        {
+            EnsureOk(ReleaseExtension(key, pending.Handle, pending.Pin), $"{operation}({key.Name})");
+        }
+    }
+
+    private NmStatus ReleaseExtension(ExtensionKey key, ulong handle, GCHandle pin)
+    {
+        delegate* unmanaged[Cdecl]<ulong, NmStatus> unregister = key.Kind switch
+        {
+            CallbackKind.GealBuiltin => _table->GealUnregisterBuiltin,
+            CallbackKind.NativeRuleset => _table->RulesetUnregisterNative,
+            CallbackKind.CustomUiControl => _table->UiUnregisterCustomControlKind,
+            _ => throw new ArgumentOutOfRangeException(nameof(key)),
+        };
+        NmStatus status = unregister is null ? NmStatus.ErrNotSupportedOnPlatform : unregister(handle);
         if (status is NmStatus.Ok or NmStatus.ErrNotFound)
         {
             pin.Free();
             return NmStatus.Ok;
         }
 
-        PendingGealUnregister[(BackendId, key)] = (handle, pin);
+        PendingUnregister[(BackendId, key)] = (handle, pin);
         return status;
     }
 
@@ -5771,12 +5789,15 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(onRulesetUpdate);
         ArgumentNullException.ThrowIfNull(onFrame);
         ArgumentNullException.ThrowIfNull(onAreaLeft);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
 
         if (_table->RulesetRegisterNative is null)
         {
             return RegisterRulesetReceiver(rulesetId, onRulesetUpdate);
         }
 
+        var key = new ExtensionKey(CallbackKind.NativeRuleset, $"0x{rulesetId:X2}");
+        RetryUnregister(key, nameof(NmAbiTable.RulesetUnregisterNative));
         GCHandle gcHandle = GCHandle.Alloc(new NativeRulesetWrapper(
             this, onAreaEntered, onRulesetUpdate, onFrame, onAreaLeft, onCreated, onScriptEvent, onTick));
         NmNativeRulesetCallbacks cbs = default;
@@ -5797,21 +5818,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             EnsureOk(status, $"RulesetRegisterNative(0x{rulesetId:X2})");
         }
 
-        var key = (CallbackKind.NativeRuleset, nativeHandle);
-        _pinnedCallbacks[key] = gcHandle;
-        ulong capturedHandle = nativeHandle;
-        return new ActionDisposable(() =>
-        {
-            if (_table->RulesetUnregisterNative is not null)
-            {
-                _table->RulesetUnregisterNative(capturedHandle);
-            }
-
-            if (_pinnedCallbacks.TryRemove(key, out GCHandle h) && h.IsAllocated)
-            {
-                h.Free();
-            }
-        });
+        return TrackExtension(key, nativeHandle, gcHandle);
     }
 
     /// <inheritdoc/>
@@ -5825,12 +5832,16 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(onCreated);
         ArgumentNullException.ThrowIfNull(onPropertyChanged);
         ArgumentNullException.ThrowIfNull(onDestroyed);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
 
         if (_table->UiRegisterCustomControlKind is null)
         {
             return NoopDisposable.Instance;
         }
 
+        string trimmedName = controlTypeName.Trim();
+        var key = new ExtensionKey(CallbackKind.CustomUiControl, trimmedName.ToUpperInvariant());
+        RetryUnregister(key, nameof(NmAbiTable.UiUnregisterCustomControlKind));
         GCHandle gcHandle = GCHandle.Alloc(new CustomUiControlWrapper(this, onCreated, onPropertyChanged, onDestroyed));
         NmCustomUiControlCallbacks cbs = default;
         cbs.StructSize = (uint)sizeof(NmCustomUiControlCallbacks);
@@ -5838,7 +5849,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         cbs.OnProperty = &OnNativeCustomUiProperty;
         cbs.OnDestroyed = &OnNativeCustomUiDestroyed;
 
-        byte[] kindUtf8 = ToNullTerminatedUtf8(controlTypeName.Trim());
+        byte[] kindUtf8 = ToNullTerminatedUtf8(trimmedName);
         ulong nativeHandle = 0;
         NmStatus status;
         fixed (byte* pKind = kindUtf8)
@@ -5852,21 +5863,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             EnsureOk(status, $"UiRegisterCustomControlKind({controlTypeName})");
         }
 
-        var key = (CallbackKind.CustomUiControl, nativeHandle);
-        _pinnedCallbacks[key] = gcHandle;
-        ulong capturedHandle = nativeHandle;
-        return new ActionDisposable(() =>
-        {
-            if (_table->UiUnregisterCustomControlKind is not null)
-            {
-                _table->UiUnregisterCustomControlKind(capturedHandle);
-            }
-
-            if (_pinnedCallbacks.TryRemove(key, out GCHandle h) && h.IsAllocated)
-            {
-                h.Free();
-            }
-        });
+        return TrackExtension(key, nativeHandle, gcHandle);
     }
 
     private static HoveredItemInfo MapItemSnapshotToHoveredItem(in NmItemSnapshot item) =>
@@ -6242,9 +6239,9 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             Interlocked.Decrement(ref _pendingWorkCount);
         }
 
-        foreach (ulong handle in _gealBuiltins.Keys)
+        foreach (var token in _extensions.Keys)
         {
-            UnregisterGealBuiltin(handle);
+            UnregisterExtension(token);
         }
 
         foreach ((CallbackKind Kind, ulong Token) key in _pinnedCallbacks.Keys.ToArray())
