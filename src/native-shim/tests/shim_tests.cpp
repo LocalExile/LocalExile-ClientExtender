@@ -93,7 +93,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(nm_get_abi_table(&table) == NM_OK);
     CHECK(table != nullptr);
     CHECK(table->struct_size == sizeof(nm_abi_table_t));
-    CHECK(sizeof(nm_abi_table_t) == 1872u);
+    CHECK(sizeof(nm_abi_table_t) == 1928u);
     CHECK(sizeof(nm_screens_state_t) == 280u);
     CHECK(sizeof(nm_screens_extra_t) == 16u);
     CHECK(offsetof(nm_screens_extra_t, active_stash_tab_flags) == 4u);
@@ -119,7 +119,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(sizeof(nm_native_ruleset_callbacks_t) == 64u);
     CHECK(sizeof(nm_custom_ui_control_callbacks_t) == 32u);
     CHECK(table->abi_version == NM_ABI_VERSION);
-    CHECK(NM_ABI_VERSION == 0x00000A00u);
+    CHECK(NM_ABI_VERSION == 0x00000B00u);
     CHECK(table->get_host_info != nullptr);
     CHECK(table->lookup_symbol != nullptr);
     CHECK(table->install_inline_hook != nullptr);
@@ -7271,8 +7271,8 @@ int test_abi_090_stage1_services() {
     using nativemods::Phase6Services;
 
     // 1. Exact ABI 0.9.0 Stage 1 struct sizes, flag bits, and tail slot offsets (slots 162..200)
-    CHECK(NM_ABI_VERSION == 0x00000A00u);
-    CHECK(sizeof(nm_abi_table_t) == 1872u);
+    CHECK(NM_ABI_VERSION == 0x00000B00u);
+    CHECK(sizeof(nm_abi_table_t) == 1928u);
     CHECK(NM_PANEL_ESCAPE_MENU == (1u << 17));
     CHECK(sizeof(nm_inventory_info_t) == 24u);
     CHECK(sizeof(nm_item_extra_t) == 32u);
@@ -8027,8 +8027,8 @@ int test_abi_090_stage2_gamestate() {
     using nativemods::Phase6Services;
 
     // 1. Exact ABI 0.9.0 Stage 2 struct layouts & appended slot offsets (slots 201..222; table is 233 slots, 1872 bytes)
-    CHECK(NM_ABI_VERSION == 0x00000A00u);
-    CHECK(sizeof(nm_abi_table_t) == 1872u);
+    CHECK(NM_ABI_VERSION == 0x00000B00u);
+    CHECK(sizeof(nm_abi_table_t) == 1928u);
     CHECK(sizeof(nm_item_details_t) == 320u);
     CHECK(sizeof(nm_item_mod_t) == 192u);
     CHECK(sizeof(nm_item_sockets_t) == 80u);
@@ -8894,7 +8894,7 @@ int test_action_detours() {
 
 int test_action_services() {
     const nm_abi_table_t* table = nullptr;
-    CHECK(nm_get_abi_table(&table) == NM_OK && table->abi_version == 0x00000A00u);
+    CHECK(nm_get_abi_table(&table) == NM_OK && table->abi_version == 0x00000B00u);
     CHECK(sizeof(nm_projectile_policy_t) == 16 && sizeof(nm_animation_override_t) == 80);
     CHECK(sizeof(nm_action_diagnostics_t) == 56);
     CHECK(offsetof(nm_abi_table_t, action_register_alias) == 1800);
@@ -14373,10 +14373,10 @@ int test_event_track_cap_synthetic() {
     CHECK(active_count == 64);
 
     CHECK(nm_shutdown() == NM_OK);
+
     ++g_tests_passed;
     return 0;
 }
-
 
 int test_audio_lifecycle() {
     if (test_shim_reset_failure_propagation() != 0) return 1;
@@ -14384,6 +14384,111 @@ int test_audio_lifecycle() {
 #if defined(_WIN32)
     if (test_play_ogg_3d_failure_semantics() != 0) return 1;
 #endif
+    return 0;
+}
+
+int test_abi_0110_live_effects_bones_and_shader_diag() {
+    // 1. ABI 0.11.0 layout & struct sizes
+    CHECK(NM_ABI_VERSION == 0x00000B00u);
+    CHECK(sizeof(nm_abi_table_t) == 1928u);
+    CHECK(sizeof(nm_actor_state_t) == 64u);
+    CHECK(sizeof(nm_effect_placement_t) == 40u);
+    CHECK(offsetof(nm_actor_state_t, animation_elapsed_time) == 0x30u);
+    CHECK(offsetof(nm_actor_state_t, animation_duration) == 0x34u);
+    CHECK(offsetof(nm_actor_state_t, animation_playback_speed) == 0x38u);
+    CHECK(offsetof(nm_actor_state_t, animation_normalized_progress) == 0x3cu);
+    CHECK(offsetof(nm_abi_table_t, world_play_effect_ex) == 8u + 233u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_effect_set_transform) == 8u + 234u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_effect_set_param) == 8u + 235u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_effect_stop) == 8u + 236u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_preload_effect) == 8u + 237u * 8u);
+    CHECK(offsetof(nm_abi_table_t, set_shader_diag_callback) == 8u + 238u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_get_bone_world_position) == 8u + 239u * 8u);
+
+    const nm_abi_table_t* tbl = nullptr;
+    CHECK(nm_get_abi_table(&tbl) == NM_OK && tbl != nullptr);
+    CHECK(tbl->world_play_effect_ex == &nm_world_play_effect_ex);
+    CHECK(tbl->world_effect_set_transform == &nm_world_effect_set_transform);
+    CHECK(tbl->world_effect_set_param == &nm_world_effect_set_param);
+    CHECK(tbl->world_effect_stop == &nm_world_effect_stop);
+    CHECK(tbl->world_preload_effect == &nm_world_preload_effect);
+    CHECK(tbl->set_shader_diag_callback == &nm_set_shader_diag_callback);
+    CHECK(tbl->world_get_bone_world_position == &nm_world_get_bone_world_position);
+
+    // 2. Effect handle generation tracking & stale-handle rejection
+    nativemods::Phase5Services p5;
+    p5.clear_effect_handles();
+    CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+    const nm_effect_handle_t h1 = p5.register_effect_handle_for_tests(0x1000u, 42u);
+    CHECK(h1 != 0u);
+    uint64_t ptr = 0u;
+    uint32_t eid = 0u;
+    CHECK(p5.lookup_effect_handle_for_tests(h1, &ptr, &eid) && ptr == 0x1000u && eid == 42u);
+    CHECK(p5.world_effect_stop(h1, 0u) == NM_OK);
+    CHECK(!p5.lookup_effect_handle_for_tests(h1, nullptr, nullptr));
+    CHECK(p5.world_effect_stop(h1, 0u) == NM_ERR_NOT_FOUND);
+    const nm_effect_handle_t h2 = p5.register_effect_handle_for_tests(0x2000u, 99u);
+    CHECK(h2 != h1); // generation bumped on reused slot
+    CHECK(!p5.lookup_effect_handle_for_tests(h1, nullptr, nullptr));
+    CHECK(p5.world_effect_set_param(h2, "Intensity", 1.0f, 0.5f, 0.0f, 1.0f) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(p5.world_effect_set_param(h2, "", 1.0f, 0.0f, 0.0f, 0.0f) == NM_ERR_INVALID_ARG);
+    p5.clear_effect_handles();
+    CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+
+    // 3. MurmurHash2-32 bone name hashing (matches PoE 0x05cf010)
+    CHECK(nativemods::Phase5Services::hash_bone_name_murmur2("", 0u) == 0u);
+    const uint32_t h_head = nativemods::Phase5Services::hash_bone_name_murmur2("head", 4u);
+    CHECK(h_head != 0u && h_head == nativemods::Phase5Services::hash_bone_name_murmur2("head", 4u));
+    // Non-ASCII byte (>0x7F) clamped to '?'
+    const char non_ascii[2] = {'a', static_cast<char>(0xC3)};
+    const char clamped[2]   = {'a', '?'};
+    CHECK(nativemods::Phase5Services::hash_bone_name_murmur2(non_ascii, 2u) ==
+          nativemods::Phase5Services::hash_bone_name_murmur2(clamped, 2u));
+
+    // 4. Shader & effect-graph error prefix filtering + callback routing
+    using nativemods::LiveEngineHooks;
+    CHECK(LiveEngineHooks::matches_shader_diag_message("Failed to create effect graph node \"Foo\" in graph \"Bar\""));
+    CHECK(LiveEngineHooks::matches_shader_diag_message("[SHADER] Compilation error: undeclared identifier"));
+    CHECK(LiveEngineHooks::matches_shader_diag_message("[DXC] Shader compiled with errors: syntax error"));
+    CHECK(LiveEngineHooks::matches_shader_diag_message("[DXC] Failed to compile shader (error)"));
+    CHECK(!LiveEngineHooks::matches_shader_diag_message("Normal info log line"));
+    CHECK(!LiveEngineHooks::matches_shader_diag_message(""));
+
+    struct DiagCap { int count = 0; uint32_t last_cat = 0; uint32_t last_lvl = 0; std::string last_msg; } cap;
+    auto cb = +[](uint32_t cat, uint32_t lvl, const char* msg, void* ud) {
+        auto* c = static_cast<DiagCap*>(ud);
+        c->count++;
+        c->last_cat = cat;
+        c->last_lvl = lvl;
+        c->last_msg = msg ? msg : "";
+    };
+    LiveEngineHooks hooks;
+    CHECK(hooks.set_shader_diag_callback(cb, &cap) == NM_OK);
+    LiveEngineHooks::dispatch_shader_diag_message(0x13cb2f72u, 1u, "Normal log skipped");
+    CHECK(cap.count == 0);
+    LiveEngineHooks::dispatch_shader_diag_message(0x13cb2f72u, 1u, "Failed to create effect graph node \"MyMod_Node\"");
+    CHECK(cap.count == 1 && cap.last_cat == 0x13cb2f72u && cap.last_lvl == 1u);
+    CHECK(hooks.set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+
+    // 5. Argument validation on ABI 0.11.0 C exports (synthetic build)
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+    nm_effect_handle_t out_h = 123u;
+    CHECK(nm_world_play_effect_ex(nullptr, nullptr, &out_h) == NM_ERR_INVALID_ARG);
+    nm_effect_placement_t bad_p{};
+    bad_p.struct_size = sizeof(bad_p);
+    bad_p.kind = 99u;
+    CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.ao", &bad_p, &out_h) == NM_ERR_INVALID_ARG);
+    bad_p.kind = NM_EFFECT_AT_WORLD_POINT;
+    bad_p.scale = 1.0f;
+    CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.ao", &bad_p, &out_h) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_world_preload_effect("Metadata/Effects/Test.ao") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_world_preload_effect("Metadata/Effects/Test.txt") == NM_ERR_INVALID_ARG);
+    float bx = 0.0f, by = 0.0f, bz = 0.0f;
+    CHECK(nm_world_get_bone_world_position(0u, "", &bx, &by, &bz) == NM_ERR_INVALID_ARG);
+    CHECK(nm_world_get_bone_world_position(0u, "head", &bx, &by, &bz) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_shutdown() == NM_OK);
+
+    ++g_tests_passed;
     return 0;
 }
 
@@ -14489,6 +14594,7 @@ int main(int argc, char** argv) {
     if (test_atlas_cluster_hardening_guards() != 0) return 1;
     if (test_atlas_central_widgets_registry_and_abi() != 0) return 1;
     if (test_audio_lifecycle() != 0) return 1;
+    if (test_abi_0110_live_effects_bones_and_shader_diag() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

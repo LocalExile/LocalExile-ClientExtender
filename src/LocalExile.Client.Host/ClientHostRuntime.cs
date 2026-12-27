@@ -504,6 +504,7 @@ public sealed class ClientHostRuntime : IDisposable
         _systemSubs.Add(_systemChannel.On<ServerHandshake>(HandleServerHandshake));
         _systemSubs.Add(_systemChannel.On<ServerUiCommand>(HandleServerUiCommand));
         _systemSubs.Add(_bridge.RegisterAreaLifecycleCallback(HandleNativeAreaEntered, HandleNativeAreaLeft));
+        _bridge.SetShaderDiagCallback(HandleShaderDiagnostic);
         Tier1Handler = new ServerBridgeTier1Handler(
             _systemChannel,
             Scheduler,
@@ -1359,6 +1360,27 @@ public sealed class ClientHostRuntime : IDisposable
         }
     }
 
+    private void HandleShaderDiagnostic(uint categoryHash, uint level, string message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return;
+        }
+
+        string hostLevel = level >= 2u ? "ERROR" : "WARN";
+        Log(hostLevel, $"shader:0x{categoryHash:X8}", message);
+
+        foreach (LoadedClientMod mod in Loader.LoadedMods)
+        {
+            string modId = mod.Manifest.Id;
+            if (!string.IsNullOrWhiteSpace(modId) &&
+                message.Contains(modId, StringComparison.OrdinalIgnoreCase))
+            {
+                Log(hostLevel, modId, $"[shader] {message}");
+            }
+        }
+    }
+
     /// <inheritdoc/>
     public void Dispose()
     {
@@ -1369,6 +1391,7 @@ public sealed class ClientHostRuntime : IDisposable
 
         Volatile.Write(ref _disposed, true);
         Audio.RetireFrames();
+        _bridge.SetShaderDiagCallback(null);
         Loader.ModLoaded -= HandleModSettingsTabSync;
         Loader.ModUnloaded -= HandleModSettingsTabSyncUnload;
         FileOverlayService.AssetInvalidated -= HandleOverlayTextureInvalidated;

@@ -36,7 +36,7 @@ extern "C" {
 
 /* Semantic ABI version encoded as (major << 16) | (minor << 8) | patch. */
 #define NM_ABI_VERSION_MAJOR 0u
-#define NM_ABI_VERSION_MINOR 10u
+#define NM_ABI_VERSION_MINOR 11u
 #define NM_ABI_VERSION_PATCH 0u
 #define NM_ABI_VERSION ((NM_ABI_VERSION_MAJOR << 16) | (NM_ABI_VERSION_MINOR << 8) | NM_ABI_VERSION_PATCH)
 
@@ -1197,6 +1197,32 @@ typedef struct nm_player_identity_t {
     char     character_name[80];/* +0x18 Player+0x168 UTF-8 */
 } nm_player_identity_t;
 
+/* ABI 0.11.0: Live Effects, Shader Diagnostics, and Bone World Position */
+typedef uint64_t nm_effect_handle_t;
+
+typedef enum nm_effect_placement_kind_t {
+    NM_EFFECT_AT_ENTITY      = 0u, /* entity_id (0 = local player) + optional bone/offset */
+    NM_EFFECT_AT_WORLD_POINT = 1u  /* world x, y, z (no anchor entity required) */
+} nm_effect_placement_kind_t;
+
+typedef struct nm_effect_placement_t {
+    uint32_t    struct_size;    /* +0x00 (40) */
+    uint32_t    kind;           /* +0x04 nm_effect_placement_kind_t */
+    uint32_t    entity_id;      /* +0x08 used when kind == NM_EFFECT_AT_ENTITY */
+    float       x;              /* +0x0c world x or local offset x */
+    float       y;              /* +0x10 world y or local offset y */
+    float       z;              /* +0x14 world z or local offset z */
+    float       rotation_rad;   /* +0x18 */
+    float       scale;          /* +0x1c <= 0 -> default 1.0f */
+    const char* bone_name_utf8; /* +0x20 optional; nullable */
+} nm_effect_placement_t;
+
+typedef void (NM_CALL *nm_shader_diag_callback_t)(
+    uint32_t    category_hash,
+    uint32_t    level,
+    const char* message_utf8,
+    void*       user_data);
+
 /* Actor action / animation / flags state (64 bytes, zero hidden padding). */
 typedef struct nm_actor_state_t {
     uint32_t struct_size;              /* +0x00 (64) */
@@ -1213,9 +1239,12 @@ typedef struct nm_actor_state_t {
     int32_t  current_target_grid_y;    /* +0x20 CurrentAction+0x134 */
     uint16_t queued_skill_id;          /* +0x24 QueuedAction+0x118 */
     uint16_t reserved0;                /* +0x26 */
-    uint32_t skill_count;              /* +0x28 */
-    uint32_t deployed_count;           /* +0x2c */
-    uint64_t reserved1[2];             /* +0x30 */
+    uint32_t skill_count;                  /* +0x28 */
+    uint32_t deployed_count;               /* +0x2c */
+    float    animation_elapsed_time;       /* +0x30 AnimationController+0x1a4 */
+    float    animation_duration;           /* +0x34 AnimationController+0x1bc - +0x1b8 */
+    float    animation_playback_speed;     /* +0x38 AnimationController+0x1b0 */
+    float    animation_normalized_progress;/* +0x3c elapsed / duration (0 if duration <= 0) */
 } nm_actor_state_t;
 
 /* Actor skill + cooldown + Vaal soul entry (112 bytes, zero hidden padding). */
@@ -2229,7 +2258,73 @@ typedef struct nm_abi_table_t {
     nm_status_t (NM_CALL *action_set_animation_override)(const char* skill_or_action_id, const nm_animation_override_t* override_cfg, uint64_t* out_handle);
     nm_status_t (NM_CALL *action_clear_override)(uint64_t handle);
     nm_status_t (NM_CALL *action_get_diagnostics)(nm_action_diagnostics_t* out_diag);
+
+    /* ABI 0.11.0: live effects, shader diagnostics, bone world position (7; slots 233..239) */
+    nm_status_t (NM_CALL *world_play_effect_ex)(
+        const char*                  effect_path_utf8,
+        const nm_effect_placement_t* placement,
+        nm_effect_handle_t*          out_handle);
+    nm_status_t (NM_CALL *world_effect_set_transform)(
+        nm_effect_handle_t handle,
+        float              x,
+        float              y,
+        float              z,
+        float              rotation_rad,
+        float              scale);
+    nm_status_t (NM_CALL *world_effect_set_param)(
+        nm_effect_handle_t handle,
+        const char*        name_utf8,
+        float              x,
+        float              y,
+        float              z,
+        float              w);
+    nm_status_t (NM_CALL *world_effect_stop)(
+        nm_effect_handle_t handle,
+        uint8_t            let_particles_finish);
+    nm_status_t (NM_CALL *world_preload_effect)(const char* effect_path_utf8);
+    nm_status_t (NM_CALL *set_shader_diag_callback)(
+        nm_shader_diag_callback_t cb,
+        void*                     user_data);
+    nm_status_t (NM_CALL *world_get_bone_world_position)(
+        uint32_t    entity_id,
+        const char* bone_name_utf8,
+        float*      out_x,
+        float*      out_y,
+        float*      out_z);
 } nm_abi_table_t;
+
+/* ABI 0.11.0 exports */
+NM_API nm_status_t NM_CALL nm_world_play_effect_ex(
+    const char*                  effect_path_utf8,
+    const nm_effect_placement_t* placement,
+    nm_effect_handle_t*          out_handle);
+NM_API nm_status_t NM_CALL nm_world_effect_set_transform(
+    nm_effect_handle_t handle,
+    float              x,
+    float              y,
+    float              z,
+    float              rotation_rad,
+    float              scale);
+NM_API nm_status_t NM_CALL nm_world_effect_set_param(
+    nm_effect_handle_t handle,
+    const char*        name_utf8,
+    float              x,
+    float              y,
+    float              z,
+    float              w);
+NM_API nm_status_t NM_CALL nm_world_effect_stop(
+    nm_effect_handle_t handle,
+    uint8_t            let_particles_finish);
+NM_API nm_status_t NM_CALL nm_world_preload_effect(const char* effect_path_utf8);
+NM_API nm_status_t NM_CALL nm_set_shader_diag_callback(
+    nm_shader_diag_callback_t cb,
+    void*                     user_data);
+NM_API nm_status_t NM_CALL nm_world_get_bone_world_position(
+    uint32_t    entity_id,
+    const char* bone_name_utf8,
+    float*      out_x,
+    float*      out_y,
+    float*      out_z);
 
 NM_API nm_status_t NM_CALL nm_action_register_alias(const char* new_action_id, const char* base_action_id, uint32_t mode, uint64_t* out_handle);
 NM_API nm_status_t NM_CALL nm_action_unregister(uint64_t handle);

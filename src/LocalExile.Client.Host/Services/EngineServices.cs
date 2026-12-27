@@ -3426,6 +3426,94 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
         bridge.PlayEffect(targetObjectId, effectPath);
     }
 
+    private readonly HashSet<EffectHandle> _activeEffects = [];
+    private readonly Lock _effectsGate = new();
+    private bool _areaHooked;
+
+    private void EnsureAreaCleanupHooked()
+    {
+        if (_areaHooked) return;
+        lock (_effectsGate)
+        {
+            if (_areaHooked) return;
+            _areaHooked = true;
+            lifecycle.AreaLeft += _ => ClearActiveEffects();
+            lifecycle.AreaEntered += _ => ClearActiveEffects();
+        }
+    }
+
+    private void ClearActiveEffects()
+    {
+        EffectHandle[] handles;
+        lock (_effectsGate)
+        {
+            if (_activeEffects.Count == 0) return;
+            handles = [.. _activeEffects];
+            _activeEffects.Clear();
+        }
+
+        foreach (EffectHandle h in handles)
+        {
+            try { bridge.StopEffect(h, letParticlesFinish: false); }
+            catch { }
+        }
+    }
+
+    /// <inheritdoc/>
+    public EffectHandle PlayEffect(string path, EffectPlacement placement)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        EnsureAreaCleanupHooked();
+        EffectHandle handle = bridge.PlayEffect(path, placement);
+        if (handle.IsValid)
+        {
+            lock (_effectsGate) { _activeEffects.Add(handle); }
+        }
+
+        return handle;
+    }
+
+    /// <inheritdoc/>
+    public bool SetTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
+    {
+        if (!effect.IsValid) return false;
+        return bridge.SetEffectTransform(effect, position, rotationRadians, scale);
+    }
+
+    /// <inheritdoc/>
+    public bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
+    {
+        if (!effect.IsValid || string.IsNullOrWhiteSpace(name)) return false;
+        return bridge.SetEffectParameter(effect, name, x, y, z, w);
+    }
+
+    /// <inheritdoc/>
+    public void Stop(EffectHandle effect, bool letParticlesFinish = true)
+    {
+        if (!effect.IsValid) return;
+        lock (_effectsGate) { _activeEffects.Remove(effect); }
+        bridge.StopEffect(effect, letParticlesFinish);
+    }
+
+    /// <inheritdoc/>
+    public bool PreloadEffect(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        return bridge.PreloadEffect(path);
+    }
+
+    /// <inheritdoc/>
+    public WorldPosition3D? GetBoneWorldPosition(uint entityId, string boneName) =>
+        TryGetBoneWorldPosition(entityId, boneName, out WorldPosition3D pos) ? pos : null;
+
+    /// <inheritdoc/>
+    public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
+    {
+        position = default;
+        if (string.IsNullOrWhiteSpace(boneName)) return false;
+        return bridge.TryGetBoneWorldPosition(entityId, boneName, out position);
+    }
+
     /// <inheritdoc/>
     public WorldEntitySnapshot? GetLocalPlayer() => bridge.GetLocalPlayerEntity();
 

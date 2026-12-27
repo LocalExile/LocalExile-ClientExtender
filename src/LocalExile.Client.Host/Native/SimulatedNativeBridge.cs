@@ -3258,6 +3258,100 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         }
     }
 
+    private ulong _nextSimulatedEffectHandle = 1;
+    private readonly Dictionary<ulong, (string Path, EffectPlacement Placement, Dictionary<string, (float X, float Y, float Z, float W)> Params)> _simulatedLiveEffects = [];
+    private readonly HashSet<string> _preloadedEffects = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(uint EntityId, string BoneName), WorldPosition3D> _simulatedBones = [];
+    private Action<uint, uint, string>? _shaderDiagCallback;
+
+    /// <summary>Configures a simulated bone world position for unit tests.</summary>
+    public void SetSimulatedBoneWorldPosition(uint entityId, string boneName, WorldPosition3D position)
+    {
+        lock (_gate) { _simulatedBones[(entityId, boneName)] = position; }
+    }
+
+    /// <summary>Returns the count of currently active simulated effect handles.</summary>
+    public int ActiveSimulatedEffectCount { get { lock (_gate) { return _simulatedLiveEffects.Count; } } }
+
+    /// <summary>Returns whether <paramref name="effectPath"/> was preloaded.</summary>
+    public bool IsEffectPreloaded(string effectPath) { lock (_gate) { return _preloadedEffects.Contains(effectPath); } }
+
+    /// <summary>Triggers the simulated shader diagnostic callback for unit tests.</summary>
+    public void SimulateShaderDiagnostic(uint categoryHash, uint level, string message)
+    {
+        Action<uint, uint, string>? cb;
+        lock (_gate) { cb = _shaderDiagCallback; }
+        cb?.Invoke(categoryHash, level, message);
+    }
+
+    /// <inheritdoc/>
+    public EffectHandle PlayEffect(string effectPath, EffectPlacement placement)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(effectPath);
+        lock (_gate)
+        {
+            ulong h = _nextSimulatedEffectHandle++;
+            _simulatedLiveEffects[h] = (effectPath, placement, new Dictionary<string, (float, float, float, float)>(StringComparer.Ordinal));
+            return new EffectHandle(h);
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetEffectTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
+    {
+        if (!effect.IsValid || !float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z) ||
+            !float.IsFinite(rotationRadians) || !float.IsFinite(scale))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (!_simulatedLiveEffects.TryGetValue(effect.Value, out var entry)) return false;
+            entry.Placement = entry.Placement with { WorldPosition = position, RotationRadians = rotationRadians, Scale = scale > 0f ? scale : 1f };
+            _simulatedLiveEffects[effect.Value] = entry;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetEffectParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
+    {
+        if (!effect.IsValid || string.IsNullOrWhiteSpace(name)) return false;
+        lock (_gate)
+        {
+            if (!_simulatedLiveEffects.TryGetValue(effect.Value, out var entry)) return false;
+            entry.Params[name] = (x, y, z, w);
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public void StopEffect(EffectHandle effect, bool letParticlesFinish = true)
+    {
+        if (!effect.IsValid) return;
+        lock (_gate) { _simulatedLiveEffects.Remove(effect.Value); }
+    }
+
+    /// <inheritdoc/>
+    public bool PreloadEffect(string effectPath)
+    {
+        if (string.IsNullOrWhiteSpace(effectPath)) return false;
+        lock (_gate) { _preloadedEffects.Add(effectPath); return true; }
+    }
+
+    /// <inheritdoc/>
+    public void SetShaderDiagCallback(Action<uint, uint, string>? callback)
+    {
+        lock (_gate) { _shaderDiagCallback = callback; }
+    }
+
+    /// <inheritdoc/>
+    public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
+    {
+        lock (_gate) { return _simulatedBones.TryGetValue((entityId, boneName), out position); }
+    }
+
     /// <inheritdoc/>
     public void SetExtendedU32StacksEnabled(bool enabled)
     {

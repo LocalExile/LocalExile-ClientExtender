@@ -174,6 +174,11 @@ public:
     static std::vector<uint8_t> encode_c2s_ruleset_packet(uint32_t ruleset_id, const uint8_t* payload, uint32_t length);
     static std::vector<uint8_t> encode_c2s_raw_packet(uint16_t opcode, const uint8_t* payload, uint32_t length);
 
+    // ABI 0.11.0: Shader & effect-graph compile error capture (Log::WriteMessage 0xdefbc0)
+    nm_status_t set_shader_diag_callback(nm_shader_diag_callback_t cb, void* user_data);
+    static bool matches_shader_diag_message(const char* message_utf8) noexcept;
+    static void dispatch_shader_diag_message(uint32_t category_hash, uint32_t level, const char* message_utf8);
+
 private:
     nm_status_t ui_create_window_in_parent(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,
                                            void** out_control);

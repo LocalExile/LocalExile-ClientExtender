@@ -52,6 +52,43 @@ public:
         float       scale,
         uint64_t*   out_handle);
 
+    // ABI 0.11.0: Runtime effect handles, transform, parameter, stop, preload, bone world position
+    nm_status_t world_play_effect_ex(
+        const char*                  effect_path_utf8,
+        const nm_effect_placement_t* placement,
+        nm_effect_handle_t*          out_handle);
+    nm_status_t world_effect_set_transform(
+        nm_effect_handle_t handle,
+        float              x,
+        float              y,
+        float              z,
+        float              rotation_rad,
+        float              scale);
+    nm_status_t world_effect_set_param(
+        nm_effect_handle_t handle,
+        const char*        name_utf8,
+        float              x,
+        float              y,
+        float              z,
+        float              w);
+    nm_status_t world_effect_stop(
+        nm_effect_handle_t handle,
+        uint8_t            let_particles_finish);
+    nm_status_t world_preload_effect(const char* effect_path_utf8);
+    nm_status_t world_get_bone_world_position(
+        uint32_t    entity_id,
+        const char* bone_name_utf8,
+        float*      out_x,
+        float*      out_y,
+        float*      out_z) const;
+
+    // Pure helpers exposed for deterministic cross-platform C++20 unit tests
+    static uint32_t hash_bone_name_murmur2(const char* bone_name_utf8, size_t len) noexcept;
+    nm_effect_handle_t register_effect_handle_for_tests(uint64_t entity_ptr, uint32_t entity_id);
+    bool               lookup_effect_handle_for_tests(nm_effect_handle_t handle, uint64_t* out_entity_ptr = nullptr, uint32_t* out_entity_id = nullptr) const;
+    size_t             active_effect_handle_count_for_tests() const;
+    void               clear_effect_handles();
+
     // State query helpers for deterministic unit tests
     bool is_u32_wire_enabled() const noexcept;
     bool is_format_millions_enabled() const noexcept;

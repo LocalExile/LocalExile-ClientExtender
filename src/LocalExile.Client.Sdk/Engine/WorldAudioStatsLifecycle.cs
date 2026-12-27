@@ -564,6 +564,34 @@ public sealed record EntityLifePoolsSnapshot(
     bool CorpseUsable,
     bool PreventCorpseSinking);
 
+/// <summary>Opaque generation-tagged handle to a live spawned effect entity (SDK 1.10.0+).</summary>
+public readonly record struct EffectHandle(ulong Value)
+{
+    /// <summary>Invalid sentinel handle.</summary>
+    public static readonly EffectHandle Invalid = new(0);
+
+    /// <summary>Whether this handle is non-zero.</summary>
+    public bool IsValid => Value != 0;
+}
+
+/// <summary>Placement descriptor for <see cref="IWorldService.PlayEffect(string, EffectPlacement)"/> (SDK 1.10.0+).</summary>
+public readonly record struct EffectPlacement(
+    WorldPosition3D? WorldPosition = null,
+    uint? EntityId = null,
+    string? BoneName = null,
+    WorldPosition3D Offset = default,
+    float RotationRadians = 0f,
+    float Scale = 1f)
+{
+    /// <summary>Places the effect at an explicit world coordinate without an anchor entity.</summary>
+    public static EffectPlacement AtWorldPoint(WorldPosition3D position, float rotationRadians = 0f, float scale = 1f) =>
+        new(WorldPosition: position, RotationRadians: rotationRadians, Scale: scale);
+
+    /// <summary>Places the effect on an entity (or local player when <paramref name="entityId"/> is 0), optionally on a named bone with an offset.</summary>
+    public static EffectPlacement AtEntity(uint entityId = 0, string? boneName = null, WorldPosition3D offset = default, float rotationRadians = 0f, float scale = 1f) =>
+        new(EntityId: entityId, BoneName: boneName, Offset: offset, RotationRadians: rotationRadians, Scale: scale);
+}
+
 /// <summary>
 /// Inspects world objects and live entities in the current area, spawns client-only objects, and plays visual effects.
 /// </summary>
@@ -604,6 +632,32 @@ public interface IWorldService
     /// <param name="targetObjectId">Target world object id.</param>
     /// <param name="effectPath">Effect metadata or <c>MiscAnimated</c> path.</param>
     void PlayEffect(uint targetObjectId, string effectPath);
+
+    /// <summary>Spawns a live effect and returns a handle that can be moved, updated, or stopped.</summary>
+    EffectHandle PlayEffect(string path, EffectPlacement placement) => EffectHandle.Invalid;
+
+    /// <summary>Updates the world transform of a live effect handle.</summary>
+    bool SetTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f) => false;
+
+    /// <summary>Updates a named <c>custom_parameter</c> on a live effect handle (returns <c>false</c> when unavailable).</summary>
+    bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f) => false;
+
+    /// <summary>Stops a live effect handle. Stale or invalid handles are ignored.</summary>
+    void Stop(EffectHandle effect, bool letParticlesFinish = true) { }
+
+    /// <summary>Preloads an effect asset (<c>.ao</c>/<c>.epk</c>) through the client resource cache.</summary>
+    bool PreloadEffect(string path) => false;
+
+    /// <summary>Returns the current world position of a named bone on an entity, or <c>null</c> if unavailable.</summary>
+    WorldPosition3D? GetBoneWorldPosition(uint entityId, string boneName) =>
+        TryGetBoneWorldPosition(entityId, boneName, out WorldPosition3D pos) ? pos : null;
+
+    /// <summary>Tries to resolve the current world position of a named bone on an entity.</summary>
+    bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
+    {
+        position = default;
+        return false;
+    }
 
     /// <summary>Returns a snapshot of the local player entity in the current area, or <c>null</c> when not in-game.</summary>
     WorldEntitySnapshot? GetLocalPlayer() => null;

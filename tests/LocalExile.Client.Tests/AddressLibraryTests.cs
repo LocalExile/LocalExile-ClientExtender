@@ -270,8 +270,8 @@ public sealed class AddressLibraryTests
         Assert.Equal(784, sizeof(NmItemFilterState));
         Assert.Equal(72, sizeof(NmItemFilterResult));
         Assert.Equal(120, sizeof(NmCameraState));
-        Assert.Equal(1872, sizeof(NmAbiTable));
-        Assert.Equal(0x00000A00u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1928, sizeof(NmAbiTable));
+        Assert.Equal(0x00000B00u, NativeShimConstants.AbiVersion);
         Assert.Equal("LocalExile.Client.Host.NativeEntryPoint", typeof(NativeEntryPoint).FullName);
 
         NmAbiTable table = CreateMockTable();
@@ -711,7 +711,7 @@ public sealed class AddressLibraryTests
 
         NmAbiTable future = default;
         future.StructSize = (uint)sizeof(NmAbiTable);
-        future.AbiVersion = 0x00000B00u;
+        future.AbiVersion = 0x00000C00u;
         nint futurePtr = (nint)(&future);
         Assert.Equal((int)NmStatus.ErrInvalidArg, NativeEntryPoint.InitializeManaged(futurePtr));
         Assert.Throws<InvalidOperationException>(() => new NativeShimBridge(futurePtr));

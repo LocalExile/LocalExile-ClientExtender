@@ -1,0 +1,143 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using LocalExile.Client.AssetPipeline.Mesh;
+using LocalExile.Client.Host;
+using LocalExile.Client.Host.Native;
+using LocalExile.Client.Sdk;
+using LocalExile.Client.Sdk.Engine;
+using Xunit;
+
+namespace LocalExile.Client.Tests;
+
+public sealed class LiveEffectsRuntimeTests
+{
+    [Fact]
+    public unsafe void Abi0110_LayoutAndOffsetsMatchNativeHeader()
+    {
+        Assert.Equal(0x00000B00u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1928, sizeof(NmAbiTable));
+        Assert.Equal(64, sizeof(NmActorState));
+        Assert.Equal(40, sizeof(NmEffectPlacement));
+        Assert.Equal(0x30, (int)Marshal.OffsetOf<NmActorState>(nameof(NmActorState.AnimationElapsedTime)));
+        Assert.Equal(0x34, (int)Marshal.OffsetOf<NmActorState>(nameof(NmActorState.AnimationDuration)));
+        Assert.Equal(0x38, (int)Marshal.OffsetOf<NmActorState>(nameof(NmActorState.AnimationPlaybackSpeed)));
+        Assert.Equal(0x3C, (int)Marshal.OffsetOf<NmActorState>(nameof(NmActorState.AnimationNormalizedProgress)));
+        Assert.Equal(8 + 233 * 8, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldPlayEffectEx)));
+        Assert.Equal(8 + 234 * 8, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldEffectSetTransform)));
+        Assert.Equal(8 + 235 * 8, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldEffectSetParam)));
+        Assert.Equal(8 + 236 * 8, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldEffectStop)));
+        Assert.Equal(8 + 237 * 8, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldPreloadEffect)));
+        Assert.Equal(8 + 238 * 8, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.SetShaderDiagCallback)));
+        Assert.Equal(8 + 239 * 8, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.WorldGetBoneWorldPosition)));
+    }
+
+    [Fact]
+    public void EffectHandle_And_EffectPlacement_WorkAsExpected()
+    {
+        Assert.False(EffectHandle.Invalid.IsValid);
+        Assert.True(new EffectHandle(42).IsValid);
+
+        var worldPt = EffectPlacement.AtWorldPoint(new WorldPosition3D(10f, 20f, 30f), rotationRadians: 1.5f, scale: 2f);
+        Assert.Equal(new WorldPosition3D(10f, 20f, 30f), worldPt.WorldPosition);
+        Assert.Null(worldPt.EntityId);
+        Assert.Equal(1.5f, worldPt.RotationRadians);
+        Assert.Equal(2f, worldPt.Scale);
+
+        var entityPt = EffectPlacement.AtEntity(entityId: 77, boneName: "head", offset: new WorldPosition3D(0f, 0f, 5f));
+        Assert.Null(entityPt.WorldPosition);
+        Assert.Equal(77u, entityPt.EntityId);
+        Assert.Equal("head", entityPt.BoneName);
+        Assert.Equal(new WorldPosition3D(0f, 0f, 5f), entityPt.Offset);
+    }
+
+    [Fact]
+    public void WorldService_EffectLifecycle_And_AreaCleanup()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+
+        Assert.True(host.World.PreloadEffect("Metadata/Effects/BossBeam.ao"));
+        Assert.True(bridge.IsEffectPreloaded("Metadata/Effects/BossBeam.ao"));
+
+        EffectHandle h1 = host.World.PlayEffect("Metadata/Effects/BossBeam.ao", EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f)));
+        Assert.True(h1.IsValid);
+        Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
+
+        Assert.True(host.World.SetTransform(h1, new WorldPosition3D(4f, 5f, 6f), 0.75f, 1.5f));
+        Assert.True(host.World.SetParameter(h1, "BeamIntensity", 2.0f, 1.0f, 0.5f, 1.0f));
+        Assert.False(host.World.SetTransform(EffectHandle.Invalid, default, 0f));
+        Assert.False(host.World.SetParameter(h1, "", 1f));
+
+        host.World.Stop(h1, letParticlesFinish: true);
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+
+        EffectHandle h2 = host.World.PlayEffect("Metadata/Effects/Aura.epk", EffectPlacement.AtEntity(0));
+        Assert.True(h2.IsValid);
+        Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
+
+        // Area change automatically cleans up live effect handles.
+        bridge.SimulateAreaLeft("Act1Town");
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+    }
+
+    [Fact]
+    public void BoneWorldPosition_And_ActorAnimationTiming()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+
+        bridge.SetSimulatedBoneWorldPosition(123u, "right_hand", new WorldPosition3D(12f, 34f, 56f));
+        Assert.True(host.World.TryGetBoneWorldPosition(123u, "right_hand", out WorldPosition3D pos));
+        Assert.Equal(new WorldPosition3D(12f, 34f, 56f), pos);
+        Assert.Equal(new WorldPosition3D(12f, 34f, 56f), host.World.GetBoneWorldPosition(123u, "right_hand"));
+        Assert.Null(host.World.GetBoneWorldPosition(123u, "missing_bone"));
+
+        var defaultActor = new ActorStateInfo(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        Assert.Equal(0f, defaultActor.AnimationElapsedTime);
+        Assert.Equal(0f, defaultActor.AnimationDuration);
+        Assert.Equal(0f, defaultActor.AnimationPlaybackSpeed);
+        Assert.Equal(0f, defaultActor.AnimationNormalizedProgress);
+
+        var timedActor = new ActorStateInfo(1, 10, 9, 0x02, 0, 100, 1, 0, 0, 0, 0, 0, 1, 0,
+            AnimationElapsedTime: 0.5f,
+            AnimationDuration: 2.0f,
+            AnimationPlaybackSpeed: 1.25f,
+            AnimationNormalizedProgress: 0.25f);
+        Assert.Equal(0.5f, timedActor.AnimationElapsedTime);
+        Assert.Equal(2.0f, timedActor.AnimationDuration);
+        Assert.Equal(1.25f, timedActor.AnimationPlaybackSpeed);
+        Assert.Equal(0.25f, timedActor.AnimationNormalizedProgress);
+    }
+
+    [Fact]
+    public void ShaderDiagnostic_RoutesToHostLog()
+    {
+        var logs = new List<(string Level, string Category, string Message)>();
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge, new ClientHostOptions
+        {
+            LogSink = (lvl, cat, msg) => logs.Add((lvl, cat, msg)),
+        });
+
+        bridge.SimulateShaderDiagnostic(0x13CB2F72u, 1u, "Failed to create effect graph node \"TestNode\" in graph \"MyMod.fxgraph\"");
+        bridge.SimulateShaderDiagnostic(0x8299791Fu, 2u, "[DXC] Shader compiled with errors: bad token");
+
+        Assert.Contains(logs, l => l.Level == "WARN" && l.Message.Contains("Failed to create effect graph node"));
+        Assert.Contains(logs, l => l.Level == "ERROR" && l.Message.Contains("[DXC] Shader compiled with errors"));
+    }
+
+    [Fact]
+    public void PoeAstWriter_Allows255Bones_AndRejects256()
+    {
+        static AstBone MakeBone(int i) => new($"Bone_{i}", i == 0 ? -1 : 0, Matrix4x4.Identity);
+        static AstAnimationClip MakeClip() => new("idle", 30, (byte)'l', [new AstBoneTrack(0, [], [], [])]);
+
+        AstBone[] bones255 = Enumerable.Range(0, 255).Select(MakeBone).ToArray();
+        byte[] ast255 = PoeAstWriter.WriteV7(bones255, [MakeClip()]);
+        AstValidationInfo info = PoeAstWriter.ValidateV7(ast255);
+        Assert.Equal(255, info.BoneCount);
+
+        AstBone[] bones256 = Enumerable.Range(0, 256).Select(MakeBone).ToArray();
+        Assert.Throws<ArgumentException>(() => PoeAstWriter.WriteV7(bones256, [MakeClip()]));
+    }
+}

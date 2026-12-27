@@ -291,3 +291,10 @@ EXPORTS
     nm_initialize_for_build
     nm_shutdown
     nm_atlas_set_renderer_skip_vtable
+    nm_world_play_effect_ex
+    nm_world_effect_set_transform
+    nm_world_effect_set_param
+    nm_world_effect_stop
+    nm_world_preload_effect
+    nm_set_shader_diag_callback
+    nm_world_get_bone_world_position

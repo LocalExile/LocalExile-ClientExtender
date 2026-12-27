@@ -34,7 +34,7 @@
 namespace nativemods {
 
 // --- ABI 0.9.0 Stage 1 exact layout static_asserts (zero hidden padding, exact C# LayoutKind.Sequential parity) ---
-static_assert(NM_ABI_VERSION == 0x00000A00u, "NM_ABI_VERSION must be 0.10.0");
+static_assert(NM_ABI_VERSION == 0x00000B00u, "NM_ABI_VERSION must be 0.11.0");
 static_assert(sizeof(nm_abi_table_t) >= 1616u, "nm_abi_table_t must preserve Stage 1 prefix (>= 1616 bytes)");
 static_assert(offsetof(nm_abi_table_t, overlay_send_input) == 8u + 161u * 8u, "ABI 0.8.0 prefix preserved");
 static_assert(offsetof(nm_abi_table_t, ui_picture_set_texture_ex) == 8u + 162u * 8u, "ABI 0.9.0 starts at slot 162");
@@ -67,7 +67,7 @@ static_assert(sizeof(nm_item_filter_entry_t) == 400u, "nm_item_filter_entry_t mu
 static_assert(offsetof(nm_item_filter_entry_t, name) == 0x10u, "filter_entry.name at +0x10");
 static_assert(offsetof(nm_item_filter_entry_t, path) == 0x90u, "filter_entry.path at +0x90");
 
-static_assert(sizeof(nm_abi_table_t) == 1872u, "nm_abi_table_t must be 1872 bytes (8 + 233*8)");
+static_assert(sizeof(nm_abi_table_t) == 1928u, "nm_abi_table_t must be 1928 bytes (8 + 240*8)");
 static_assert(offsetof(nm_abi_table_t, item_get_details) == 8u + 201u * 8u, "Stage 2 Batch 1 starts at slot 201");
 static_assert(offsetof(nm_abi_table_t, world_list_entity_buffs) == 8u + 204u * 8u, "Stage 2 Batch 2 starts at slot 204");
 static_assert(offsetof(nm_abi_table_t, world_get_player_identity) == 8u + 206u * 8u, "Stage 2 Batch 3 starts at slot 206");
@@ -4053,6 +4053,44 @@ nm_status_t Phase6Services::world_get_actor_state(uint32_t entity_id, nm_actor_s
             read_mem_p6(actor, off_or_p6(c->bid, "components.actor.deployed_objects_end", 0x748u), de) &&
             db && de && de >= db) {
             o->deployed_count = static_cast<uint32_t>((de - db) / 0x0Cu);
+        }
+
+        // Populate animation timing fields (+0x30..+0x3c) from AnimationController (via Animated+0x260 fallback to entity).
+        constexpr uint64_t kRvaGetAnimatedP6 = 0x013e1b0ull;
+        constexpr uint64_t kRvaGetAnimCtrlP6 = 0x013e220ull;
+        using GetCompFnP6 = void*(NM_CALL*)(void*);
+        auto get_animated = reinterpret_cast<GetCompFnP6>(static_cast<uintptr_t>(c->base + kRvaGetAnimatedP6));
+        auto get_anim_ctrl = reinterpret_cast<GetCompFnP6>(static_cast<uintptr_t>(c->base + kRvaGetAnimCtrlP6));
+        void* anim_ent = ent;
+        void* animated = get_animated(ent);
+        void* child_ent = nullptr;
+        if (animated && read_mem_p6(animated, 0x260u, child_ent) && child_ent) {
+            anim_ent = child_ent;
+        }
+        void* anim_ctrl = get_anim_ctrl(anim_ent);
+        if (!anim_ctrl && anim_ent != ent) {
+            anim_ctrl = get_anim_ctrl(ent);
+        }
+        if (anim_ctrl) {
+            int32_t active_anim_id = -1;
+            if (read_mem_p6(anim_ctrl, 0x190u, active_anim_id) && active_anim_id != -1) {
+                float elapsed = 0.0f;
+                float speed = 0.0f;
+                float start_t = 0.0f;
+                float end_t = 0.0f;
+                (void)read_mem_p6(anim_ctrl, 0x1a4u, elapsed);
+                (void)read_mem_p6(anim_ctrl, 0x1b0u, speed);
+                (void)read_mem_p6(anim_ctrl, 0x1b8u, start_t);
+                (void)read_mem_p6(anim_ctrl, 0x1bcu, end_t);
+                const float duration = end_t - start_t;
+                if (std::isfinite(elapsed)) o->animation_elapsed_time = elapsed;
+                if (std::isfinite(speed)) o->animation_playback_speed = speed;
+                if (std::isfinite(duration) && duration > 0.0f) {
+                    o->animation_duration = duration;
+                    const float progress = elapsed / duration;
+                    if (std::isfinite(progress)) o->animation_normalized_progress = progress;
+                }
+            }
         }
         return 0;
     };

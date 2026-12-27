@@ -563,6 +563,31 @@ public interface INativeBridge : IDisposable
     /// </summary>
     void PlayEffect(uint targetObjectId, string effectPath);
 
+    /// <summary>Spawns a live effect and returns a handle that can be moved, updated, or stopped (ABI 0.11.0).</summary>
+    EffectHandle PlayEffect(string effectPath, EffectPlacement placement) => EffectHandle.Invalid;
+
+    /// <summary>Updates the transform of a live effect handle (ABI 0.11.0).</summary>
+    bool SetEffectTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f) => false;
+
+    /// <summary>Updates a named <c>custom_parameter</c> on a live effect handle (ABI 0.11.0).</summary>
+    bool SetEffectParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f) => false;
+
+    /// <summary>Stops a live effect handle (ABI 0.11.0).</summary>
+    void StopEffect(EffectHandle effect, bool letParticlesFinish = true) { }
+
+    /// <summary>Preloads an effect asset through the client resource cache (ABI 0.11.0).</summary>
+    bool PreloadEffect(string effectPath) => false;
+
+    /// <summary>Subscribes a callback for native shader and effect-graph compile errors (ABI 0.11.0).</summary>
+    void SetShaderDiagCallback(Action<uint, uint, string>? callback) { }
+
+    /// <summary>Tries to query the live world position of a named bone on an entity (ABI 0.11.0).</summary>
+    bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
+    {
+        position = default;
+        return false;
+    }
+
     /// <summary>Returns the live local player entity snapshot, or <c>null</c> when outside an area.</summary>
     WorldEntitySnapshot? GetLocalPlayerEntity() => null;
 
@@ -4434,6 +4459,143 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             NmStatus status = _table->WorldPlayEffect(targetObjectId, pEffect);
             EnsureObjectTypeCallOk(status, $"WorldPlayEffect({targetObjectId}, {effectPath})", effectPath, nameof(effectPath));
         }
+    }
+
+    private static Action<uint, uint, string>? s_shaderDiagCallback;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnNativeShaderDiagCallback(uint categoryHash, uint level, byte* messageUtf8, void* userData)
+    {
+        Action<uint, uint, string>? cb = Volatile.Read(ref s_shaderDiagCallback);
+        if (cb is null || messageUtf8 is null)
+        {
+            return;
+        }
+
+        string msg = Marshal.PtrToStringUTF8((nint)messageUtf8) ?? string.Empty;
+        try { cb(categoryHash, level, msg); }
+        catch { }
+    }
+
+    /// <inheritdoc/>
+    public EffectHandle PlayEffect(string effectPath, EffectPlacement placement)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(effectPath);
+        if (_table->WorldPlayEffectEx is null)
+        {
+            return EffectHandle.Invalid;
+        }
+
+        byte[] pathUtf8 = ToNullTerminatedUtf8(effectPath);
+        byte[]? boneUtf8 = string.IsNullOrWhiteSpace(placement.BoneName) ? null : ToNullTerminatedUtf8(placement.BoneName);
+        fixed (byte* pPath = pathUtf8)
+        fixed (byte* pBone = boneUtf8)
+        {
+            bool atWorld = placement.WorldPosition.HasValue;
+            WorldPosition3D pos = atWorld ? placement.WorldPosition!.Value : placement.Offset;
+            NmEffectPlacement nativePlacement = new()
+            {
+                StructSize = (uint)sizeof(NmEffectPlacement),
+                Kind = (uint)(atWorld ? NmEffectPlacementKind.AtWorldPoint : NmEffectPlacementKind.AtEntity),
+                EntityId = placement.EntityId ?? 0u,
+                X = pos.X,
+                Y = pos.Y,
+                Z = pos.Z,
+                RotationRad = placement.RotationRadians,
+                Scale = placement.Scale,
+                BoneNameUtf8 = pBone,
+            };
+            ulong handle = 0;
+            NmStatus status = _table->WorldPlayEffectEx(pPath, &nativePlacement, &handle);
+            return status == NmStatus.Ok ? new EffectHandle(handle) : EffectHandle.Invalid;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetEffectTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
+    {
+        if (!effect.IsValid || _table->WorldEffectSetTransform is null)
+        {
+            return false;
+        }
+
+        return _table->WorldEffectSetTransform(effect.Value, position.X, position.Y, position.Z, rotationRadians, scale) == NmStatus.Ok;
+    }
+
+    /// <inheritdoc/>
+    public bool SetEffectParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
+    {
+        if (!effect.IsValid || string.IsNullOrWhiteSpace(name) || _table->WorldEffectSetParam is null)
+        {
+            return false;
+        }
+
+        byte[] nameUtf8 = ToNullTerminatedUtf8(name);
+        fixed (byte* pName = nameUtf8)
+        {
+            return _table->WorldEffectSetParam(effect.Value, pName, x, y, z, w) == NmStatus.Ok;
+        }
+    }
+
+    /// <inheritdoc/>
+    public void StopEffect(EffectHandle effect, bool letParticlesFinish = true)
+    {
+        if (!effect.IsValid || _table->WorldEffectStop is null)
+        {
+            return;
+        }
+
+        _ = _table->WorldEffectStop(effect.Value, letParticlesFinish ? (byte)1 : (byte)0);
+    }
+
+    /// <inheritdoc/>
+    public bool PreloadEffect(string effectPath)
+    {
+        if (string.IsNullOrWhiteSpace(effectPath) || _table->WorldPreloadEffect is null)
+        {
+            return false;
+        }
+
+        byte[] pathUtf8 = ToNullTerminatedUtf8(effectPath);
+        fixed (byte* pPath = pathUtf8)
+        {
+            return _table->WorldPreloadEffect(pPath) == NmStatus.Ok;
+        }
+    }
+
+    /// <inheritdoc/>
+    public void SetShaderDiagCallback(Action<uint, uint, string>? callback)
+    {
+        Volatile.Write(ref s_shaderDiagCallback, callback);
+        if (_table->SetShaderDiagCallback is null)
+        {
+            return;
+        }
+
+        _ = _table->SetShaderDiagCallback(callback is null ? null : &OnNativeShaderDiagCallback, null);
+    }
+
+    /// <inheritdoc/>
+    public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
+    {
+        position = default;
+        if (string.IsNullOrWhiteSpace(boneName) || _table->WorldGetBoneWorldPosition is null)
+        {
+            return false;
+        }
+
+        byte[] boneUtf8 = ToNullTerminatedUtf8(boneName);
+        float x = 0f, y = 0f, z = 0f;
+        fixed (byte* pBone = boneUtf8)
+        {
+            if (_table->WorldGetBoneWorldPosition(entityId, pBone, &x, &y, &z) != NmStatus.Ok)
+            {
+                return false;
+            }
+        }
+
+        position = new WorldPosition3D(x, y, z);
+        return true;
     }
 
     /// <inheritdoc/>

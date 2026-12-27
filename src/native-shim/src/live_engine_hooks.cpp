@@ -38,6 +38,10 @@ namespace nativemods {
 
 namespace {
 
+#if defined(_WIN32)
+void arm_shader_diag_hook(uint64_t image_base, HookEngine& hooks, std::vector<nm_hook_handle_t>& handles);
+#endif
+
 // Encodes UTF-8 string into PoE 3.29 C->S 0x0015 chat wire format (spikes/agent.js#L234-L239).
 std::vector<uint8_t> encode_poe_chat_wire(const char* text_utf8) {
     std::vector<uint32_t> codepoints;
@@ -1892,6 +1896,11 @@ void LiveEngineHooks::install_live_hooks(
                 ok_chat ? "OK" : "SKIP",
                 ok_rs   ? "OK" : "SKIP",
                 ok_pump ? "OK" : "SKIP");
+
+    // 4. Shader & effect-graph error capture hook (Log::WriteMessage @ 0xdefbc0 on 3.29.3d)
+    if (build_id == NM_BUILD_3_29_3D_328228) {
+        arm_shader_diag_hook(image_base, hooks, installed_handles_);
+    }
 #else
     (void)hooks;
     (void)allocator;
@@ -3795,6 +3804,165 @@ nm_status_t LiveEngineHooks::clipboard_set_text(const char* text_utf8) {
     g_stub_clipboard_utf8 = text_utf8;
     return NM_OK;
 #endif
+}
+
+// ============================================================================
+// ABI 0.11.0: Shader & Effect Graph Compile Error Capture (Log::WriteMessage 0xdefbc0)
+// ============================================================================
+
+namespace {
+
+std::mutex                              g_shader_diag_mutex;
+nm_shader_diag_callback_t               g_shader_diag_cb = nullptr;
+void*                                   g_shader_diag_ud = nullptr;
+std::atomic<bool>                       g_has_shader_diag_cb{false};
+
+#if defined(_WIN32)
+thread_local bool                       g_in_shader_diag_detour = false;
+constexpr uint64_t kRvaLogWriteMessage = 0xdefbc0ull;
+using LogWriteMessageFn = void(NM_CALL*)(
+    uint32_t    category_hash,
+    uint64_t    timestamp,
+    uint32_t    thread_id,
+    uint32_t    level,
+    uint8_t     flag0,
+    uint64_t    arg5,
+    const void* msvc_wstring);
+
+HookOriginal<LogWriteMessageFn> g_orig_log_write_message;
+
+struct MsvcWStringDiagView {
+    union {
+        wchar_t        buf[8];
+        const wchar_t* ptr;
+    };
+    uint64_t size;
+    uint64_t cap;
+};
+
+bool matches_shader_diag_wide(const wchar_t* msg, size_t len) noexcept {
+    if (!msg || len < 6u) return false;
+    auto starts_with = [&](const wchar_t* prefix, size_t plen) noexcept -> bool {
+        if (len < plen) return false;
+        return std::wmemcmp(msg, prefix, plen) == 0;
+    };
+    // Fast first-char reject so normal log throughput stays negligible.
+    const wchar_t c0 = msg[0];
+    if (c0 == L'F') {
+        static constexpr wchar_t kP[] = L"Failed to create effect graph node";
+        return starts_with(kP, (sizeof(kP) / sizeof(wchar_t)) - 1u);
+    }
+    if (c0 == L'[') {
+        static constexpr wchar_t kS[] = L"[SHADER] Compilation error:";
+        static constexpr wchar_t kD1[] = L"[DXC] Shader compiled with errors:";
+        static constexpr wchar_t kD2[] = L"[DXC] Failed to compile shader";
+        return starts_with(kS, (sizeof(kS) / sizeof(wchar_t)) - 1u) ||
+               starts_with(kD1, (sizeof(kD1) / sizeof(wchar_t)) - 1u) ||
+               starts_with(kD2, (sizeof(kD2) / sizeof(wchar_t)) - 1u);
+    }
+    return false;
+}
+
+void NM_CALL detour_log_write_message(
+    uint32_t    category_hash,
+    uint64_t    timestamp,
+    uint32_t    thread_id,
+    uint32_t    level,
+    uint8_t     flag0,
+    uint64_t    arg5,
+    const void* msvc_wstring) {
+    LogWriteMessageFn orig = g_orig_log_write_message.load();
+    if (!g_in_shader_diag_detour && g_has_shader_diag_cb.load(std::memory_order_acquire) && msvc_wstring) {
+        g_in_shader_diag_detour = true;
+        if (is_ptr_readable(msvc_wstring, sizeof(MsvcWStringDiagView))) {
+            const auto* ws = static_cast<const MsvcWStringDiagView*>(msvc_wstring);
+            const wchar_t* data = (ws->cap >= 8u) ? ws->ptr : ws->buf;
+            const size_t len = static_cast<size_t>(ws->size);
+            if (data && len > 0u && len <= 16384u && is_ptr_readable(data, len * sizeof(wchar_t)) &&
+                matches_shader_diag_wide(data, len)) {
+                const int needed = WideCharToMultiByte(CP_UTF8, 0, data, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
+                if (needed > 0) {
+                    std::string utf8(static_cast<size_t>(needed), '\0');
+                    WideCharToMultiByte(CP_UTF8, 0, data, static_cast<int>(len), utf8.data(), needed, nullptr, nullptr);
+                    LiveEngineHooks::dispatch_shader_diag_message(category_hash, level, utf8.c_str());
+                }
+            }
+        }
+        g_in_shader_diag_detour = false;
+    }
+    if (orig) {
+        orig(category_hash, timestamp, thread_id, level, flag0, arg5, msvc_wstring);
+    }
+}
+
+void arm_shader_diag_hook(uint64_t image_base, HookEngine& hooks, std::vector<nm_hook_handle_t>& handles) {
+    const uint64_t target = image_base + kRvaLogWriteMessage;
+    if (!is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(target)), 16)) {
+        logger_logf("INFO", "[FX] Log::WriteMessage hook skipped (unreadable @ +0x%llx)",
+                    static_cast<unsigned long long>(kRvaLogWriteMessage));
+        return;
+    }
+    nm_hook_handle_t h = NM_HOOK_INVALID;
+    const nm_status_t st = hooks.install_inline(
+        target,
+        nullptr,
+        reinterpret_cast<void*>(&detour_log_write_message),
+        g_orig_log_write_message.slot(),
+        &h);
+    if (st == NM_OK && h != NM_HOOK_INVALID) {
+        handles.push_back(h);
+        logger_logf("INFO", "[FX] Armed Log::WriteMessage shader/graph error capture hook (OK)");
+    } else {
+        logger_logf("INFO", "[FX] Log::WriteMessage shader/graph error capture hook skipped (status=%d)", static_cast<int>(st));
+    }
+}
+#endif
+
+} // namespace
+
+nm_status_t LiveEngineHooks::set_shader_diag_callback(nm_shader_diag_callback_t cb, void* user_data) {
+    {
+        std::lock_guard<std::mutex> lock(g_shader_diag_mutex);
+        g_shader_diag_cb = cb;
+        g_shader_diag_ud = cb ? user_data : nullptr;
+    }
+    g_has_shader_diag_cb.store(cb != nullptr, std::memory_order_release);
+    return NM_OK;
+}
+
+bool LiveEngineHooks::matches_shader_diag_message(const char* message_utf8) noexcept {
+    if (!message_utf8 || message_utf8[0] == '\0') return false;
+    const char c0 = message_utf8[0];
+    if (c0 == 'F') {
+        static constexpr char kP[] = "Failed to create effect graph node";
+        return std::strncmp(message_utf8, kP, sizeof(kP) - 1u) == 0;
+    }
+    if (c0 == '[') {
+        static constexpr char kS[]  = "[SHADER] Compilation error:";
+        static constexpr char kD1[] = "[DXC] Shader compiled with errors:";
+        static constexpr char kD2[] = "[DXC] Failed to compile shader";
+        return std::strncmp(message_utf8, kS, sizeof(kS) - 1u) == 0 ||
+               std::strncmp(message_utf8, kD1, sizeof(kD1) - 1u) == 0 ||
+               std::strncmp(message_utf8, kD2, sizeof(kD2) - 1u) == 0;
+    }
+    return false;
+}
+
+void LiveEngineHooks::dispatch_shader_diag_message(
+    uint32_t    category_hash,
+    uint32_t    level,
+    const char* message_utf8) {
+    if (!message_utf8 || !matches_shader_diag_message(message_utf8)) return;
+    nm_shader_diag_callback_t cb = nullptr;
+    void* ud = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_shader_diag_mutex);
+        cb = g_shader_diag_cb;
+        ud = g_shader_diag_ud;
+    }
+    if (cb) {
+        cb(category_hash, level, message_utf8, ud);
+    }
 }
 
 } // namespace nativemods

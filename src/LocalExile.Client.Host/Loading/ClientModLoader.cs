@@ -3554,6 +3554,7 @@ internal sealed class ScopedGameServices : IGameServices
     private sealed class TrackedWorldService(IWorldService inner, ClientModLoader loader, string modId) : IWorldService, IDisposable
     {
         private readonly HashSet<uint> _ownedObjects = [];
+        private readonly HashSet<EffectHandle> _ownedEffects = [];
         private readonly List<(bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)> _lifecycleSubs = [];
         private readonly Lock _gate = new();
         private bool _disposed;
@@ -3583,6 +3584,37 @@ internal sealed class ScopedGameServices : IGameServices
         }
 
         public void PlayEffect(uint targetObjectId, string effectPath) => inner.PlayEffect(targetObjectId, effectPath);
+
+        public EffectHandle PlayEffect(string path, EffectPlacement placement)
+        {
+            EffectHandle handle = inner.PlayEffect(path, placement);
+            if (handle.IsValid)
+            {
+                lock (_gate) { if (!_disposed) _ownedEffects.Add(handle); }
+            }
+
+            return handle;
+        }
+
+        public bool SetTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f) =>
+            inner.SetTransform(effect, position, rotationRadians, scale);
+
+        public bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f) =>
+            inner.SetParameter(effect, name, x, y, z, w);
+
+        public void Stop(EffectHandle effect, bool letParticlesFinish = true)
+        {
+            lock (_gate) { _ownedEffects.Remove(effect); }
+            inner.Stop(effect, letParticlesFinish);
+        }
+
+        public bool PreloadEffect(string path) => inner.PreloadEffect(path);
+
+        public WorldPosition3D? GetBoneWorldPosition(uint entityId, string boneName) =>
+            inner.GetBoneWorldPosition(entityId, boneName);
+
+        public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position) =>
+            inner.TryGetBoneWorldPosition(entityId, boneName, out position);
         public WorldEntitySnapshot? GetLocalPlayer() => inner.GetLocalPlayer();
         public IReadOnlyList<WorldEntitySnapshot> GetEntities(WorldEntityQuery? query = null) => inner.GetEntities(query);
         public WorldEntitySnapshot? GetEntity(uint entityId) => inner.GetEntity(entityId);
@@ -3654,6 +3686,7 @@ internal sealed class ScopedGameServices : IGameServices
         public void Dispose()
         {
             uint[] ids;
+            EffectHandle[] effects;
             (bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)[] subs;
             lock (_gate)
             {
@@ -3661,6 +3694,8 @@ internal sealed class ScopedGameServices : IGameServices
                 _disposed = true;
                 ids = [.. _ownedObjects];
                 _ownedObjects.Clear();
+                effects = [.. _ownedEffects];
+                _ownedEffects.Clear();
                 subs = [.. _lifecycleSubs];
                 _lifecycleSubs.Clear();
             }
@@ -3669,6 +3704,12 @@ internal sealed class ScopedGameServices : IGameServices
             {
                 if (sub.IsSpawned) inner.EntitySpawned -= sub.Wrapped;
                 else inner.EntityRemoved -= sub.Wrapped;
+            }
+
+            foreach (EffectHandle fx in effects)
+            {
+                try { inner.Stop(fx, letParticlesFinish: false); }
+                catch { }
             }
 
             foreach (uint id in ids)

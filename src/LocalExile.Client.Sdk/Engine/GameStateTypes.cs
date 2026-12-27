@@ -147,7 +147,11 @@ public sealed record ActorStateInfo(
     int TargetGridY,
     ushort QueuedSkillId,
     int SkillCount,
-    int DeployedCount)
+    int DeployedCount,
+    float AnimationElapsedTime = 0f,
+    float AnimationDuration = 0f,
+    float AnimationPlaybackSpeed = 0f,
+    float AnimationNormalizedProgress = 0f)
 {
     /// <summary>Whether the actor is currently executing an action (<c>Flags &amp; 0x02</c>).</summary>
     public bool IsExecutingAction => (Flags & 0x02) != 0;

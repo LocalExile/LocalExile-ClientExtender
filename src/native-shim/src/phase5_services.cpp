@@ -39,6 +39,14 @@ static_assert(offsetof(nm_abi_table_t, stack_set_entity_override) == 8u + 141u *
 static_assert(offsetof(nm_abi_table_t, ui_set_compact_sockets_enabled) == 8u + 142u * 8u, "Slot 142 compact sockets");
 static_assert(offsetof(nm_abi_table_t, world_play_effect) == 8u + 143u * 8u, "Slot 143 world play effect");
 static_assert(offsetof(nm_abi_table_t, world_create_client_object_ex) == 8u + 144u * 8u, "ABI 0.6.0 ends at slot 144");
+static_assert(offsetof(nm_abi_table_t, world_play_effect_ex) == 8u + 233u * 8u, "ABI 0.11.0 starts at slot 233");
+static_assert(offsetof(nm_abi_table_t, world_effect_set_transform) == 8u + 234u * 8u, "Slot 234 effect set transform");
+static_assert(offsetof(nm_abi_table_t, world_effect_set_param) == 8u + 235u * 8u, "Slot 235 effect set param");
+static_assert(offsetof(nm_abi_table_t, world_effect_stop) == 8u + 236u * 8u, "Slot 236 effect stop");
+static_assert(offsetof(nm_abi_table_t, world_preload_effect) == 8u + 237u * 8u, "Slot 237 preload effect");
+static_assert(offsetof(nm_abi_table_t, set_shader_diag_callback) == 8u + 238u * 8u, "Slot 238 shader diag callback");
+static_assert(offsetof(nm_abi_table_t, world_get_bone_world_position) == 8u + 239u * 8u, "ABI 0.11.0 ends at slot 239");
+static_assert(sizeof(nm_effect_placement_t) == 40u, "nm_effect_placement_t must be 40 bytes");
 
 namespace {
 
@@ -533,6 +541,7 @@ bool Phase5Services::reset(HookEngine* hooks) {
         std::lock_guard<std::mutex> lock(g_effect_handles_mutex);
         g_ephemeral_effect_handles.clear();
     }
+    clear_effect_handles();
 
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;
@@ -1362,6 +1371,742 @@ bool Phase5Services::is_effect_asset_path(const std::string& normalized_path) no
         return (c1 == 'e' || c1 == 'E') && (c2 == 'p' || c2 == 'P') && (c3 == 'k' || c3 == 'K');
     }
     return false;
+}
+
+// ============================================================================
+// ABI 0.11.0: Runtime Effect Handles, Transform, Parameter, Stop, Preload,
+// and Entity Bone World Position (PoE 3.29.3d static-verified RVAs)
+// ============================================================================
+
+namespace {
+
+constexpr uint64_t kRvaSpawnEffectEntity           = 0x1f6eb70ull;
+constexpr uint64_t kRvaClientEntityDestroy         = 0x1ec4f30ull;
+constexpr uint64_t kRvaPositionedSetRotation       = 0x1e35920ull;
+constexpr uint64_t kRvaPositionedSetWorldXY        = 0x1e34540ull;
+constexpr uint64_t kRvaEffectResMgrGet             = 0x21d6540ull;
+constexpr uint64_t kRvaEffectResMgrGetOrLoad       = 0xd264c0ull;
+constexpr uint64_t kRvaGetAnimated                 = 0x013e1b0ull;
+constexpr uint64_t kRvaGetAnimatedRender           = 0x013e2f0ull;
+constexpr uint64_t kRvaGetClientAnimController     = 0x0cbd5f0ull;
+constexpr uint64_t kRvaSkeletonFindBoneByHash      = 0x291b360ull;
+constexpr uint64_t kRvaSkeletonGetBoneCount        = 0x133ac10ull;
+constexpr uint64_t kRvaGetBoneWorldPosition        = 0x2920490ull;
+
+constexpr size_t   kOffEntityFlags                 = 0x8cu;
+constexpr uint32_t kEntityFlagCannotBeDelete       = 0x10u;
+constexpr size_t   kOffAnimatedChildEntity         = 0x260u;
+constexpr size_t   kOffClientAnimCtrlSkeleton      = 0x190u;
+constexpr size_t   kOffResHandleRefCount           = 0x3cu;
+constexpr float    kGridToWorldP5                  = 250.0f / 23.0f;
+
+struct EffectHandleSlot {
+    uint32_t generation = 1u;
+    uint64_t entity_ptr = 0u;
+    uint32_t entity_id  = 0u;
+    bool     active     = false;
+};
+
+std::mutex                    g_live_fx_mutex;
+std::vector<EffectHandleSlot> g_live_fx_slots; // index 0 unused (handle 0 = invalid)
+std::vector<uint64_t>         g_preloaded_effect_handles;
+
+inline nm_effect_handle_t make_fx_handle(uint32_t slot, uint32_t gen) noexcept {
+    return (static_cast<uint64_t>(gen) << 32) | static_cast<uint64_t>(slot);
+}
+
+nm_effect_handle_t alloc_fx_handle(uint64_t entity_ptr, uint32_t entity_id) {
+    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
+    if (g_live_fx_slots.empty()) {
+        g_live_fx_slots.emplace_back(); // reserve slot 0
+    }
+    for (size_t i = 1; i < g_live_fx_slots.size(); ++i) {
+        if (!g_live_fx_slots[i].active) {
+            auto& s = g_live_fx_slots[i];
+            s.active = true;
+            s.entity_ptr = entity_ptr;
+            s.entity_id = entity_id;
+            return make_fx_handle(static_cast<uint32_t>(i), s.generation);
+        }
+    }
+    const uint32_t idx = static_cast<uint32_t>(g_live_fx_slots.size());
+    EffectHandleSlot s{};
+    s.generation = 1u;
+    s.entity_ptr = entity_ptr;
+    s.entity_id = entity_id;
+    s.active = true;
+    g_live_fx_slots.push_back(s);
+    return make_fx_handle(idx, s.generation);
+}
+
+bool lookup_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint32_t* out_entity_id) {
+    if (handle == 0u) return false;
+    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+    const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
+    if (idx == 0u) return false;
+    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
+    if (idx >= g_live_fx_slots.size()) return false;
+    const auto& s = g_live_fx_slots[idx];
+    if (!s.active || s.generation != gen) return false;
+    if (out_entity_ptr) *out_entity_ptr = s.entity_ptr;
+    if (out_entity_id) *out_entity_id = s.entity_id;
+    return true;
+}
+
+bool release_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint32_t* out_entity_id) {
+    if (handle == 0u) return false;
+    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+    const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
+    if (idx == 0u) return false;
+    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
+    if (idx >= g_live_fx_slots.size()) return false;
+    auto& s = g_live_fx_slots[idx];
+    if (!s.active || s.generation != gen) return false;
+    if (out_entity_ptr) *out_entity_ptr = s.entity_ptr;
+    if (out_entity_id) *out_entity_id = s.entity_id;
+    s.active = false;
+    s.entity_ptr = 0u;
+    s.entity_id = 0u;
+    s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
+    return true;
+}
+
+#if defined(_WIN32)
+void destroy_effect_entity_unguarded(uint64_t base, uint64_t entity_ptr) {
+    if (base == 0u || entity_ptr == 0u) return;
+    auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(entity_ptr));
+    if (!ptr_readable_p5(ent, 0x90u)) return;
+    uint32_t flags = 0u;
+    if (read_mem_p5(ent, kOffEntityFlags, flags) && (flags & kEntityFlagCannotBeDelete) != 0u) {
+        return;
+    }
+    using DestroyFn = void(NM_CALL*)(void*);
+    reinterpret_cast<DestroyFn>(static_cast<uintptr_t>(base + kRvaClientEntityDestroy))(ent);
+}
+
+void release_res_handle_ref(uint64_t handle_ptr) {
+    if (handle_ptr == 0u) return;
+    auto* h = reinterpret_cast<volatile LONG*>(static_cast<uintptr_t>(handle_ptr + kOffResHandleRefCount));
+    if (!ptr_readable_p5(const_cast<const LONG*>(h), sizeof(LONG))) return;
+    InterlockedDecrement(h);
+}
+#endif
+
+} // namespace
+
+// MurmurHash2-32 (m=0x5bd1e995, r=24, seed=0) with bytes > 0x7F clamped to '?'
+// Matches PoE 3.29.3d anim.hash_bone_name (RVA 0x05cf010).
+uint32_t Phase5Services::hash_bone_name_murmur2(const char* bone_name_utf8, size_t len) noexcept {
+    if (!bone_name_utf8 || len == 0u) return 0u;
+    constexpr uint32_t kM = 0x5bd1e995u;
+    constexpr int      kR = 24;
+    uint32_t h = static_cast<uint32_t>(len); // seed = 0 ^ len
+    auto norm_byte = [](char c) noexcept -> uint8_t {
+        const auto u = static_cast<uint8_t>(c);
+        return (u > 0x7Fu) ? static_cast<uint8_t>('?') : u;
+    };
+    size_t i = 0u;
+    while (len - i >= 4u) {
+        uint32_t k = static_cast<uint32_t>(norm_byte(bone_name_utf8[i]))
+                   | (static_cast<uint32_t>(norm_byte(bone_name_utf8[i + 1u])) << 8)
+                   | (static_cast<uint32_t>(norm_byte(bone_name_utf8[i + 2u])) << 16)
+                   | (static_cast<uint32_t>(norm_byte(bone_name_utf8[i + 3u])) << 24);
+        k *= kM;
+        k ^= k >> kR;
+        k *= kM;
+        h *= kM;
+        h ^= k;
+        i += 4u;
+    }
+    switch (len - i) {
+        case 3u: h ^= static_cast<uint32_t>(norm_byte(bone_name_utf8[i + 2u])) << 16; [[fallthrough]];
+        case 2u: h ^= static_cast<uint32_t>(norm_byte(bone_name_utf8[i + 1u])) << 8;  [[fallthrough]];
+        case 1u: h ^= static_cast<uint32_t>(norm_byte(bone_name_utf8[i]));
+                 h *= kM;
+                 break;
+        default: break;
+    }
+    h ^= h >> 13;
+    h *= kM;
+    h ^= h >> 15;
+    return h;
+}
+
+nm_effect_handle_t Phase5Services::register_effect_handle_for_tests(uint64_t entity_ptr, uint32_t entity_id) {
+    return alloc_fx_handle(entity_ptr, entity_id);
+}
+
+bool Phase5Services::lookup_effect_handle_for_tests(
+    nm_effect_handle_t handle,
+    uint64_t*          out_entity_ptr,
+    uint32_t*          out_entity_id) const {
+    return lookup_fx_handle(handle, out_entity_ptr, out_entity_id);
+}
+
+size_t Phase5Services::active_effect_handle_count_for_tests() const {
+    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
+    size_t count = 0u;
+    for (size_t i = 1u; i < g_live_fx_slots.size(); ++i) {
+        if (g_live_fx_slots[i].active) ++count;
+    }
+    return count;
+}
+
+void Phase5Services::clear_effect_handles() {
+    std::vector<uint64_t> to_destroy;
+    std::vector<uint64_t> to_release_res;
+    {
+        std::lock_guard<std::mutex> lock(g_live_fx_mutex);
+        for (size_t i = 1u; i < g_live_fx_slots.size(); ++i) {
+            auto& s = g_live_fx_slots[i];
+            if (s.active) {
+                if (s.entity_ptr != 0u) to_destroy.push_back(s.entity_ptr);
+                s.active = false;
+                s.entity_ptr = 0u;
+                s.entity_id = 0u;
+                s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
+            }
+        }
+        to_release_res.swap(g_preloaded_effect_handles);
+    }
+
+#if defined(_WIN32)
+    if (build_id_ != NM_BUILD_SYNTHETIC && build_id_ != NM_BUILD_UNKNOWN && image_base_ != 0u) {
+        struct CleanupCtx {
+            uint64_t               base;
+            std::vector<uint64_t>* ents;
+            std::vector<uint64_t>* res;
+        } ctx{image_base_, &to_destroy, &to_release_res};
+        auto cleanup_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<CleanupCtx*>(raw);
+            for (uint64_t ent : *c->ents) {
+                destroy_effect_entity_unguarded(c->base, ent);
+            }
+            for (uint64_t rh : *c->res) {
+                release_res_handle_ref(rh);
+            }
+            return 0;
+        };
+        int64_t rc = 0;
+        nm_exception_info_t ex{};
+        (void)invoke_guarded(cleanup_fn, &ctx, &rc, &ex);
+    }
+#else
+    (void)to_destroy;
+    (void)to_release_res;
+#endif
+}
+
+nm_status_t Phase5Services::world_play_effect_ex(
+    const char*                  effect_path_utf8,
+    const nm_effect_placement_t* placement,
+    nm_effect_handle_t*          out_handle) {
+    if (!effect_path_utf8 || effect_path_utf8[0] == '\0' || !placement || !out_handle) {
+        return NM_ERR_INVALID_ARG;
+    }
+    *out_handle = 0u;
+    if (placement->struct_size != 0u && placement->struct_size < sizeof(nm_effect_placement_t)) {
+        return NM_ERR_INVALID_ARG;
+    }
+    if (placement->kind != NM_EFFECT_AT_ENTITY && placement->kind != NM_EFFECT_AT_WORLD_POINT) {
+        return NM_ERR_INVALID_ARG;
+    }
+    if (!std::isfinite(placement->x) || !std::isfinite(placement->y) || !std::isfinite(placement->z) ||
+        !std::isfinite(placement->rotation_rad) || !std::isfinite(placement->scale)) {
+        return NM_ERR_INVALID_ARG;
+    }
+
+    const std::string normalized = normalize_effect_path(effect_path_utf8);
+    if (normalized.empty()) return NM_ERR_INVALID_ARG;
+    if (!is_effect_asset_path(normalized)) {
+        return NM_ERR_INVALID_ARG;
+    }
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
+        return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    }
+
+    const std::wstring eff_w = utf8_to_wide_p5(normalized.c_str());
+    if (eff_w.empty()) return NM_ERR_INVALID_ARG;
+    const bool in_overlay = (nm_has_file_overlay(normalized.c_str(), nullptr) == NM_OK);
+
+    // Optional bone world-position lookup when attaching to an entity bone.
+    float target_wx = placement->x;
+    float target_wy = placement->y;
+    float target_wz = placement->z;
+    bool  use_world_point = (placement->kind == NM_EFFECT_AT_WORLD_POINT);
+    if (!use_world_point && placement->bone_name_utf8 && placement->bone_name_utf8[0] != '\0') {
+        float bx = 0.0f, by = 0.0f, bz = 0.0f;
+        const nm_status_t bst = world_get_bone_world_position(placement->entity_id, placement->bone_name_utf8, &bx, &by, &bz);
+        if (bst == NM_OK && std::isfinite(bx) && std::isfinite(by) && std::isfinite(bz)) {
+            target_wx = bx + placement->x;
+            target_wy = by + placement->y;
+            target_wz = bz + placement->z;
+            use_world_point = true;
+        }
+    }
+
+    const float eff_scale = (placement->scale > 0.0f) ? placement->scale : 1.0f;
+
+    struct PlayExCtx {
+        nm_build_id_t  bid;
+        uint64_t       base;
+        bool           use_world_point;
+        uint32_t       req_entity_id;
+        float          wx, wy, wz;
+        float          rot;
+        float          scale;
+        const wchar_t* eff_ptr;
+        uint64_t       eff_len;
+        bool           in_overlay;
+        uint64_t       spawned_ptr = 0u;
+        uint32_t       spawned_id = 0u;
+        nm_status_t    status = NM_ERR_GAME_EXCEPTION;
+    } ctx{
+        build_id_, image_base_, use_world_point, placement->entity_id,
+        target_wx, target_wy, target_wz, placement->rotation_rad, eff_scale,
+        eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), in_overlay, 0u, 0u, NM_ERR_GAME_EXCEPTION,
+    };
+
+    auto run_fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<PlayExCtx*>(raw);
+        void* world = resolve_client_world_unguarded(c->bid, c->base);
+        if (!world) { c->status = NM_ERR_NOT_INITIALIZED; return -1; }
+
+        const uint64_t vt_addr      = sym_addr_p5(c->bid, c->base, "world.effect_task_vtable");
+        const uint64_t fn_assign    = sym_addr_p5(c->bid, c->base, "runtime.wstring_assign");
+        const uint64_t fn_vec_dtor  = sym_addr_p5(c->bid, c->base, "geal.value_vec_dtor");
+        const uint64_t fn_fs_holder = sym_addr_p5(c->bid, c->base, "files.filesystem_holder_get");
+        const uint64_t fn_fs_exists = sym_addr_p5(c->bid, c->base, "files.exists_query");
+        if (vt_addr == 0u || fn_assign == 0u) {
+            c->status = NM_ERR_SYMBOL_NOT_FOUND;
+            return -3;
+        }
+
+        if (!c->in_overlay) {
+            if (fn_fs_holder == 0u || fn_fs_exists == 0u) {
+                c->status = NM_ERR_SYMBOL_NOT_FOUND;
+                return -3;
+            }
+            using HolderGetFn = void*(NM_CALL*)();
+            void* holder = reinterpret_cast<HolderGetFn>(static_cast<uintptr_t>(fn_fs_holder))();
+            void* fs = nullptr;
+            if (!holder || !read_mem_p5(holder, 0x08u, fs) || !fs) {
+                c->status = NM_ERR_NOT_INITIALIZED;
+                return -1;
+            }
+            WStringViewP5 wsv{c->eff_ptr, c->eff_len};
+            using FsExistsFn = uint8_t(NM_CALL*)(void*, const WStringViewP5*);
+            if (reinterpret_cast<FsExistsFn>(static_cast<uintptr_t>(fn_fs_exists))(fs, &wsv) == 0u) {
+                c->status = NM_ERR_NOT_FOUND;
+                return -2;
+            }
+        }
+
+        auto** vtbl = reinterpret_cast<void**>(static_cast<uintptr_t>(vt_addr));
+        if (!ptr_readable_p5(vtbl, 5 * sizeof(void*)) || !vtbl[2] || !vtbl[4]) {
+            c->status = NM_ERR_SYMBOL_NOT_FOUND;
+            return -3;
+        }
+
+        void* target_ent = resolve_entity_unguarded(c->bid, world, c->use_world_point ? 0u : c->req_entity_id);
+        if (!target_ent) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -2;
+        }
+
+        struct EffectTaskRaw { uint64_t vtable; uint8_t payload[0xA0]; };
+        struct MsvcWStringRaw { union { wchar_t buf[8]; wchar_t* ptr; }; uint64_t size; uint64_t cap; };
+        struct GealValRaw { uint8_t data[0x20]; int8_t tag; uint8_t pad[7]; };
+        struct GealValVecRaw { GealValRaw* begin; GealValRaw* end; GealValRaw* cap; GealValRaw inline0; };
+
+        alignas(16) EffectTaskRaw task{};
+        std::memset(&task, 0, sizeof(task));
+        task.vtable = vt_addr;
+
+        if (c->use_world_point) {
+            // EffectTask mode=3: explicit grid X/Y at task+0x14 / +0x18
+            const int32_t mode = 3;
+            const int32_t gx = static_cast<int32_t>(std::lround(c->wx / kGridToWorldP5));
+            const int32_t gy = static_cast<int32_t>(std::lround(c->wy / kGridToWorldP5));
+            std::memcpy(task.payload + 0x00u, &mode, sizeof(mode));
+            std::memcpy(task.payload + 0x0Cu, &gx, sizeof(gx));
+            std::memcpy(task.payload + 0x10u, &gy, sizeof(gy));
+        }
+
+        auto* path_ws = reinterpret_cast<MsvcWStringRaw*>(task.payload + 0x40u);
+        path_ws->cap = 7u;
+        using WAssignFn = void*(NM_CALL*)(void*, const wchar_t*, uint64_t);
+        reinterpret_cast<WAssignFn>(static_cast<uintptr_t>(fn_assign))(path_ws, c->eff_ptr, c->eff_len);
+
+        alignas(16) GealValRaw target_val{};
+        std::memset(&target_val, 0, sizeof(target_val));
+        std::memcpy(target_val.data, &target_ent, sizeof(target_ent));
+        target_val.tag = 1; // Entity*
+
+        alignas(16) GealValVecRaw out_vec{};
+        std::memset(&out_vec, 0, sizeof(out_vec));
+        out_vec.begin = &out_vec.inline0;
+        out_vec.end   = &out_vec.inline0;
+        out_vec.cap   = &out_vec.inline0 + 1;
+        out_vec.inline0.tag = -1;
+
+        using ExecTaskFn = void*(NM_CALL*)(void*, void*, void*);
+        using DtorTaskFn = void(NM_CALL*)(void*, uint8_t);
+        reinterpret_cast<ExecTaskFn>(vtbl[2])(&task, &out_vec, &target_val);
+
+        // Capture spawned ClientEntity* from out_vec[0] (GealVal{tag=1}).
+        void* spawned = nullptr;
+        if (out_vec.begin && out_vec.end > out_vec.begin && out_vec.begin[0].tag == 1) {
+            std::memcpy(&spawned, out_vec.begin[0].data, sizeof(spawned));
+            if (spawned && ptr_readable_p5(spawned, 0xA0u)) {
+                c->spawned_ptr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(spawned));
+                (void)read_mem_p5(spawned, off_or_p5(c->bid, "world.entity.id", 0x88u), c->spawned_id);
+                // Apply initial transform if world point or explicit rotation/scale requested.
+                void* pos = nullptr;
+                (void)read_mem_p5(spawned, off_or_p5(c->bid, "world.entity.positioned", 0x98u), pos);
+                if (!pos) pos = call_get_component_p5_unguarded(c->bid, c->base, "components.get_positioned", spawned);
+                if (pos && ptr_readable_p5(pos, 0x2C0u)) {
+                    if (c->use_world_point) {
+                        float xy[2] = {c->wx, c->wy};
+                        using SetXYFn = void(NM_CALL*)(void*, const float*);
+                        reinterpret_cast<SetXYFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, xy);
+                        const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
+                        std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->wz, sizeof(float));
+                    }
+                    if (c->rot != 0.0f) {
+                        using SetRotFn = void(NM_CALL*)(void*, float);
+                        reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetRotation))(pos, c->rot);
+                    }
+                    if (c->scale != 1.0f) {
+                        void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", spawned);
+                        const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0xA8u);
+                        if (render && ptr_readable_p5(render, bounds_off + 3u * sizeof(float))) {
+                            float b[3]{};
+                            std::memcpy(b, static_cast<uint8_t*>(render) + bounds_off, sizeof(b));
+                            for (float& v : b) v *= c->scale;
+                            std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (fn_vec_dtor != 0u) {
+            using VecDtorFn = void(NM_CALL*)(void*);
+            reinterpret_cast<VecDtorFn>(static_cast<uintptr_t>(fn_vec_dtor))(&out_vec);
+        }
+        reinterpret_cast<DtorTaskFn>(vtbl[4])(&task, 0u);
+
+        c->status = NM_OK;
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(run_fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (ctx.status != NM_OK) return ctx.status;
+    if (ctx.spawned_ptr == 0u) return NM_ERR_NOT_FOUND;
+
+    *out_handle = alloc_fx_handle(ctx.spawned_ptr, ctx.spawned_id);
+    return NM_OK;
+#else
+    (void)kRvaSpawnEffectEntity;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase5Services::world_effect_set_transform(
+    nm_effect_handle_t handle,
+    float              x,
+    float              y,
+    float              z,
+    float              rotation_rad,
+    float              scale) {
+    if (handle == 0u || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+        !std::isfinite(rotation_rad) || !std::isfinite(scale)) {
+        return NM_ERR_INVALID_ARG;
+    }
+    uint64_t entity_ptr = 0u;
+    if (!lookup_fx_handle(handle, &entity_ptr, nullptr)) {
+        return NM_ERR_NOT_FOUND;
+    }
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
+        return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    }
+    const float eff_scale = (scale > 0.0f) ? scale : 1.0f;
+    struct TransformCtx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        uint64_t      ent_ptr;
+        float         x, y, z, rot, scale;
+        nm_status_t   status = NM_ERR_NOT_FOUND;
+    } ctx{build_id_, image_base_, entity_ptr, x, y, z, rotation_rad, eff_scale, NM_ERR_NOT_FOUND};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<TransformCtx*>(raw);
+        auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(c->ent_ptr));
+        if (!ptr_readable_p5(ent, 0xA0u)) return -1;
+        void* pos = nullptr;
+        (void)read_mem_p5(ent, off_or_p5(c->bid, "world.entity.positioned", 0x98u), pos);
+        if (!pos) pos = call_get_component_p5_unguarded(c->bid, c->base, "components.get_positioned", ent);
+        if (!pos || !ptr_readable_p5(pos, 0x2C0u)) return -2;
+
+        float xy[2] = {c->x, c->y};
+        using SetXYFn = void(NM_CALL*)(void*, const float*);
+        using SetRotFn = void(NM_CALL*)(void*, float);
+        reinterpret_cast<SetXYFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, xy);
+        const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
+        std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->z, sizeof(float));
+        reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetRotation))(pos, c->rot);
+
+        // Scale on Render bounds is defensively guarded; live runtime probe should verify GPU particle propagation.
+        if (c->scale != 1.0f) {
+            void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", ent);
+            const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0xA8u);
+            if (render && ptr_readable_p5(render, bounds_off + 3u * sizeof(float))) {
+                float b[3]{};
+                std::memcpy(b, static_cast<uint8_t*>(render) + bounds_off, sizeof(b));
+                for (float& v : b) v *= c->scale;
+                std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
+            }
+        }
+        c->status = NM_OK;
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    return (st == NM_OK) ? ctx.status : st;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase5Services::world_effect_set_param(
+    nm_effect_handle_t handle,
+    const char*        name_utf8,
+    float              x,
+    float              y,
+    float              z,
+    float              w) {
+    if (handle == 0u || !name_utf8 || name_utf8[0] == '\0' ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(w)) {
+        return NM_ERR_INVALID_ARG;
+    }
+    if (!lookup_fx_handle(handle, nullptr, nullptr)) {
+        return NM_ERR_NOT_FOUND;
+    }
+    // Live .fxgraph custom_parameter material CB pointer chain requires runtime probe (see effect-handle-re.md §2.4).
+    // Fail cleanly with NM_ERR_NOT_SUPPORTED_ON_PLATFORM so callers can detect unavailability without crashing.
+    logger_logf("DEBUG", "[FX] SetParameter('%s', %.3f, %.3f, %.3f, %.3f) deferred: material CB chain pending runtime probe",
+                name_utf8, x, y, z, w);
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+}
+
+nm_status_t Phase5Services::world_effect_stop(
+    nm_effect_handle_t handle,
+    uint8_t            let_particles_finish) {
+    if (handle == 0u) return NM_ERR_INVALID_ARG;
+    uint64_t entity_ptr = 0u;
+    if (!release_fx_handle(handle, &entity_ptr, nullptr)) {
+        return NM_ERR_NOT_FOUND;
+    }
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
+        return NM_OK; // Handle cleanly untracked in synthetic/test mode
+    }
+    if (let_particles_finish != 0u) {
+        // Soft-stop emitter drain flag needs a runtime probe (see effect-handle-re.md §2.3);
+        // untrack the handle safely so it does not double-destroy on cleanup.
+        logger_logf("DEBUG", "[FX] Stop(handle=0x%llx, letParticlesFinish=1): untracked (soft-drain pending runtime probe)",
+                    static_cast<unsigned long long>(handle));
+        return NM_OK;
+    }
+    struct StopCtx {
+        uint64_t base;
+        uint64_t ent_ptr;
+    } ctx{image_base_, entity_ptr};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<StopCtx*>(raw);
+        destroy_effect_entity_unguarded(c->base, c->ent_ptr);
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    return invoke_guarded(fn, &ctx, &rc, &ex);
+#else
+    (void)let_particles_finish;
+    (void)entity_ptr;
+    return NM_OK;
+#endif
+}
+
+nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
+    if (!effect_path_utf8 || effect_path_utf8[0] == '\0') return NM_ERR_INVALID_ARG;
+    const std::string normalized = normalize_effect_path(effect_path_utf8);
+    if (normalized.empty() || !is_effect_asset_path(normalized)) {
+        return NM_ERR_INVALID_ARG;
+    }
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
+        return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    }
+    const std::wstring eff_w = utf8_to_wide_p5(normalized.c_str());
+    if (eff_w.empty()) return NM_ERR_INVALID_ARG;
+
+    struct PreloadCtx {
+        uint64_t       base;
+        const wchar_t* ptr;
+        uint64_t       len;
+        uint64_t       res_handle = 0u;
+    } ctx{image_base_, eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), 0u};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<PreloadCtx*>(raw);
+        using GetMgrFn = void*(NM_CALL*)();
+        using GetOrLoadFn = void*(NM_CALL*)(void*, WStringViewP5*, WStringViewP5*);
+        void* mgr = reinterpret_cast<GetMgrFn>(static_cast<uintptr_t>(c->base + kRvaEffectResMgrGet))();
+        if (!mgr) return -1;
+        WStringViewP5 path_view{c->ptr, c->len};
+        WStringViewP5 key_out{c->ptr, c->len};
+        void* h = reinterpret_cast<GetOrLoadFn>(static_cast<uintptr_t>(c->base + kRvaEffectResMgrGetOrLoad))(mgr, &key_out, &path_view);
+        if (!h) return -2;
+        c->res_handle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(h));
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc == -1) return NM_ERR_NOT_INITIALIZED;
+    if (rc == -2 || ctx.res_handle == 0u) return NM_ERR_NOT_FOUND;
+
+    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
+    g_preloaded_effect_handles.push_back(ctx.res_handle);
+    return NM_OK;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t Phase5Services::world_get_bone_world_position(
+    uint32_t    entity_id,
+    const char* bone_name_utf8,
+    float*      out_x,
+    float*      out_y,
+    float*      out_z) const {
+    if (!bone_name_utf8 || bone_name_utf8[0] == '\0' || !out_x || !out_y || !out_z) {
+        return NM_ERR_INVALID_ARG;
+    }
+    *out_x = 0.0f;
+    *out_y = 0.0f;
+    *out_z = 0.0f;
+
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
+        return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    }
+    const uint32_t bone_hash = hash_bone_name_murmur2(bone_name_utf8, std::strlen(bone_name_utf8));
+    struct BoneCtx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        uint32_t      entity_id;
+        uint32_t      bone_hash;
+        float         x = 0.0f, y = 0.0f, z = 0.0f;
+        nm_status_t   status = NM_ERR_NOT_FOUND;
+    } ctx{build_id_, image_base_, entity_id, bone_hash, 0.0f, 0.0f, 0.0f, NM_ERR_NOT_FOUND};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<BoneCtx*>(raw);
+        void* world = resolve_client_world_unguarded(c->bid, c->base);
+        if (!world) { c->status = NM_ERR_NOT_INITIALIZED; return -1; }
+        void* ent = resolve_entity_unguarded(c->bid, world, c->entity_id);
+        if (!ent) { c->status = NM_ERR_NOT_FOUND; return -2; }
+
+        using GetCompFn = void*(NM_CALL*)(void*);
+        auto get_animated = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(c->base + kRvaGetAnimated));
+        auto get_client_anim = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(c->base + kRvaGetClientAnimController));
+        auto get_anim_render = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(c->base + kRvaGetAnimatedRender));
+
+        void* anim_ent = ent;
+        void* animated = get_animated(ent);
+        void* child_ent = nullptr;
+        if (animated && read_mem_p5(animated, kOffAnimatedChildEntity, child_ent) && child_ent) {
+            anim_ent = child_ent;
+        }
+        void* ctrl = get_client_anim(anim_ent);
+        if (!ctrl && anim_ent != ent) {
+            anim_ent = ent;
+            ctrl = get_client_anim(ent);
+        }
+        if (!ctrl || !ptr_readable_p5(ctrl, kOffClientAnimCtrlSkeleton + sizeof(void*))) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -3;
+        }
+        void* skeleton = nullptr;
+        if (!read_mem_p5(ctrl, kOffClientAnimCtrlSkeleton, skeleton) || !skeleton) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -4;
+        }
+        void* render = get_anim_render(anim_ent);
+        if (!render && anim_ent != ent) {
+            render = get_anim_render(ent);
+        }
+        if (!render) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -5;
+        }
+
+        using FindBoneFn = int32_t(NM_CALL*)(void*, uint32_t);
+        using BoneCountFn = size_t(NM_CALL*)(void*);
+        using BoneWorldPosFn = float*(NM_CALL*)(void*, float*, uint32_t);
+
+        const int32_t bone_idx = reinterpret_cast<FindBoneFn>(static_cast<uintptr_t>(c->base + kRvaSkeletonFindBoneByHash))(skeleton, c->bone_hash);
+        if (bone_idx < 0) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -6;
+        }
+        const size_t bone_count = reinterpret_cast<BoneCountFn>(static_cast<uintptr_t>(c->base + kRvaSkeletonGetBoneCount))(skeleton);
+        if (static_cast<size_t>(bone_idx) >= bone_count) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -7;
+        }
+
+        float out_vec[3]{0.0f, 0.0f, 0.0f};
+        reinterpret_cast<BoneWorldPosFn>(static_cast<uintptr_t>(c->base + kRvaGetBoneWorldPosition))(ctrl, out_vec, static_cast<uint32_t>(bone_idx));
+        if (!std::isfinite(out_vec[0]) || !std::isfinite(out_vec[1]) || !std::isfinite(out_vec[2])) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -8;
+        }
+        c->x = out_vec[0];
+        c->y = out_vec[1];
+        c->z = out_vec[2];
+        c->status = NM_OK;
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (ctx.status != NM_OK) return ctx.status;
+    *out_x = ctx.x;
+    *out_y = ctx.y;
+    *out_z = ctx.z;
+    return NM_OK;
+#else
+    (void)entity_id;
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
 }
 
 } // namespace nativemods
