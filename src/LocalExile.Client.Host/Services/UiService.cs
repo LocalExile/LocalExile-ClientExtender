@@ -176,10 +176,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
         foreach (LiveNativeCustomInstance inst in snapshot)
         {
             // An earlier callback can remove a control or shut down the runtime.
-            lock (_gate)
-            {
-                if (!ReferenceEquals(_liveNativeInstances.GetValueOrDefault(inst.HostNode.NativeControlHandle), inst)) continue;
-            }
+            if (!IsLive(inst)) continue;
 
             try { inst.Behavior.OnFrame(deltaSeconds); }
             catch { }
@@ -259,6 +256,14 @@ public sealed class UiControlRegistry : IUiControlRegistry
         catch { }
     }
 
+    private bool IsLive(LiveNativeCustomInstance instance)
+    {
+        lock (_gate)
+        {
+            return ReferenceEquals(_liveNativeInstances.GetValueOrDefault(instance.HostNode.NativeControlHandle), instance);
+        }
+    }
+
     private void HandleNativePropertyChanged(nint nativeHandle, string propertyName, string value)
     {
         LiveNativeCustomInstance? inst;
@@ -278,6 +283,8 @@ public sealed class UiControlRegistry : IUiControlRegistry
         }
         catch
         {
+            // The first callback may have destroyed or replaced this instance before throwing.
+            if (!IsLive(inst)) return;
             try { inst.Behavior.OnPropertyChanged(propertyName, value); }
             catch { }
         }
