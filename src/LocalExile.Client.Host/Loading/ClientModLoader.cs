@@ -3488,7 +3488,7 @@ internal sealed class ScopedGameServices : IGameServices
 
     internal sealed class TrackedAudioService(AudioService inner) : IAudioService, IDisposable
     {
-        private readonly AudioService.PlaybackOwner _owner = new();
+        private readonly AudioService.PlaybackOwner _owner = new(inner);
 
         public int ActiveChannelCount => inner.ActiveChannelCount;
 

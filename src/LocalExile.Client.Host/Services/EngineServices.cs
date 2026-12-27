@@ -1506,11 +1506,10 @@ public sealed class AudioService : IAudioService
             {
                 lock (_state.Gate)
                 {
-                    // The loader detaches a mod before running its Unload callback.
-                    // It can still owe a stop when a different backend takes over.
-                    return _state.PlaysInFlight != 0 || _state.StoppingChannels.Count != 0 ||
-                        _state.LegacyVolumeDrains.Count != 0 ||
-                        _state.ActiveChannels.Values.Any(static channel => channel.Owner is not null);
+                    // The loader detaches a mod before running Unload. It can still
+                    // start a sound or owe a stop until its audio scope is disposed.
+                    return _state.LiveOwners != 0 || _state.PlaysInFlight != 0 ||
+                        _state.StoppingChannels.Count != 0 || _state.LegacyVolumeDrains.Count != 0;
                 }
             }
         }
@@ -1584,6 +1583,11 @@ public sealed class AudioService : IAudioService
     // each playback generation, including while a stop is in flight.
     internal sealed class PlaybackOwner
     {
+        public PlaybackOwner(AudioService service)
+        {
+            lock (service._gate) { service._playback.LiveOwners++; }
+        }
+
         public bool Unloaded;
     }
 
@@ -1624,6 +1628,7 @@ public sealed class AudioService : IAudioService
         // A tokenless write can land on a handle republished by another service.
         // Keep its latest publisher only until the last queued drain finishes.
         public readonly Dictionary<int, (AudioService Publisher, int Count)> LegacyVolumeDrains = [];
+        public int LiveOwners;
         public int PlaysInFlight;
         public readonly Lock Gate = new();
         public readonly Lock ListenerPushGate = new();
@@ -2187,6 +2192,8 @@ public sealed class AudioService : IAudioService
             handles = [.. _activeChannels.Where(pair => pair.Value.Owner == owner).Select(pair => pair.Key)];
         }
         foreach (int handle in handles) TryStopUnloadedChannel(handle, owner);
+        // Only release the session after any failed stops are visible to its next host.
+        lock (_gate) { _playback.LiveOwners--; }
     }
 
     private void TryStopUnloadedChannel(int handle, PlaybackOwner owner)
