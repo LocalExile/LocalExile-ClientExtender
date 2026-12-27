@@ -1631,6 +1631,7 @@ public sealed class AudioService : IAudioService
         public long LastListenerEpoch;
         public long ListenerClearGen;
         public bool HasLastListener;
+        public bool ListenerErrorReported;
         public float LastListenerPosX, LastListenerPosY, LastListenerPosZ;
         public float LastListenerFwdX, LastListenerFwdY, LastListenerFwdZ;
         public float LastListenerUpX, LastListenerUpY, LastListenerUpZ;
@@ -2334,7 +2335,7 @@ public sealed class AudioService : IAudioService
             : null;
         if (hasNative3d)
         {
-            PushNativeListener3d(camera, epoch, force: false);
+            PushNativeListener3d(camera, epoch, force: false, background: true);
         }
         List<(int Handle, long Generation)>? ended = null;
 
@@ -2725,7 +2726,7 @@ public sealed class AudioService : IAudioService
         return true;
     }
 
-    private void PushNativeListener3d(CameraState camera, long epoch, bool force)
+    private void PushNativeListener3d(CameraState camera, long epoch, bool force, bool background = false)
     {
         if (!camera.IsValid ||
             !float.IsFinite(camera.Position.X) || !float.IsFinite(camera.Position.Y) || !float.IsFinite(camera.Position.Z) ||
@@ -2806,11 +2807,33 @@ public sealed class AudioService : IAudioService
             clearGen = _playback.ListenerClearGen;
         }
 
-        // Invoke native P/Invoke outside locks so concurrent audio calls are never blocked.
-        if (bridge.SetAudioListener3d(px, py, pz, fx, fy, fz, ux, uy, uz))
+        // Keep retrying each frame even when a custom listener throws. Report
+        // the first background error until recovery and preserve direct call errors.
+        bool applied;
+        try
+        {
+            applied = bridge.SetAudioListener3d(px, py, pz, fx, fy, fz, ux, uy, uz);
+        }
+        catch (Exception ex)
+        {
+            bool report;
+            lock (_playback.ListenerPushGate)
+            {
+                _playback.HasLastListener = false;
+                _playback.ListenerClearGen++;
+                report = background && !_playback.ListenerErrorReported;
+                if (report) _playback.ListenerErrorReported = true;
+            }
+            if (!background) throw;
+            if (report) Console.Error.WriteLine($"Audio listener update failed ({ex.GetType().Name}): {ex.Message}");
+            return;
+        }
+
+        if (applied)
         {
             lock (_playback.ListenerPushGate)
             {
+                _playback.ListenerErrorReported = false;
                 if (clearGen == _playback.ListenerClearGen && epoch >= _playback.LastListenerEpoch)
                 {
                     _playback.HasLastListener = true;
