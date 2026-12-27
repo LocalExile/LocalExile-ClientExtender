@@ -1166,6 +1166,20 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     }
 }
 
+internal static class RegistrationCleanup
+{
+    internal static void DisposeAll(IDisposable[] subscriptions)
+    {
+        // A custom bridge can throw while unregistering. Keep tearing down
+        // the remaining registrations and services even when one fails.
+        foreach (var subscription in subscriptions)
+        {
+            try { subscription.Dispose(); }
+            catch (Exception) { }
+        }
+    }
+}
+
 /// <summary>
 /// Registry of custom GEAL built-in functions callable from <c>.ot</c> client scripts,
 /// wired live to 3.29 <c>geal.builtin_factory_table</c> when running on the native shim.
@@ -1255,7 +1269,7 @@ public sealed class GealBuiltinRegistry : IGealBuiltinRegistry
             _builtins.Clear();
         }
 
-        foreach (var subscription in subscriptions) subscription.Dispose();
+        RegistrationCleanup.DisposeAll(subscriptions);
     }
 
     /// <inheritdoc/>
@@ -3846,7 +3860,7 @@ public sealed class RulesetRegistry : IRulesetRegistry
             _rulesets.Clear();
         }
 
-        foreach (var subscription in subscriptions) subscription.Dispose();
+        RegistrationCleanup.DisposeAll(subscriptions);
     }
 
     /// <inheritdoc/>

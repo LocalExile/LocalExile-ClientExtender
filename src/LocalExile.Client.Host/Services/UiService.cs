@@ -109,7 +109,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
         }
 
         DestroyInstances(orphaned);
-        foreach (var subscription in subscriptions) subscription.Dispose();
+        RegistrationCleanup.DisposeAll(subscriptions);
     }
 
     private static void DestroyInstances(LiveNativeCustomInstance[] instances)
