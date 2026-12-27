@@ -3563,7 +3563,6 @@ internal sealed class ScopedGameServices : IGameServices
         private readonly List<(bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)> _lifecycleSubs = [];
         private readonly Lock _gate = new();
         private readonly Action<string>? _onAreaLeft;
-        private readonly Action<AreaEventArgs>? _onAreaEntered;
         private bool _disposed;
 
         public TrackedWorldService(
@@ -3578,10 +3577,9 @@ internal sealed class ScopedGameServices : IGameServices
             this.modId = modId;
             if (lifecycle is not null)
             {
+                // Clear only on AreaLeft; AreaEntered can fire after CurrentAreaId updates.
                 _onAreaLeft = _ => ClearOwnedEffects();
-                _onAreaEntered = _ => ClearOwnedEffects();
                 lifecycle.AreaLeft += _onAreaLeft;
-                lifecycle.AreaEntered += _onAreaEntered;
             }
         }
 
@@ -3762,16 +3760,9 @@ internal sealed class ScopedGameServices : IGameServices
                 _lifecycleSubs.Clear();
             }
 
-            if (_lifecycle is not null)
+            if (_lifecycle is not null && _onAreaLeft is not null)
             {
-                if (_onAreaLeft is not null)
-                {
-                    _lifecycle.AreaLeft -= _onAreaLeft;
-                }
-                if (_onAreaEntered is not null)
-                {
-                    _lifecycle.AreaEntered -= _onAreaEntered;
-                }
+                _lifecycle.AreaLeft -= _onAreaLeft;
             }
 
             foreach (var sub in subs)

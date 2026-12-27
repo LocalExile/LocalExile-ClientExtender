@@ -80,8 +80,40 @@ public sealed class LiveEffectsRuntimeTests
         Assert.True(h2.IsValid);
         Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
 
-        // Area change automatically cleans up live effect handles.
-        bridge.SimulateAreaLeft("Act1Town");
+        // AreaEntered must NOT wipe effects already spawned in the current area (live r9 race).
+        bridge.SimulateAreaEntered(
+            new AreaInfo("1_1_town", "Lioneye's Watch", 1, 1, 1, 0x0011, true, false, false, []));
+        Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
+
+        // AreaLeft automatically cleans up live effect handles.
+        bridge.SimulateAreaLeft("1_1_town");
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+    }
+
+    [Fact]
+    public void WorldService_Dispose_StopsActiveEffects_UnsubscribesAreaLeft_AndRejectsPlayEffect()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+
+        EffectHandle h1 = host.World.PlayEffect(
+            "Metadata/Effects/Beam.ao",
+            EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f)));
+        Assert.True(h1.IsValid);
+        Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
+
+        ((IDisposable)host.World).Dispose();
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+
+        // AreaLeft after dispose must not throw or touch disposed state.
+        bridge.SimulateAreaLeft("1_1_town");
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+
+        // Post-dispose PlayEffect returns Invalid and does not leak handles.
+        EffectHandle afterDispose = host.World.PlayEffect(
+            "Metadata/Effects/Beam.ao",
+            EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f)));
+        Assert.False(afterDispose.IsValid);
         Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
     }
 
@@ -199,8 +231,14 @@ public sealed class LiveEffectsRuntimeTests
         Assert.Equal(1, tracked.OwnedEffectCount);
         Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
 
-        // Area transition clears both WorldService active effects and TrackedWorldService owned set.
-        bridge.SimulateAreaLeft("Act1Town");
+        // AreaEntered must NOT clear owned effects already spawned in the current area.
+        bridge.SimulateAreaEntered(
+            new AreaInfo("1_1_town", "Lioneye's Watch", 1, 1, 1, 0x0011, true, false, false, []));
+        Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
+        Assert.Equal(1, tracked.OwnedEffectCount);
+
+        // AreaLeft clears both WorldService active effects and TrackedWorldService owned set.
+        bridge.SimulateAreaLeft("1_1_town");
         Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
         Assert.Equal(0, tracked.OwnedEffectCount);
 

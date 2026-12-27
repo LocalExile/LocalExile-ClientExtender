@@ -3428,32 +3428,36 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
 
     private readonly HashSet<EffectHandle> _activeEffects = [];
     private readonly Lock _effectsGate = new();
-    private int _areaHookState; // 0 = unhooked, 1 = hooking, 2 = hooked
+    private Action<string>? _onAreaLeft;
+    private int _areaHookState; // 0 = unhooked, 1 = hooking, 2 = hooked, 3 = disposed
 
     private void EnsureAreaCleanupHooked()
     {
-        if (Volatile.Read(ref _areaHookState) == 2) return;
+        if (Volatile.Read(ref _disposed)) return;
+        if (Volatile.Read(ref _areaHookState) >= 2) return;
         if (Interlocked.CompareExchange(ref _areaHookState, 1, 0) != 0) return;
 
         Action<string> onAreaLeft = _ => ClearActiveEffects();
-        Action<AreaEventArgs> onAreaEntered = _ => ClearActiveEffects();
-        bool leftSubscribed = false;
         try
         {
+            // Clear only on AreaLeft; AreaEntered can fire frames after CurrentAreaId
+            // becomes non-null and would wipe newly spawned current-area effects.
             lifecycle.AreaLeft += onAreaLeft;
-            leftSubscribed = true;
-            lifecycle.AreaEntered += onAreaEntered;
-            Volatile.Write(ref _areaHookState, 2);
+            _onAreaLeft = onAreaLeft;
+            if (Interlocked.CompareExchange(ref _areaHookState, 2, 1) != 1 ||
+                Volatile.Read(ref _disposed))
+            {
+                Action<string>? toRemove = Interlocked.Exchange(ref _onAreaLeft, null);
+                if (toRemove is not null)
+                {
+                    try { lifecycle.AreaLeft -= toRemove; }
+                    catch { }
+                }
+            }
         }
         catch
         {
-            if (leftSubscribed)
-            {
-                try { lifecycle.AreaLeft -= onAreaLeft; }
-                catch { }
-            }
-
-            Volatile.Write(ref _areaHookState, 0);
+            Interlocked.CompareExchange(ref _areaHookState, 0, 1);
             throw;
         }
     }
@@ -3479,11 +3483,26 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
     public EffectHandle PlayEffect(string path, EffectPlacement placement)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (Volatile.Read(ref _disposed)) return EffectHandle.Invalid;
         EnsureAreaCleanupHooked();
+        if (Volatile.Read(ref _disposed)) return EffectHandle.Invalid;
+
         EffectHandle handle = bridge.PlayEffect(path, placement);
         if (handle.IsValid)
         {
-            lock (_effectsGate) { _activeEffects.Add(handle); }
+            bool stopImmediately = false;
+            lock (_effectsGate)
+            {
+                if (Volatile.Read(ref _disposed)) stopImmediately = true;
+                else _activeEffects.Add(handle);
+            }
+
+            if (stopImmediately)
+            {
+                try { bridge.StopEffect(handle, letParticlesFinish: false); }
+                catch { }
+                return EffectHandle.Invalid;
+            }
         }
 
         return handle;
@@ -3739,13 +3758,22 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
                 return;
             }
 
-            _disposed = true;
+            Volatile.Write(ref _disposed, true);
             sub = _entityLifecycleSub;
             _entityLifecycleSub = null;
             _entitySpawned = null;
             _entityRemoved = null;
         }
 
+        Interlocked.Exchange(ref _areaHookState, 3);
+        Action<string>? onAreaLeft = Interlocked.Exchange(ref _onAreaLeft, null);
+        if (onAreaLeft is not null)
+        {
+            try { lifecycle.AreaLeft -= onAreaLeft; }
+            catch { }
+        }
+
+        ClearActiveEffects();
         sub?.Dispose();
     }
 

@@ -41,7 +41,11 @@ namespace nativemods {
 namespace {
 
 #if defined(_WIN32)
-void arm_shader_diag_hook(uint64_t image_base, HookEngine& hooks, std::vector<nm_hook_handle_t>& handles);
+void arm_shader_diag_hook(
+    nm_build_id_t build_id,
+    uint64_t image_base,
+    HookEngine& hooks,
+    std::vector<nm_hook_handle_t>& handles);
 void reset_shader_diag_hook() noexcept;
 #endif
 
@@ -1900,9 +1904,9 @@ void LiveEngineHooks::install_live_hooks(
                 ok_rs   ? "OK" : "SKIP",
                 ok_pump ? "OK" : "SKIP");
 
-    // 4. Shader & effect-graph error capture hook (Log::WriteMessage @ 0xdefbc0 on 3.29.3d)
+    // 4. Shader & effect-graph error capture hook (runtime.log_write_message)
     if (build_id == NM_BUILD_3_29_3D_328228) {
-        arm_shader_diag_hook(image_base, hooks, installed_handles_);
+        arm_shader_diag_hook(build_id, image_base, hooks, installed_handles_);
     }
 #else
     (void)hooks;
@@ -3822,6 +3826,20 @@ nm_shader_diag_callback_t               g_shader_diag_cb = nullptr;
 void*                                   g_shader_diag_ud = nullptr;
 std::atomic<bool>                       g_has_shader_diag_cb{false};
 std::atomic<uint32_t>                   g_shader_diag_active_calls{0u};
+std::atomic<uint32_t>                   g_shader_diag_cb_inflight{0u};
+thread_local bool                       g_in_shader_diag_cb = false;
+
+bool drain_shader_diag_callbacks(uint32_t timeout_ms) noexcept {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (g_shader_diag_cb_inflight.load(std::memory_order_acquire) != 0u) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::yield();
+    }
+    return true;
+}
 
 struct ShaderDiagActiveCallGuard {
     ShaderDiagActiveCallGuard() noexcept {
@@ -3896,10 +3914,6 @@ bool extract_shader_diag_utf16_pod(
 
 #if defined(_WIN32)
 thread_local bool                       g_in_shader_diag_detour = false;
-constexpr uint64_t kRvaLogWriteMessage = 0xdefbc0ull;
-// Verified 3.29.3d prologue @ RVA 0xdefbc0 (file offset 0xdeefc0, PE TS 0x6af26d5e):
-// 48 89 5c 24 08 (mov [rsp+8], rbx); 48 89 6c 24 10 (mov [rsp+10h], rbp)
-constexpr const char* kLogWriteMessagePrologueHex = "48895c240848896c2410";
 using LogWriteMessageFn = void(NM_CALL*)(
     uint32_t    category_hash,
     uint64_t    timestamp,
@@ -3970,34 +3984,31 @@ void NM_CALL detour_log_write_message(
 }
 
 void arm_shader_diag_hook(
+    nm_build_id_t build_id,
     uint64_t image_base,
     HookEngine& hooks,
     std::vector<nm_hook_handle_t>& handles) {
-    const uint64_t target = image_base + kRvaLogWriteMessage;
-    if (!ptr_readable_cached(reinterpret_cast<const void*>(static_cast<uintptr_t>(target)), 16)) {
-        logger_logf("INFO", "[FX] Log::WriteMessage hook skipped (unreadable @ +0x%llx)",
-                    static_cast<unsigned long long>(kRvaLogWriteMessage));
-        return;
-    }
-    nm_hook_handle_t h = NM_HOOK_INVALID;
-    const nm_status_t st = hooks.install_inline(
-        target,
-        kLogWriteMessagePrologueHex,
+    const bool ok = arm_live_hook(
+        build_id,
+        image_base,
+        hooks,
+        handles,
+        "runtime.log_write_message",
         reinterpret_cast<void*>(&detour_log_write_message),
-        g_orig_log_write_message.slot(),
-        &h);
-    if (st == NM_OK && h != NM_HOOK_INVALID) {
-        handles.push_back(h);
-        logger_logf("INFO", "[FX] Armed Log::WriteMessage shader/graph error capture hook (OK)");
-    } else {
-        logger_logf("INFO",
-                    "[FX] Log::WriteMessage shader/graph error capture hook skipped (status=%d)",
-                    static_cast<int>(st));
-    }
+        g_orig_log_write_message);
+    logger_logf(
+        "INFO",
+        "[FX] Armed Log::WriteMessage shader/graph error capture hook (%s)",
+        ok ? "OK" : "SKIP");
 }
 
 void reset_shader_diag_hook() noexcept {
-    (void)LiveEngineHooks::drain_shader_diag_calls(500u);
+    if (!LiveEngineHooks::drain_shader_diag_calls(500u)) {
+        logger_logf(
+            "WARN",
+            "[FX] Log::WriteMessage detour still active after 500ms drain; keeping trampoline");
+        return;
+    }
     g_orig_log_write_message.reset();
 }
 #endif
@@ -4007,10 +4018,15 @@ void reset_shader_diag_hook() noexcept {
 nm_status_t LiveEngineHooks::set_shader_diag_callback(
     nm_shader_diag_callback_t cb,
     void* user_data) {
-    std::lock_guard<std::mutex> lock(g_shader_diag_mutex);
-    g_shader_diag_cb = cb;
-    g_shader_diag_ud = cb ? user_data : nullptr;
-    g_has_shader_diag_cb.store(cb != nullptr, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(g_shader_diag_mutex);
+        g_shader_diag_cb = cb;
+        g_shader_diag_ud = cb ? user_data : nullptr;
+        g_has_shader_diag_cb.store(cb != nullptr, std::memory_order_release);
+    }
+    if (!cb && !g_in_shader_diag_cb) {
+        (void)drain_shader_diag_callbacks(500u);
+    }
     return NM_OK;
 }
 
@@ -4075,10 +4091,22 @@ void LiveEngineHooks::dispatch_shader_diag_message(
         std::lock_guard<std::mutex> lock(g_shader_diag_mutex);
         cb = g_shader_diag_cb;
         ud = g_shader_diag_ud;
+        if (cb) {
+            g_shader_diag_cb_inflight.fetch_add(1u, std::memory_order_acq_rel);
+        }
     }
-    if (cb) {
-        cb(category_hash, level, message_utf8, ud);
-    }
+    if (!cb) return;
+    struct InflightGuard {
+        bool prev;
+        InflightGuard() noexcept : prev(g_in_shader_diag_cb) { g_in_shader_diag_cb = true; }
+        ~InflightGuard() noexcept {
+            g_in_shader_diag_cb = prev;
+            g_shader_diag_cb_inflight.fetch_sub(1u, std::memory_order_release);
+        }
+        InflightGuard(const InflightGuard&) = delete;
+        InflightGuard& operator=(const InflightGuard&) = delete;
+    } guard;
+    cb(category_hash, level, message_utf8, ud);
 }
 
 } // namespace nativemods

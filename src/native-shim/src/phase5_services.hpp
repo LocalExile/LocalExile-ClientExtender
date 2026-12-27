@@ -91,6 +91,10 @@ public:
         float  offset,
         float* out_coord) noexcept;
     static int32_t  world_coord_to_grid_clamped(float world_coord) noexcept;
+    static bool     scale_bounds_finite(
+        const float base_bounds[3],
+        float       scale,
+        float       out_bounds[3]) noexcept;
     static bool     safe_decrement_res_refcount_for_tests(int32_t* refcount) noexcept;
     nm_effect_handle_t register_effect_handle_for_tests(uint64_t entity_ptr, uint32_t entity_id);
     bool lookup_effect_handle_for_tests(

@@ -1362,7 +1362,7 @@ public sealed class ClientHostRuntime : IDisposable
 
     private void HandleShaderDiagnostic(uint categoryHash, uint level, string message)
     {
-        if (string.IsNullOrWhiteSpace(message))
+        if (Volatile.Read(ref _disposed) || string.IsNullOrWhiteSpace(message))
         {
             return;
         }

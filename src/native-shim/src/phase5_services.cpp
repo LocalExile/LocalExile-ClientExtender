@@ -1626,6 +1626,9 @@ void destroy_effect_entity_unguarded(
     destroy_effect_entity_raw_unguarded(bid, base, entity_ptr);
 }
 
+// Releases one caller-owned ResourceHandle+0x3C reference returned by
+// world.effect_res_mgr_get_or_load (3.29.3d RVA 0xd264c0; verified at 0xd26682:
+// `lock inc dword ptr [rax+3Ch]` unconditionally increments +0x3C before return).
 void release_res_handle_ref(uint64_t handle_ptr) {
     if (handle_ptr == 0u) return;
     auto* h = reinterpret_cast<int32_t*>(
@@ -1698,6 +1701,21 @@ int32_t Phase5Services::world_coord_to_grid_clamped(float world_coord) noexcept 
     if (scaled <= kMinI32) return std::numeric_limits<int32_t>::min();
     if (scaled >= kMaxI32) return std::numeric_limits<int32_t>::max();
     return static_cast<int32_t>(std::llround(scaled));
+}
+
+bool Phase5Services::scale_bounds_finite(
+    const float base_bounds[3],
+    float       scale,
+    float       out_bounds[3]) noexcept {
+    if (!base_bounds || !out_bounds || !std::isfinite(scale)) return false;
+    float b[3];
+    for (size_t i = 0u; i < 3u; ++i) {
+        if (!std::isfinite(base_bounds[i])) return false;
+        b[i] = base_bounds[i] * scale;
+        if (!std::isfinite(b[i])) return false;
+    }
+    std::memcpy(out_bounds, b, sizeof(b));
+    return true;
 }
 
 bool Phase5Services::safe_decrement_res_refcount_for_tests(int32_t* refcount) noexcept {
@@ -2196,12 +2214,10 @@ nm_status_t Phase5Services::world_play_effect_ex(
                 if (c->scale != 1.0f &&
                     ptr_writable(
                         static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
-                    float b[3]{
-                        c->base_bounds[0] * c->scale,
-                        c->base_bounds[1] * c->scale,
-                        c->base_bounds[2] * c->scale,
-                    };
-                    std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
+                    float b[3];
+                    if (Phase5Services::scale_bounds_finite(c->base_bounds, c->scale, b)) {
+                        std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
+                    }
                 }
             }
         }
@@ -2295,6 +2311,12 @@ nm_status_t Phase5Services::world_effect_set_transform(
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
     const float eff_scale = (scale > 0.0f) ? scale : 1.0f;
+    if (has_base_bounds) {
+        float scaled_check[3];
+        if (!scale_bounds_finite(base_bounds, eff_scale, scaled_check)) {
+            return NM_ERR_INVALID_ARG;
+        }
+    }
     struct TransformCtx {
         nm_build_id_t bid;
         uint64_t      base;
@@ -2363,11 +2385,11 @@ nm_status_t Phase5Services::world_effect_set_transform(
                 c->captured_base_bounds = true;
             }
             if (ptr_writable(static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
-                float b[3]{
-                    c->base_bounds[0] * c->scale,
-                    c->base_bounds[1] * c->scale,
-                    c->base_bounds[2] * c->scale,
-                };
+                float b[3];
+                if (!Phase5Services::scale_bounds_finite(c->base_bounds, c->scale, b)) {
+                    c->status = NM_ERR_INVALID_ARG;
+                    return 0;
+                }
                 std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
             }
         }
@@ -2538,6 +2560,9 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
             tracked = true;
         }
     }
+    // EffectResMgr::GetOrLoad (3.29.3d 0xd264c0) increments ResourceHandle+0x3C at 0xd26682
+    // (`lock inc dword ptr [rax+3Ch]`), returning a caller-owned reference. Release duplicate
+    // or over-cap handles immediately and release tracked handles 1:1 in clear_effect_handles().
     if (!tracked) {
         auto release_dup_fn = [](void* raw) -> int64_t {
             release_res_handle_ref(*static_cast<const uint64_t*>(raw));

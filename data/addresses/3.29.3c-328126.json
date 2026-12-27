@@ -1720,6 +1720,19 @@
       "source": "Game.exe 3.29.3d static disassembly (0x140134810)"
     },
     {
+      "name": "runtime.log_write_message",
+      "category": "runtime",
+      "kind": "code",
+      "rva": "0xdefbc0",
+      "va": "0x140defbc0",
+      "expectedBytes": "48895c240848896c2410488974241857",
+      "status": "unverified",
+      "callingConvention": "win64",
+      "signature": "void Log::WriteMessage(uint32_t categoryHash, uint64_t timestamp, uint32_t threadId, uint32_t level, uint8_t flag0, uint64_t arg5, const std::wstring* message)",
+      "notes": "Engine log writer hooked for shader and effect-graph compilation diagnostics.",
+      "source": "Live Effects Phase 2 RE"
+    },
+    {
       "name": "ui.control_set_position",
       "category": "ui",
       "kind": "code",

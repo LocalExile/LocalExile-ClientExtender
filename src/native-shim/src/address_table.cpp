@@ -24,7 +24,7 @@ constexpr std::array<BuildDescriptor, 3> kKnownBuilds = {{
     {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228, 0x6af26d5eu, 0x45d6fe8ull},
 }};
 
-constexpr std::array<EmbeddedSymbol, 621> kSymbols3293d = {{
+constexpr std::array<EmbeddedSymbol, 622> kSymbols3293d = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -156,6 +156,7 @@ constexpr std::array<EmbeddedSymbol, 621> kSymbols3293d = {{
     {"files.hot_reload_singleton",         "files",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x10062a0ull,  "4883ec2865488b042558000000b91000"},
     {"runtime.wstring_destroy",            "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0134500ull,  "40534883ec20488b5118488bd94883fa"},
     {"runtime.string_destroy",             "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0134810ull,  "40534883ec20488b5118488bd94883fa"},
+    {"runtime.log_write_message",          "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0defbc0ull,  "48895c240848896c2410488974241857"},
     {"ui.control_set_position",            "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18b1080ull,  "48895c240848896c2410488974241857"},
     {"ui.control_set_size",                "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1906a30ull,  "4883ec380f2e89680200004c8bc97509"},
     {"ui.control_get_abs_pos",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18b1250ull,  "405356574883ec20488bb9e001000048"},
@@ -648,7 +649,7 @@ constexpr std::array<EmbeddedSymbol, 621> kSymbols3293d = {{
     {"ui.dat_ref_state",                   "ui",           NM_SYM_DATA,         NM_SYM_STATUS_LIVE_VERIFIED,    0x3a6b028ull,  nullptr},
 }};
 
-constexpr std::array<EmbeddedSymbol, 621> kSymbols3293c327984 = {{
+constexpr std::array<EmbeddedSymbol, 622> kSymbols3293c327984 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -780,6 +781,7 @@ constexpr std::array<EmbeddedSymbol, 621> kSymbols3293c327984 = {{
     {"files.hot_reload_singleton",         "files",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x10062a0ull,  "4883ec2865488b042558000000b91000"},
     {"runtime.wstring_destroy",            "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0134500ull,  "40534883ec20488b5118488bd94883fa"},
     {"runtime.string_destroy",             "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0134810ull,  "40534883ec20488b5118488bd94883fa"},
+    {"runtime.log_write_message",          "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c240848896c2410488974241857"},
     {"ui.control_set_position",            "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18b1080ull,  "48895c240848896c2410488974241857"},
     {"ui.control_set_size",                "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1906a30ull,  "4883ec380f2e89680200004c8bc97509"},
     {"ui.control_get_abs_pos",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18b1250ull,  "405356574883ec20488bb9e001000048"},
@@ -1272,7 +1274,7 @@ constexpr std::array<EmbeddedSymbol, 621> kSymbols3293c327984 = {{
     {"ui.dat_ref_state",                   "ui",           NM_SYM_DATA,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
 }};
 
-constexpr std::array<EmbeddedSymbol, 621> kSymbols3293c328126 = {{
+constexpr std::array<EmbeddedSymbol, 622> kSymbols3293c328126 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -1404,6 +1406,7 @@ constexpr std::array<EmbeddedSymbol, 621> kSymbols3293c328126 = {{
     {"files.hot_reload_singleton",         "files",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x10062a0ull,  "4883ec2865488b042558000000b91000"},
     {"runtime.wstring_destroy",            "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0134500ull,  "40534883ec20488b5118488bd94883fa"},
     {"runtime.string_destroy",             "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0134810ull,  "40534883ec20488b5118488bd94883fa"},
+    {"runtime.log_write_message",          "runtime",      NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c240848896c2410488974241857"},
     {"ui.control_set_position",            "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18b1080ull,  "48895c240848896c2410488974241857"},
     {"ui.control_set_size",                "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1906a30ull,  "4883ec380f2e89680200004c8bc97509"},
     {"ui.control_get_abs_pos",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x18b1250ull,  "405356574883ec20488bb9e001000048"},
