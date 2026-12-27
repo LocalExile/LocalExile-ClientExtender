@@ -94,8 +94,8 @@ public interface IAudioService
     }
 
     /// <summary>
-    /// Updates (or attaches) the 3D world coordinate and attenuation radius of an active audio channel,
-    /// immediately re-evaluating its distance-attenuated gain against the live camera/listener position.
+    /// Sets or updates the 3D position and attenuation radius of an active channel owned by this mod.
+    /// The host immediately recalculates gain based on listener distance. It ignores changes to other channels.
     /// </summary>
     /// <param name="channel">Active channel handle.</param>
     /// <param name="x">New world X coordinate.</param>
@@ -104,10 +104,13 @@ public interface IAudioService
     /// <param name="maxDistance">Maximum audible distance in world units.</param>
     void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance = 1200f) { }
 
-    /// <summary>Updates the linear volume (0.0 to 1.0) of an active audio channel.</summary>
+    /// <summary>
+    /// Updates the linear volume (0.0 to 1.0) of an active channel owned by this mod.
+    /// The host ignores changes to other channels.
+    /// </summary>
     void SetChannelVolume(int channelHandle, float volume) { }
 
-    /// <summary>Returns <c>true</c> while the specified audio channel is actively playing.</summary>
+    /// <summary>Returns <c>true</c> while the channel is playing, even if another mod owns it.</summary>
     bool IsChannelPlaying(int channelHandle) => false;
 
     /// <summary>
