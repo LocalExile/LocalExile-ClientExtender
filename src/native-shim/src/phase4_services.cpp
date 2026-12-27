@@ -136,7 +136,9 @@ struct CustomUiKindSlot {
     std::wstring                     kind_w;
     bool                             installed_in_live_map = false;
     bool                             unlinking = false;
+    size_t                           node_alignment = 0;
     void*                            detached_node = nullptr;
+    bool                             key_pending = false;
     nm_custom_ui_control_callbacks_t callbacks{};
     void*                            user_data = nullptr;
 };
@@ -780,12 +782,14 @@ void init_msvc_ws_unguarded(nm_build_id_t bid, uint64_t base, MsvcWString& ws, c
     }
 }
 
-void destroy_msvc_ws_unguarded(nm_build_id_t bid, uint64_t base, MsvcWString& ws) {
+bool destroy_msvc_ws_unguarded(nm_build_id_t bid, uint64_t base, MsvcWString& ws) {
     const uint64_t dtor = sym_addr_p4(bid, base, "runtime.wstring_destroy");
     if (dtor != 0) {
         using DtorFn = void(NM_CALL*)(void*);
         reinterpret_cast<DtorFn>(static_cast<uintptr_t>(dtor))(&ws);
+        return true;
     }
+    return ws.cap < 8u;
 }
 
 void attach_child_unguarded(nm_build_id_t bid, uint64_t base, void* parent, void* child) {
@@ -4974,6 +4978,7 @@ nm_status_t Phase4Services::ui_register_custom_control_kind(
                 size_t        slot_idx;
                 uint64_t      gen;
                 int32_t       conflict = 0;
+                size_t        node_alignment = 0;
             } rctx{build_id_, image_base_, get_map, idx_fn, kind_w, chosen_idx, gen, 0};
 
             auto fn = [](void* raw) -> int64_t {
@@ -4997,6 +5002,14 @@ nm_status_t Phase4Services::ui_register_custom_control_kind(
                         return -3;
                     }
                 }
+                // Save the allocation's alignment while publishing the factory. The
+                // allocator rechecks it at release, even if the header later changes.
+                const auto* node = reinterpret_cast<const uint8_t*>(fn_slot) - 0x40u;
+                const auto* hdr = reinterpret_cast<const nm_game_alloc_header_t*>(node) - 1;
+                const uint8_t shift = hdr->log2_align;
+                if (shift < 4 || shift > 12) return -2;
+                c->node_alignment = size_t{1} << shift;
+                if (reinterpret_cast<uintptr_t>(node) % c->node_alignment != 0) return -2;
                 auto* impl = reinterpret_cast<CustomUiFuncImpl*>(fn_slot->storage);
                 impl->vtable = g_custom_ui_impl_vtable;
                 impl->slot_index = static_cast<uint64_t>(c->slot_idx);
@@ -5018,6 +5031,7 @@ nm_status_t Phase4Services::ui_register_custom_control_kind(
                 return rctx.conflict ? NM_ERR_ALREADY_EXISTS : NM_ERR_GAME_EXCEPTION;
             }
             std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
+            g_custom_ui_slots[chosen_idx].node_alignment = rctx.node_alignment;
             g_custom_ui_slots[chosen_idx].installed_in_live_map = true;
         }
     }
@@ -5054,15 +5068,23 @@ nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
                 const wchar_t* kind_w;
                 GameAllocator* alloc;
                 size_t         slot_idx;
+                size_t         alignment;
                 void*          detached;
-            } uctx{build_id_, image_base_, get_map, slot.kind_w.c_str(), allocator_, i, slot.detached_node};
+                bool           key_pending;
+            } uctx{build_id_, image_base_, get_map, slot.kind_w.c_str(), allocator_, i,
+                   slot.node_alignment, slot.detached_node, slot.key_pending};
 
             auto fn = [](void* raw) -> int64_t {
                 auto* c = static_cast<UnlinkCtx*>(raw);
-                // Once unlinked the node is no longer discoverable in the map.
-                // Retry just its allocation, never the key destructor or a replacement factory.
+                // The detached node owns its key until destruction returns. A later
+                // allocation failure must retry only the free, never a replacement key.
                 auto release = [c]() -> int64_t {
-                    if (!c->alloc || c->alloc->free(c->detached, 16u) != NM_OK) return -1;
+                    if (c->key_pending) {
+                        auto* key = reinterpret_cast<MsvcWString*>(static_cast<uint8_t*>(c->detached) + 0x20u);
+                        if (!destroy_msvc_ws_unguarded(c->bid, c->base, *key)) return -1;
+                        c->key_pending = false;
+                    }
+                    if (!c->alloc || c->alloc->free(c->detached, c->alignment) != NM_OK) return -1;
                     c->detached = nullptr;
                     return 0;
                 };
@@ -5094,8 +5116,7 @@ nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
                 if (!impl || impl->vtable != g_custom_ui_impl_vtable || impl->slot_index != c->slot_idx) return 0;
                 if (!Phase4Services::rb_tree_unlink_node(tree, found)) return -1;
                 c->detached = found;
-                auto* key = reinterpret_cast<MsvcWString*>(reinterpret_cast<uint8_t*>(found) + 0x20u);
-                destroy_msvc_ws_unguarded(c->bid, c->base, *key);
+                c->key_pending = true;
                 return release();
             };
             // The map getter and allocator may reenter. The handle keeps kind_w
@@ -5107,6 +5128,7 @@ nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
             lock.lock();
             slot.unlinking = false;
             slot.detached_node = uctx.detached;
+            slot.key_pending = uctx.key_pending;
             if (st != NM_OK || rc != 0) return NM_ERR_GAME_EXCEPTION;
         }
 #endif
