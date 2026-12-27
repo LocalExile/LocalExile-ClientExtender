@@ -3259,7 +3259,11 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     }
 
     private ulong _nextSimulatedEffectHandle = 1;
-    private readonly Dictionary<ulong, (string Path, EffectPlacement Placement, Dictionary<string, (float X, float Y, float Z, float W)> Params)> _simulatedLiveEffects = [];
+    private readonly Dictionary<
+        ulong,
+        (string Path, EffectPlacement Placement,
+            Dictionary<string, (float X, float Y, float Z, float W)> Params)>
+        _simulatedLiveEffects = [];
     private readonly HashSet<string> _preloadedEffects = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(uint EntityId, string BoneName), WorldPosition3D> _simulatedBones = [];
     private Action<uint, uint, string>? _shaderDiagCallback;
@@ -3288,19 +3292,28 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     public EffectHandle PlayEffect(string effectPath, EffectPlacement placement)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(effectPath);
+        WorldPosition3D pos = placement.WorldPosition ?? placement.Offset;
+        if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || !float.IsFinite(pos.Z) ||
+            !float.IsFinite(placement.RotationRadians) || !float.IsFinite(placement.Scale))
+        {
+            return EffectHandle.Invalid;
+        }
+
         lock (_gate)
         {
             ulong h = _nextSimulatedEffectHandle++;
-            _simulatedLiveEffects[h] = (effectPath, placement, new Dictionary<string, (float, float, float, float)>(StringComparer.Ordinal));
+            var p = new Dictionary<string, (float, float, float, float)>(StringComparer.Ordinal);
+            _simulatedLiveEffects[h] = (effectPath, placement, p);
             return new EffectHandle(h);
         }
     }
 
     /// <inheritdoc/>
-    public bool SetEffectTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
+    public bool SetEffectTransform(
+        EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
     {
-        if (!effect.IsValid || !float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z) ||
-            !float.IsFinite(rotationRadians) || !float.IsFinite(scale))
+        if (!effect.IsValid || !float.IsFinite(position.X) || !float.IsFinite(position.Y) ||
+            !float.IsFinite(position.Z) || !float.IsFinite(rotationRadians) || !float.IsFinite(scale))
         {
             return false;
         }
@@ -3308,16 +3321,27 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         lock (_gate)
         {
             if (!_simulatedLiveEffects.TryGetValue(effect.Value, out var entry)) return false;
-            entry.Placement = entry.Placement with { WorldPosition = position, RotationRadians = rotationRadians, Scale = scale > 0f ? scale : 1f };
+            entry.Placement = entry.Placement with
+            {
+                WorldPosition = position,
+                RotationRadians = rotationRadians,
+                Scale = scale > 0f ? scale : 1f,
+            };
             _simulatedLiveEffects[effect.Value] = entry;
             return true;
         }
     }
 
     /// <inheritdoc/>
-    public bool SetEffectParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
+    public bool SetEffectParameter(
+        EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
     {
-        if (!effect.IsValid || string.IsNullOrWhiteSpace(name)) return false;
+        if (!effect.IsValid || string.IsNullOrWhiteSpace(name) ||
+            !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) || !float.IsFinite(w))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             if (!_simulatedLiveEffects.TryGetValue(effect.Value, out var entry)) return false;

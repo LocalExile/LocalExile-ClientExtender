@@ -1869,7 +1869,8 @@ public unsafe struct NmAbiTable
     public delegate* unmanaged[Cdecl]<ulong, byte*, float, float, float, float, NmStatus> WorldEffectSetParam;
     public delegate* unmanaged[Cdecl]<ulong, byte, NmStatus> WorldEffectStop;
     public delegate* unmanaged[Cdecl]<byte*, NmStatus> WorldPreloadEffect;
-    public delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<uint, uint, byte*, void*, void>, void*, NmStatus> SetShaderDiagCallback;
+    public delegate* unmanaged[Cdecl]<
+        delegate* unmanaged[Cdecl]<uint, uint, byte*, void*, void>, void*, NmStatus> SetShaderDiagCallback;
     public delegate* unmanaged[Cdecl]<uint, byte*, float*, float*, float*, NmStatus> WorldGetBoneWorldPosition;
 }
 

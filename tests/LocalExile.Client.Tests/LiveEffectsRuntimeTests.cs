@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using LocalExile.Client.AssetPipeline.Mesh;
 using LocalExile.Client.Host;
+using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Engine;
@@ -37,13 +38,15 @@ public sealed class LiveEffectsRuntimeTests
         Assert.False(EffectHandle.Invalid.IsValid);
         Assert.True(new EffectHandle(42).IsValid);
 
-        var worldPt = EffectPlacement.AtWorldPoint(new WorldPosition3D(10f, 20f, 30f), rotationRadians: 1.5f, scale: 2f);
+        var worldPt = EffectPlacement.AtWorldPoint(
+            new WorldPosition3D(10f, 20f, 30f), rotationRadians: 1.5f, scale: 2f);
         Assert.Equal(new WorldPosition3D(10f, 20f, 30f), worldPt.WorldPosition);
         Assert.Null(worldPt.EntityId);
         Assert.Equal(1.5f, worldPt.RotationRadians);
         Assert.Equal(2f, worldPt.Scale);
 
-        var entityPt = EffectPlacement.AtEntity(entityId: 77, boneName: "head", offset: new WorldPosition3D(0f, 0f, 5f));
+        var entityPt = EffectPlacement.AtEntity(
+            entityId: 77, boneName: "head", offset: new WorldPosition3D(0f, 0f, 5f));
         Assert.Null(entityPt.WorldPosition);
         Assert.Equal(77u, entityPt.EntityId);
         Assert.Equal("head", entityPt.BoneName);
@@ -59,7 +62,9 @@ public sealed class LiveEffectsRuntimeTests
         Assert.True(host.World.PreloadEffect("Metadata/Effects/BossBeam.ao"));
         Assert.True(bridge.IsEffectPreloaded("Metadata/Effects/BossBeam.ao"));
 
-        EffectHandle h1 = host.World.PlayEffect("Metadata/Effects/BossBeam.ao", EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f)));
+        EffectHandle h1 = host.World.PlayEffect(
+            "Metadata/Effects/BossBeam.ao",
+            EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f)));
         Assert.True(h1.IsValid);
         Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
 
@@ -127,7 +132,8 @@ public sealed class LiveEffectsRuntimeTests
             LogSink = (lvl, cat, msg) => logs.Add((lvl, cat, msg)),
         });
 
-        bridge.SimulateShaderDiagnostic(0x13CB2F72u, 1u, "Failed to create effect graph node \"TestNode\" in graph \"MyMod.fxgraph\"");
+        bridge.SimulateShaderDiagnostic(
+            0x13CB2F72u, 1u, "Failed to create effect graph node \"TestNode\" in graph \"MyMod.fxgraph\"");
         bridge.SimulateShaderDiagnostic(0x8299791Fu, 2u, "[DXC] Shader compiled with errors: bad token");
 
         Assert.Contains(logs, l => l.Level == "WARN" && l.Message.Contains("Failed to create effect graph node"));
@@ -147,5 +153,70 @@ public sealed class LiveEffectsRuntimeTests
 
         AstBone[] bones256 = Enumerable.Range(0, 256).Select(MakeBone).ToArray();
         Assert.Throws<ArgumentException>(() => PoeAstWriter.WriteV7(bones256, [MakeClip()]));
+    }
+
+    [Fact]
+    public void SimulatedNativeBridge_RejectsNonFiniteFloatsInPlayTransformAndParam()
+    {
+        using var bridge = new SimulatedNativeBridge();
+
+        Assert.False(bridge.PlayEffect(
+            "Metadata/Effects/Test.ao",
+            EffectPlacement.AtWorldPoint(new WorldPosition3D(float.NaN, 0f, 0f))).IsValid);
+        Assert.False(bridge.PlayEffect(
+            "Metadata/Effects/Test.ao",
+            EffectPlacement.AtWorldPoint(
+                new WorldPosition3D(0f, 0f, 0f), rotationRadians: float.PositiveInfinity)).IsValid);
+        Assert.False(bridge.PlayEffect(
+            "Metadata/Effects/Test.ao",
+            EffectPlacement.AtWorldPoint(
+                new WorldPosition3D(0f, 0f, 0f), scale: float.NaN)).IsValid);
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+
+        EffectHandle valid = bridge.PlayEffect(
+            "Metadata/Effects/Test.ao",
+            EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f)));
+        Assert.True(valid.IsValid);
+
+        Assert.False(bridge.SetEffectTransform(
+            valid, new WorldPosition3D(float.PositiveInfinity, 0f, 0f), 0f, 1f));
+        Assert.False(bridge.SetEffectParameter(valid, "Intensity", float.NaN));
+        Assert.False(bridge.SetEffectParameter(valid, "Color", 1f, float.PositiveInfinity, 0f, 1f));
+        Assert.True(bridge.SetEffectParameter(valid, "Color", 1f, 0.5f, 0f, 1f));
+    }
+
+    [Fact]
+    public void TrackedWorldService_DisposePreventsEffectLeak_AndAreaChangeClearsOwned()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        using var tracked = new ScopedGameServices.TrackedWorldService(
+            host.World, host.Lifecycle, loader: null, modId: "test-mod");
+
+        EffectHandle h1 = tracked.PlayEffect(
+            "Metadata/Effects/Aura.epk", EffectPlacement.AtEntity(0));
+        Assert.True(h1.IsValid);
+        Assert.Equal(1, tracked.OwnedEffectCount);
+        Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
+
+        // Area transition clears both WorldService active effects and TrackedWorldService owned set.
+        bridge.SimulateAreaLeft("Act1Town");
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+        Assert.Equal(0, tracked.OwnedEffectCount);
+
+        // Spawn another effect, then dispose: effect is stopped and subsequent PlayEffect returns Invalid.
+        EffectHandle h2 = tracked.PlayEffect(
+            "Metadata/Effects/Beam.ao", EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f)));
+        Assert.True(h2.IsValid);
+        Assert.Equal(1, tracked.OwnedEffectCount);
+
+        tracked.Dispose();
+        Assert.Equal(0, tracked.OwnedEffectCount);
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+
+        EffectHandle afterDispose = tracked.PlayEffect(
+            "Metadata/Effects/Beam.ao", EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f)));
+        Assert.False(afterDispose.IsValid);
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
     }
 }

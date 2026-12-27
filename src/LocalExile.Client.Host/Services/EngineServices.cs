@@ -3428,17 +3428,33 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
 
     private readonly HashSet<EffectHandle> _activeEffects = [];
     private readonly Lock _effectsGate = new();
-    private volatile bool _areaHooked;
+    private int _areaHookState; // 0 = unhooked, 1 = hooking, 2 = hooked
 
     private void EnsureAreaCleanupHooked()
     {
-        if (_areaHooked) return;
-        lock (_effectsGate)
+        if (Volatile.Read(ref _areaHookState) == 2) return;
+        if (Interlocked.CompareExchange(ref _areaHookState, 1, 0) != 0) return;
+
+        Action<string> onAreaLeft = _ => ClearActiveEffects();
+        Action<AreaEventArgs> onAreaEntered = _ => ClearActiveEffects();
+        bool leftSubscribed = false;
+        try
         {
-            if (_areaHooked) return;
-            _areaHooked = true;
-            lifecycle.AreaLeft += _ => ClearActiveEffects();
-            lifecycle.AreaEntered += _ => ClearActiveEffects();
+            lifecycle.AreaLeft += onAreaLeft;
+            leftSubscribed = true;
+            lifecycle.AreaEntered += onAreaEntered;
+            Volatile.Write(ref _areaHookState, 2);
+        }
+        catch
+        {
+            if (leftSubscribed)
+            {
+                try { lifecycle.AreaLeft -= onAreaLeft; }
+                catch { }
+            }
+
+            Volatile.Write(ref _areaHookState, 0);
+            throw;
         }
     }
 

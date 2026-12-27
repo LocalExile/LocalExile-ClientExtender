@@ -80,10 +80,10 @@ public sealed class RealAddressLibraryIntegrationTests
             Assert.True(lib.MatchesExecutableSha256(expectedSha));
             Assert.False(lib.MatchesExecutableSha256(otherSha));
 
-            Assert.Equal(612, lib.Entries.Count);
+            Assert.Equal(621, lib.Entries.Count);
             AddressEntry[] unverified = lib.Entries.Where(static e => !e.IsVerified).ToArray();
-            Assert.Equal(80, unverified.Length);
-            Assert.Equal(59, unverified.Count(e => e.Kind == "code"));
+            Assert.Equal(89, unverified.Length);
+            Assert.Equal(68, unverified.Count(e => e.Kind == "code"));
             Assert.All(unverified, e =>
             {
                 Assert.False(lib.TryResolveRva(e.Name, out _));

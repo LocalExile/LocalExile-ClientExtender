@@ -2591,7 +2591,8 @@ internal sealed class ScopedGameServices : IGameServices
         track(audio);
         Audio = audio;
         Stats = new TrackedStatsService(runtime.Stats, loader, mod.Manifest.Id, track);
-        var world = new TrackedWorldService(runtime.World, loader, mod.Manifest.Id);
+        var world = new TrackedWorldService(
+            runtime.World, runtime.Lifecycle, loader, mod.Manifest.Id);
         track(world);
         World = world;
         var buffs = new TrackedBuffsService(runtime.Buffs, loader, mod.Manifest.Id);
@@ -3551,13 +3552,48 @@ internal sealed class ScopedGameServices : IGameServices
         public void Dispose() => inner.Unload(_owner);
     }
 
-    private sealed class TrackedWorldService(IWorldService inner, ClientModLoader loader, string modId) : IWorldService, IDisposable
+    internal sealed class TrackedWorldService : IWorldService, IDisposable
     {
+        private readonly IWorldService inner;
+        private readonly IGameLifecycle? _lifecycle;
+        private readonly ClientModLoader? loader;
+        private readonly string modId;
         private readonly HashSet<uint> _ownedObjects = [];
         private readonly HashSet<EffectHandle> _ownedEffects = [];
         private readonly List<(bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)> _lifecycleSubs = [];
         private readonly Lock _gate = new();
+        private readonly Action<string>? _onAreaLeft;
+        private readonly Action<AreaEventArgs>? _onAreaEntered;
         private bool _disposed;
+
+        public TrackedWorldService(
+            IWorldService inner,
+            IGameLifecycle? lifecycle,
+            ClientModLoader? loader,
+            string modId)
+        {
+            this.inner = inner;
+            _lifecycle = lifecycle;
+            this.loader = loader;
+            this.modId = modId;
+            if (lifecycle is not null)
+            {
+                _onAreaLeft = _ => ClearOwnedEffects();
+                _onAreaEntered = _ => ClearOwnedEffects();
+                lifecycle.AreaLeft += _onAreaLeft;
+                lifecycle.AreaEntered += _onAreaEntered;
+            }
+        }
+
+        internal int OwnedEffectCount
+        {
+            get { lock (_gate) { return _ownedEffects.Count; } }
+        }
+
+        private void ClearOwnedEffects()
+        {
+            lock (_gate) { _ownedEffects.Clear(); }
+        }
 
         public string CurrentAreaId => inner.CurrentAreaId;
         public IReadOnlyCollection<WorldObjectInfo> Objects => inner.Objects;
@@ -3587,16 +3623,34 @@ internal sealed class ScopedGameServices : IGameServices
 
         public EffectHandle PlayEffect(string path, EffectPlacement placement)
         {
+            lock (_gate)
+            {
+                if (_disposed) return EffectHandle.Invalid;
+            }
+
             EffectHandle handle = inner.PlayEffect(path, placement);
             if (handle.IsValid)
             {
-                lock (_gate) { if (!_disposed) _ownedEffects.Add(handle); }
+                bool stopImmediately = false;
+                lock (_gate)
+                {
+                    if (_disposed) stopImmediately = true;
+                    else _ownedEffects.Add(handle);
+                }
+
+                if (stopImmediately)
+                {
+                    try { inner.Stop(handle, letParticlesFinish: false); }
+                    catch { }
+                    return EffectHandle.Invalid;
+                }
             }
 
             return handle;
         }
 
-        public bool SetTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f) =>
+        public bool SetTransform(
+            EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f) =>
             inner.SetTransform(effect, position, rotationRadians, scale);
 
         public bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f) =>
@@ -3636,7 +3690,11 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null) return;
-                Action<EntityLifecycleEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                Action<EntityLifecycleEventArgs> wrapped = args =>
+                {
+                    if (loader is not null) loader.ExecuteFaultIsolated(modId, () => value(args));
+                    else value(args);
+                };
                 lock (_gate) { if (_disposed) return; _lifecycleSubs.Add((true, value, wrapped)); }
                 inner.EntitySpawned += wrapped;
             }
@@ -3653,7 +3711,11 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null) return;
-                Action<EntityLifecycleEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                Action<EntityLifecycleEventArgs> wrapped = args =>
+                {
+                    if (loader is not null) loader.ExecuteFaultIsolated(modId, () => value(args));
+                    else value(args);
+                };
                 lock (_gate) { if (_disposed) return; _lifecycleSubs.Add((false, value, wrapped)); }
                 inner.EntityRemoved += wrapped;
             }
@@ -3698,6 +3760,18 @@ internal sealed class ScopedGameServices : IGameServices
                 _ownedEffects.Clear();
                 subs = [.. _lifecycleSubs];
                 _lifecycleSubs.Clear();
+            }
+
+            if (_lifecycle is not null)
+            {
+                if (_onAreaLeft is not null)
+                {
+                    _lifecycle.AreaLeft -= _onAreaLeft;
+                }
+                if (_onAreaEntered is not null)
+                {
+                    _lifecycle.AreaEntered -= _onAreaEntered;
+                }
             }
 
             foreach (var sub in subs)

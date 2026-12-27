@@ -2,6 +2,7 @@
 
 #include "nativemods_abi.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -85,9 +86,21 @@ public:
 
     // Pure helpers exposed for deterministic cross-platform C++20 unit tests
     static uint32_t hash_bone_name_murmur2(const char* bone_name_utf8, size_t len) noexcept;
+    static bool     add_world_offset_finite(
+        float  base_coord,
+        float  offset,
+        float* out_coord) noexcept;
+    static int32_t  world_coord_to_grid_clamped(float world_coord) noexcept;
+    static bool     safe_decrement_res_refcount_for_tests(int32_t* refcount) noexcept;
     nm_effect_handle_t register_effect_handle_for_tests(uint64_t entity_ptr, uint32_t entity_id);
-    bool               lookup_effect_handle_for_tests(nm_effect_handle_t handle, uint64_t* out_entity_ptr = nullptr, uint32_t* out_entity_id = nullptr) const;
+    bool lookup_effect_handle_for_tests(
+        nm_effect_handle_t handle,
+        uint64_t*          out_entity_ptr = nullptr,
+        uint32_t*          out_entity_id = nullptr) const;
     size_t             active_effect_handle_count_for_tests() const;
+    bool               has_active_effect_handles() const noexcept;
+    bool               track_preloaded_effect_handle_for_tests(uint64_t handle_ptr);
+    size_t             preloaded_effect_handle_count_for_tests() const;
     void               clear_effect_handles();
     void               invalidate_effect_handles_for_entity(uint64_t entity_ptr);
     void               invalidate_all_effect_handles_no_destroy();
@@ -202,6 +215,7 @@ private:
     std::vector<nm_hook_handle_t> installed_handles_;
     mutable std::mutex            live_fx_mutex_;
     std::vector<EffectHandleSlot> live_fx_slots_; // index 0 unused (handle 0 = invalid)
+    std::atomic<size_t>           active_fx_handle_count_{0u};
     std::vector<uint64_t>         preloaded_effect_handles_;
 };
 

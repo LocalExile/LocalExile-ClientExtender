@@ -178,6 +178,15 @@ public:
     nm_status_t set_shader_diag_callback(nm_shader_diag_callback_t cb, void* user_data);
     static bool matches_shader_diag_message(const char* message_utf8) noexcept;
     static void dispatch_shader_diag_message(uint32_t category_hash, uint32_t level, const char* message_utf8);
+    static bool has_shader_diag_callback_for_tests() noexcept;
+    static bool extract_shader_diag_utf16_for_tests(
+        const void* msvc_wstring,
+        uint16_t*   out_buf,
+        size_t      out_cap,
+        size_t*     out_len) noexcept;
+    static void enter_shader_diag_call_for_tests() noexcept;
+    static void leave_shader_diag_call_for_tests() noexcept;
+    static bool drain_shader_diag_calls(uint32_t timeout_ms = 500u) noexcept;
 
 private:
     nm_status_t ui_create_window_in_parent(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,

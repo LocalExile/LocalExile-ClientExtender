@@ -138,7 +138,8 @@ public static class GlbToAstConverter
         int jointCount = skin.JointNodeIndices.Count;
         if (jointCount > 255)
         {
-            throw new InvalidDataException($"GLB skin '{skin.Name}' has {jointCount} joints (PoE .ast maximum is 255).");
+            throw new InvalidDataException(
+                $"GLB skin '{skin.Name}' has {jointCount} joints (PoE .ast maximum is 255).");
         }
 
         // Map glTF node index -> glTF joint index

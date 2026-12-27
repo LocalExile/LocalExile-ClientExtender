@@ -149,13 +149,19 @@ public sealed record ActorStateInfo(
     int SkillCount,
     int DeployedCount)
 {
-    /// <summary>Elapsed time in seconds of the active animation (<c>AnimationController+0x1a4</c>, 0 when unavailable).</summary>
+    /// <summary>
+    /// Elapsed time in seconds of the active animation (<c>AnimationController+0x1a4</c>, 0 when unavailable).
+    /// </summary>
     public float AnimationElapsedTime { get; init; }
 
-    /// <summary>Total duration in seconds of the active animation (<c>end_t - start_t</c>, 0 when unavailable).</summary>
+    /// <summary>
+    /// Total duration in seconds of the active animation (<c>end_t - start_t</c>, 0 when unavailable).
+    /// </summary>
     public float AnimationDuration { get; init; }
 
-    /// <summary>Playback speed multiplier of the active animation (<c>AnimationController+0x1b0</c>, 0 when unavailable).</summary>
+    /// <summary>
+    /// Playback speed multiplier of the active animation (<c>AnimationController+0x1b0</c>, 0 when unavailable).
+    /// </summary>
     public float AnimationPlaybackSpeed { get; init; }
 
     /// <summary>Normalized playback progress (<c>elapsed / duration</c>, 0 when unavailable).</summary>

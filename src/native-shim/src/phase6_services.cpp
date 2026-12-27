@@ -4055,13 +4055,17 @@ nm_status_t Phase6Services::world_get_actor_state(uint32_t entity_id, nm_actor_s
             o->deployed_count = static_cast<uint32_t>((de - db) / 0x0Cu);
         }
 
-        // Populate animation timing fields (+0x30..+0x3c) from AnimationController (via Animated+0x260 fallback to entity).
-        if (c->bid == NM_BUILD_3_29_3D_328228) {
-            constexpr uint64_t kRvaGetAnimatedP6 = 0x013e1b0ull;
-            constexpr uint64_t kRvaGetAnimCtrlP6 = 0x013e220ull;
+        // Populate animation timing fields (+0x30..+0x3c) from AnimationController
+        // (via Animated+0x260 fallback to entity).
+        const uint64_t fn_get_animated = sym_addr_p6(c->bid, c->base, "components.get_animated");
+        const uint64_t fn_get_anim_ctrl =
+            sym_addr_p6(c->bid, c->base, "components.get_animation_controller");
+        if (fn_get_animated != 0u && fn_get_anim_ctrl != 0u) {
             using GetCompFnP6 = void*(NM_CALL*)(void*);
-            auto get_animated = reinterpret_cast<GetCompFnP6>(static_cast<uintptr_t>(c->base + kRvaGetAnimatedP6));
-            auto get_anim_ctrl = reinterpret_cast<GetCompFnP6>(static_cast<uintptr_t>(c->base + kRvaGetAnimCtrlP6));
+            auto get_animated =
+                reinterpret_cast<GetCompFnP6>(static_cast<uintptr_t>(fn_get_animated));
+            auto get_anim_ctrl =
+                reinterpret_cast<GetCompFnP6>(static_cast<uintptr_t>(fn_get_anim_ctrl));
             void* anim_ent = ent;
             void* animated = get_animated(ent);
             void* child_ent = nullptr;

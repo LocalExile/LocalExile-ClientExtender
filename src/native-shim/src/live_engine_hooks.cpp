@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include "readable_cache.hpp"
 #include <cstring>
@@ -21,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -3819,6 +3821,78 @@ std::mutex                              g_shader_diag_mutex;
 nm_shader_diag_callback_t               g_shader_diag_cb = nullptr;
 void*                                   g_shader_diag_ud = nullptr;
 std::atomic<bool>                       g_has_shader_diag_cb{false};
+std::atomic<uint32_t>                   g_shader_diag_active_calls{0u};
+
+struct ShaderDiagActiveCallGuard {
+    ShaderDiagActiveCallGuard() noexcept {
+        g_shader_diag_active_calls.fetch_add(1u, std::memory_order_acq_rel);
+    }
+    ~ShaderDiagActiveCallGuard() noexcept {
+        g_shader_diag_active_calls.fetch_sub(1u, std::memory_order_release);
+    }
+    ShaderDiagActiveCallGuard(const ShaderDiagActiveCallGuard&) = delete;
+    ShaderDiagActiveCallGuard& operator=(const ShaderDiagActiveCallGuard&) = delete;
+};
+
+struct MsvcWStringDiagView {
+    union {
+        uint16_t        buf[8];
+        const uint16_t* ptr;
+    };
+    uint64_t size;
+    uint64_t cap;
+};
+
+constexpr size_t kMaxShaderDiagWChars = 4096u;
+
+bool matches_shader_diag_utf16(const uint16_t* msg, size_t len) noexcept {
+    if (!msg || len < 6u) return false;
+    auto starts_with = [&](const char16_t* prefix, size_t plen) noexcept -> bool {
+        if (len < plen) return false;
+        return std::memcmp(msg, prefix, plen * sizeof(uint16_t)) == 0;
+    };
+    // Fast first-char reject so normal log throughput stays negligible.
+    const uint16_t c0 = msg[0];
+    if (c0 == static_cast<uint16_t>(u'F')) {
+        static constexpr char16_t kP[] = u"Failed to create effect graph node";
+        return starts_with(kP, (sizeof(kP) / sizeof(char16_t)) - 1u);
+    }
+    if (c0 == static_cast<uint16_t>(u'[')) {
+        static constexpr char16_t kS[] = u"[SHADER] Compilation error:";
+        static constexpr char16_t kD1[] = u"[DXC] Shader compiled with errors:";
+        static constexpr char16_t kD2[] = u"[DXC] Failed to compile shader";
+        return starts_with(kS, (sizeof(kS) / sizeof(char16_t)) - 1u) ||
+               starts_with(kD1, (sizeof(kD1) / sizeof(char16_t)) - 1u) ||
+               starts_with(kD2, (sizeof(kD2) / sizeof(char16_t)) - 1u);
+    }
+    return false;
+}
+
+// Strictly POD extraction: safe to execute inside invoke_guarded (no heap allocs,
+// no mutexes, no C++ destructors, no callbacks).
+bool extract_shader_diag_utf16_pod(
+    const void* msvc_wstring,
+    uint16_t*   out_buf,
+    size_t      out_cap,
+    size_t*     out_len) noexcept {
+    if (!msvc_wstring || !out_buf || out_cap == 0u || !out_len) return false;
+    *out_len = 0u;
+    if (!ptr_readable_cached(msvc_wstring, sizeof(MsvcWStringDiagView))) return false;
+    const auto* ws = static_cast<const MsvcWStringDiagView*>(msvc_wstring);
+    const uint64_t size = ws->size;
+    const uint64_t cap = ws->cap;
+    if (size == 0u || size > 16384u) return false;
+    // MSVC std::wstring SSO stores at most 7 wchar_t + NUL in buf[8].
+    if (cap < 8u && size > 7u) return false;
+    const uint16_t* data = (cap >= 8u) ? ws->ptr : ws->buf;
+    if (!data) return false;
+    const size_t copy_len = (size > out_cap) ? out_cap : static_cast<size_t>(size);
+    if (!ptr_readable_cached(data, copy_len * sizeof(uint16_t))) return false;
+    if (!matches_shader_diag_utf16(data, copy_len)) return false;
+    std::memcpy(out_buf, data, copy_len * sizeof(uint16_t));
+    *out_len = copy_len;
+    return true;
+}
 
 #if defined(_WIN32)
 thread_local bool                       g_in_shader_diag_detour = false;
@@ -3837,38 +3911,6 @@ using LogWriteMessageFn = void(NM_CALL*)(
 
 HookOriginal<LogWriteMessageFn> g_orig_log_write_message;
 
-struct MsvcWStringDiagView {
-    union {
-        wchar_t        buf[8];
-        const wchar_t* ptr;
-    };
-    uint64_t size;
-    uint64_t cap;
-};
-
-bool matches_shader_diag_wide(const wchar_t* msg, size_t len) noexcept {
-    if (!msg || len < 6u) return false;
-    auto starts_with = [&](const wchar_t* prefix, size_t plen) noexcept -> bool {
-        if (len < plen) return false;
-        return std::wmemcmp(msg, prefix, plen) == 0;
-    };
-    // Fast first-char reject so normal log throughput stays negligible.
-    const wchar_t c0 = msg[0];
-    if (c0 == L'F') {
-        static constexpr wchar_t kP[] = L"Failed to create effect graph node";
-        return starts_with(kP, (sizeof(kP) / sizeof(wchar_t)) - 1u);
-    }
-    if (c0 == L'[') {
-        static constexpr wchar_t kS[] = L"[SHADER] Compilation error:";
-        static constexpr wchar_t kD1[] = L"[DXC] Shader compiled with errors:";
-        static constexpr wchar_t kD2[] = L"[DXC] Failed to compile shader";
-        return starts_with(kS, (sizeof(kS) / sizeof(wchar_t)) - 1u) ||
-               starts_with(kD1, (sizeof(kD1) / sizeof(wchar_t)) - 1u) ||
-               starts_with(kD2, (sizeof(kD2) / sizeof(wchar_t)) - 1u);
-    }
-    return false;
-}
-
 struct ShaderDiagGuard {
     bool& flag;
     explicit ShaderDiagGuard(bool& f) noexcept : flag(f) { flag = true; }
@@ -3885,40 +3927,52 @@ void NM_CALL detour_log_write_message(
     uint8_t     flag0,
     uint64_t    arg5,
     const void* msvc_wstring) {
+    ShaderDiagActiveCallGuard active_guard;
     LogWriteMessageFn orig = g_orig_log_write_message.load();
-    if (!g_in_shader_diag_detour && g_has_shader_diag_cb.load(std::memory_order_acquire) && msvc_wstring) {
+    if (!g_in_shader_diag_detour &&
+        g_has_shader_diag_cb.load(std::memory_order_acquire) &&
+        msvc_wstring) {
         ShaderDiagGuard guard(g_in_shader_diag_detour);
+        uint16_t wide_buf[kMaxShaderDiagWChars];
         struct ReadDiagCtx {
-            uint32_t    category_hash;
-            uint32_t    level;
             const void* msvc_wstring;
-        } ctx{category_hash, level, msvc_wstring};
+            uint16_t*   out_buf;
+            size_t      out_cap;
+            size_t      out_len;
+        } ctx{msvc_wstring, wide_buf, kMaxShaderDiagWChars, 0u};
         auto read_fn = [](void* raw) -> int64_t {
             auto* c = static_cast<ReadDiagCtx*>(raw);
-            if (!ptr_readable_cached(c->msvc_wstring, sizeof(MsvcWStringDiagView))) return 0;
-            const auto* ws = static_cast<const MsvcWStringDiagView*>(c->msvc_wstring);
-            const wchar_t* data = (ws->cap >= 8u) ? ws->ptr : ws->buf;
-            const size_t len = static_cast<size_t>(ws->size);
-            if (!data || len == 0u || len > 16384u) return 0;
-            if (!ptr_readable_cached(data, len * sizeof(wchar_t))) return 0;
-            if (!matches_shader_diag_wide(data, len)) return 0;
-            const int needed = WideCharToMultiByte(CP_UTF8, 0, data, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
-            if (needed <= 0) return 0;
-            std::string utf8(static_cast<size_t>(needed), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, data, static_cast<int>(len), utf8.data(), needed, nullptr, nullptr);
-            LiveEngineHooks::dispatch_shader_diag_message(c->category_hash, c->level, utf8.c_str());
-            return 1;
+            return extract_shader_diag_utf16_pod(
+                       c->msvc_wstring, c->out_buf, c->out_cap, &c->out_len)
+                       ? 1
+                       : 0;
         };
         int64_t rc = 0;
         nm_exception_info_t ex{};
-        (void)invoke_guarded(read_fn, &ctx, &rc, &ex);
+        const nm_status_t st = invoke_guarded(read_fn, &ctx, &rc, &ex);
+        if (st == NM_OK && rc == 1 && ctx.out_len > 0u) {
+            const auto* wdata = reinterpret_cast<const wchar_t*>(wide_buf);
+            const int wlen = static_cast<int>(ctx.out_len);
+            const int needed = WideCharToMultiByte(
+                CP_UTF8, 0, wdata, wlen, nullptr, 0, nullptr, nullptr);
+            if (needed > 0) {
+                std::string utf8(static_cast<size_t>(needed), '\0');
+                WideCharToMultiByte(
+                    CP_UTF8, 0, wdata, wlen, utf8.data(), needed, nullptr, nullptr);
+                LiveEngineHooks::dispatch_shader_diag_message(
+                    category_hash, level, utf8.c_str());
+            }
+        }
     }
     if (orig) {
         orig(category_hash, timestamp, thread_id, level, flag0, arg5, msvc_wstring);
     }
 }
 
-void arm_shader_diag_hook(uint64_t image_base, HookEngine& hooks, std::vector<nm_hook_handle_t>& handles) {
+void arm_shader_diag_hook(
+    uint64_t image_base,
+    HookEngine& hooks,
+    std::vector<nm_hook_handle_t>& handles) {
     const uint64_t target = image_base + kRvaLogWriteMessage;
     if (!ptr_readable_cached(reinterpret_cast<const void*>(static_cast<uintptr_t>(target)), 16)) {
         logger_logf("INFO", "[FX] Log::WriteMessage hook skipped (unreadable @ +0x%llx)",
@@ -3936,25 +3990,60 @@ void arm_shader_diag_hook(uint64_t image_base, HookEngine& hooks, std::vector<nm
         handles.push_back(h);
         logger_logf("INFO", "[FX] Armed Log::WriteMessage shader/graph error capture hook (OK)");
     } else {
-        logger_logf("INFO", "[FX] Log::WriteMessage shader/graph error capture hook skipped (status=%d)", static_cast<int>(st));
+        logger_logf("INFO",
+                    "[FX] Log::WriteMessage shader/graph error capture hook skipped (status=%d)",
+                    static_cast<int>(st));
     }
 }
 
 void reset_shader_diag_hook() noexcept {
+    (void)LiveEngineHooks::drain_shader_diag_calls(500u);
     g_orig_log_write_message.reset();
 }
 #endif
 
 } // namespace
 
-nm_status_t LiveEngineHooks::set_shader_diag_callback(nm_shader_diag_callback_t cb, void* user_data) {
-    {
-        std::lock_guard<std::mutex> lock(g_shader_diag_mutex);
-        g_shader_diag_cb = cb;
-        g_shader_diag_ud = cb ? user_data : nullptr;
-    }
+nm_status_t LiveEngineHooks::set_shader_diag_callback(
+    nm_shader_diag_callback_t cb,
+    void* user_data) {
+    std::lock_guard<std::mutex> lock(g_shader_diag_mutex);
+    g_shader_diag_cb = cb;
+    g_shader_diag_ud = cb ? user_data : nullptr;
     g_has_shader_diag_cb.store(cb != nullptr, std::memory_order_release);
     return NM_OK;
+}
+
+bool LiveEngineHooks::has_shader_diag_callback_for_tests() noexcept {
+    return g_has_shader_diag_cb.load(std::memory_order_acquire);
+}
+
+bool LiveEngineHooks::extract_shader_diag_utf16_for_tests(
+    const void* msvc_wstring,
+    uint16_t*   out_buf,
+    size_t      out_cap,
+    size_t*     out_len) noexcept {
+    return extract_shader_diag_utf16_pod(msvc_wstring, out_buf, out_cap, out_len);
+}
+
+void LiveEngineHooks::enter_shader_diag_call_for_tests() noexcept {
+    g_shader_diag_active_calls.fetch_add(1u, std::memory_order_acq_rel);
+}
+
+void LiveEngineHooks::leave_shader_diag_call_for_tests() noexcept {
+    g_shader_diag_active_calls.fetch_sub(1u, std::memory_order_release);
+}
+
+bool LiveEngineHooks::drain_shader_diag_calls(uint32_t timeout_ms) noexcept {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (g_shader_diag_active_calls.load(std::memory_order_acquire) != 0u) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::yield();
+    }
+    return true;
 }
 
 bool LiveEngineHooks::matches_shader_diag_message(const char* message_utf8) noexcept {

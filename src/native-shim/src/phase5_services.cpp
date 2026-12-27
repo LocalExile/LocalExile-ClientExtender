@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <string>
 
@@ -58,7 +59,6 @@ std::atomic<bool> g_u32_stack_wire_enabled{false};
 std::atomic<bool> g_format_millions_enabled{false};
 std::atomic<bool> g_compact_sockets_enabled{false};
 std::atomic<bool> g_compact_sockets_ever_enabled{false};
-std::atomic<size_t> g_active_fx_handle_count{0u};
 std::atomic<Phase5Services*> g_p5_self{nullptr};
 
 constexpr size_t kMaxTrackedEphemeralEffects = 64u;
@@ -533,19 +533,22 @@ void NM_CALL hook_ingame_state_leave_reset_p5(nm_hook_context_t* /*ctx*/, void* 
 
 void NM_CALL hook_entity_mgr_remove_fx_pre(nm_hook_context_t* ctx, void* /*ud*/) {
     if (!ctx) return;
-    if (g_active_fx_handle_count.load(std::memory_order_acquire) == 0u) return;
+    Phase5Services* self = g_p5_self.load(std::memory_order_acquire);
+    if (!self || !self->has_active_effect_handles()) return;
     const uint64_t ent_ptr = ctx->args[1];
     if (ent_ptr == 0u) return;
-    if (Phase5Services* self = g_p5_self.load(std::memory_order_acquire)) {
-        self->invalidate_effect_handles_for_entity(ent_ptr);
-    }
+    self->invalidate_effect_handles_for_entity(ent_ptr);
 }
 
 #endif // _WIN32
 
 } // namespace
 
-Phase5Services::~Phase5Services() = default;
+Phase5Services::~Phase5Services() {
+    Phase5Services* expected = this;
+    (void)g_p5_self.compare_exchange_strong(
+        expected, nullptr, std::memory_order_acq_rel, std::memory_order_acquire);
+}
 
 void Phase5Services::install_live_hooks(
     nm_build_id_t   build_id,
@@ -588,11 +591,15 @@ void Phase5Services::install_live_hooks(
     const bool ok_fmt_count   = arm_chain("ui.format_stack_count",           NM_HOOK_PHASE_PRE, &hook_format_stack_count_pre);
     const bool ok_sock_cell   = arm_chain("ui.socket_overlay_set_cell_side", NM_HOOK_PHASE_PRE, &hook_socket_overlay_set_cell_side_pre);
     const bool ok_sock_rebd   = arm_chain("ui.socket_overlay_rebuild",       NM_HOOK_PHASE_PRE, &hook_socket_overlay_rebuild_pre);
-    const bool ok_ig_leave    = arm_chain("frame.ingame_state_leave",        NM_HOOK_PHASE_PRE, &hook_ingame_state_leave_reset_p5);
-    const bool ok_ent_remove  = arm_chain("world.entity_mgr_remove",         NM_HOOK_PHASE_PRE, &hook_entity_mgr_remove_fx_pre);
+    const bool ok_ig_leave = arm_chain(
+        "frame.ingame_state_leave", NM_HOOK_PHASE_PRE, &hook_ingame_state_leave_reset_p5);
+    const bool ok_ent_remove = arm_chain(
+        "world.entity_mgr_remove", NM_HOOK_PHASE_PRE, &hook_entity_mgr_remove_fx_pre);
 
-    logger_logf("INFO",
-                "[PHASE5] Armed live hooks (stack_deser=%s fmt_count=%s sock_cell=%s sock_rebuild=%s ig_leave=%s ent_remove=%s)",
+    logger_logf(
+        "INFO",
+        "[PHASE5] Armed live hooks (stack_deser=%s fmt_count=%s sock_cell=%s "
+        "sock_rebuild=%s ig_leave=%s ent_remove=%s)",
                 ok_stack_deser ? "OK" : "SKIP",
                 ok_fmt_count   ? "OK" : "SKIP",
                 ok_sock_cell   ? "OK" : "SKIP",
@@ -921,20 +928,68 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
 
         const bool in_overlay = (nm_has_file_overlay(normalized.c_str(), nullptr) == NM_OK);
 
-        struct AoEffectCtx {
-            nm_build_id_t  bid;
-            uint64_t       base;
-            uint32_t       req_entity_id;
-            const wchar_t* eff_ptr;
-            uint64_t       eff_len;
-            bool           in_overlay;
-            nm_status_t    status = NM_ERR_GAME_EXCEPTION;
-        } ectx{
-            build_id_, image_base_, target_entity_id,
-            eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), in_overlay, NM_ERR_GAME_EXCEPTION,
+        struct EffectTaskRaw {
+            uint64_t vtable;
+            uint8_t  payload[0xA0];
         };
+        static_assert(sizeof(EffectTaskRaw) == 0xA8u, "EffectTaskRaw must be 0xA8 bytes");
 
-        auto run_effect_fn = [](void* raw) -> int64_t {
+        struct MsvcWStringRaw {
+            union {
+                wchar_t  buf[8];
+                wchar_t* ptr;
+            };
+            uint64_t size;
+            uint64_t cap;
+        };
+        static_assert(sizeof(MsvcWStringRaw) == 32u, "MsvcWStringRaw must be 32 bytes");
+
+        struct GealValRaw {
+            uint8_t data[0x20];
+            int8_t  tag;
+            uint8_t pad[7];
+        };
+        static_assert(sizeof(GealValRaw) == 0x28u, "GealValRaw must be 0x28 bytes");
+
+        struct GealValVecRaw {
+            GealValRaw* begin;
+            GealValRaw* end;
+            GealValRaw* cap;
+            GealValRaw  inline0;
+        };
+        static_assert(sizeof(GealValVecRaw) == 0x40u, "GealValVecRaw must be 0x40 bytes");
+
+        struct AoEffectCtx {
+            nm_build_id_t       bid;
+            uint64_t            base;
+            uint32_t            req_entity_id;
+            const wchar_t*      eff_ptr;
+            uint64_t            eff_len;
+            bool                in_overlay;
+            void**              vtbl = nullptr;
+            uint64_t            fn_vec_dtor = 0u;
+            bool                task_ready = false;
+            bool                exec_ran = false;
+            alignas(16) EffectTaskRaw  task{};
+            alignas(16) GealValRaw     target_val{};
+            alignas(16) GealValVecRaw  out_vec{};
+            nm_status_t         status = NM_ERR_GAME_EXCEPTION;
+        } ectx{};
+        ectx.bid = build_id_;
+        ectx.base = image_base_;
+        ectx.req_entity_id = target_entity_id;
+        ectx.eff_ptr = eff_w.c_str();
+        ectx.eff_len = static_cast<uint64_t>(eff_w.size());
+        ectx.in_overlay = in_overlay;
+        std::memset(&ectx.task, 0, sizeof(ectx.task));
+        std::memset(&ectx.target_val, 0, sizeof(ectx.target_val));
+        std::memset(&ectx.out_vec, 0, sizeof(ectx.out_vec));
+        ectx.out_vec.begin = &ectx.out_vec.inline0;
+        ectx.out_vec.end   = &ectx.out_vec.inline0;
+        ectx.out_vec.cap   = &ectx.out_vec.inline0 + 1;
+        ectx.out_vec.inline0.tag = -1;
+
+        auto prep_fn = [](void* raw) -> int64_t {
             auto* c = static_cast<AoEffectCtx*>(raw);
             void* world = resolve_client_world_unguarded(c->bid, c->base);
             if (!world) { c->status = NM_ERR_NOT_INITIALIZED; return -1; }
@@ -977,89 +1032,69 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
                 return -3;
             }
 
-            // EffectTask layout (0xA8 bytes, verified at 0x208f338 / 0x208f9f1 / 0x20f2390 / 0x20f2400):
-            //   +0x00: vtable (world.effect_task_vtable)
-            //   +0x08: mode = 0 (at target entity)
-            //   +0x40: cached ResourceHandle* = nullptr (triggers lazy ResourceManager load from +0x48)
-            //   +0x48: MsvcWString effect_path (.ao / .epk)
-            //   +0x68: ObjectType ResourceHandle* for Metadata/Effects/Effect (refcount++ here, -- in vtbl[4])
             void* effect_ot = acquire_effect_ot_handle_unguarded(c->bid, c->base);
             if (!effect_ot) {
                 c->status = NM_ERR_NOT_FOUND;
                 return -4;
             }
 
-            struct EffectTaskRaw {
-                uint64_t vtable;
-                uint8_t  payload[0xA0];
-            };
-            static_assert(sizeof(EffectTaskRaw) == 0xA8u, "EffectTaskRaw must be 0xA8 bytes");
-
-            struct MsvcWStringRaw {
-                union {
-                    wchar_t  buf[8];
-                    wchar_t* ptr;
-                };
-                uint64_t size;
-                uint64_t cap;
-            };
-            static_assert(sizeof(MsvcWStringRaw) == 32u, "MsvcWStringRaw must be 32 bytes");
-
-            struct GealValRaw {
-                uint8_t data[0x20];
-                int8_t  tag;
-                uint8_t pad[7];
-            };
-            static_assert(sizeof(GealValRaw) == 0x28u, "GealValRaw must be 0x28 bytes");
-
-            struct GealValVecRaw {
-                GealValRaw* begin;
-                GealValRaw* end;
-                GealValRaw* cap;
-                GealValRaw  inline0;
-            };
-            static_assert(sizeof(GealValVecRaw) == 0x40u, "GealValVecRaw must be 0x40 bytes");
-
-            alignas(16) EffectTaskRaw task{};
-            std::memset(&task, 0, sizeof(task));
-            task.vtable = vt_addr;
-            init_effect_task_payload_defaults(task.payload, 1.0f, 0.0f);
-            std::memcpy(task.payload + 0x60u, &effect_ot, sizeof(effect_ot)); // task + 0x68
-            auto* path_ws = reinterpret_cast<MsvcWStringRaw*>(task.payload + 0x40u); // task + 0x48
+            c->vtbl = vtbl;
+            c->fn_vec_dtor = fn_vec_dtor;
+            c->task.vtable = vt_addr;
+            init_effect_task_payload_defaults(c->task.payload, 1.0f, 0.0f);
+            std::memcpy(c->task.payload + 0x60u, &effect_ot, sizeof(effect_ot));
+            auto* path_ws = reinterpret_cast<MsvcWStringRaw*>(c->task.payload + 0x40u);
             path_ws->cap = 7u;
+            // Mark ready before fn_assign so vtbl[4] always releases effect_ot on fault.
+            c->task_ready = true;
             using WAssignFn = void*(NM_CALL*)(void*, const wchar_t*, uint64_t);
-            reinterpret_cast<WAssignFn>(static_cast<uintptr_t>(fn_assign))(path_ws, c->eff_ptr, c->eff_len);
+            reinterpret_cast<WAssignFn>(static_cast<uintptr_t>(fn_assign))(
+                path_ws, c->eff_ptr, c->eff_len);
 
-            alignas(16) GealValRaw target_val{};
-            std::memset(&target_val, 0, sizeof(target_val));
-            std::memcpy(target_val.data, &ent, sizeof(ent));
-            target_val.tag = 1; // Entity* tag (verified in geal.exec_ctx_get_entity 0x17ca9df)
-
-            alignas(16) GealValVecRaw out_vec{};
-            std::memset(&out_vec, 0, sizeof(out_vec));
-            out_vec.begin = &out_vec.inline0;
-            out_vec.end   = &out_vec.inline0;
-            out_vec.cap   = &out_vec.inline0 + 1;
-            out_vec.inline0.tag = -1;
-
-            using ExecTaskFn = void*(NM_CALL*)(void*, void*, void*);
-            using DtorTaskFn = void(NM_CALL*)(void*, uint8_t);
-            reinterpret_cast<ExecTaskFn>(vtbl[2])(&task, &out_vec, &target_val);
-
-            if (fn_vec_dtor != 0) {
-                using VecDtorFn = void(NM_CALL*)(void*);
-                reinterpret_cast<VecDtorFn>(static_cast<uintptr_t>(fn_vec_dtor))(&out_vec);
-            }
-            reinterpret_cast<DtorTaskFn>(vtbl[4])(&task, 0u);
-
+            std::memcpy(c->target_val.data, &ent, sizeof(ent));
+            c->target_val.tag = 1;
             c->status = NM_OK;
+            return 0;
+        };
+
+        auto exec_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<AoEffectCtx*>(raw);
+            c->exec_ran = true;
+            using ExecTaskFn = void*(NM_CALL*)(void*, void*, void*);
+            reinterpret_cast<ExecTaskFn>(c->vtbl[2])(&c->task, &c->out_vec, &c->target_val);
+            return 0;
+        };
+
+        auto cleanup_vec_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<AoEffectCtx*>(raw);
+            using VecDtorFn = void(NM_CALL*)(void*);
+            reinterpret_cast<VecDtorFn>(static_cast<uintptr_t>(c->fn_vec_dtor))(&c->out_vec);
+            return 0;
+        };
+
+        auto cleanup_task_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<AoEffectCtx*>(raw);
+            using DtorTaskFn = void(NM_CALL*)(void*, uint8_t);
+            reinterpret_cast<DtorTaskFn>(c->vtbl[4])(&c->task, 0u);
             return 0;
         };
 
         int64_t erc = 0;
         nm_exception_info_t eex{};
-        const nm_status_t est = invoke_guarded(run_effect_fn, &ectx, &erc, &eex);
-        return (est == NM_OK) ? ectx.status : est;
+        nm_status_t final_st = invoke_guarded(prep_fn, &ectx, &erc, &eex);
+        if (final_st == NM_OK) {
+            final_st = ectx.status;
+        }
+        if (final_st == NM_OK) {
+            final_st = invoke_guarded(exec_fn, &ectx, &erc, &eex);
+        }
+        if (ectx.exec_ran && ectx.fn_vec_dtor != 0u) {
+            (void)invoke_guarded(cleanup_vec_fn, &ectx, &erc, &eex);
+        }
+        if (ectx.task_ready && ectx.vtbl && ectx.vtbl[4]) {
+            (void)invoke_guarded(cleanup_task_fn, &ectx, &erc, &eex);
+        }
+        return final_st;
     }
 
     // Resolve target entity (0 => local player) and its live world coordinates inside invoke_guarded.
@@ -1466,18 +1501,6 @@ bool Phase5Services::is_effect_asset_path(const std::string& normalized_path) no
 
 namespace {
 
-constexpr uint64_t kRvaSpawnEffectEntity           = 0x1f6eb70ull;
-constexpr uint64_t kRvaClientEntityDestroy         = 0x1ec4f30ull;
-constexpr uint64_t kRvaPositionedSetRotation       = 0x1e35920ull;
-constexpr uint64_t kRvaPositionedSetWorldXY        = 0x1e34540ull;
-constexpr uint64_t kRvaEffectResMgrGet             = 0x21d6540ull;
-constexpr uint64_t kRvaEffectResMgrGetOrLoad       = 0xd264c0ull;
-constexpr uint64_t kRvaGetAnimated                 = 0x013e1b0ull;
-constexpr uint64_t kRvaGetClientAnimController     = 0x0cbd5f0ull;
-constexpr uint64_t kRvaSkeletonFindBoneByHash      = 0x291b360ull;
-constexpr uint64_t kRvaSkeletonGetBoneCount        = 0x133ac10ull;
-constexpr uint64_t kRvaGetBoneWorldPosition        = 0x2920490ull;
-
 constexpr size_t   kOffEntityFlags                 = 0x8cu;
 constexpr uint32_t kEntityFlagPendingDelete        = 0x01u;
 constexpr uint32_t kEntityFlagCannotBeDelete       = 0x10u;
@@ -1486,6 +1509,7 @@ constexpr size_t   kOffPositionedScale             = 0x2b0u;
 constexpr size_t   kOffEntityMgrDeferredBegin      = 0xe8u;
 constexpr size_t   kOffEntityMgrDeferredEnd        = 0xf0u;
 constexpr size_t   kMaxDeferredEntitiesScan        = 4096u;
+constexpr size_t   kMaxPreloadedEffectHandles      = 256u;
 constexpr size_t   kOffAnimatedChildEntity         = 0x260u;
 constexpr size_t   kOffClientAnimCtrlSkeleton      = 0x190u;
 constexpr size_t   kOffResHandleRefCount           = 0x3cu;
@@ -1498,6 +1522,21 @@ struct EffectEntityRef {
 
 inline nm_effect_handle_t make_fx_handle(uint32_t slot, uint32_t gen) noexcept {
     return (static_cast<uint64_t>(gen) << 32) | static_cast<uint64_t>(slot);
+}
+
+// Atomically decrements *refcount only while > 1 so we never drop a ResourceHandle to 0
+// without invoking its destructor/release path, and never underflow from 0 to -1.
+bool try_safe_decrement_res_refcount(int32_t* refcount) noexcept {
+    if (!refcount) return false;
+    std::atomic_ref<int32_t> ref(*refcount);
+    int32_t cur = ref.load(std::memory_order_acquire);
+    while (cur > 1) {
+        if (ref.compare_exchange_weak(
+                cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 #if defined(_WIN32)
@@ -1560,12 +1599,13 @@ bool is_live_effect_entity_unguarded(
     return true;
 }
 
-void destroy_effect_entity_unguarded(
+void destroy_effect_entity_raw_unguarded(
     nm_build_id_t bid,
     uint64_t      base,
-    uint64_t      entity_ptr,
-    uint32_t      entity_id) {
-    if (!is_live_effect_entity_unguarded(bid, base, entity_ptr, entity_id)) return;
+    uint64_t      entity_ptr) {
+    if (entity_ptr == 0u) return;
+    const uint64_t fn_rm = sym_addr_p5(bid, base, "world.entity_mark_for_removal");
+    if (fn_rm == 0u) return;
     auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(entity_ptr));
     if (!ptr_readable_p5(ent, 0x90u)) return;
     uint32_t flags = 0u;
@@ -1574,14 +1614,24 @@ void destroy_effect_entity_unguarded(
         return;
     }
     using DestroyFn = void(NM_CALL*)(void*);
-    reinterpret_cast<DestroyFn>(static_cast<uintptr_t>(base + kRvaClientEntityDestroy))(ent);
+    reinterpret_cast<DestroyFn>(static_cast<uintptr_t>(fn_rm))(ent);
+}
+
+void destroy_effect_entity_unguarded(
+    nm_build_id_t bid,
+    uint64_t      base,
+    uint64_t      entity_ptr,
+    uint32_t      entity_id) {
+    if (!is_live_effect_entity_unguarded(bid, base, entity_ptr, entity_id)) return;
+    destroy_effect_entity_raw_unguarded(bid, base, entity_ptr);
 }
 
 void release_res_handle_ref(uint64_t handle_ptr) {
     if (handle_ptr == 0u) return;
-    auto* h = reinterpret_cast<volatile LONG*>(static_cast<uintptr_t>(handle_ptr + kOffResHandleRefCount));
-    if (!ptr_writable(const_cast<const LONG*>(h), sizeof(LONG))) return;
-    InterlockedDecrement(h);
+    auto* h = reinterpret_cast<int32_t*>(
+        static_cast<uintptr_t>(handle_ptr + kOffResHandleRefCount));
+    if (!ptr_writable(h, sizeof(int32_t))) return;
+    (void)try_safe_decrement_res_refcount(h);
 }
 #endif
 
@@ -1625,10 +1675,40 @@ uint32_t Phase5Services::hash_bone_name_murmur2(const char* bone_name_utf8, size
     return h;
 }
 
+bool Phase5Services::add_world_offset_finite(
+    float  base_coord,
+    float  offset,
+    float* out_coord) noexcept {
+    if (!out_coord || !std::isfinite(base_coord) || !std::isfinite(offset)) return false;
+    const double sum = static_cast<double>(base_coord) + static_cast<double>(offset);
+    constexpr double kMaxF32 = static_cast<double>(std::numeric_limits<float>::max());
+    if (!std::isfinite(sum) || sum > kMaxF32 || sum < -kMaxF32) return false;
+    const float f = static_cast<float>(sum);
+    if (!std::isfinite(f)) return false;
+    *out_coord = f;
+    return true;
+}
+
+int32_t Phase5Services::world_coord_to_grid_clamped(float world_coord) noexcept {
+    if (!std::isfinite(world_coord)) return 0;
+    const double scaled =
+        static_cast<double>(world_coord) / static_cast<double>(kGridToWorldP5);
+    constexpr double kMinI32 = static_cast<double>(std::numeric_limits<int32_t>::min());
+    constexpr double kMaxI32 = static_cast<double>(std::numeric_limits<int32_t>::max());
+    if (scaled <= kMinI32) return std::numeric_limits<int32_t>::min();
+    if (scaled >= kMaxI32) return std::numeric_limits<int32_t>::max();
+    return static_cast<int32_t>(std::llround(scaled));
+}
+
+bool Phase5Services::safe_decrement_res_refcount_for_tests(int32_t* refcount) noexcept {
+    return try_safe_decrement_res_refcount(refcount);
+}
+
 nm_effect_handle_t Phase5Services::alloc_fx_handle(
     uint64_t     entity_ptr,
     uint32_t     entity_id,
     const float* base_bounds) {
+    if (entity_ptr == 0u || entity_id == 0u) return 0u;
     std::lock_guard<std::mutex> lock(live_fx_mutex_);
     if (live_fx_slots_.empty()) {
         live_fx_slots_.emplace_back(); // reserve slot 0
@@ -1646,7 +1726,7 @@ nm_effect_handle_t Phase5Services::alloc_fx_handle(
                 std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
                 s.has_base_bounds = false;
             }
-            g_active_fx_handle_count.fetch_add(1u, std::memory_order_release);
+            active_fx_handle_count_.fetch_add(1u, std::memory_order_release);
             return make_fx_handle(static_cast<uint32_t>(i), s.generation);
         }
     }
@@ -1661,7 +1741,7 @@ nm_effect_handle_t Phase5Services::alloc_fx_handle(
     }
     s.active = true;
     live_fx_slots_.push_back(s);
-    g_active_fx_handle_count.fetch_add(1u, std::memory_order_release);
+    active_fx_handle_count_.fetch_add(1u, std::memory_order_release);
     return make_fx_handle(idx, s.generation);
 }
 
@@ -1701,7 +1781,10 @@ void Phase5Services::store_fx_base_bounds(nm_effect_handle_t handle, const float
     s.has_base_bounds = true;
 }
 
-bool Phase5Services::release_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint32_t* out_entity_id) {
+bool Phase5Services::release_fx_handle(
+    nm_effect_handle_t handle,
+    uint64_t*          out_entity_ptr,
+    uint32_t*          out_entity_id) {
     if (handle == 0u) return false;
     const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
     const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
@@ -1718,7 +1801,7 @@ bool Phase5Services::release_fx_handle(nm_effect_handle_t handle, uint64_t* out_
     std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
     s.has_base_bounds = false;
     s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
-    g_active_fx_handle_count.fetch_sub(1u, std::memory_order_release);
+    active_fx_handle_count_.fetch_sub(1u, std::memory_order_release);
     return true;
 }
 
@@ -1734,7 +1817,7 @@ void Phase5Services::invalidate_effect_handles_for_entity(uint64_t entity_ptr) {
             std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
             s.has_base_bounds = false;
             s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
-            g_active_fx_handle_count.fetch_sub(1u, std::memory_order_release);
+            active_fx_handle_count_.fetch_sub(1u, std::memory_order_release);
         }
     }
 }
@@ -1752,10 +1835,12 @@ void Phase5Services::invalidate_all_effect_handles_no_destroy() {
             s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
         }
     }
-    g_active_fx_handle_count.store(0u, std::memory_order_release);
+    active_fx_handle_count_.store(0u, std::memory_order_release);
 }
 
-nm_effect_handle_t Phase5Services::register_effect_handle_for_tests(uint64_t entity_ptr, uint32_t entity_id) {
+nm_effect_handle_t Phase5Services::register_effect_handle_for_tests(
+    uint64_t entity_ptr,
+    uint32_t entity_id) {
     return alloc_fx_handle(entity_ptr, entity_id);
 }
 
@@ -1767,12 +1852,27 @@ bool Phase5Services::lookup_effect_handle_for_tests(
 }
 
 size_t Phase5Services::active_effect_handle_count_for_tests() const {
+    return active_fx_handle_count_.load(std::memory_order_acquire);
+}
+
+bool Phase5Services::has_active_effect_handles() const noexcept {
+    return active_fx_handle_count_.load(std::memory_order_acquire) != 0u;
+}
+
+bool Phase5Services::track_preloaded_effect_handle_for_tests(uint64_t handle_ptr) {
+    if (handle_ptr == 0u) return false;
     std::lock_guard<std::mutex> lock(live_fx_mutex_);
-    size_t count = 0u;
-    for (size_t i = 1u; i < live_fx_slots_.size(); ++i) {
-        if (live_fx_slots_[i].active) ++count;
+    for (uint64_t existing : preloaded_effect_handles_) {
+        if (existing == handle_ptr) return false;
     }
-    return count;
+    if (preloaded_effect_handles_.size() >= kMaxPreloadedEffectHandles) return false;
+    preloaded_effect_handles_.push_back(handle_ptr);
+    return true;
+}
+
+size_t Phase5Services::preloaded_effect_handle_count_for_tests() const {
+    std::lock_guard<std::mutex> lock(live_fx_mutex_);
+    return preloaded_effect_handles_.size();
 }
 
 void Phase5Services::clear_effect_handles() {
@@ -1794,7 +1894,7 @@ void Phase5Services::clear_effect_handles() {
                 s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
             }
         }
-        g_active_fx_handle_count.store(0u, std::memory_order_release);
+        active_fx_handle_count_.store(0u, std::memory_order_release);
         to_release_res.swap(preloaded_effect_handles_);
     }
 
@@ -1875,41 +1975,79 @@ nm_status_t Phase5Services::world_play_effect_ex(
     bool  use_world_point = (placement->kind == NM_EFFECT_AT_WORLD_POINT);
     if (!use_world_point && placement->bone_name_utf8 && placement->bone_name_utf8[0] != '\0') {
         float bx = 0.0f, by = 0.0f, bz = 0.0f;
-        const nm_status_t bst = world_get_bone_world_position(placement->entity_id, placement->bone_name_utf8, &bx, &by, &bz);
+        const nm_status_t bst = world_get_bone_world_position(
+            placement->entity_id, placement->bone_name_utf8, &bx, &by, &bz);
         if (bst == NM_OK && std::isfinite(bx) && std::isfinite(by) && std::isfinite(bz)) {
-            target_wx = bx + placement->x;
-            target_wy = by + placement->y;
-            target_wz = bz + placement->z;
+            if (!add_world_offset_finite(bx, placement->x, &target_wx) ||
+                !add_world_offset_finite(by, placement->y, &target_wy) ||
+                !add_world_offset_finite(bz, placement->z, &target_wz)) {
+                return NM_ERR_INVALID_ARG;
+            }
             use_world_point = true;
         }
     }
 
     const float eff_scale = (placement->scale > 0.0f) ? placement->scale : 1.0f;
 
-    struct PlayExCtx {
-        nm_build_id_t  bid;
-        uint64_t       base;
-        bool           use_world_point;
-        uint32_t       req_entity_id;
-        float          wx, wy, wz;
-        float          rot;
-        float          scale;
-        const wchar_t* eff_ptr;
-        uint64_t       eff_len;
-        bool           in_overlay;
-        uint64_t       spawned_ptr = 0u;
-        uint32_t       spawned_id = 0u;
-        float          base_bounds[3] = {0.0f, 0.0f, 0.0f};
-        bool           has_base_bounds = false;
-        nm_status_t    status = NM_ERR_GAME_EXCEPTION;
-    } ctx{
-        build_id_, image_base_, use_world_point, placement->entity_id,
-        target_wx, target_wy, target_wz, placement->rotation_rad, eff_scale,
-        eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), in_overlay, 0u, 0u,
-        {0.0f, 0.0f, 0.0f}, false, NM_ERR_GAME_EXCEPTION,
+    struct EffectTaskRaw { uint64_t vtable; uint8_t payload[0xA0]; };
+    struct MsvcWStringRaw {
+        union { wchar_t buf[8]; wchar_t* ptr; };
+        uint64_t size;
+        uint64_t cap;
+    };
+    struct GealValRaw { uint8_t data[0x20]; int8_t tag; uint8_t pad[7]; };
+    struct GealValVecRaw {
+        GealValRaw* begin;
+        GealValRaw* end;
+        GealValRaw* cap;
+        GealValRaw  inline0;
     };
 
-    auto run_fn = [](void* raw) -> int64_t {
+    struct PlayExCtx {
+        nm_build_id_t         bid;
+        uint64_t              base;
+        bool                  use_world_point;
+        uint32_t              req_entity_id;
+        float                 wx, wy, wz;
+        float                 rot;
+        float                 scale;
+        const wchar_t*        eff_ptr;
+        uint64_t              eff_len;
+        bool                  in_overlay;
+        void**                vtbl = nullptr;
+        uint64_t              fn_vec_dtor = 0u;
+        bool                  task_ready = false;
+        bool                  exec_ran = false;
+        alignas(16) EffectTaskRaw task{};
+        alignas(16) GealValRaw    target_val{};
+        alignas(16) GealValVecRaw out_vec{};
+        uint64_t              spawned_ptr = 0u;
+        uint32_t              spawned_id = 0u;
+        float                 base_bounds[3] = {0.0f, 0.0f, 0.0f};
+        bool                  has_base_bounds = false;
+        nm_status_t           status = NM_ERR_GAME_EXCEPTION;
+    } ctx{};
+    ctx.bid = build_id_;
+    ctx.base = image_base_;
+    ctx.use_world_point = use_world_point;
+    ctx.req_entity_id = placement->entity_id;
+    ctx.wx = target_wx;
+    ctx.wy = target_wy;
+    ctx.wz = target_wz;
+    ctx.rot = placement->rotation_rad;
+    ctx.scale = eff_scale;
+    ctx.eff_ptr = eff_w.c_str();
+    ctx.eff_len = static_cast<uint64_t>(eff_w.size());
+    ctx.in_overlay = in_overlay;
+    std::memset(&ctx.task, 0, sizeof(ctx.task));
+    std::memset(&ctx.target_val, 0, sizeof(ctx.target_val));
+    std::memset(&ctx.out_vec, 0, sizeof(ctx.out_vec));
+    ctx.out_vec.begin = &ctx.out_vec.inline0;
+    ctx.out_vec.end   = &ctx.out_vec.inline0;
+    ctx.out_vec.cap   = &ctx.out_vec.inline0 + 1;
+    ctx.out_vec.inline0.tag = -1;
+
+    auto prep_fn = [](void* raw) -> int64_t {
         auto* c = static_cast<PlayExCtx*>(raw);
         void* world = resolve_client_world_unguarded(c->bid, c->base);
         if (!world) { c->status = NM_ERR_NOT_INITIALIZED; return -1; }
@@ -1950,130 +2088,185 @@ nm_status_t Phase5Services::world_play_effect_ex(
             return -3;
         }
 
-        void* target_ent = resolve_entity_unguarded(c->bid, world, c->use_world_point ? 0u : c->req_entity_id);
+        void* target_ent =
+            resolve_entity_unguarded(c->bid, world, c->use_world_point ? 0u : c->req_entity_id);
         if (!target_ent) {
             c->status = NM_ERR_NOT_FOUND;
             return -2;
         }
 
-        // EffectTask::RunBody forwards task+0x68 (tag=2) to SpawnEffectEntity -> GetObjectTypeFromVariant.
-        // Use Metadata/Effects/PermanentEffect for handle-tracked effects so they remain live until Stop()
-        // or area leave instead of auto-expiring on short/non-looping animations.
-        // refcount is incremented here and released symmetrically by EffectTask::vtbl[4] (0x20f2390).
         void* effect_ot = acquire_effect_ot_handle_unguarded(c->bid, c->base, /*permanent=*/true);
         if (!effect_ot) {
             c->status = NM_ERR_NOT_FOUND;
             return -4;
         }
 
-        struct EffectTaskRaw { uint64_t vtable; uint8_t payload[0xA0]; };
-        struct MsvcWStringRaw { union { wchar_t buf[8]; wchar_t* ptr; }; uint64_t size; uint64_t cap; };
-        struct GealValRaw { uint8_t data[0x20]; int8_t tag; uint8_t pad[7]; };
-        struct GealValVecRaw { GealValRaw* begin; GealValRaw* end; GealValRaw* cap; GealValRaw inline0; };
-
-        alignas(16) EffectTaskRaw task{};
-        std::memset(&task, 0, sizeof(task));
-        task.vtable = vt_addr;
-        init_effect_task_payload_defaults(task.payload, c->scale, c->rot);
-        std::memcpy(task.payload + 0x60u, &effect_ot, sizeof(effect_ot)); // task + 0x68
+        c->vtbl = vtbl;
+        c->fn_vec_dtor = fn_vec_dtor;
+        c->task.vtable = vt_addr;
+        init_effect_task_payload_defaults(c->task.payload, c->scale, c->rot);
+        std::memcpy(c->task.payload + 0x60u, &effect_ot, sizeof(effect_ot));
 
         if (c->use_world_point) {
-            // EffectTask mode=3: task+0x14/+0x18 hold absolute grid X/Y (RunBody 0x208f832/0x208f83c
-            // subtracts target_ent grid_x/y then adds it back at 0x208f9da/0x208f9e2).
             const int32_t mode = 3;
-            const int32_t gx = static_cast<int32_t>(std::lround(c->wx / kGridToWorldP5));
-            const int32_t gy = static_cast<int32_t>(std::lround(c->wy / kGridToWorldP5));
-            std::memcpy(task.payload + 0x00u, &mode, sizeof(mode));
-            std::memcpy(task.payload + 0x0Cu, &gx, sizeof(gx));
-            std::memcpy(task.payload + 0x10u, &gy, sizeof(gy));
+            const int32_t gx = world_coord_to_grid_clamped(c->wx);
+            const int32_t gy = world_coord_to_grid_clamped(c->wy);
+            std::memcpy(c->task.payload + 0x00u, &mode, sizeof(mode));
+            std::memcpy(c->task.payload + 0x0Cu, &gx, sizeof(gx));
+            std::memcpy(c->task.payload + 0x10u, &gy, sizeof(gy));
         }
 
-        auto* path_ws = reinterpret_cast<MsvcWStringRaw*>(task.payload + 0x40u);
+        auto* path_ws = reinterpret_cast<MsvcWStringRaw*>(c->task.payload + 0x40u);
         path_ws->cap = 7u;
+        // Mark ready before fn_assign so vtbl[4] always releases effect_ot on fault.
+        c->task_ready = true;
         using WAssignFn = void*(NM_CALL*)(void*, const wchar_t*, uint64_t);
-        reinterpret_cast<WAssignFn>(static_cast<uintptr_t>(fn_assign))(path_ws, c->eff_ptr, c->eff_len);
+        reinterpret_cast<WAssignFn>(static_cast<uintptr_t>(fn_assign))(
+            path_ws, c->eff_ptr, c->eff_len);
 
-        alignas(16) GealValRaw target_val{};
-        std::memset(&target_val, 0, sizeof(target_val));
-        std::memcpy(target_val.data, &target_ent, sizeof(target_ent));
-        target_val.tag = 1; // Entity*
+        std::memcpy(c->target_val.data, &target_ent, sizeof(target_ent));
+        c->target_val.tag = 1;
+        c->status = NM_OK;
+        return 0;
+    };
 
-        alignas(16) GealValVecRaw out_vec{};
-        std::memset(&out_vec, 0, sizeof(out_vec));
-        out_vec.begin = &out_vec.inline0;
-        out_vec.end   = &out_vec.inline0;
-        out_vec.cap   = &out_vec.inline0 + 1;
-        out_vec.inline0.tag = -1;
-
+    auto exec_fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<PlayExCtx*>(raw);
+        c->exec_ran = true;
         using ExecTaskFn = void*(NM_CALL*)(void*, void*, void*);
-        using DtorTaskFn = void(NM_CALL*)(void*, uint8_t);
-        reinterpret_cast<ExecTaskFn>(vtbl[2])(&task, &out_vec, &target_val);
+        reinterpret_cast<ExecTaskFn>(c->vtbl[2])(&c->task, &c->out_vec, &c->target_val);
 
-        // Capture spawned ClientEntity* from out_vec[0] (GealVal{tag=1}).
         void* spawned = nullptr;
-        if (out_vec.begin && out_vec.end > out_vec.begin && out_vec.begin[0].tag == 1) {
-            std::memcpy(&spawned, out_vec.begin[0].data, sizeof(spawned));
+        if (c->out_vec.begin && c->out_vec.end > c->out_vec.begin && c->out_vec.begin[0].tag == 1) {
+            std::memcpy(&spawned, c->out_vec.begin[0].data, sizeof(spawned));
             if (spawned && ptr_readable_p5(spawned, 0xA0u)) {
                 c->spawned_ptr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(spawned));
-                (void)read_mem_p5(spawned, off_or_p5(c->bid, "world.entity.id", 0x88u), c->spawned_id);
-                // Apply initial transform if world point or explicit rotation/scale requested.
-                void* pos = nullptr;
-                (void)read_mem_p5(spawned, off_or_p5(c->bid, "world.entity.positioned", 0x98u), pos);
-                if (!pos) pos = call_get_component_p5_unguarded(c->bid, c->base, "components.get_positioned", spawned);
-                if (pos && ptr_readable_p5(pos, 0x2C0u)) {
-                    if (c->use_world_point) {
-                        const int32_t gxy[2] = {
-                            static_cast<int32_t>(std::lround(c->wx / kGridToWorldP5)),
-                            static_cast<int32_t>(std::lround(c->wy / kGridToWorldP5)),
-                        };
-                        const float wxy[2] = {c->wx, c->wy};
-                        using SetPosFn = void(NM_CALL*)(void*, const int32_t*, const float*);
-                        reinterpret_cast<SetPosFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, gxy, wxy);
-                        const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
-                        if (ptr_writable(static_cast<uint8_t*>(pos) + wz_off, sizeof(float))) {
-                            std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->wz, sizeof(float));
-                        }
-                    }
-                    if (c->rot != 0.0f) {
-                        using SetRotFn = void(NM_CALL*)(void*, float);
-                        reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetRotation))(pos, c->rot);
-                    }
-                    void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", spawned);
-                    const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0x12Cu);
-                    if (render && ptr_readable_p5(static_cast<uint8_t*>(render) + bounds_off, 3u * sizeof(float))) {
-                        std::memcpy(c->base_bounds, static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds));
-                        c->has_base_bounds = true;
-                        if (c->scale != 1.0f &&
-                            ptr_writable(static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
-                            float b[3]{c->base_bounds[0] * c->scale, c->base_bounds[1] * c->scale, c->base_bounds[2] * c->scale};
-                            std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
-                        }
-                    }
+                (void)read_mem_p5(
+                    spawned, off_or_p5(c->bid, "world.entity.id", 0x88u), c->spawned_id);
+            }
+        }
+        return 0;
+    };
+
+    auto post_xform_fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<PlayExCtx*>(raw);
+        auto* spawned = reinterpret_cast<void*>(static_cast<uintptr_t>(c->spawned_ptr));
+        void* pos = nullptr;
+        (void)read_mem_p5(spawned, off_or_p5(c->bid, "world.entity.positioned", 0x98u), pos);
+        if (!pos) {
+            pos = call_get_component_p5_unguarded(
+                c->bid, c->base, "components.get_positioned", spawned);
+        }
+        if (pos && ptr_readable_p5(pos, 0x2C0u)) {
+            if (c->use_world_point) {
+                const uint64_t fn_set_pos =
+                    sym_addr_p5(c->bid, c->base, "world.positioned_set_world_xy");
+                if (fn_set_pos != 0u) {
+                    const int32_t gxy[2] = {
+                        world_coord_to_grid_clamped(c->wx),
+                        world_coord_to_grid_clamped(c->wy),
+                    };
+                    const float wxy[2] = {c->wx, c->wy};
+                    using SetPosFn = void(NM_CALL*)(void*, const int32_t*, const float*);
+                    reinterpret_cast<SetPosFn>(static_cast<uintptr_t>(fn_set_pos))(pos, gxy, wxy);
+                }
+                const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
+                if (ptr_writable(static_cast<uint8_t*>(pos) + wz_off, sizeof(float))) {
+                    std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->wz, sizeof(float));
+                }
+            }
+            if (c->rot != 0.0f) {
+                const uint64_t fn_set_rot =
+                    sym_addr_p5(c->bid, c->base, "world.positioned_set_rotation");
+                if (fn_set_rot != 0u) {
+                    using SetRotFn = void(NM_CALL*)(void*, float);
+                    reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(fn_set_rot))(pos, c->rot);
+                }
+            }
+            void* render =
+                call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", spawned);
+            const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0x12Cu);
+            if (render &&
+                ptr_readable_p5(static_cast<uint8_t*>(render) + bounds_off, 3u * sizeof(float))) {
+                std::memcpy(
+                    c->base_bounds,
+                    static_cast<uint8_t*>(render) + bounds_off,
+                    sizeof(c->base_bounds));
+                c->has_base_bounds = true;
+                if (c->scale != 1.0f &&
+                    ptr_writable(
+                        static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
+                    float b[3]{
+                        c->base_bounds[0] * c->scale,
+                        c->base_bounds[1] * c->scale,
+                        c->base_bounds[2] * c->scale,
+                    };
+                    std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
                 }
             }
         }
+        return 0;
+    };
 
-        if (fn_vec_dtor != 0u) {
-            using VecDtorFn = void(NM_CALL*)(void*);
-            reinterpret_cast<VecDtorFn>(static_cast<uintptr_t>(fn_vec_dtor))(&out_vec);
+    auto cleanup_vec_fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<PlayExCtx*>(raw);
+        using VecDtorFn = void(NM_CALL*)(void*);
+        reinterpret_cast<VecDtorFn>(static_cast<uintptr_t>(c->fn_vec_dtor))(&c->out_vec);
+        return 0;
+    };
+
+    auto cleanup_task_fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<PlayExCtx*>(raw);
+        using DtorTaskFn = void(NM_CALL*)(void*, uint8_t);
+        reinterpret_cast<DtorTaskFn>(c->vtbl[4])(&c->task, 0u);
+        return 0;
+    };
+
+    auto cleanup_orphan_fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<PlayExCtx*>(raw);
+        if (c->spawned_id != 0u) {
+            destroy_effect_entity_unguarded(c->bid, c->base, c->spawned_ptr, c->spawned_id);
+        } else {
+            destroy_effect_entity_raw_unguarded(c->bid, c->base, c->spawned_ptr);
         }
-        reinterpret_cast<DtorTaskFn>(vtbl[4])(&task, 0u);
-
-        c->status = NM_OK;
         return 0;
     };
 
     int64_t rc = 0;
     nm_exception_info_t ex{};
-    const nm_status_t st = invoke_guarded(run_fn, &ctx, &rc, &ex);
-    if (st != NM_OK) return st;
-    if (ctx.status != NM_OK) return ctx.status;
-    if (ctx.spawned_ptr == 0u) return NM_ERR_NOT_FOUND;
+    nm_status_t st = invoke_guarded(prep_fn, &ctx, &rc, &ex);
+    if (st == NM_OK) {
+        st = ctx.status;
+    }
+    if (st == NM_OK) {
+        st = invoke_guarded(exec_fn, &ctx, &rc, &ex);
+    }
+    if (st == NM_OK && ctx.spawned_ptr != 0u && ctx.spawned_id != 0u) {
+        st = invoke_guarded(post_xform_fn, &ctx, &rc, &ex);
+    }
+    if (ctx.exec_ran && ctx.fn_vec_dtor != 0u) {
+        (void)invoke_guarded(cleanup_vec_fn, &ctx, &rc, &ex);
+    }
+    if (ctx.task_ready && ctx.vtbl && ctx.vtbl[4]) {
+        (void)invoke_guarded(cleanup_task_fn, &ctx, &rc, &ex);
+    }
 
-    *out_handle = alloc_fx_handle(ctx.spawned_ptr, ctx.spawned_id, ctx.has_base_bounds ? ctx.base_bounds : nullptr);
+    if (st != NM_OK || ctx.spawned_ptr == 0u || ctx.spawned_id == 0u) {
+        if (ctx.spawned_ptr != 0u) {
+            (void)invoke_guarded(cleanup_orphan_fn, &ctx, &rc, &ex);
+        }
+        return (st != NM_OK) ? st : NM_ERR_NOT_FOUND;
+    }
+
+    const nm_effect_handle_t h = alloc_fx_handle(
+        ctx.spawned_ptr, ctx.spawned_id, ctx.has_base_bounds ? ctx.base_bounds : nullptr);
+    if (h == 0u) {
+        (void)invoke_guarded(cleanup_orphan_fn, &ctx, &rc, &ex);
+        return NM_ERR_NOT_FOUND;
+    }
+    *out_handle = h;
     return NM_OK;
 #else
-    (void)kRvaSpawnEffectEntity;
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif
 }
@@ -2122,21 +2315,29 @@ nm_status_t Phase5Services::world_effect_set_transform(
         if (!is_live_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id)) {
             return -1;
         }
+        const uint64_t fn_set_pos = sym_addr_p5(c->bid, c->base, "world.positioned_set_world_xy");
+        const uint64_t fn_set_rot = sym_addr_p5(c->bid, c->base, "world.positioned_set_rotation");
+        if (fn_set_pos == 0u || fn_set_rot == 0u) {
+            c->status = NM_ERR_SYMBOL_NOT_FOUND;
+            return -3;
+        }
         auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(c->ent_ptr));
         if (!ptr_readable_p5(ent, 0xA0u)) return -1;
         void* pos = nullptr;
         (void)read_mem_p5(ent, off_or_p5(c->bid, "world.entity.positioned", 0x98u), pos);
-        if (!pos) pos = call_get_component_p5_unguarded(c->bid, c->base, "components.get_positioned", ent);
+        if (!pos) {
+            pos = call_get_component_p5_unguarded(c->bid, c->base, "components.get_positioned", ent);
+        }
         if (!pos || !ptr_readable_p5(pos, 0x2C0u)) return -2;
 
         const int32_t gxy[2] = {
-            static_cast<int32_t>(std::lround(c->x / kGridToWorldP5)),
-            static_cast<int32_t>(std::lround(c->y / kGridToWorldP5)),
+            world_coord_to_grid_clamped(c->x),
+            world_coord_to_grid_clamped(c->y),
         };
         const float wxy[2] = {c->x, c->y};
         using SetPosFn = void(NM_CALL*)(void*, const int32_t*, const float*);
         using SetRotFn = void(NM_CALL*)(void*, float);
-        reinterpret_cast<SetPosFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, gxy, wxy);
+        reinterpret_cast<SetPosFn>(static_cast<uintptr_t>(fn_set_pos))(pos, gxy, wxy);
         const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
         if (ptr_writable(static_cast<uint8_t*>(pos) + wz_off, sizeof(float))) {
             std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->z, sizeof(float));
@@ -2147,19 +2348,26 @@ nm_status_t Phase5Services::world_effect_set_transform(
             ptr_writable(static_cast<uint8_t*>(pos) + kOffPositionedScale, sizeof(float))) {
             std::memcpy(static_cast<uint8_t*>(pos) + kOffPositionedScale, &c->scale, sizeof(float));
         }
-        reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetRotation))(pos, c->rot);
+        reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(fn_set_rot))(pos, c->rot);
 
         // Apply absolute scale relative to captured baseline bounds so repeated calls do not compound.
         void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", ent);
         const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0x12Cu);
         if (render && ptr_readable_p5(static_cast<uint8_t*>(render) + bounds_off, 3u * sizeof(float))) {
             if (!c->has_base_bounds) {
-                std::memcpy(c->base_bounds, static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds));
+                std::memcpy(
+                    c->base_bounds,
+                    static_cast<uint8_t*>(render) + bounds_off,
+                    sizeof(c->base_bounds));
                 c->has_base_bounds = true;
                 c->captured_base_bounds = true;
             }
             if (ptr_writable(static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
-                float b[3]{c->base_bounds[0] * c->scale, c->base_bounds[1] * c->scale, c->base_bounds[2] * c->scale};
+                float b[3]{
+                    c->base_bounds[0] * c->scale,
+                    c->base_bounds[1] * c->scale,
+                    c->base_bounds[2] * c->scale,
+                };
                 std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
             }
         }
@@ -2198,9 +2406,11 @@ nm_status_t Phase5Services::world_effect_set_param(
         return NM_ERR_NOT_FOUND;
     }
     // Live .fxgraph custom_parameter material CB pointer chain requires a runtime probe.
-    // Fail cleanly with NM_ERR_NOT_SUPPORTED_ON_PLATFORM so callers can detect unavailability without crashing.
-    logger_logf("DEBUG", "[FX] SetParameter('%s', %.3f, %.3f, %.3f, %.3f) deferred: material CB chain pending runtime probe",
-                name_utf8, x, y, z, w);
+    // Fail cleanly with NM_ERR_NOT_SUPPORTED_ON_PLATFORM so callers detect unavailability.
+    logger_logf(
+        "DEBUG",
+        "[FX] SetParameter('%s', %.3f, %.3f, %.3f, %.3f) deferred: CB chain pending probe",
+        name_utf8, x, y, z, w);
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 }
 
@@ -2221,8 +2431,10 @@ nm_status_t Phase5Services::world_effect_stop(
     if (let_particles_finish != 0u) {
         // Soft-stop emitter drain flag needs a runtime probe;
         // untrack the handle safely so it does not double-destroy on cleanup.
-        logger_logf("DEBUG", "[FX] Stop(handle=0x%llx, letParticlesFinish=1): untracked (soft-drain pending runtime probe)",
-                    static_cast<unsigned long long>(handle));
+        logger_logf(
+            "DEBUG",
+            "[FX] Stop(handle=0x%llx, letParticlesFinish=1): untracked (soft-drain pending)",
+            static_cast<unsigned long long>(handle));
         return NM_OK;
     }
     struct StopCtx {
@@ -2268,7 +2480,10 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
         uint64_t       len;
         bool           in_overlay;
         uint64_t       res_handle = 0u;
-    } ctx{build_id_, image_base_, eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), in_overlay, 0u};
+    } ctx{
+        build_id_, image_base_, eff_w.c_str(),
+        static_cast<uint64_t>(eff_w.size()), in_overlay, 0u,
+    };
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<PreloadCtx*>(raw);
@@ -2286,13 +2501,18 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
                 return -2;
             }
         }
+        const uint64_t fn_rm_inst = sym_addr_p5(c->bid, c->base, "world.resource_mgr_instance");
+        const uint64_t fn_get_load =
+            sym_addr_p5(c->bid, c->base, "world.effect_res_mgr_get_or_load");
+        if (fn_rm_inst == 0u || fn_get_load == 0u) return -3;
         using GetMgrFn = void*(NM_CALL*)();
         using GetOrLoadFn = void*(NM_CALL*)(void*, WStringViewP5*, WStringViewP5*);
-        void* mgr = reinterpret_cast<GetMgrFn>(static_cast<uintptr_t>(c->base + kRvaEffectResMgrGet))();
+        void* mgr = reinterpret_cast<GetMgrFn>(static_cast<uintptr_t>(fn_rm_inst))();
         if (!mgr) return -1;
         WStringViewP5 path_view{c->ptr, c->len};
         WStringViewP5 key_out{c->ptr, c->len};
-        void* h = reinterpret_cast<GetOrLoadFn>(static_cast<uintptr_t>(c->base + kRvaEffectResMgrGetOrLoad))(mgr, &key_out, &path_view);
+        void* h = reinterpret_cast<GetOrLoadFn>(static_cast<uintptr_t>(fn_get_load))(
+            mgr, &key_out, &path_view);
         if (!h) return -2;
         c->res_handle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(h));
         return 0;
@@ -2306,8 +2526,25 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
     if (rc == -1) return NM_ERR_NOT_INITIALIZED;
     if (rc == -2 || ctx.res_handle == 0u) return NM_ERR_NOT_FOUND;
 
-    std::lock_guard<std::mutex> lock(live_fx_mutex_);
-    preloaded_effect_handles_.push_back(ctx.res_handle);
+    bool tracked = false;
+    {
+        std::lock_guard<std::mutex> lock(live_fx_mutex_);
+        const bool already_tracked = std::find(
+            preloaded_effect_handles_.begin(),
+            preloaded_effect_handles_.end(),
+            ctx.res_handle) != preloaded_effect_handles_.end();
+        if (!already_tracked && preloaded_effect_handles_.size() < kMaxPreloadedEffectHandles) {
+            preloaded_effect_handles_.push_back(ctx.res_handle);
+            tracked = true;
+        }
+    }
+    if (!tracked) {
+        auto release_dup_fn = [](void* raw) -> int64_t {
+            release_res_handle_ref(*static_cast<const uint64_t*>(raw));
+            return 0;
+        };
+        (void)invoke_guarded(release_dup_fn, &ctx.res_handle, &rc, &ex);
+    }
     return NM_OK;
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
@@ -2343,14 +2580,29 @@ nm_status_t Phase5Services::world_get_bone_world_position(
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<BoneCtx*>(raw);
+        const uint64_t fn_get_anim = sym_addr_p5(c->bid, c->base, "components.get_animated");
+        const uint64_t fn_get_ctrl =
+            sym_addr_p5(c->bid, c->base, "components.get_client_animation_controller");
+        const uint64_t fn_find_bone =
+            sym_addr_p5(c->bid, c->base, "world.skeleton_find_bone_by_hash");
+        const uint64_t fn_bone_cnt =
+            sym_addr_p5(c->bid, c->base, "world.skeleton_get_bone_count");
+        const uint64_t fn_bone_pos =
+            sym_addr_p5(c->bid, c->base, "world.get_bone_world_position");
+        if (fn_get_anim == 0u || fn_get_ctrl == 0u || fn_find_bone == 0u ||
+            fn_bone_cnt == 0u || fn_bone_pos == 0u) {
+            c->status = NM_ERR_SYMBOL_NOT_FOUND;
+            return -5;
+        }
+
         void* world = resolve_client_world_unguarded(c->bid, c->base);
         if (!world) { c->status = NM_ERR_NOT_INITIALIZED; return -1; }
         void* ent = resolve_entity_unguarded(c->bid, world, c->entity_id);
         if (!ent) { c->status = NM_ERR_NOT_FOUND; return -2; }
 
         using GetCompFn = void*(NM_CALL*)(void*);
-        auto get_animated = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(c->base + kRvaGetAnimated));
-        auto get_client_anim = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(c->base + kRvaGetClientAnimController));
+        auto get_animated = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(fn_get_anim));
+        auto get_client_anim = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(fn_get_ctrl));
 
         void* anim_ent = ent;
         void* animated = get_animated(ent);
@@ -2376,19 +2628,22 @@ nm_status_t Phase5Services::world_get_bone_world_position(
         using BoneCountFn = size_t(NM_CALL*)(void*);
         using BoneWorldPosFn = float*(NM_CALL*)(void*, float*, uint32_t);
 
-        const int32_t bone_idx = reinterpret_cast<FindBoneFn>(static_cast<uintptr_t>(c->base + kRvaSkeletonFindBoneByHash))(skeleton, c->bone_hash);
+        const int32_t bone_idx = reinterpret_cast<FindBoneFn>(
+            static_cast<uintptr_t>(fn_find_bone))(skeleton, c->bone_hash);
         if (bone_idx < 0) {
             c->status = NM_ERR_NOT_FOUND;
             return -6;
         }
-        const size_t bone_count = reinterpret_cast<BoneCountFn>(static_cast<uintptr_t>(c->base + kRvaSkeletonGetBoneCount))(skeleton);
+        const size_t bone_count =
+            reinterpret_cast<BoneCountFn>(static_cast<uintptr_t>(fn_bone_cnt))(skeleton);
         if (static_cast<size_t>(bone_idx) >= bone_count) {
             c->status = NM_ERR_NOT_FOUND;
             return -7;
         }
 
         alignas(16) float out_vec[4]{0.0f, 0.0f, 0.0f, 0.0f};
-        reinterpret_cast<BoneWorldPosFn>(static_cast<uintptr_t>(c->base + kRvaGetBoneWorldPosition))(ctrl, out_vec, static_cast<uint32_t>(bone_idx));
+        reinterpret_cast<BoneWorldPosFn>(static_cast<uintptr_t>(fn_bone_pos))(
+            ctrl, out_vec, static_cast<uint32_t>(bone_idx));
         if (!std::isfinite(out_vec[0]) || !std::isfinite(out_vec[1]) || !std::isfinite(out_vec[2])) {
             c->status = NM_ERR_NOT_FOUND;
             return -8;
