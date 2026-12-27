@@ -215,12 +215,12 @@ public sealed class MaxwellClientMod : IClientMod
 
     private void OnDisconnected(string? reason) => DispatchOnGameThread(() =>
     {
-        StopMusicIfPlaying();
+        // A failed stop schedules a retry against the latest state.
         if (_lastState is { } prev)
-        {
             _lastState = prev with { IsSummoned = false, PetEntityId = 0, MusicPlaying = false };
-            RefreshTelemetryLabel();
-        }
+
+        StopMusicIfPlaying();
+        RefreshTelemetryLabel();
     });
 
     private void OnFrame(float deltaSeconds)
@@ -522,7 +522,7 @@ public sealed class MaxwellClientMod : IClientMod
                 _stopRetrySeconds = 1f;
                 _activeAudioVolume = -1f;
                 try { audio.SetChannelVolume(handle, 0f); }
-                catch (InvalidOperationException) { /* Still retry the stop if silencing also failed. */ }
+                catch (Exception) { /* Still retry the stop if silencing also failed. */ }
                 return;
             }
 
