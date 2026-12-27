@@ -20,6 +20,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
     private sealed class Registration(Func<ICustomUiControl> factory)
         : CallbackRegistration<Func<ICustomUiControl>>(factory)
     {
+        public bool IsAttached { get; set; }
         public Dictionary<nint, object> PendingCreations { get; } = [];
     }
 
@@ -77,6 +78,11 @@ public sealed class UiControlRegistry : IUiControlRegistry
                 handle => HandleNativeCreated(trimmedName, registration, handle),
                 (handle, key, value) => HandleNativePropertyChanged(registration, handle, key, value),
                 handle => HandleNativeDestroyed(registration, handle)) ?? Native.NoopDisposable.Instance);
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_shutdown, this);
+                registration.IsAttached = true;
+            }
         }
         catch
         {
@@ -161,13 +167,16 @@ public sealed class UiControlRegistry : IUiControlRegistry
         Registration? registration;
         lock (_gate)
         {
-            if (!_factories.TryGetValue(name, out registration)) return null;
+            // Only synchronous parser callbacks participate in attachment rollback.
+            // A managed window can outlive the failed registration.
+            if (!_factories.TryGetValue(name, out registration) || !registration.IsAttached) return null;
         }
 
         var instance = registration.Target?.Invoke();
         lock (_gate)
         {
-            return _factories.GetValueOrDefault(name) == registration ? instance : null;
+            return registration.Target is not null && _factories.GetValueOrDefault(name) == registration
+                ? instance : null;
         }
     }
 
@@ -258,7 +267,8 @@ public sealed class UiControlRegistry : IUiControlRegistry
         {
             if (registration.PendingCreations.GetValueOrDefault(nativeHandle) != creation) return;
             registration.PendingCreations.Remove(nativeHandle);
-            if (behavior is null || registration.Target is null || _liveNativeInstances.ContainsKey(nativeHandle)) return;
+            if (behavior is null || registration.Target is null || _liveNativeInstances.ContainsKey(nativeHandle))
+                return;
 
             hostNode = new UiControlNode(id, controlTypeName, null, behavior)
             {

@@ -140,7 +140,9 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private readonly List<Func<StashAffinityItemContext, uint>> _affinityBitsetCallbacks = [];
     private readonly Dictionary<string, (bool HasReturnValue, Func<uint, GealArguments, GealValue> Handler)> _nativeGealBuiltins = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<byte, (Action<AreaEventArgs> OnEntered, Action<ReadOnlyMemory<byte>> OnUpdate, Action<float> OnFrame, Action OnLeft)> _nativeRulesets = [];
-    private readonly Dictionary<string, (Action<nint> OnCreated, Action<nint, string, string> OnProperty, Action<nint> OnDestroyed)> _nativeCustomUiKinds = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record CustomUiKind(
+        Action<nint> OnCreated, Action<nint, string, string> OnProperty, Action<nint> OnDestroyed);
+    private readonly Dictionary<string, CustomUiKind> _nativeCustomUiKinds = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, string> _nativeCustomUiInstanceKinds = [];
     private readonly nint _simulatedUiRootHandle = 0x0F00;
     private readonly Lock _gate = new();
@@ -4865,16 +4867,19 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(controlTypeName);
         string trimmed = controlTypeName.Trim();
+        var registration = new CustomUiKind(onCreated, onPropertyChanged, onDestroyed);
         lock (_gate)
         {
-            _nativeCustomUiKinds[trimmed] = (onCreated, onPropertyChanged, onDestroyed);
+            _nativeCustomUiKinds[trimmed] = registration;
         }
 
         return new ActionDisposable(() =>
         {
             lock (_gate)
             {
-                _nativeCustomUiKinds.Remove(trimmed);
+                // An earlier runtime may release its subscription after its successor registers.
+                if (ReferenceEquals(_nativeCustomUiKinds.GetValueOrDefault(trimmed), registration))
+                    _nativeCustomUiKinds.Remove(trimmed);
             }
         });
     }
