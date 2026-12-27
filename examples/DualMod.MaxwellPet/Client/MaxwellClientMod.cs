@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using DualMod.MaxwellPet.Shared;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Engine;
@@ -454,10 +455,10 @@ public sealed class MaxwellClientMod : IClientMod
             var audio = context.Game.Audio;
             if (_stopRetrySeconds.HasValue && _activeAudioHandle is int pending)
             {
-                // A failed release can leave the channel stopped. An unsupported
-                // query also returns false, so finish cleanup before replacing it.
+                // A failed release can leave a stopped or recycled handle. If we
+                // cannot confirm our loop is playing, finish scoped cleanup first.
                 bool playing;
-                try { playing = audio.IsChannelPlaying(pending); }
+                try { playing = IsOwnedLoopPlaying(audio, pending); }
                 catch (Exception) { playing = false; }
                 if (!playing)
                 {
@@ -490,6 +491,12 @@ public sealed class MaxwellClientMod : IClientMod
             }
         }
     }
+
+    // Older SDK assemblies lack this member. Resolve it inside the caller's
+    // try block so they can still fall back to stopping before restarting.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsOwnedLoopPlaying(IAudioService audio, int handle) =>
+        audio.IsOwnedChannelPlaying(handle);
 
     private void StopMusicIfPlaying()
     {
