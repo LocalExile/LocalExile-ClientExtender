@@ -229,15 +229,15 @@ public sealed class MaxwellClientMod : IClientMod
             return;
 
         _frameCount++;
-        if (_stopRetrySeconds is float remaining)
+        var state = _lastState;
+        if (_stopRetrySeconds is float remaining && state is not null)
         {
             if (remaining <= deltaSeconds)
-                StopMusicIfPlaying();
+                SyncLoopingAudio(state);
             else
                 _stopRetrySeconds = remaining - deltaSeconds;
         }
 
-        var state = _lastState;
         if (state is { IsSummoned: true })
         {
             _currentYawDegrees = (_currentYawDegrees + state.SpinSpeedDegPerSec * deltaSeconds) % 360f;
@@ -453,6 +453,20 @@ public sealed class MaxwellClientMod : IClientMod
         lock (_audioGate)
         {
             var audio = context.Game.Audio;
+            if (_stopRetrySeconds.HasValue && _activeAudioHandle is int pending)
+            {
+                // A failed release can leave the channel stopped. An unsupported
+                // query also returns false, so finish cleanup before replacing it.
+                bool playing;
+                try { playing = audio.IsChannelPlaying(pending); }
+                catch (Exception) { playing = false; }
+                if (!playing)
+                {
+                    StopMusicIfPlaying();
+                    if (_activeAudioHandle.HasValue) return;
+                }
+            }
+
             _stopRetrySeconds = null;
             if (_activeAudioHandle is int existingHandle && existingHandle > 0)
             {
@@ -491,8 +505,7 @@ public sealed class MaxwellClientMod : IClientMod
             }
             catch (InvalidOperationException ex)
             {
-                // The host restores the channel after a failed stop. Keep its
-                // handle so unmuting can reuse it and cancel the retry.
+                // Keep the handle until cleanup succeeds or we resume playback.
                 if (!_stopRetrySeconds.HasValue)
                     context.Logger.Warn($"Could not stop Maxwell audio channel {handle}. Will retry. {ex.Message}");
 
