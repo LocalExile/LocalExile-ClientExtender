@@ -676,7 +676,9 @@ FsReadResult* NM_CALL detour_fs_read_v5(void* fs, FsReadResult* out, const uint6
 // --- UI Control::Load Root Observer Detour ---
 
 void NM_CALL detour_ui_control_load(void* control, const void* wstring_path) {
-    if (control) {
+    ActiveWork work;
+    auto orig = g_orig_ui_control_load.load();
+    if (work.admitted() && control) {
         // Runs for every Control::Load (hundreds per area load): an uncached VirtualQuery per hop
         // cost 0.3-0.6 ms each, so walk with the cached check inside the exception wall instead.
         struct WalkCtx { void* cur; size_t parent_off; void* root; } ctx{control,
@@ -704,7 +706,6 @@ void NM_CALL detour_ui_control_load(void* control, const void* wstring_path) {
             }
         }
     }
-    auto orig = g_orig_ui_control_load.load();
     if (orig) {
         orig(control, wstring_path);
     }
@@ -1834,13 +1835,12 @@ void LiveEngineHooks::install_live_hooks(
 
     actions::install(build_id, image_base, hooks, installed_handles_);
 
+    // Rejected raw calls still need the original after registrations are removed.
+    constexpr auto lifetime = HookEngine::ContinuationLifetime::UntilUnload;
     // 2. UI root observer hook
-    const bool ok_ui = arm_live_hook(build_id, image_base, hooks, installed_handles_, "ui.control_load", reinterpret_cast<void*>(&detour_ui_control_load), g_orig_ui_control_load);
+    const bool ok_ui = arm_live_hook(build_id, image_base, hooks, installed_handles_, "ui.control_load", reinterpret_cast<void*>(&detour_ui_control_load), g_orig_ui_control_load, lifetime);
     logger_logf("INFO", "[UI] Armed Control::Load root observer (%s)", ok_ui ? "OK" : "SKIP");
 
-    // Like filesystem reads, a rejected channel callback can still call the
-    // original after the host has finished removing its registrations.
-    constexpr auto lifetime = HookEngine::ContinuationLifetime::UntilUnload;
     const bool ok_chat = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.chat_panel_listener", reinterpret_cast<void*>(&detour_chat_panel_listener), g_orig_chat_listener, lifetime);
     const bool ok_rs   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "rulesets.s2c_0x2c9_filter",   reinterpret_cast<void*>(&detour_ruleset_s2c_filter),  g_orig_ruleset_s2c, lifetime);
     const EmbeddedSymbol* reg_grp_sym = find_symbol(build_id, "network.register_handler_group");
@@ -1898,7 +1898,7 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     }
     filesystem_hooks_installed_ = false;
     filesystem_hooks_armed_ = false;
-    actions::reset();
+    if (!actions::reset()) return false;
     hooks_ = nullptr;
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;
@@ -1915,8 +1915,7 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     g_stat_misses.store(0, std::memory_order_relaxed);
     g_stat_serve_us.store(0, std::memory_order_relaxed);
     g_stat_logged_misses.store(0, std::memory_order_relaxed);
-    // Retained filesystem, channel and textbox originals remain available to late callers.
-    g_orig_ui_control_load.reset();
+    // Retained filesystem, UI and channel originals remain available to late callers.
     g_register_handler_group.store(nullptr, std::memory_order_release);
     g_last_registered_pump.store(nullptr, std::memory_order_release);
     {

@@ -11,6 +11,7 @@
 #endif
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -85,7 +86,10 @@ struct Identity {
 
 std::mutex gate;
 // A callback may unregister itself. Serialize callback entry and teardown, never call a mod under gate.
-std::recursive_mutex dispatch_gate;
+std::recursive_timed_mutex dispatch_gate;
+// Give normal callbacks and their original calls time to finish. A callback
+// may itself be waiting for shutdown, so a stalled drain must be retryable.
+constexpr auto drain_timeout = std::chrono::milliseconds(100);
 std::atomic<uint32_t> active_detours{0};
 std::atomic<uint32_t> teardown_count{0};
 thread_local uint32_t local_detour_depth = 0;
@@ -521,9 +525,22 @@ bool in_detour() noexcept {
     return local_detour_depth != 0 || local_dispatch_depth != 0;
 }
 
+static void clear_registrations() {
+    std::lock_guard lock(gate);
+    aliases.clear();
+    adapters.clear();
+    projectiles.clear();
+    animations.clear();
+}
+
 TeardownGuard::TeardownGuard() {
     teardown_count.fetch_add(1, std::memory_order_acq_rel);
-    quiesce();
+    clear_registrations();
+}
+
+bool TeardownGuard::try_drain() const {
+    std::unique_lock serial(dispatch_gate, drain_timeout);
+    return serial.owns_lock();
 }
 
 TeardownGuard::~TeardownGuard() {
@@ -532,20 +549,16 @@ TeardownGuard::~TeardownGuard() {
 
 void quiesce() {
     // Clear registrations before unhooking and drain in-flight callbacks while stubs stay executable.
-    {
-        std::lock_guard lock(gate);
-        aliases.clear();
-        adapters.clear();
-        projectiles.clear();
-        animations.clear();
-    }
+    clear_registrations();
     std::lock_guard serial(dispatch_gate);
 }
 
-void reset() {
+bool reset() {
     quiesce();
     // Wait for other threads to exit detours (including their original calls) before stub reclamation.
+    const auto deadline = std::chrono::steady_clock::now() + drain_timeout;
     while (active_detours.load(std::memory_order_acquire) > local_detour_depth) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
         std::this_thread::yield();
     }
     std::lock_guard serial(dispatch_gate);
@@ -558,6 +571,7 @@ void reset() {
     factories = nullptr;
     timing_calls = 0;
     live = false;
+    return true;
 }
 } // namespace nativemods::actions
 

@@ -5,6 +5,7 @@
 #include "address_table.hpp"
 #include "exception_wall.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "shim_logger.hpp"
 
 #include <algorithm>
@@ -51,6 +52,8 @@ std::string                    g_last_create_name;
 std::string                    g_last_create_league;
 
 void fire_screen_event_guarded(int32_t event_kind, void* primary_handle, uint64_t param0) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_screen_cb.load(std::memory_order_acquire)) return;
     nm_screen_event_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -79,6 +82,8 @@ void fire_screen_event_guarded(int32_t event_kind, void* primary_handle, uint64_
 }
 
 int32_t fire_input_event_guarded(const nm_input_event_t* ev) {
+    ActiveWork work;
+    if (!work.admitted()) return 0;
     if (!ev || !g_has_input_cb.load(std::memory_order_acquire)) return 0;
     nm_input_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -113,6 +118,8 @@ int32_t fire_pregame_creating_guarded(
     const char* start_state_utf8,
     char*       out_start_state_utf8,
     size_t      out_capacity) {
+    ActiveWork work;
+    if (!work.admitted()) return 0;
     if (!out_start_state_utf8 || out_capacity == 0) return 0;
     out_start_state_utf8[0] = '\0';
 
@@ -165,6 +172,8 @@ int32_t fire_pregame_creating_guarded(
 }
 
 void fire_pregame_created_guarded(const char* name_utf8, const char* league_utf8, uint16_t result_code) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_pregame_created_cb.load(std::memory_order_acquire)) return;
     nm_pregame_created_callback_t cb = nullptr;
     void* ud = nullptr;

@@ -5,6 +5,7 @@
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "phase1_services.hpp"
 #include "phase2_services.hpp"
 #include "phase4_services.hpp"
@@ -250,6 +251,8 @@ void fire_buff_event_guarded(
     uint32_t              entity_id,
     uint16_t              instance_id,
     const nm_buff_info_t* buff_or_null) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_buff_cb.load(std::memory_order_acquire)) return;
     nm_buff_event_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -281,6 +284,8 @@ void fire_player_lifecycle_guarded(
     uint32_t entity_id,
     uint32_t param0,
     uint32_t param1) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_player_lc_cb.load(std::memory_order_acquire)) return;
     nm_player_lifecycle_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -314,6 +319,8 @@ void fire_packet_observed_guarded(
     uint32_t       ruleset_id,
     const uint8_t* payload,
     uint32_t       payload_len) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if ((g_pkt_obs_flags_mask.load(std::memory_order_acquire) & match_flag) == 0u) return;
     std::vector<PacketObserverEntry> snapshot;
     {
@@ -349,6 +356,8 @@ void fire_entity_lifecycle_guarded(
     int32_t                           event_kind,
     uint32_t                          entity_id,
     const nm_world_entity_snapshot_t* snapshot) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_entity_lc_cb.load(std::memory_order_acquire)) return;
     nm_entity_lifecycle_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -376,6 +385,8 @@ void fire_entity_lifecycle_guarded(
 }
 
 void fire_stat_changed_guarded(uint32_t entity_id, int32_t stat_id, int32_t new_value) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_stat_changed_cb.load(std::memory_order_acquire)) return;
     nm_stat_changed_callback_t cb = nullptr;
     void* ud = nullptr;

@@ -5,6 +5,7 @@
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "phase6_services.hpp"
 #include "phase1_services.hpp"
 #include "shim_logger.hpp"
@@ -258,9 +259,10 @@ bool snapshot_ruleset_slot(
 
 void* NM_CALL ruleset_proxy_slot0_dtor(ClientRulesetProxy* self, uint32_t flags) {
     if (!self) return nullptr;
+    ActiveWork work;
     nm_native_ruleset_callbacks_t cbs{};
     void* ud = nullptr;
-    if (snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) && cbs.on_area_left) {
+    if (work.admitted() && snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) && cbs.on_area_left) {
         struct Ctx {
             nm_ruleset_area_left_cb_t cb;
             uint32_t                  id;
@@ -282,9 +284,10 @@ void* NM_CALL ruleset_proxy_slot0_dtor(ClientRulesetProxy* self, uint32_t flags)
 
 void NM_CALL ruleset_proxy_slot1_on_created(ClientRulesetProxy* self) {
     if (!self) return;
+    ActiveWork work;
     nm_native_ruleset_callbacks_t cbs{};
     void* ud = nullptr;
-    if (!snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_created) return;
+    if (!work.admitted() || !snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_created) return;
     struct Ctx {
         nm_ruleset_created_cb_t cb;
         uint32_t                id;
@@ -302,9 +305,10 @@ void NM_CALL ruleset_proxy_slot1_on_created(ClientRulesetProxy* self) {
 
 void NM_CALL ruleset_proxy_slot2_on_area_entered(ClientRulesetProxy* self, void* local_player) {
     if (!self) return;
+    ActiveWork work;
     nm_native_ruleset_callbacks_t cbs{};
     void* ud = nullptr;
-    if (!snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_area_entered) return;
+    if (!work.admitted() || !snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_area_entered) return;
 
     uint32_t entity_id = 0;
     if (local_player) {
@@ -338,9 +342,10 @@ static_assert(sizeof(MsvcStdString) == 32u, "MSVC std::string must be 32 bytes")
 
 void NM_CALL ruleset_proxy_slot3_on_script_event(ClientRulesetProxy* self, void* source_entity, const void* event_name_msvc_str) {
     if (!self) return;
+    ActiveWork work;
     nm_native_ruleset_callbacks_t cbs{};
     void* ud = nullptr;
-    if (!snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_script_event) return;
+    if (!work.admitted() || !snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_script_event) return;
 
     uint32_t source_id = 0;
     if (source_entity) {
@@ -375,9 +380,10 @@ void NM_CALL ruleset_proxy_slot3_on_script_event(ClientRulesetProxy* self, void*
 
 void NM_CALL ruleset_proxy_slot4_on_frame(ClientRulesetProxy* self, float delta_seconds) {
     if (!self) return;
+    ActiveWork work;
     nm_native_ruleset_callbacks_t cbs{};
     void* ud = nullptr;
-    if (!snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_frame) return;
+    if (!work.admitted() || !snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_frame) return;
     struct Ctx {
         nm_ruleset_frame_cb_t cb;
         uint32_t              id;
@@ -395,9 +401,10 @@ void NM_CALL ruleset_proxy_slot4_on_frame(ClientRulesetProxy* self, float delta_
 
 void NM_CALL ruleset_proxy_slot5_on_tick(ClientRulesetProxy* self, float fixed_dt) {
     if (!self) return;
+    ActiveWork work;
     nm_native_ruleset_callbacks_t cbs{};
     void* ud = nullptr;
-    if (!snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_tick) return;
+    if (!work.admitted() || !snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_tick) return;
     struct Ctx {
         nm_ruleset_tick_cb_t cb;
         uint32_t             id;
@@ -421,9 +428,10 @@ void NM_CALL ruleset_proxy_slot7_reserved(ClientRulesetProxy* /*self*/) {}
 
 void NM_CALL ruleset_proxy_slot8_deserialise(ClientRulesetProxy* self, const Phase4Services::NativeRulesetBufferView* view) {
     if (!self || !view) return;
+    ActiveWork work;
     nm_native_ruleset_callbacks_t cbs{};
     void* ud = nullptr;
-    if (!snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_ruleset_update) return;
+    if (!work.admitted() || !snapshot_ruleset_slot(self->ruleset_id, self->expected_generation, cbs, ud) || !cbs.on_ruleset_update) return;
 
     Phase4Services::NativeRulesetBufferView bv{};
     if (!read_mem_p4(view, 0, bv)) return;
@@ -493,6 +501,8 @@ constexpr auto kRulesetCreatorThunks = make_ruleset_creator_table(std::make_inde
 
 // --- Guarded callback dispatchers ---
 void fire_ui_int_event_guarded(int32_t ctrl_kind, void* control, int32_t value) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!control || g_ui_int_sub_count.load(std::memory_order_acquire) == 0) return;
     std::vector<UiIntSubEntry> matches;
     {
@@ -521,6 +531,8 @@ void fire_ui_int_event_guarded(int32_t ctrl_kind, void* control, int32_t value) 
 }
 
 void fire_tooltip_augment_guarded(void* popup_control, const nm_item_snapshot_t* item, int32_t alt_held) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!popup_control || !item || !g_has_tooltip_cb.load(std::memory_order_acquire)) return;
     nm_tooltip_augment_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -551,6 +563,8 @@ int32_t fire_affinity_route_guarded(
     const nm_item_snapshot_t*   item,
     int32_t                     stash_kind,
     nm_affinity_route_result_t* out_result) {
+    ActiveWork work;
+    if (!work.admitted()) return 0;
     if (!item || !out_result) return 0;
     std::memset(out_result, 0, sizeof(*out_result));
     out_result->struct_size = sizeof(nm_affinity_route_result_t);
@@ -596,6 +610,8 @@ nm_status_t invoke_geal_slot_guarded(
     std::string& out_result) {
     out_result.clear();
     if (slot_idx >= kMaxGealBuiltins) return NM_ERR_NOT_FOUND;
+    ActiveWork work;
+    if (!work.admitted()) return NM_OK;
 
     nm_geal_builtin_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -1745,6 +1761,8 @@ CustomUiFuncImpl* NM_CALL custom_ui_impl_move(CustomUiFuncImpl* self, void* dst)
 }
 
 void* NM_CALL custom_ui_impl_do_call(CustomUiFuncImpl* self) {
+    ActiveWork work;
+    if (!work.admitted()) return nullptr;
     const nm_build_id_t bid = g_p4_build_id.load(std::memory_order_acquire);
     const uint64_t base = g_p4_image_base.load(std::memory_order_acquire);
     const uint64_t pool_addr = sym_addr_p4(bid, base, "ui.control_pool");
@@ -2073,6 +2091,8 @@ void NM_CALL hook_stash_get_affinity_targets_post(nm_hook_context_t* ctx, void* 
 }
 
 void NM_CALL hook_parser_parse_property_pre(nm_hook_context_t* ctx, void* /*ud*/) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!ctx || g_live_custom_control_count.load(std::memory_order_acquire) == 0) return;
     void* parser = reinterpret_cast<void*>(static_cast<uintptr_t>(ctx->args[0]));
     void* ctrl   = reinterpret_cast<void*>(static_cast<uintptr_t>(ctx->args[1]));
@@ -5185,6 +5205,8 @@ void* Phase4Services::create_ruleset_proxy_for_slot(uint32_t ruleset_id, void* i
 }
 
 void Phase4Services::simulate_custom_ui_created(const char* kind_name_utf8, void* control) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!kind_name_utf8 || !control) return;
     const std::string target(kind_name_utf8);
     nm_custom_ui_created_cb_t on_created = nullptr;
@@ -5210,6 +5232,8 @@ void Phase4Services::simulate_custom_ui_created(const char* kind_name_utf8, void
 }
 
 bool Phase4Services::simulate_custom_ui_property(void* control, const char* key_utf8, const char* value_utf8) {
+    ActiveWork work;
+    if (!work.admitted()) return false;
     if (!control || !key_utf8 || !value_utf8) return false;
     nm_custom_ui_property_cb_t on_prop = nullptr;
     void* ud = nullptr;
@@ -5229,6 +5253,8 @@ bool Phase4Services::simulate_custom_ui_property(void* control, const char* key_
 }
 
 bool Phase4Services::simulate_custom_ui_destroyed(void* control) {
+    ActiveWork work;
+    if (!work.admitted()) return false;
     if (!control) return false;
     nm_custom_ui_destroyed_cb_t on_destroyed = nullptr;
     void* ud = nullptr;

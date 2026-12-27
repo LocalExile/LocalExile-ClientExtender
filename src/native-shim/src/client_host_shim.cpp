@@ -557,11 +557,11 @@ NM_API nm_status_t NM_CALL nm_get_abi_table(const nm_abi_table_t** out_table) {
 }
 
 // Called with init_mutex held by both shutdown and reinitialization.
-static bool teardown_locked(ShimState& s) {
+static bool teardown_locked(ShimState& s, bool actions_drained) {
     s.initialized = false;
     ++s.startup.epoch;
     s.audio.set_accepting(false);
-    if (g_active_work.load() != 0 || s.clr.is_booting()) return false;
+    if (!actions_drained || g_active_work.load() != 0 || s.clr.is_booting()) return false;
     ActiveWork cleanup; // Also reject synchronous reentry from any release callback.
     if (s.frame_hook_handle != NM_HOOK_INVALID) {
         const nm_status_t st = s.hooks.remove(s.frame_hook_handle);
@@ -628,13 +628,18 @@ static nm_status_t transition_host(const HostInitialization* next) {
     std::unique_lock transition(s.transition_mutex, std::try_to_lock);
     if (!transition) return NM_ERR_ALLOC_FAILED;
     actions::TeardownGuard teardown;
+    // An adapter can enter host work (or be called from it) and join this
+    // thread while holding dispatch_gate. Never wait on it under init_mutex.
+    const bool actions_drained = g_active_work.load() == 0 && teardown.try_drain();
 
 #if defined(_WIN32)
-    if (next && next->build_id != NM_BUILD_SYNTHETIC) LiveAudioManager::prepare_game_studio_capture(GetModuleHandleW(nullptr));
+    if (actions_drained && next && next->build_id != NM_BUILD_SYNTHETIC) {
+        LiveAudioManager::prepare_game_studio_capture(GetModuleHandleW(nullptr));
+    }
 #endif
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
-    if (!teardown_locked(s)) return NM_ERR_ALLOC_FAILED;
+    if (!teardown_locked(s, actions_drained)) return NM_ERR_ALLOC_FAILED;
     if (!next) {
         s.build_id = NM_BUILD_UNKNOWN;
         s.flags = NM_HOST_FLAG_NONE;
@@ -917,7 +922,8 @@ NM_API nm_status_t NM_CALL nm_register_frame_callback(
 }
 
 NM_API nm_status_t NM_CALL nm_unregister_frame_callback(uint64_t token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().frame_queue.unregister_frame_callback(token);
 }
 
@@ -1093,7 +1099,8 @@ NM_API nm_status_t NM_CALL nm_ui_get_root(void** out_root) {
 }
 
 NM_API nm_status_t NM_CALL nm_ui_create_window(const char* virtual_path_utf8, void** out_control) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     auto& s = state();
     void* active_root = nullptr;
     if (s.phase1.ui_get_active_root(nullptr, &active_root) == NM_OK && active_root != nullptr) {
@@ -1128,13 +1135,15 @@ NM_API nm_status_t NM_CALL nm_ui_subscribe_click(
 }
 
 NM_API nm_status_t NM_CALL nm_ui_create_window_into(void* parent_control, const char* virtual_path_utf8, void** out_control) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().live_hooks.ui_create_window_into(parent_control, virtual_path_utf8, out_control);
 }
 
 NM_API nm_status_t NM_CALL nm_ui_create_window_with_ids(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,
                                                         void** out_control) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     auto& s = state();
     if (!parent_control) {
         void* active_root = nullptr;
@@ -1171,12 +1180,14 @@ NM_API nm_status_t NM_CALL nm_ui_get_enabled(void* control, int32_t* out_enabled
 }
 
 NM_API nm_status_t NM_CALL nm_ui_remove_child(void* parent_control, void* child_control) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().live_hooks.ui_remove_child(parent_control, child_control);
 }
 
 NM_API nm_status_t NM_CALL nm_ui_destroy_control(void* control) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().live_hooks.ui_destroy_control(control);
 }
 
@@ -1453,12 +1464,14 @@ NM_API nm_status_t NM_CALL nm_screens_get_state_ex(nm_screens_state_t* out_state
 }
 
 NM_API nm_status_t NM_CALL nm_screens_set_callback(nm_screen_event_callback_t cb, void* user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase1.screens_set_callback(cb, user_data);
 }
 
 NM_API nm_status_t NM_CALL nm_input_set_callback(nm_input_callback_t cb, void* user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase1.input_set_callback(cb, user_data);
 }
 
@@ -1476,7 +1489,8 @@ NM_API nm_status_t NM_CALL nm_pregame_set_callbacks(
     nm_pregame_creating_callback_t on_creating,
     nm_pregame_created_callback_t  on_created,
     void*                          user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase1.pregame_set_callbacks(on_creating, on_created, user_data);
 }
 
@@ -1569,7 +1583,8 @@ NM_API nm_status_t NM_CALL nm_lifecycle_get_area_info(nm_area_info_t* out_info) 
 }
 
 NM_API nm_status_t NM_CALL nm_lifecycle_set_area_callback(nm_area_event_callback_t cb, void* user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase2.lifecycle_set_area_callback(cb, user_data);
 }
 
@@ -1594,7 +1609,8 @@ NM_API nm_status_t NM_CALL nm_filter_evaluate_entity(uint32_t entity_id, nm_item
 }
 
 NM_API nm_status_t NM_CALL nm_filter_set_reload_callback(nm_filter_reload_callback_t cb, void* user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase2.filter_set_reload_callback(cb, user_data);
 }
 
@@ -1769,7 +1785,8 @@ NM_API nm_status_t NM_CALL nm_ui_tab_container_subscribe_changed(
     nm_ui_int_event_callback_t cb,
     void*                      user_data,
     uint64_t*                  out_sub) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_tab_container_subscribe_changed(ctrl, cb, user_data, out_sub);
 }
 
@@ -1828,7 +1845,8 @@ NM_API nm_status_t NM_CALL nm_ui_combobox_subscribe_changed(
     nm_ui_int_event_callback_t cb,
     void*                      user_data,
     uint64_t*                  out_sub) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_combobox_subscribe_changed(ctrl, cb, user_data, out_sub);
 }
 
@@ -1866,14 +1884,16 @@ NM_API nm_status_t NM_CALL nm_ui_listbox_subscribe_changed(
     nm_ui_int_event_callback_t cb,
     void*                      user_data,
     uint64_t*                  out_sub) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_listbox_subscribe_changed(ctrl, cb, user_data, out_sub);
 }
 
 NM_API nm_status_t NM_CALL nm_tooltip_set_item_augment_callback(
     nm_tooltip_augment_callback_t cb,
     void*                         user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.tooltip_set_item_augment_callback(cb, user_data);
 }
 
@@ -1895,7 +1915,8 @@ NM_API nm_status_t NM_CALL nm_tooltip_invalidate_hovered(uint32_t* out_invalidat
 NM_API nm_status_t NM_CALL nm_affinity_set_router_callback(
     nm_affinity_route_callback_t cb,
     void*                        user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.affinity_set_router_callback(cb, user_data);
 }
 
@@ -2370,7 +2391,8 @@ NM_API nm_status_t NM_CALL nm_world_get_label_state(nm_world_label_state_t* out_
 NM_API nm_status_t NM_CALL nm_world_set_entity_lifecycle_callback(
     nm_entity_lifecycle_callback_t cb,
     void*                          user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase6.world_set_entity_lifecycle_callback(cb, user_data);
 }
 
@@ -2437,7 +2459,8 @@ NM_API nm_status_t NM_CALL nm_filter_get_world_item_custom_sound(
 NM_API nm_status_t NM_CALL nm_stats_set_changed_callback(
     nm_stat_changed_callback_t cb,
     void*                      user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase6.stats_set_changed_callback(cb, user_data);
 }
 
@@ -2523,7 +2546,8 @@ NM_API nm_status_t NM_CALL nm_world_list_entity_buffs(
 NM_API nm_status_t NM_CALL nm_world_set_buff_callback(
     nm_buff_event_callback_t cb,
     void*                    user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase6.world_set_buff_callback(cb, user_data);
 }
 
@@ -2537,7 +2561,8 @@ NM_API nm_status_t NM_CALL nm_world_get_player_identity(
 NM_API nm_status_t NM_CALL nm_world_set_player_lifecycle_callback(
     nm_player_lifecycle_callback_t cb,
     void*                          user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase6.world_set_player_lifecycle_callback(cb, user_data);
 }
 
