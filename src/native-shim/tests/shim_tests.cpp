@@ -14435,6 +14435,18 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     p5.clear_effect_handles();
     CHECK(p5.active_effect_handle_count_for_tests() == 0u);
 
+    // Instance isolation: clearing on instance B must not clear or resolve instance A's handles.
+    nativemods::Phase5Services p5_b;
+    const nm_effect_handle_t ha = p5.register_effect_handle_for_tests(0x3000u, 101u);
+    CHECK(p5.active_effect_handle_count_for_tests() == 1u);
+    CHECK(p5_b.active_effect_handle_count_for_tests() == 0u);
+    CHECK(!p5_b.lookup_effect_handle_for_tests(ha, nullptr, nullptr));
+    p5_b.clear_effect_handles();
+    CHECK(p5.active_effect_handle_count_for_tests() == 1u);
+    CHECK(p5.lookup_effect_handle_for_tests(ha, &ptr, &eid) && ptr == 0x3000u && eid == 101u);
+    p5.clear_effect_handles();
+    CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+
     // 3. MurmurHash2-32 bone name hashing (matches PoE 0x05cf010)
     CHECK(nativemods::Phase5Services::hash_bone_name_murmur2("", 0u) == 0u);
     const uint32_t h_head = nativemods::Phase5Services::hash_bone_name_murmur2("head", 4u);

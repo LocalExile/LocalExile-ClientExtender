@@ -1399,122 +1399,13 @@ constexpr size_t   kOffClientAnimCtrlSkeleton      = 0x190u;
 constexpr size_t   kOffResHandleRefCount           = 0x3cu;
 constexpr float    kGridToWorldP5                  = 250.0f / 23.0f;
 
-struct EffectHandleSlot {
-    uint32_t generation      = 1u;
-    uint64_t entity_ptr      = 0u;
-    uint32_t entity_id       = 0u;
-    float    base_bounds[3]  = {0.0f, 0.0f, 0.0f};
-    bool     has_base_bounds = false;
-    bool     active          = false;
-};
-
 struct EffectEntityRef {
     uint64_t entity_ptr = 0u;
     uint32_t entity_id  = 0u;
 };
 
-std::mutex                    g_live_fx_mutex;
-std::vector<EffectHandleSlot> g_live_fx_slots; // index 0 unused (handle 0 = invalid)
-std::vector<uint64_t>         g_preloaded_effect_handles;
-
 inline nm_effect_handle_t make_fx_handle(uint32_t slot, uint32_t gen) noexcept {
     return (static_cast<uint64_t>(gen) << 32) | static_cast<uint64_t>(slot);
-}
-
-nm_effect_handle_t alloc_fx_handle(
-    uint64_t     entity_ptr,
-    uint32_t     entity_id,
-    const float* base_bounds = nullptr) {
-    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
-    if (g_live_fx_slots.empty()) {
-        g_live_fx_slots.emplace_back(); // reserve slot 0
-    }
-    for (size_t i = 1; i < g_live_fx_slots.size(); ++i) {
-        if (!g_live_fx_slots[i].active) {
-            auto& s = g_live_fx_slots[i];
-            s.active = true;
-            s.entity_ptr = entity_ptr;
-            s.entity_id = entity_id;
-            if (base_bounds) {
-                std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
-                s.has_base_bounds = true;
-            } else {
-                std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
-                s.has_base_bounds = false;
-            }
-            return make_fx_handle(static_cast<uint32_t>(i), s.generation);
-        }
-    }
-    const uint32_t idx = static_cast<uint32_t>(g_live_fx_slots.size());
-    EffectHandleSlot s{};
-    s.generation = 1u;
-    s.entity_ptr = entity_ptr;
-    s.entity_id = entity_id;
-    if (base_bounds) {
-        std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
-        s.has_base_bounds = true;
-    }
-    s.active = true;
-    g_live_fx_slots.push_back(s);
-    return make_fx_handle(idx, s.generation);
-}
-
-bool lookup_fx_handle(
-    nm_effect_handle_t handle,
-    uint64_t*          out_entity_ptr,
-    uint32_t*          out_entity_id,
-    float*             out_base_bounds = nullptr,
-    bool*              out_has_base_bounds = nullptr) {
-    if (handle == 0u) return false;
-    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
-    const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
-    if (idx == 0u) return false;
-    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
-    if (idx >= g_live_fx_slots.size()) return false;
-    const auto& s = g_live_fx_slots[idx];
-    if (!s.active || s.generation != gen) return false;
-    if (out_entity_ptr) *out_entity_ptr = s.entity_ptr;
-    if (out_entity_id) *out_entity_id = s.entity_id;
-    if (out_base_bounds && s.has_base_bounds) {
-        std::memcpy(out_base_bounds, s.base_bounds, sizeof(s.base_bounds));
-    }
-    if (out_has_base_bounds) *out_has_base_bounds = s.has_base_bounds;
-    return true;
-}
-
-#if defined(_WIN32)
-void store_fx_base_bounds(nm_effect_handle_t handle, const float bounds[3]) {
-    if (handle == 0u || !bounds) return;
-    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
-    const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
-    if (idx == 0u) return;
-    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
-    if (idx >= g_live_fx_slots.size()) return;
-    auto& s = g_live_fx_slots[idx];
-    if (!s.active || s.generation != gen || s.has_base_bounds) return;
-    std::memcpy(s.base_bounds, bounds, sizeof(s.base_bounds));
-    s.has_base_bounds = true;
-}
-#endif
-
-bool release_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint32_t* out_entity_id) {
-    if (handle == 0u) return false;
-    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
-    const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
-    if (idx == 0u) return false;
-    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
-    if (idx >= g_live_fx_slots.size()) return false;
-    auto& s = g_live_fx_slots[idx];
-    if (!s.active || s.generation != gen) return false;
-    if (out_entity_ptr) *out_entity_ptr = s.entity_ptr;
-    if (out_entity_id) *out_entity_id = s.entity_id;
-    s.active = false;
-    s.entity_ptr = 0u;
-    s.entity_id = 0u;
-    std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
-    s.has_base_bounds = false;
-    s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
-    return true;
 }
 
 #if defined(_WIN32)
@@ -1596,6 +1487,100 @@ uint32_t Phase5Services::hash_bone_name_murmur2(const char* bone_name_utf8, size
     return h;
 }
 
+nm_effect_handle_t Phase5Services::alloc_fx_handle(
+    uint64_t     entity_ptr,
+    uint32_t     entity_id,
+    const float* base_bounds) {
+    std::lock_guard<std::mutex> lock(live_fx_mutex_);
+    if (live_fx_slots_.empty()) {
+        live_fx_slots_.emplace_back(); // reserve slot 0
+    }
+    for (size_t i = 1; i < live_fx_slots_.size(); ++i) {
+        if (!live_fx_slots_[i].active) {
+            auto& s = live_fx_slots_[i];
+            s.active = true;
+            s.entity_ptr = entity_ptr;
+            s.entity_id = entity_id;
+            if (base_bounds) {
+                std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
+                s.has_base_bounds = true;
+            } else {
+                std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
+                s.has_base_bounds = false;
+            }
+            return make_fx_handle(static_cast<uint32_t>(i), s.generation);
+        }
+    }
+    const uint32_t idx = static_cast<uint32_t>(live_fx_slots_.size());
+    EffectHandleSlot s{};
+    s.generation = 1u;
+    s.entity_ptr = entity_ptr;
+    s.entity_id = entity_id;
+    if (base_bounds) {
+        std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
+        s.has_base_bounds = true;
+    }
+    s.active = true;
+    live_fx_slots_.push_back(s);
+    return make_fx_handle(idx, s.generation);
+}
+
+bool Phase5Services::lookup_fx_handle(
+    nm_effect_handle_t handle,
+    uint64_t*          out_entity_ptr,
+    uint32_t*          out_entity_id,
+    float*             out_base_bounds,
+    bool*              out_has_base_bounds) const {
+    if (handle == 0u) return false;
+    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+    const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
+    if (idx == 0u) return false;
+    std::lock_guard<std::mutex> lock(live_fx_mutex_);
+    if (idx >= live_fx_slots_.size()) return false;
+    const auto& s = live_fx_slots_[idx];
+    if (!s.active || s.generation != gen) return false;
+    if (out_entity_ptr) *out_entity_ptr = s.entity_ptr;
+    if (out_entity_id) *out_entity_id = s.entity_id;
+    if (out_base_bounds && s.has_base_bounds) {
+        std::memcpy(out_base_bounds, s.base_bounds, sizeof(s.base_bounds));
+    }
+    if (out_has_base_bounds) *out_has_base_bounds = s.has_base_bounds;
+    return true;
+}
+
+void Phase5Services::store_fx_base_bounds(nm_effect_handle_t handle, const float bounds[3]) {
+    if (handle == 0u || !bounds) return;
+    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+    const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
+    if (idx == 0u) return;
+    std::lock_guard<std::mutex> lock(live_fx_mutex_);
+    if (idx >= live_fx_slots_.size()) return;
+    auto& s = live_fx_slots_[idx];
+    if (!s.active || s.generation != gen || s.has_base_bounds) return;
+    std::memcpy(s.base_bounds, bounds, sizeof(s.base_bounds));
+    s.has_base_bounds = true;
+}
+
+bool Phase5Services::release_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint32_t* out_entity_id) {
+    if (handle == 0u) return false;
+    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+    const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
+    if (idx == 0u) return false;
+    std::lock_guard<std::mutex> lock(live_fx_mutex_);
+    if (idx >= live_fx_slots_.size()) return false;
+    auto& s = live_fx_slots_[idx];
+    if (!s.active || s.generation != gen) return false;
+    if (out_entity_ptr) *out_entity_ptr = s.entity_ptr;
+    if (out_entity_id) *out_entity_id = s.entity_id;
+    s.active = false;
+    s.entity_ptr = 0u;
+    s.entity_id = 0u;
+    std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
+    s.has_base_bounds = false;
+    s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
+    return true;
+}
+
 nm_effect_handle_t Phase5Services::register_effect_handle_for_tests(uint64_t entity_ptr, uint32_t entity_id) {
     return alloc_fx_handle(entity_ptr, entity_id);
 }
@@ -1608,10 +1593,10 @@ bool Phase5Services::lookup_effect_handle_for_tests(
 }
 
 size_t Phase5Services::active_effect_handle_count_for_tests() const {
-    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
+    std::lock_guard<std::mutex> lock(live_fx_mutex_);
     size_t count = 0u;
-    for (size_t i = 1u; i < g_live_fx_slots.size(); ++i) {
-        if (g_live_fx_slots[i].active) ++count;
+    for (size_t i = 1u; i < live_fx_slots_.size(); ++i) {
+        if (live_fx_slots_[i].active) ++count;
     }
     return count;
 }
@@ -1620,9 +1605,9 @@ void Phase5Services::clear_effect_handles() {
     std::vector<EffectEntityRef> to_destroy;
     std::vector<uint64_t> to_release_res;
     {
-        std::lock_guard<std::mutex> lock(g_live_fx_mutex);
-        for (size_t i = 1u; i < g_live_fx_slots.size(); ++i) {
-            auto& s = g_live_fx_slots[i];
+        std::lock_guard<std::mutex> lock(live_fx_mutex_);
+        for (size_t i = 1u; i < live_fx_slots_.size(); ++i) {
+            auto& s = live_fx_slots_[i];
             if (s.active) {
                 if (s.entity_ptr != 0u && s.entity_id != 0u) {
                     to_destroy.push_back(EffectEntityRef{s.entity_ptr, s.entity_id});
@@ -1635,7 +1620,7 @@ void Phase5Services::clear_effect_handles() {
                 s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
             }
         }
-        to_release_res.swap(g_preloaded_effect_handles);
+        to_release_res.swap(preloaded_effect_handles_);
     }
 
 #if defined(_WIN32)
@@ -2101,8 +2086,8 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
     if (rc == -1) return NM_ERR_NOT_INITIALIZED;
     if (rc == -2 || ctx.res_handle == 0u) return NM_ERR_NOT_FOUND;
 
-    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
-    g_preloaded_effect_handles.push_back(ctx.res_handle);
+    std::lock_guard<std::mutex> lock(live_fx_mutex_);
+    preloaded_effect_handles_.push_back(ctx.res_handle);
     return NM_OK;
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;

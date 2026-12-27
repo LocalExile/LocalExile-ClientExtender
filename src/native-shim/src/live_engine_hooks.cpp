@@ -3823,6 +3823,9 @@ std::atomic<bool>                       g_has_shader_diag_cb{false};
 #if defined(_WIN32)
 thread_local bool                       g_in_shader_diag_detour = false;
 constexpr uint64_t kRvaLogWriteMessage = 0xdefbc0ull;
+// Verified 3.29.3d prologue @ RVA 0xdefbc0 (file offset 0xdeefc0, PE TS 0x6af26d5e):
+// 48 89 5c 24 08 (mov [rsp+8], rbx); 48 89 6c 24 10 (mov [rsp+10h], rbp)
+constexpr const char* kLogWriteMessagePrologueHex = "48895c240848896c2410";
 using LogWriteMessageFn = void(NM_CALL*)(
     uint32_t    category_hash,
     uint64_t    timestamp,
@@ -3922,11 +3925,10 @@ void arm_shader_diag_hook(uint64_t image_base, HookEngine& hooks, std::vector<nm
                     static_cast<unsigned long long>(kRvaLogWriteMessage));
         return;
     }
-    // Note: expected_bytes_hex intentionally nullptr until verified prologue bytes are captured on live 3.29.3d.
     nm_hook_handle_t h = NM_HOOK_INVALID;
     const nm_status_t st = hooks.install_inline(
         target,
-        nullptr,
+        kLogWriteMessagePrologueHex,
         reinterpret_cast<void*>(&detour_log_write_message),
         g_orig_log_write_message.slot(),
         &h);

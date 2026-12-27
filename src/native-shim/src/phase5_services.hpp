@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -170,11 +171,36 @@ public:
     static bool        is_effect_asset_path(const std::string& normalized_path) noexcept;
 
 private:
+    struct EffectHandleSlot {
+        uint32_t generation      = 1u;
+        uint64_t entity_ptr      = 0u;
+        uint32_t entity_id       = 0u;
+        float    base_bounds[3]  = {0.0f, 0.0f, 0.0f};
+        bool     has_base_bounds = false;
+        bool     active          = false;
+    };
+
+    nm_effect_handle_t alloc_fx_handle(
+        uint64_t     entity_ptr,
+        uint32_t     entity_id,
+        const float* base_bounds = nullptr);
+    bool lookup_fx_handle(
+        nm_effect_handle_t handle,
+        uint64_t*          out_entity_ptr,
+        uint32_t*          out_entity_id,
+        float*             out_base_bounds = nullptr,
+        bool*              out_has_base_bounds = nullptr) const;
+    void store_fx_base_bounds(nm_effect_handle_t handle, const float bounds[3]);
+    bool release_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint32_t* out_entity_id);
+
     nm_build_id_t                 build_id_ = NM_BUILD_UNKNOWN;
     uint64_t                      image_base_ = 0;
     GameAllocator*                allocator_ = nullptr;
     Phase4Services*               phase4_ = nullptr;
     std::vector<nm_hook_handle_t> installed_handles_;
+    mutable std::mutex            live_fx_mutex_;
+    std::vector<EffectHandleSlot> live_fx_slots_; // index 0 unused (handle 0 = invalid)
+    std::vector<uint64_t>         preloaded_effect_handles_;
 };
 
 } // namespace nativemods
