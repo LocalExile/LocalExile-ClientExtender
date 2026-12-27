@@ -510,7 +510,7 @@ public sealed class MaxwellClientMod : IClientMod
             {
                 audio.StopChannel(handle);
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex)
             {
                 // Keep the handle until cleanup succeeds or we resume playback.
                 if (!_stopRetrySeconds.HasValue)
