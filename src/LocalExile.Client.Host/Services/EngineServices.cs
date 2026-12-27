@@ -1694,7 +1694,7 @@ public sealed class AudioService : IAudioService
         public readonly Lock ListenerPushGate = new();
         public long ListenerReadEpoch;
         public long LastListenerEpoch;
-        public long ListenerClearGen;
+        public long ListenerRevision;
         public bool HasLastListener;
         public bool ListenerErrorReported;
         public float LastListenerPosX, LastListenerPosY, LastListenerPosZ;
@@ -2770,7 +2770,7 @@ public sealed class AudioService : IAudioService
         lock (_playback.ListenerPushGate)
         {
             _playback.HasLastListener = false;
-            _playback.ListenerClearGen++;
+            _playback.ListenerRevision++;
         }
     }
 
@@ -2866,7 +2866,7 @@ public sealed class AudioService : IAudioService
             return;
         }
 
-        long clearGen;
+        long revision;
         lock (_playback.ListenerPushGate)
         {
             if (epoch < _playback.LastListenerEpoch)
@@ -2888,7 +2888,7 @@ public sealed class AudioService : IAudioService
                 return;
             }
 
-            clearGen = _playback.ListenerClearGen;
+            revision = _playback.ListenerRevision;
         }
 
         // Keep retrying each frame even when a custom listener throws. Report
@@ -2904,7 +2904,7 @@ public sealed class AudioService : IAudioService
             lock (_playback.ListenerPushGate)
             {
                 _playback.HasLastListener = false;
-                _playback.ListenerClearGen++;
+                _playback.ListenerRevision++;
                 report = background && !_playback.ListenerErrorReported;
                 if (report) _playback.ListenerErrorReported = true;
             }
@@ -2918,7 +2918,7 @@ public sealed class AudioService : IAudioService
             lock (_playback.ListenerPushGate)
             {
                 _playback.ListenerErrorReported = false;
-                if (clearGen == _playback.ListenerClearGen && epoch >= _playback.LastListenerEpoch)
+                if (revision == _playback.ListenerRevision && epoch >= _playback.LastListenerEpoch)
                 {
                     _playback.HasLastListener = true;
                     _playback.LastListenerEpoch = epoch;
@@ -2928,9 +2928,12 @@ public sealed class AudioService : IAudioService
                 }
                 else
                 {
-                    // A newer push or cache clear ran while this call was in flight; force the next tick to resync native state.
                     _playback.HasLastListener = false;
                 }
+
+                // Overlapping writes can reach the backend in either order.
+                // Invalidate any other in-flight writer's snapshot on every completion.
+                _playback.ListenerRevision++;
             }
         }
         else
@@ -2940,7 +2943,7 @@ public sealed class AudioService : IAudioService
             lock (_playback.ListenerPushGate)
             {
                 _playback.HasLastListener = false;
-                _playback.ListenerClearGen++;
+                _playback.ListenerRevision++;
             }
         }
     }
