@@ -2,10 +2,13 @@
 
 #include "nativemods_abi.h"
 
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace nativemods {
 
@@ -28,13 +31,17 @@ public:
         const std::string& dll_dir_utf8,
         uint64_t           game_image_base,
         nm_build_id_t      build_id,
-        OverlayAndChannels* overlay);
+        OverlayAndChannels* overlay,
+        uint64_t           host_epoch = 0);
+
+    void set_accepting(bool accepting) noexcept;
 
     nm_status_t play_ogg(
         const char* virtual_or_disk_path_utf8,
         float       volume,
         int32_t     loop,
-        int32_t*    out_handle);
+        int32_t*    out_handle,
+        uint64_t    expected_host_epoch = 0);
 
     nm_status_t play_ogg_3d(
         const char* virtual_or_disk_path_utf8,
@@ -45,7 +52,8 @@ public:
         float       min_distance,
         float       max_distance,
         int32_t     loop,
-        int32_t*    out_handle);
+        int32_t*    out_handle,
+        uint64_t    expected_host_epoch = 0);
 
     nm_status_t set_channel_3d_attributes(
         int32_t channel_handle,
@@ -63,7 +71,8 @@ public:
     nm_status_t play_event(
         const char* fmod_event_utf8,
         float       volume,
-        int32_t*    out_handle);
+        int32_t*    out_handle,
+        uint64_t    expected_host_epoch = 0);
 
     nm_status_t stop(int32_t channel_handle);
     nm_status_t set_volume(int32_t channel_handle, float volume);
@@ -152,9 +161,35 @@ public:
                                            bool is_fake_for_tests = true);
     bool get_track_3d_for_tests(int32_t handle, float& out_x, float& out_y, float& out_z,
                                 float& out_min, float& out_max);
+#if defined(_WIN32)
+    static void store_loaded_3d_exports_for_tests(ChannelSet3DAttrTestFn attr_fn,
+                                                  ChannelSet3DMinMaxDistTestFn dist_fn) noexcept;
+    static ChannelSet3DAttrTestFn get_real_channel_3d_attr_fn_for_tests() noexcept;
+    static ChannelSet3DMinMaxDistTestFn get_real_channel_3d_minmax_fn_for_tests() noexcept;
+    static ChannelSet3DAttrTestFn get_active_channel_3d_attr_fn_for_tests() noexcept;
+    static ChannelSet3DMinMaxDistTestFn get_active_channel_3d_minmax_fn_for_tests() noexcept;
+    struct FmodPlay3DTestApi {
+        int32_t(NM_CALL* create_sound)(void* sys, const char* name, uint32_t mode, void* exinfo, void** out_sound) = nullptr;
+        int32_t(NM_CALL* play_sound)(void* sys, void* sound, void* group, int32_t paused, void** out_channel) = nullptr;
+        int32_t(NM_CALL* sound_release)(void* sound) = nullptr;
+        int32_t(NM_CALL* sound_set_3d_minmax)(void* sound, float mn, float mx) = nullptr;
+        int32_t(NM_CALL* channel_stop)(void* channel) = nullptr;
+        int32_t(NM_CALL* channel_set_volume)(void* channel, float volume) = nullptr;
+        int32_t(NM_CALL* channel_set_paused)(void* channel, int32_t paused) = nullptr;
+        int32_t(NM_CALL* channel_is_playing)(void* channel, int32_t* out_playing) = nullptr;
+        int32_t(NM_CALL* system_update)(void* sys) = nullptr;
+        int32_t(NM_CALL* system_release)(void* sys) = nullptr;
+    };
+    void seed_fmod_for_play_3d_tests(void* fake_system, bool fmod_3d_ready, const FmodPlay3DTestApi& api,
+                                     OverlayAndChannels* overlay, FmodPlay3DTestApi* out_prev = nullptr) noexcept;
+    void clear_fmod_for_play_3d_tests(const FmodPlay3DTestApi* restore = nullptr) noexcept;
+    size_t orphan_count_for_tests() noexcept;
+    bool has_fmod_system_for_tests() noexcept;
+#endif
+    void set_next_handle_for_tests(int32_t next_handle) noexcept;
 
     void tick_update();
-    void reset();
+    bool reset();
 
 private:
     struct ActiveTrack {
@@ -166,6 +201,7 @@ private:
         float       effective_volume = 1.0f;
         bool        loop = false;
         bool        active = false;
+        bool        committed = true;
         bool        is_3d = false;
         bool        native_3d = false;
         bool        is_fake_for_tests = false;
@@ -177,31 +213,46 @@ private:
         float       max_dist = 1000.0f;
     };
 
-    bool ensure_fmod_ready_locked();
-    void release_fmod_locked();
-    void update_fallback_3d_volumes_locked();
+    enum class FmodReadyState { Ready, Unavailable, Failed };
+    FmodReadyState ensure_fmod_ready_locked();
+    bool release_fmod_locked();
+    int32_t update_fallback_3d_volumes_locked();
     void apply_game_volume_locked();
+    void evict_excess_event_tracks_locked(int32_t protected_handle);
+    int32_t allocate_handle_locked() noexcept;
 #if defined(_WIN32)
     void update_fmod_system_locked(const char* context) noexcept;
+    bool record_orphan_fmod_handles_locked(void* sound, void* channel) noexcept;
 #endif
 
     std::mutex                             mutex_;
+    std::condition_variable                event_cv_;
+    uint32_t                               active_event_submits_ = 0;
+    bool                                   accepting_ = true;
+    bool                                   teardown_pending_ = false;
+    uint64_t                               host_epoch_ = 0;
+    uint64_t                               lifecycle_epoch_ = 1;
     std::string                            dll_dir_;
     uint64_t                               game_image_base_ = 0;
     nm_build_id_t                          build_id_ = NM_BUILD_UNKNOWN;
     OverlayAndChannels*                    overlay_ = nullptr;
     int32_t                                next_handle_ = 1;
     std::unordered_map<int32_t, ActiveTrack> tracks_;
+#if defined(_WIN32)
+    std::vector<std::pair<void*, void*>>   orphaned_fmod_handles_; // (sound, channel) whose cleanup failed
+#endif
     float                                  listener_pos_[3] = {0.0f, 0.0f, 0.0f};
     float                                  listener_fwd_[3] = {0.0f, 1.0f, 0.0f};
     float                                  listener_up_[3]  = {0.0f, 0.0f, -1.0f};
     uint64_t                               listener_attr_fail_count_ = 0;
     uint64_t                               system_update_fail_count_ = 0;
+    uint64_t                               set_volume_fail_count_ = 0;
 
 #if defined(_WIN32)
     void* fmod_module_ = nullptr;
     void* fmod_system_ = nullptr;
     bool  fmod_init_attempted_ = false;
+    bool  fmod_init_failed_ = false;
     bool  fmod_nosound_ = false;
     bool  fmod_3d_ready_ = false;
     float applied_game_volume_ = 1.0f;

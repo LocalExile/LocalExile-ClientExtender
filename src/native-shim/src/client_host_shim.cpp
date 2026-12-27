@@ -548,6 +548,7 @@ NM_API nm_status_t NM_CALL nm_get_abi_table(const nm_abi_table_t** out_table) {
 static bool teardown_locked(ShimState& s) {
     s.initialized = false;
     ++s.startup.epoch;
+    s.audio.set_accepting(false);
     if (g_active_work.load() != 0 || s.clr.is_booting()) return false;
     if (s.frame_hook_handle != NM_HOOK_INVALID) {
         const nm_status_t st = s.hooks.remove(s.frame_hook_handle);
@@ -579,10 +580,10 @@ static bool teardown_locked(ShimState& s) {
     // partial uninstall could still have in-flight or armed callbacks.
     if (!teardown_ok) return false;
     if (!s.hooks.remove_all()) return false;
+    if (!s.audio.reset()) return false;
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
     nativemods::atlas_widget_clear_all();
     s.frame_queue.clear();
-    s.audio.reset();
     s.channels.clear();
     s.allocator.reset();
     s.clr.reset();
@@ -637,7 +638,7 @@ static nm_status_t initialize_for_build(
 #if defined(_WIN32)
     ensure_exception_wall_installed();
     const std::string dll_dir = wide_to_utf8(g_dll_dir_w);
-    s.audio.configure(dll_dir, image_base, build_id, &s.channels);
+    s.audio.configure(dll_dir, image_base, build_id, &s.channels, s.startup.epoch.load());
     if (build_id != NM_BUILD_SYNTHETIC) {
         // The process exe, not image_base: callers (and tests) may pass a base that is not mapped.
         if (!LiveAudioManager::capture_game_studio_system(GetModuleHandleW(nullptr))) {
@@ -671,7 +672,7 @@ static nm_status_t initialize_for_build(
         }
     }
 #else
-    s.audio.configure(std::string{}, image_base, build_id, &s.channels);
+    s.audio.configure(std::string{}, image_base, build_id, &s.channels, s.startup.epoch.load());
 #endif
     s.phase6.configure(build_id, image_base);
 
@@ -1017,16 +1018,20 @@ NM_API nm_status_t NM_CALL nm_audio_play_ogg(
     float       volume,
     int32_t     loop,
     int32_t*    out_handle) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
-    return state().audio.play_ogg(virtual_or_disk_path_utf8, volume, loop, out_handle);
+    auto& s = state();
+    const uint64_t host_epoch = s.startup.epoch.load(std::memory_order_acquire);
+    if (!s.initialized.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
+    return s.audio.play_ogg(virtual_or_disk_path_utf8, volume, loop, out_handle, host_epoch);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_play_event(
     const char* fmod_event_utf8,
     float       volume,
     int32_t*    out_handle) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
-    return state().audio.play_event(fmod_event_utf8, volume, out_handle);
+    auto& s = state();
+    const uint64_t host_epoch = s.startup.epoch.load(std::memory_order_acquire);
+    if (!s.initialized.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
+    return s.audio.play_event(fmod_event_utf8, volume, out_handle, host_epoch);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_stop(int32_t channel_handle) {
@@ -2219,9 +2224,11 @@ NM_API nm_status_t NM_CALL nm_audio_play_ogg_3d(
     float       max_distance,
     int32_t     loop,
     int32_t*    out_handle) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
-    return state().audio.play_ogg_3d(
-        virtual_or_disk_path_utf8, x, y, z, volume, min_distance, max_distance, loop, out_handle);
+    auto& s = state();
+    const uint64_t host_epoch = s.startup.epoch.load(std::memory_order_acquire);
+    if (!s.initialized.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
+    return s.audio.play_ogg_3d(
+        virtual_or_disk_path_utf8, x, y, z, volume, min_distance, max_distance, loop, out_handle, host_epoch);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_set_channel_3d(

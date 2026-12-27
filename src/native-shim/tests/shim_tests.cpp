@@ -7572,6 +7572,12 @@ int test_abi_090_stage1_services() {
             CHECK(std::fabs(vol_before - 1.0f) < 1e-5f);
             mgr.reset();
             CHECK(mgr.get_effective_volume(h_before, &vol_before) == NM_ERR_NOT_FOUND);
+            int32_t h_closed = 0;
+            CHECK(mgr.play_ogg_3d("Audio/Mods/reset_test.ogg", 100.0f, 0.0f, 0.0f, 1.0f, 10.0f, 200.0f, 0, &h_closed) == NM_ERR_NOT_INITIALIZED);
+            CHECK(h_closed == 0);
+            mgr.configure(std::string{}, 0, NM_BUILD_SYNTHETIC, nullptr, 42);
+            CHECK(mgr.play_ogg_3d("Audio/Mods/reset_test.ogg", 100.0f, 0.0f, 0.0f, 1.0f, 10.0f, 200.0f, 0, &h_closed, 41) == NM_ERR_NOT_INITIALIZED);
+            CHECK(h_closed == 0);
             int32_t h_after = 0;
             CHECK(mgr.play_ogg_3d("Audio/Mods/reset_test.ogg", 100.0f, 0.0f, 0.0f, 1.0f, 10.0f, 200.0f, 0, &h_after) == NM_OK);
             float vol_after = 0.0f;
@@ -13694,7 +13700,7 @@ int test_shim_reset_failure_propagation() {
         CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x7ff610000000ull, 0x4d9a000u, nullptr) == NM_OK);
         int32_t audio_handle2 = 0;
         CHECK(nm_audio_play_ogg_3d("Audio/Mods/teardown_guard2.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &audio_handle2) == NM_OK);
-        CHECK(audio_handle2 > 0);
+        CHECK(audio_handle2 > audio_handle); // monotonic across resets
         nm_hook_handle_t h2 = NM_HOOK_INVALID;
         CHECK(nm_install_vtable_chain_hook(vt, 0, NM_HOOK_PHASE_PRE, 0, noop_cb, nullptr, &h2) == NM_OK);
         hook_test::fail_remove.store(1, std::memory_order_release);
@@ -13714,8 +13720,421 @@ int test_shim_reset_failure_propagation() {
     return 0;
 }
 
+#if defined(_WIN32)
+int test_play_ogg_3d_failure_semantics() {
+    using namespace nativemods;
+    struct MockState {
+        int32_t create_rc = 0;
+        bool    create_null_sound = false;
+        int32_t sdist_rc = 0;
+        int32_t sound_release_rc = 0;
+        int32_t channel_stop_rc = 0;
+        int32_t play_rc = 0;
+        bool    play_null_channel = false;
+        int32_t cdist_rc = 0;
+        int32_t cattr_rc = 0;
+        int32_t cvol_rc = 0;
+        int32_t cpause_rc = 0;
+        int32_t is_playing_rc = 0;
+        int32_t sys_release_rc = 0;
+        int     sound_releases = 0;
+        int     sound_releases_ok = 0;
+        int     channel_stops = 0;
+        int     system_releases = 0;
+        int     fake_sound_token = 0x1111;
+        int     fake_channel_token = 0x2222;
+    };
+    static MockState s_mock;
+
+    auto create_sound = +[](void*, const char*, uint32_t, void*, void** out_sound) -> int32_t {
+        if (s_mock.create_rc != 0) {
+            *out_sound = nullptr;
+            return s_mock.create_rc;
+        }
+        *out_sound = s_mock.create_null_sound ? nullptr : &s_mock.fake_sound_token;
+        return 0;
+    };
+    auto play_sound = +[](void*, void*, void*, int32_t, void** out_channel) -> int32_t {
+        if (s_mock.play_rc != 0) {
+            *out_channel = nullptr;
+            return s_mock.play_rc;
+        }
+        *out_channel = s_mock.play_null_channel ? nullptr : &s_mock.fake_channel_token;
+        return 0;
+    };
+    auto sound_release = +[](void*) -> int32_t {
+        ++s_mock.sound_releases;
+        if (s_mock.sound_release_rc == 0) {
+            ++s_mock.sound_releases_ok;
+        }
+        return s_mock.sound_release_rc;
+    };
+    auto sys_release = +[](void*) -> int32_t {
+        ++s_mock.system_releases;
+        return s_mock.sys_release_rc;
+    };
+    auto sound_set_minmax = +[](void*, float, float) -> int32_t {
+        return s_mock.sdist_rc;
+    };
+    auto channel_stop = +[](void*) -> int32_t {
+        ++s_mock.channel_stops;
+        return s_mock.channel_stop_rc;
+    };
+    auto channel_set_vol = +[](void*, float) -> int32_t {
+        return s_mock.cvol_rc;
+    };
+    auto channel_set_paused = +[](void*, int32_t) -> int32_t {
+        return s_mock.cpause_rc;
+    };
+    auto channel_set_minmax = +[](void*, float, float) -> int32_t {
+        return s_mock.cdist_rc;
+    };
+    auto channel_set_attr = +[](void*, const void*, const void*) -> int32_t {
+        return s_mock.cattr_rc;
+    };
+    auto loaded_dummy_attr = +[](void*, const void*, const void*) -> int32_t {
+        return 0;
+    };
+    auto loaded_dummy_dist = +[](void*, float, float) -> int32_t {
+        return 0;
+    };
+    auto loaded_dummy_attr_b = +[](void*, const void*, const void*) -> int32_t {
+        return 0;
+    };
+    auto loaded_dummy_dist_b = +[](void*, float, float) -> int32_t {
+        return 0;
+    };
+    auto sys_update = +[](void*) -> int32_t { return 0; };
+
+    // Save and restore ALL global 3D pointers (including real_* and override flags).
+    const auto orig_real_attr = LiveAudioManager::get_real_channel_3d_attr_fn_for_tests();
+    const auto orig_real_dist = LiveAudioManager::get_real_channel_3d_minmax_fn_for_tests();
+    const auto prev_attr = LiveAudioManager::set_channel_3d_attr_fn_for_tests(channel_set_attr);
+    const auto prev_dist = LiveAudioManager::set_channel_3d_minmax_fn_for_tests(channel_set_minmax);
+    struct RestoreGlobalFmodHooks {
+        LiveAudioManager::ChannelSet3DAttrTestFn       orig_real_attr;
+        LiveAudioManager::ChannelSet3DMinMaxDistTestFn orig_real_dist;
+        LiveAudioManager::ChannelSet3DAttrTestFn       prev_attr;
+        LiveAudioManager::ChannelSet3DMinMaxDistTestFn prev_dist;
+        ~RestoreGlobalFmodHooks() {
+            (void)LiveAudioManager::set_channel_3d_attr_fn_for_tests(nullptr);
+            (void)LiveAudioManager::set_channel_3d_minmax_fn_for_tests(nullptr);
+            LiveAudioManager::store_loaded_3d_exports_for_tests(orig_real_attr, orig_real_dist);
+            if (prev_attr != orig_real_attr) {
+                (void)LiveAudioManager::set_channel_3d_attr_fn_for_tests(prev_attr);
+            }
+            if (prev_dist != orig_real_dist) {
+                (void)LiveAudioManager::set_channel_3d_minmax_fn_for_tests(prev_dist);
+            }
+        }
+    } restore_global{orig_real_attr, orig_real_dist, prev_attr, prev_dist};
+
+    // 1. Pre-installed test hooks must NOT be overwritten when loaded FMOD exports are stored.
+    LiveAudioManager::store_loaded_3d_exports_for_tests(loaded_dummy_attr, loaded_dummy_dist);
+    CHECK(LiveAudioManager::get_active_channel_3d_attr_fn_for_tests() == channel_set_attr);
+    CHECK(LiveAudioManager::get_active_channel_3d_minmax_fn_for_tests() == channel_set_minmax);
+    CHECK(LiveAudioManager::get_real_channel_3d_attr_fn_for_tests() == loaded_dummy_attr);
+    CHECK(LiveAudioManager::get_real_channel_3d_minmax_fn_for_tests() == loaded_dummy_dist);
+
+    // 2. When no test override is active, loading A then reloading B updates active pointers A -> B.
+    (void)LiveAudioManager::set_channel_3d_attr_fn_for_tests(nullptr);
+    (void)LiveAudioManager::set_channel_3d_minmax_fn_for_tests(nullptr);
+    LiveAudioManager::store_loaded_3d_exports_for_tests(loaded_dummy_attr, loaded_dummy_dist);
+    CHECK(LiveAudioManager::get_active_channel_3d_attr_fn_for_tests() == loaded_dummy_attr);
+    CHECK(LiveAudioManager::get_active_channel_3d_minmax_fn_for_tests() == loaded_dummy_dist);
+    LiveAudioManager::store_loaded_3d_exports_for_tests(loaded_dummy_attr_b, loaded_dummy_dist_b);
+    CHECK(LiveAudioManager::get_active_channel_3d_attr_fn_for_tests() == loaded_dummy_attr_b);
+    CHECK(LiveAudioManager::get_active_channel_3d_minmax_fn_for_tests() == loaded_dummy_dist_b);
+
+    // 2b. Restoring real FMOD pointer via set_channel_3d_*_fn_for_tests must clear is_override
+    // so subsequent reloads still update active pointers.
+    LiveAudioManager::store_loaded_3d_exports_for_tests(loaded_dummy_attr, loaded_dummy_dist);
+    CHECK(LiveAudioManager::set_channel_3d_attr_fn_for_tests(channel_set_attr) == loaded_dummy_attr);
+    CHECK(LiveAudioManager::set_channel_3d_attr_fn_for_tests(loaded_dummy_attr) == channel_set_attr);
+    LiveAudioManager::store_loaded_3d_exports_for_tests(loaded_dummy_attr_b, loaded_dummy_dist_b);
+    CHECK(LiveAudioManager::get_active_channel_3d_attr_fn_for_tests() == loaded_dummy_attr_b);
+    CHECK(LiveAudioManager::get_active_channel_3d_minmax_fn_for_tests() == loaded_dummy_dist_b);
+
+    // Re-install mock hooks for play_ogg_3d failure tests.
+    (void)LiveAudioManager::set_channel_3d_attr_fn_for_tests(channel_set_attr);
+    (void)LiveAudioManager::set_channel_3d_minmax_fn_for_tests(channel_set_minmax);
+
+    // Register a virtual file overlay so play_ogg_3d receives non-empty audio bytes.
+    // OverlayAndChannels normalizes virtual paths to lowercase before invoking callbacks.
+    auto ov_cb = +[](const char* path, uint8_t** out_data, size_t* out_size, void*) -> nm_status_t {
+        if (!path || std::strcmp(path, "audio/mods/fail3d.ogg") != 0) return NM_ERR_NOT_FOUND;
+        auto* buf = static_cast<uint8_t*>(std::malloc(4));
+        if (!buf) return NM_ERR_ALLOC_FAILED;
+        buf[0] = 'O'; buf[1] = 'g'; buf[2] = 'g'; buf[3] = 'S';
+        *out_data = buf;
+        *out_size = 4;
+        return NM_OK;
+    };
+    auto ov_free = +[](uint8_t* p, void*) { std::free(p); };
+
+    OverlayAndChannels overlay;
+    uint64_t ov_token = 0;
+    CHECK(overlay.register_file_overlay(ov_cb, ov_free, nullptr, &ov_token) == NM_OK);
+
+    LiveAudioManager::FmodPlay3DTestApi api{};
+    api.create_sound = create_sound;
+    api.play_sound = play_sound;
+    api.sound_release = sound_release;
+    api.sound_set_3d_minmax = sound_set_minmax;
+    api.channel_stop = channel_stop;
+    api.channel_set_volume = channel_set_vol;
+    api.channel_set_paused = channel_set_paused;
+    api.system_update = sys_update;
+    api.system_release = sys_release;
+
+    int fake_sys = 0x3333;
+    LiveAudioManager mgr;
+    LiveAudioManager::FmodPlay3DTestApi saved_api{};
+    mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay, &saved_api);
+    struct ClearMgr {
+        LiveAudioManager& m;
+        LiveAudioManager::FmodPlay3DTestApi saved;
+        ~ClearMgr() { m.clear_fmod_for_play_3d_tests(&saved); }
+    } clear_mgr{mgr, saved_api};
+
+    auto run_case = [&](const MockState& cfg, bool use_3d, nm_status_t expected, int exp_stops, int exp_releases,
+                        bool null_set_paused = false) {
+        s_mock = cfg;
+        LiveAudioManager::FmodPlay3DTestApi case_api = api;
+        if (null_set_paused) case_api.channel_set_paused = nullptr;
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, use_3d, case_api, &overlay);
+        int32_t handle = 123;
+        const nm_status_t st = mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &handle);
+        CHECK(st == expected);
+        CHECK(s_mock.channel_stops == exp_stops);
+        CHECK(s_mock.sound_releases == exp_releases);
+        if (expected == NM_OK) {
+            CHECK(handle > 0);
+        } else {
+            CHECK(handle == 0);
+        }
+        return 0;
+    };
+
+    if (run_case(MockState{.create_rc = 31}, true, NM_ERR_INVALID_ARG, 0, 0) != 0) return 1;
+    if (run_case(MockState{.create_null_sound = true}, true, NM_ERR_NOT_INITIALIZED, 0, 0) != 0) return 1;
+    if (run_case(MockState{.sdist_rc = 30}, true, NM_ERR_INVALID_ARG, 0, 1) != 0) return 1;
+    if (run_case(MockState{.play_rc = 30}, true, NM_ERR_INVALID_ARG, 0, 1) != 0) return 1;
+    if (run_case(MockState{.play_null_channel = true}, true, NM_ERR_NOT_INITIALIZED, 0, 1) != 0) return 1;
+    if (run_case(MockState{.cdist_rc = 30}, true, NM_ERR_INVALID_ARG, 1, 1) != 0) return 1;
+    if (run_case(MockState{.cattr_rc = 36}, true, NM_ERR_INVALID_ARG, 1, 1) != 0) return 1;
+    if (run_case(MockState{.cvol_rc = 29}, true, NM_ERR_INVALID_ARG, 1, 1) != 0) return 1;
+    if (run_case(MockState{.cpause_rc = 30}, true, NM_ERR_INVALID_ARG, 1, 1) != 0) return 1;
+    if (run_case(MockState{}, true, NM_ERR_NOT_INITIALIZED, 1, 1, /*null_set_paused=*/true) != 0) return 1;
+    if (run_case(MockState{.cvol_rc = 29}, false, NM_ERR_INVALID_ARG, 1, 1) != 0) return 1;
+    if (run_case(MockState{}, true, NM_OK, 0, 0) != 0) return 1;
+
+    // 3. play_ogg (2D) failure must propagate FMOD error instead of synthesizing a playing fallback track.
+    {
+        s_mock = MockState{.cvol_rc = 29};
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
+        int32_t h2d = 123;
+        CHECK(mgr.play_ogg("Audio/Mods/fail3d.ogg", 0.8f, 0, &h2d) == NM_ERR_INVALID_ARG);
+        CHECK(h2d == 0);
+        CHECK(s_mock.channel_stops == 1);
+        CHECK(s_mock.sound_releases == 1);
+    }
+
+    // 4. LiveAudioManager::set_volume must propagate FMOD error without mutating cached effective volume.
+    {
+        s_mock = MockState{};
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
+        int32_t hv = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &hv) == NM_OK);
+        s_mock.cvol_rc = 30;
+        CHECK(mgr.set_volume(hv, 0.25f) == NM_ERR_INVALID_ARG);
+        float eff = 0.0f;
+        CHECK(mgr.get_effective_volume(hv, &eff) == NM_OK);
+        CHECK(std::fabs(eff - 0.8f) < 1e-5f);
+        s_mock.cvol_rc = 0;
+        CHECK(mgr.set_volume(hv, 0.25f) == NM_OK);
+        CHECK(mgr.get_effective_volume(hv, &eff) == NM_OK);
+        CHECK(std::fabs(eff - 0.25f) < 1e-5f);
+    }
+
+    // 5. Sound_Set3DMinMaxDistance failure with failing Sound_Release must record orphan.
+    {
+        mgr.clear_fmod_for_play_3d_tests(&saved_api);
+        s_mock = MockState{.sdist_rc = 30, .sound_release_rc = 30};
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
+        int32_t h_bad = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &h_bad) == NM_ERR_INVALID_ARG);
+        CHECK(h_bad == 0);
+        CHECK(mgr.orphan_count_for_tests() == 1u);
+    }
+
+    // 6. Genuine stop() failure must maintain strict single ownership in tracks_ (no duplicate orphan),
+    // propagate error, keep fmod_system_ alive across reset() until recovery, and release each sound exactly once.
+    {
+        mgr.clear_fmod_for_play_3d_tests(&saved_api);
+        mgr.set_accepting(true);
+        s_mock = MockState{};
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
+        int32_t h_stop = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &h_stop) == NM_OK);
+        s_mock.channel_stop_rc = 1; // FMOD_ERR_BADCOMMAND (genuine failure in FMOD 2.03)
+        s_mock.sound_release_rc = 1;
+        CHECK(mgr.stop(h_stop) == NM_ERR_INVALID_DATA);
+        CHECK(mgr.orphan_count_for_tests() == 0u);
+        CHECK(!mgr.reset());
+        CHECK(mgr.has_fmod_system_for_tests());
+        CHECK(s_mock.system_releases == 0);
+        CHECK(s_mock.sound_releases_ok == 0);
+        s_mock.channel_stop_rc = 0;
+        s_mock.sound_release_rc = 0;
+        CHECK(mgr.reset());
+        CHECK(!mgr.has_fmod_system_for_tests());
+        CHECK(mgr.orphan_count_for_tests() == 0u);
+        CHECK(s_mock.sound_releases_ok == 1);
+        CHECK(s_mock.system_releases == 1);
+
+        // Retry stop() succeeding followed by reset() must also release the sound exactly once.
+        mgr.clear_fmod_for_play_3d_tests(&saved_api);
+        mgr.set_accepting(true);
+        s_mock = MockState{};
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
+        int32_t h_retry = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &h_retry) == NM_OK);
+        s_mock.channel_stop_rc = 1;
+        s_mock.sound_release_rc = 1;
+        CHECK(mgr.stop(h_retry) == NM_ERR_INVALID_DATA);
+        CHECK(mgr.orphan_count_for_tests() == 0u);
+        s_mock.channel_stop_rc = 0;
+        s_mock.sound_release_rc = 0;
+        CHECK(mgr.stop(h_retry) == NM_OK);
+        CHECK(s_mock.sound_releases_ok == 1);
+        CHECK(mgr.reset());
+        CHECK(s_mock.sound_releases_ok == 1);
+        CHECK(s_mock.system_releases == 1);
+    }
+
+    // 6b. Naturally-ended one-shot channels (FMOD_ERR_INVALID_HANDLE=30 / FMOD_ERR_CHANNEL_STOLEN=3)
+    // must NOT be recorded as permanent orphans or fail stop()/reset(), whereas 11 (FMOD_ERR_DSP_SILENCE) MUST fail.
+    {
+        mgr.clear_fmod_for_play_3d_tests(&saved_api);
+        mgr.set_accepting(true);
+        s_mock = MockState{};
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
+        int32_t h_ended1 = 0, h_ended2 = 0, h_dsp = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &h_ended1) == NM_OK);
+        s_mock.channel_stop_rc = 30;
+        CHECK(mgr.stop(h_ended1) == NM_OK);
+        CHECK(mgr.orphan_count_for_tests() == 0u);
+        s_mock.channel_stop_rc = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &h_ended2) == NM_OK);
+        s_mock.channel_stop_rc = 3;
+        CHECK(mgr.stop(h_ended2) == NM_OK);
+        CHECK(mgr.orphan_count_for_tests() == 0u);
+        s_mock.channel_stop_rc = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &h_dsp) == NM_OK);
+        s_mock.channel_stop_rc = 11; // FMOD_ERR_DSP_SILENCE is NOT a stolen/expired handle in FMOD 2.03
+        CHECK(mgr.stop(h_dsp) == NM_ERR_INVALID_DATA);
+        s_mock.channel_stop_rc = 0;
+        CHECK(mgr.reset());
+    }
+
+    // 6c. Stolen looping channels must release their sound immediately on tick_update()/is_playing()
+    // and on fallback-3D set_listener_3d_attributes() BEFORE reset().
+    {
+        mgr.clear_fmod_for_play_3d_tests(&saved_api);
+        mgr.set_accepting(true);
+        s_mock = MockState{};
+        LiveAudioManager::FmodPlay3DTestApi api_q = api;
+        api_q.channel_is_playing = +[](void*, int32_t* out_playing) -> int32_t {
+            if (out_playing) *out_playing = (s_mock.is_playing_rc == 0) ? 1 : 0;
+            return s_mock.is_playing_rc;
+        };
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api_q, &overlay);
+        int32_t h_loop = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 1, &h_loop) == NM_OK);
+        s_mock.is_playing_rc = 3; // FMOD_ERR_CHANNEL_STOLEN
+        mgr.tick_update();
+        CHECK(s_mock.sound_releases_ok == 1);
+        int32_t loop_playing = 1;
+        CHECK(mgr.is_playing(h_loop, &loop_playing) == NM_OK && loop_playing == 0);
+        // Fallback-3D stolen loop must release immediately on set_listener_3d_attributes().
+        s_mock.is_playing_rc = 0;
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, false, api_q, &overlay);
+        int32_t h_fb_loop = 0;
+        s_mock.cvol_rc = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 1, &h_fb_loop) == NM_OK);
+        s_mock.cvol_rc = 3;
+        CHECK(mgr.set_listener_3d_attributes(5.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, -1.0f) == NM_OK);
+        CHECK(s_mock.sound_releases_ok == 2);
+        int32_t fb_playing = 1;
+        CHECK(mgr.is_playing(h_fb_loop, &fb_playing) == NM_OK && fb_playing == 0);
+        s_mock.cvol_rc = 0;
+        CHECK(mgr.reset());
+    }
+
+    // 7. INT32_MAX handle exhaustion must fail closed with NM_ERR_QUEUE_FULL instead of wrapping to 1.
+    {
+        mgr.clear_fmod_for_play_3d_tests(&saved_api);
+        mgr.set_accepting(true);
+        s_mock = MockState{};
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
+        mgr.set_next_handle_for_tests(std::numeric_limits<int32_t>::max());
+        int32_t h_max = 0;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &h_max) == NM_OK);
+        CHECK(h_max == std::numeric_limits<int32_t>::max());
+        int32_t h_over = 99;
+        CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &h_over) == NM_ERR_QUEUE_FULL);
+        CHECK(h_over == 0);
+        mgr.set_next_handle_for_tests(100);
+    }
+
+    CHECK(overlay.unregister_file_overlay(ov_token) == NM_OK);
+    ++g_tests_passed;
+    return 0;
+}
+#endif
+
+int test_event_track_cap_synthetic() {
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+
+    int32_t handles[70] = {};
+    for (int i = 0; i < 70; ++i) {
+        char name[64] = {};
+        std::snprintf(name, sizeof(name), "event:/Mods/CapTest/Sound%d", i);
+        CHECK(nm_audio_play_event(name, 0.5f, &handles[i]) == NM_OK);
+        CHECK(handles[i] > 0);
+    }
+
+    int32_t active_count = 0;
+    for (int i = 0; i < 70; ++i) {
+        int32_t playing = 0;
+        CHECK(nm_audio_is_playing(handles[i], &playing) == NM_OK);
+        if (i < 6) {
+            CHECK(playing == 0);
+        } else {
+            CHECK(playing == 1);
+            ++active_count;
+        }
+    }
+    CHECK(active_count == 64);
+
+    CHECK(nm_shutdown() == NM_OK);
+    ++g_tests_passed;
+    return 0;
+}
+
+
+int test_audio_lifecycle() {
+    if (test_shim_reset_failure_propagation() != 0) return 1;
+    if (test_event_track_cap_synthetic() != 0) return 1;
+#if defined(_WIN32)
+    if (test_play_ogg_3d_failure_semantics() != 0) return 1;
+#endif
+    return 0;
+}
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "--audio-lifecycle") == 0) return test_audio_lifecycle();
 #if defined(_WIN32)
     if (argc >= 2 && std::strcmp(argv[1], "--dx12-restart") == 0) return test_dx12_swapchain_restart();
     if (argc >= 2 && std::strcmp(argv[1], "--shadow-stack-probe") == 0) return shadow_stack_probe();
@@ -13815,7 +14234,7 @@ int main(int argc, char** argv) {
     if (test_atlas_cluster_registration_api() != 0) return 1;
     if (test_atlas_cluster_hardening_guards() != 0) return 1;
     if (test_atlas_central_widgets_registry_and_abi() != 0) return 1;
-    if (test_shim_reset_failure_propagation() != 0) return 1;
+    if (test_audio_lifecycle() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;
