@@ -1688,7 +1688,7 @@ public static class DualModPackageValidator
             result = FxGraphParser.Validate(
                 bytes,
                 new FxGraphValidationOptions(
-                    KnownNodeTypes: addedModFragmentNames,
+                    KnownNodeTypes: null,
                     MaterialExists: AssetExistsOrExternal,
                     TextureExists: AssetExistsOrExternal,
                     RequireStrictEncoding: true));
@@ -1702,6 +1702,19 @@ public static class DualModPackageValidator
         foreach (string error in result.Errors)
         {
             diagnostics.Add(new(DiagnosticSeverity.Error, "FXG001", $"Shader graph '{virtualPath}': {error}", virtualPath));
+        }
+
+        foreach (string nodeType in result.UsedNodeTypes)
+        {
+            if (ShaderNodeMerger.HasModIdPrefix(nodeType, modId)
+                && !addedModFragmentNames.Contains(nodeType))
+            {
+                diagnostics.Add(new(
+                    DiagnosticSeverity.Error,
+                    "FXG001",
+                    $"Shader graph '{virtualPath}': node '{nodeType}' uses this mod's prefix but is not declared in shaderNodes.",
+                    virtualPath));
+            }
         }
 
         foreach (string warning in result.Warnings)

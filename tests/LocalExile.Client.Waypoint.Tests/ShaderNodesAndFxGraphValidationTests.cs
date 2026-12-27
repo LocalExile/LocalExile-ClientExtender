@@ -383,4 +383,109 @@ public sealed class ShaderNodesAndFxGraphValidationTests : IDisposable
         Assert.Contains("FRAGMENT StockEffect", mergedText);
         Assert.Contains("FRAGMENT my_boss_CyanTint", mergedText);
     }
+
+    [Fact]
+    public void ValidatorAcceptsStockFragmentNodesWithoutShaderNodesDeclaration()
+    {
+        string pkgDir = Path.Combine(_tempDir, "stock-nodes-only-mod");
+        string graphPath = Path.Combine(pkgDir, "client", "Metadata", "Effects", "Mods", "my-boss", "stock_only.fxgraph");
+        Directory.CreateDirectory(Path.GetDirectoryName(graphPath)!);
+
+        byte[] graphBytes = FxGraphParser.Write(new FxGraphDocument(
+            Version: 3,
+            ShaderGroup: ["Material"],
+            Nodes:
+            [
+                new FxGraphNode("InputAlbedoColor", 0, "PreLighting"),
+                new FxGraphNode("ColorMultiply", 0),
+                new FxGraphNode("TextureSample", 0),
+                new FxGraphNode("Emission", 0),
+                new FxGraphNode("AlbedoColor", 0, "PreLighting"),
+            ],
+            Links:
+            [
+                new FxGraphLink(
+                    new FxGraphEndpoint("InputAlbedoColor", 0, "PreLighting", "output", "xyz"),
+                    new FxGraphEndpoint("ColorMultiply", 0, null, "in_a")),
+                new FxGraphLink(
+                    new FxGraphEndpoint("ColorMultiply", 0, null, "out_color"),
+                    new FxGraphEndpoint("AlbedoColor", 0, "PreLighting", "input", "xyz")),
+            ]));
+        File.WriteAllBytes(graphPath, graphBytes);
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest(),
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.True(report.IsValid, string.Join(" | ", report.Errors.Select(e => $"{e.Code}: {e.Message}")));
+    }
+
+    [Fact]
+    public void ValidatorAcceptsStockFragmentNodesAlongsideDeclaredModFragmentNode()
+    {
+        string pkgDir = Path.Combine(_tempDir, "mixed-nodes-mod");
+        string snippetPath = Path.Combine(pkgDir, "client", "shaders", "boss_tint.ffx");
+        string graphPath = Path.Combine(pkgDir, "client", "Metadata", "Effects", "Mods", "my-boss", "mixed.fxgraph");
+        Directory.CreateDirectory(Path.GetDirectoryName(snippetPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(graphPath)!);
+
+        File.WriteAllBytes(snippetPath, ClientTextEncoding.EncodeUtf16LeBomCrlf("""
+            FRAGMENT my_boss_Tint
+                in float3 in_color
+                out float3 out_color
+            {{
+                out_color = in_color * 2.0f;
+            }}
+            """));
+
+        byte[] graphBytes = FxGraphParser.Write(new FxGraphDocument(
+            Version: 3,
+            ShaderGroup: ["Material"],
+            Nodes:
+            [
+                new FxGraphNode("InputAlbedoColor", 0, "PreLighting"),
+                new FxGraphNode("ColorMultiply", 0),
+                new FxGraphNode("my_boss_Tint", 0),
+                new FxGraphNode("AlbedoColor", 0, "PreLighting"),
+            ],
+            Links:
+            [
+                new FxGraphLink(
+                    new FxGraphEndpoint("InputAlbedoColor", 0, "PreLighting", "output", "xyz"),
+                    new FxGraphEndpoint("ColorMultiply", 0, null, "in_a")),
+                new FxGraphLink(
+                    new FxGraphEndpoint("ColorMultiply", 0, null, "out_color"),
+                    new FxGraphEndpoint("my_boss_Tint", 0, null, "in_color")),
+                new FxGraphLink(
+                    new FxGraphEndpoint("my_boss_Tint", 0, null, "out_color"),
+                    new FxGraphEndpoint("AlbedoColor", 0, "PreLighting", "input", "xyz")),
+            ]));
+        File.WriteAllBytes(graphPath, graphBytes);
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/boss_tint.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.True(report.IsValid, string.Join(" | ", report.Errors.Select(e => $"{e.Code}: {e.Message}")));
+    }
 }
