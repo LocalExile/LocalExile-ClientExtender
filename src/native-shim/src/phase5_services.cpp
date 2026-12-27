@@ -118,6 +118,25 @@ std::wstring utf8_to_wide_p5(const char* s) {
     return w;
 }
 
+void* acquire_effect_ot_handle_unguarded(nm_build_id_t bid, uint64_t base) {
+    const uint64_t fn_rm_inst = sym_addr_p5(bid, base, "world.resource_mgr_instance");
+    const uint64_t fn_rm_get  = sym_addr_p5(bid, base, "world.resource_mgr_get_ot");
+    if (fn_rm_inst == 0u || fn_rm_get == 0u) return nullptr;
+    using RmInstFn  = void*(NM_CALL*)();
+    using RmGetOtFn = void*(NM_CALL*)(void*, const WStringViewP5*, const WStringViewP5*);
+    void* rm = reinterpret_cast<RmInstFn>(static_cast<uintptr_t>(fn_rm_inst))();
+    if (!rm) return nullptr;
+    // Matches EffectTask::ctor (0x208ef6b..0x208f29e): client uses Metadata/Effects/Effect.
+    static constexpr wchar_t kEffectOt[] = L"Metadata/Effects/Effect";
+    WStringViewP5 wsv{kEffectOt, (sizeof(kEffectOt) / sizeof(wchar_t)) - 1u};
+    void* ot_handle = reinterpret_cast<RmGetOtFn>(static_cast<uintptr_t>(fn_rm_get))(rm, &wsv, &wsv);
+    if (!ot_handle) return nullptr;
+    auto* rc_ptr = reinterpret_cast<volatile LONG*>(static_cast<uint8_t*>(ot_handle) + 0x3cu);
+    if (!ptr_writable(const_cast<const LONG*>(rc_ptr), sizeof(LONG))) return nullptr;
+    InterlockedIncrement(rc_ptr);
+    return ot_handle;
+}
+
 void* resolve_client_world_unguarded(nm_build_id_t bid, uint64_t base) {
     void* ingame_state = nullptr;
     const uint64_t ss_global = sym_addr_p5(bid, base, "frame.state_stack_global");
@@ -904,7 +923,13 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
             //   +0x08: mode = 0 (at target entity)
             //   +0x40: cached ResourceHandle* = nullptr (triggers lazy ResourceManager load from +0x48)
             //   +0x48: MsvcWString effect_path (.ao / .epk)
-            //   +0x68: secondary ResourceHandle* = nullptr
+            //   +0x68: ObjectType ResourceHandle* for Metadata/Effects/Effect (refcount++ here, -- in vtbl[4])
+            void* effect_ot = acquire_effect_ot_handle_unguarded(c->bid, c->base);
+            if (!effect_ot) {
+                c->status = NM_ERR_NOT_FOUND;
+                return -4;
+            }
+
             struct EffectTaskRaw {
                 uint64_t vtable;
                 uint8_t  payload[0xA0];
@@ -939,6 +964,7 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
             alignas(16) EffectTaskRaw task{};
             std::memset(&task, 0, sizeof(task));
             task.vtable = vt_addr;
+            std::memcpy(task.payload + 0x60u, &effect_ot, sizeof(effect_ot)); // task + 0x68
             auto* path_ws = reinterpret_cast<MsvcWStringRaw*>(task.payload + 0x40u); // task + 0x48
             path_ws->cap = 7u;
             using WAssignFn = void*(NM_CALL*)(void*, const wchar_t*, uint64_t);
@@ -1781,6 +1807,15 @@ nm_status_t Phase5Services::world_play_effect_ex(
             return -2;
         }
 
+        // EffectTask::RunBody forwards task+0x68 (tag=2) to SpawnEffectEntity -> GetObjectTypeFromVariant.
+        // Leaving it null causes SpawnEffectEntity to fail with "invalid object handle" and return null.
+        // refcount is incremented here and released symmetrically by EffectTask::vtbl[4] (0x20f2390).
+        void* effect_ot = acquire_effect_ot_handle_unguarded(c->bid, c->base);
+        if (!effect_ot) {
+            c->status = NM_ERR_NOT_FOUND;
+            return -4;
+        }
+
         struct EffectTaskRaw { uint64_t vtable; uint8_t payload[0xA0]; };
         struct MsvcWStringRaw { union { wchar_t buf[8]; wchar_t* ptr; }; uint64_t size; uint64_t cap; };
         struct GealValRaw { uint8_t data[0x20]; int8_t tag; uint8_t pad[7]; };
@@ -1789,9 +1824,11 @@ nm_status_t Phase5Services::world_play_effect_ex(
         alignas(16) EffectTaskRaw task{};
         std::memset(&task, 0, sizeof(task));
         task.vtable = vt_addr;
+        std::memcpy(task.payload + 0x60u, &effect_ot, sizeof(effect_ot)); // task + 0x68
 
         if (c->use_world_point) {
-            // EffectTask mode=3: explicit grid X/Y at task+0x14 / +0x18
+            // EffectTask mode=3: task+0x14/+0x18 hold absolute grid X/Y (RunBody 0x208f832/0x208f83c
+            // subtracts target_ent grid_x/y then adds it back at 0x208f9da/0x208f9e2).
             const int32_t mode = 3;
             const int32_t gx = static_cast<int32_t>(std::lround(c->wx / kGridToWorldP5));
             const int32_t gy = static_cast<int32_t>(std::lround(c->wy / kGridToWorldP5));
@@ -1834,9 +1871,13 @@ nm_status_t Phase5Services::world_play_effect_ex(
                 if (!pos) pos = call_get_component_p5_unguarded(c->bid, c->base, "components.get_positioned", spawned);
                 if (pos && ptr_readable_p5(pos, 0x2C0u)) {
                     if (c->use_world_point) {
-                        float xy[2] = {c->wx, c->wy};
-                        using SetXYFn = void(NM_CALL*)(void*, const float*);
-                        reinterpret_cast<SetXYFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, xy);
+                        const int32_t gxy[2] = {
+                            static_cast<int32_t>(std::lround(c->wx / kGridToWorldP5)),
+                            static_cast<int32_t>(std::lround(c->wy / kGridToWorldP5)),
+                        };
+                        const float wxy[2] = {c->wx, c->wy};
+                        using SetPosFn = void(NM_CALL*)(void*, const int32_t*, const float*);
+                        reinterpret_cast<SetPosFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, gxy, wxy);
                         const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
                         if (ptr_writable(static_cast<uint8_t*>(pos) + wz_off, sizeof(float))) {
                             std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->wz, sizeof(float));
@@ -1937,10 +1978,14 @@ nm_status_t Phase5Services::world_effect_set_transform(
         if (!pos) pos = call_get_component_p5_unguarded(c->bid, c->base, "components.get_positioned", ent);
         if (!pos || !ptr_readable_p5(pos, 0x2C0u)) return -2;
 
-        float xy[2] = {c->x, c->y};
-        using SetXYFn = void(NM_CALL*)(void*, const float*);
+        const int32_t gxy[2] = {
+            static_cast<int32_t>(std::lround(c->x / kGridToWorldP5)),
+            static_cast<int32_t>(std::lround(c->y / kGridToWorldP5)),
+        };
+        const float wxy[2] = {c->x, c->y};
+        using SetPosFn = void(NM_CALL*)(void*, const int32_t*, const float*);
         using SetRotFn = void(NM_CALL*)(void*, float);
-        reinterpret_cast<SetXYFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, xy);
+        reinterpret_cast<SetPosFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, gxy, wxy);
         const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
         if (ptr_writable(static_cast<uint8_t*>(pos) + wz_off, sizeof(float))) {
             std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->z, sizeof(float));
