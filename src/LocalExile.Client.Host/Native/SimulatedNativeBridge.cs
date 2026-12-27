@@ -141,9 +141,13 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private readonly Dictionary<string, (bool HasReturnValue, Func<uint, GealArguments, GealValue> Handler)> _nativeGealBuiltins = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<byte, (Action<AreaEventArgs> OnEntered, Action<ReadOnlyMemory<byte>> OnUpdate, Action<float> OnFrame, Action OnLeft)> _nativeRulesets = [];
     private sealed record CustomUiKind(
-        Action<nint> OnCreated, Action<nint, string, string> OnProperty, Action<nint> OnDestroyed);
+        Action<nint> OnCreated, Action<nint, string, string> OnProperty, Action<nint> OnDestroyed)
+    {
+        // Instance records must not keep retired callbacks alive.
+        public object Identity { get; } = new();
+    }
     private readonly Dictionary<string, CustomUiKind> _nativeCustomUiKinds = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<nint, string> _nativeCustomUiInstanceKinds = [];
+    private readonly Dictionary<nint, (string Name, object Identity)> _nativeCustomUiInstanceKinds = [];
     private readonly nint _simulatedUiRootHandle = 0x0F00;
     private readonly Lock _gate = new();
 
@@ -3993,8 +3997,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         }
 
         bool knownStock = TryMapSimulatedControlKind(shortName, out UiControlKind? kind);
-        Action<nint>? customOnCreated = null;
-        string? customKind = null;
+        CustomUiKind? custom = null;
+        string typeName = shortName;
         nint handle;
         lock (_gate)
         {
@@ -4005,24 +4009,17 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
 
             if (!knownStock)
             {
-                if (_nativeCustomUiKinds.TryGetValue(requested, out var requestedKind))
+                if (_nativeCustomUiKinds.TryGetValue(requested, out custom))
                 {
-                    customKind = requested;
-                    customOnCreated = requestedKind.OnCreated;
+                    typeName = requested;
                 }
-                else if (_nativeCustomUiKinds.TryGetValue(shortName, out var shortKind))
-                {
-                    customKind = shortName;
-                    customOnCreated = shortKind.OnCreated;
-                }
-                else
+                else if (!_nativeCustomUiKinds.TryGetValue(shortName, out custom))
                 {
                     return nint.Zero;
                 }
             }
 
             handle = (nint)Interlocked.Increment(ref _nextNativeUiHandle);
-            string typeName = knownStock ? shortName : customKind!;
             string key = !string.IsNullOrWhiteSpace(id) ? id.Trim() : $"{typeName}_{handle:X}";
             var ctrl = new SimulatedNativeUiControl
             {
@@ -4036,16 +4033,16 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             };
             _nativeUiControls[handle] = ctrl;
             _nativeUiChildren[(parentControl, key)] = handle;
-            if (!knownStock)
+            if (custom is not null)
             {
-                _nativeCustomUiInstanceKinds[handle] = typeName;
+                _nativeCustomUiInstanceKinds[handle] = (typeName, custom.Identity);
             }
         }
 
-        if (customOnCreated is not null)
+        if (custom is not null)
         {
             using var _ = EnterSimulatedGameThreadScope(captureGameThreadId: true);
-            customOnCreated(handle);
+            custom.OnCreated(handle);
         }
 
         return handle;
@@ -4905,7 +4902,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
                 Key = id ?? $"{controlTypeName}_{handle:X}",
                 Visible = true,
             };
-            _nativeCustomUiInstanceKinds[handle] = controlTypeName;
+            _nativeCustomUiInstanceKinds[handle] = (controlTypeName, entry.Identity);
         }
 
         using var _ = EnterSimulatedGameThreadScope(captureGameThreadId: true);
@@ -4919,8 +4916,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         Action<nint, string, string>? onProp = null;
         lock (_gate)
         {
-            if (_nativeCustomUiInstanceKinds.TryGetValue(handle, out string? kind) &&
-                _nativeCustomUiKinds.TryGetValue(kind, out var entry))
+            if (_nativeCustomUiInstanceKinds.TryGetValue(handle, out var kind) &&
+                _nativeCustomUiKinds.TryGetValue(kind.Name, out var entry) && entry.Identity == kind.Identity)
             {
                 onProp = entry.OnProperty;
             }
@@ -4942,8 +4939,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         Action<nint>? onDestroyed = null;
         lock (_gate)
         {
-            if (_nativeCustomUiInstanceKinds.Remove(handle, out string? kind) &&
-                _nativeCustomUiKinds.TryGetValue(kind, out var entry))
+            if (_nativeCustomUiInstanceKinds.Remove(handle, out var kind) &&
+                _nativeCustomUiKinds.TryGetValue(kind.Name, out var entry) && entry.Identity == kind.Identity)
             {
                 onDestroyed = entry.OnDestroyed;
             }
