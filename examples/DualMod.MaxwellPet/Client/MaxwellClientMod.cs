@@ -57,6 +57,7 @@ public sealed class MaxwellClientMod : IClientMod
     private bool _syncingAudio;
     private int _nestedStops;
     private int _resumeChecksLeft;
+    private bool _needsPlaybackConfirmation;
     private long _lastResumeCheckFrame = -1;
     private float? _audioRetrySeconds;
     private float _currentYawDegrees;
@@ -473,7 +474,11 @@ public sealed class MaxwellClientMod : IClientMod
             if (_syncingAudio)
             {
                 // A second callback may re-enable playback before the write returns.
-                if (DesiredMusicVolume == 0f) _nestedStops++;
+                if (DesiredMusicVolume == 0f)
+                {
+                    _nestedStops++;
+                    _needsPlaybackConfirmation = true;
+                }
                 return;
             }
             if (_context is not { } context) return;
@@ -508,7 +513,7 @@ public sealed class MaxwellClientMod : IClientMod
                 // handles on state sync, even outside the resume window. A new
                 // handle may still be inside another play's publication callback.
                 int stopsBeforeQuery = _nestedStops;
-                if (volume > 0f && (startedHere || CanKeepLoop(audio, handle, recovering)))
+                if (volume > 0f && (startedHere || CanKeepLoop(audio, handle)))
                 {
                     // A mute and resume can invalidate even a positive query
                     // without changing the final requested volume.
@@ -530,7 +535,7 @@ public sealed class MaxwellClientMod : IClientMod
                     // another gain. Keep checking ownership until the last write.
                     recovering |= _nestedStops != 0;
                     stopsBeforeQuery = _nestedStops;
-                    if (startedHere || CanKeepLoop(audio, handle, recovering))
+                    if (startedHere || CanKeepLoop(audio, handle))
                     {
                         if (stopsBeforeQuery != _nestedStops || volume != DesiredMusicVolume) continue;
                         if (recovering || startedHere) _resumeChecksLeft = ResumeCheckFrames;
@@ -546,6 +551,8 @@ public sealed class MaxwellClientMod : IClientMod
             if (volume == 0f) break;
 
             _nestedStops = 0;
+            // A new channel cannot have been affected by a stop on its predecessor.
+            _needsPlaybackConfirmation = false;
             if (!TryStartLoop(context, volume, recovering)) return;
             if (volume == DesiredMusicVolume)
             {
@@ -556,6 +563,7 @@ public sealed class MaxwellClientMod : IClientMod
             startedHere = true;
         }
 
+        if (_resumeChecksLeft == 0) _needsPlaybackConfirmation = false;
         _audioRetrySeconds = null;
     }
 
@@ -585,7 +593,7 @@ public sealed class MaxwellClientMod : IClientMod
         return true;
     }
 
-    private bool CanKeepLoop(IAudioService audio, int handle, bool recovering)
+    private bool CanKeepLoop(IAudioService audio, int handle)
     {
         bool? playing;
         try { playing = QueryLoop(audio, handle); }
@@ -599,9 +607,9 @@ public sealed class MaxwellClientMod : IClientMod
         }
         catch (Exception) { playing = null; }
 
-        // A failed query alone must not silence a healthy loop on an ordinary sync.
-        // After a stop, require confirmation before reusing the handle.
-        return playing ?? (!recovering && _nestedStops == 0);
+        // Gain changes during startup also schedule checks. Only a failed or
+        // nested stop makes an unknown result unsafe for the retained channel.
+        return playing ?? !_needsPlaybackConfirmation;
     }
 
     // Resolve each optional member inside its caller's try block. Older SDKs
@@ -627,6 +635,7 @@ public sealed class MaxwellClientMod : IClientMod
         catch (Exception ex)
         {
             // Keep the handle until cleanup succeeds or we resume playback.
+            _needsPlaybackConfirmation = true;
             if (!_audioRetrySeconds.HasValue)
                 context.Logger.Warn($"Could not stop Maxwell audio channel {handle}. Will retry. {ex.Message}");
 
