@@ -32,12 +32,10 @@ void install(nm_build_id_t build, uint64_t image, HookEngine& hooks, std::vector
 bool in_detour() noexcept;
 void quiesce();
 bool reset();
-struct TeardownGuard {
-    TeardownGuard();
-    ~TeardownGuard();
-    bool try_drain() const;
-    TeardownGuard(const TeardownGuard&) = delete;
-    TeardownGuard& operator=(const TeardownGuard&) = delete;
-};
+// Calls are serialized by the host transition mutex. A failed transition
+// leaves admission closed until the next successful retry.
+void begin_teardown();
+bool try_drain();
+void finish_teardown();
 } // namespace actions
 } // namespace nativemods

@@ -91,7 +91,7 @@ std::recursive_timed_mutex dispatch_gate;
 // may itself be waiting for shutdown, so a stalled drain must be retryable.
 constexpr auto drain_timeout = std::chrono::milliseconds(100);
 std::atomic<uint32_t> active_detours{0};
-std::atomic<uint32_t> teardown_count{0};
+std::atomic<bool> teardown_pending{false};
 thread_local uint32_t local_detour_depth = 0;
 thread_local uint32_t local_dispatch_depth = 0;
 thread_local uint32_t projectile_select_depth = 0;
@@ -158,13 +158,13 @@ nm_status_t registered(std::set<uint16_t>& keys) {
 }
 
 void dispatch(uint16_t hash, uint32_t phase, const char* exact_name = nullptr) {
-    if (teardown_count.load(std::memory_order_acquire) != 0) return;
+    if (teardown_pending.load(std::memory_order_acquire)) return;
     std::lock_guard serial(dispatch_gate);
     DepthGuard in_dispatch(local_dispatch_depth);
     std::vector<uint64_t> ids;
     {
         std::lock_guard lock(gate);
-        if (teardown_count.load(std::memory_order_acquire) != 0) return;
+        if (teardown_pending.load(std::memory_order_acquire)) return;
         ++diag.lifecycle_invocations;
         const std::string* active = nullptr;
         if (!exact_name) {
@@ -533,18 +533,32 @@ static void clear_registrations() {
     animations.clear();
 }
 
-TeardownGuard::TeardownGuard() {
-    teardown_count.fetch_add(1, std::memory_order_acq_rel);
+void begin_teardown() {
+    teardown_pending.store(true, std::memory_order_release);
     clear_registrations();
 }
 
-bool TeardownGuard::try_drain() const {
-    std::unique_lock serial(dispatch_gate, drain_timeout);
-    return serial.owns_lock();
+static bool wait_for_idle(std::chrono::steady_clock::time_point deadline) {
+    while (active_detours.load(std::memory_order_acquire) > local_detour_depth) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::yield();
+    }
+    return true;
 }
 
-TeardownGuard::~TeardownGuard() {
-    teardown_count.fetch_sub(1, std::memory_order_acq_rel);
+bool try_drain() {
+    const auto deadline = std::chrono::steady_clock::now() + drain_timeout;
+    {
+        std::unique_lock serial(dispatch_gate, deadline);
+        if (!serial.owns_lock()) return false;
+    }
+    // A callback may already have returned while its caller is still working.
+    // Drain both before each cleanup attempt, including retries.
+    return wait_for_idle(deadline);
+}
+
+void finish_teardown() {
+    teardown_pending.store(false, std::memory_order_release);
 }
 
 void quiesce() {
@@ -556,11 +570,7 @@ void quiesce() {
 bool reset() {
     quiesce();
     // Wait for other threads to exit detours (including their original calls) before stub reclamation.
-    const auto deadline = std::chrono::steady_clock::now() + drain_timeout;
-    while (active_detours.load(std::memory_order_acquire) > local_detour_depth) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::yield();
-    }
+    if (!wait_for_idle(std::chrono::steady_clock::now() + drain_timeout)) return false;
     std::lock_guard serial(dispatch_gate);
     std::lock_guard lock(gate);
     aliases.clear();
@@ -580,7 +590,7 @@ using namespace nativemods::actions;
 nm_status_t NM_CALL nm_action_register_alias(const char* name, const char* base, uint32_t mode, uint64_t* out) {
     if (!valid(name) || !valid(base) || mode > 2 || !out || !fold(name)) return NM_ERR_INVALID_ARG;
     std::lock_guard lock(gate);
-    if (teardown_count.load(std::memory_order_acquire) != 0) return NM_ERR_NOT_INITIALIZED;
+    if (teardown_pending.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
     if (live && (diag.hooked_mask & 0x203) != 0x203) return NM_ERR_SYMBOL_UNVERIFIED;
     std::set<uint16_t> keys;
     auto status = registered(keys);
@@ -630,7 +640,7 @@ nm_status_t NM_CALL nm_action_subscribe_adapter(const char* id, nm_action_lifecy
                                                 uint64_t* out) {
     if (!valid(id) || !cb || !out) return NM_ERR_INVALID_ARG;
     std::lock_guard lock(gate);
-    if (teardown_count.load(std::memory_order_acquire) != 0) return NM_ERR_NOT_INITIALIZED;
+    if (teardown_pending.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
     // This ABI subscribes to all five phases, with no per-phase filter.
     constexpr unsigned phases = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 5) | (1u << 6);
     if (live && (diag.hooked_mask & phases) != phases) return NM_ERR_SYMBOL_UNVERIFIED;
@@ -651,7 +661,7 @@ nm_status_t NM_CALL nm_action_set_projectile_policy(const char* id, const nm_pro
         (p->mode == NM_PROJ_POLICY_OVERRIDE_ART_VARIATION && p->art_variation_index < 0))
         return NM_ERR_INVALID_ARG;
     std::lock_guard lock(gate);
-    if (teardown_count.load(std::memory_order_acquire) != 0) return NM_ERR_NOT_INITIALIZED;
+    if (teardown_pending.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
     constexpr unsigned required[] = {0, 4, 32, 128};
     if (live && p->mode && !(diag.hooked_mask & required[p->mode])) return NM_ERR_SYMBOL_UNVERIFIED;
     if (live && p->mode == NM_PROJ_POLICY_OVERRIDE_ROW && p->art_variation_index >= 0 && !(diag.hooked_mask & 128))
@@ -675,7 +685,7 @@ nm_status_t NM_CALL nm_action_set_animation_override(const char* id, const nm_an
         copy.animation_id = static_cast<int32_t>(it - std::begin(animation_ids));
     }
     std::lock_guard lock(gate);
-    if (teardown_count.load(std::memory_order_acquire) != 0) return NM_ERR_NOT_INITIALIZED;
+    if (teardown_pending.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
     if (live && (!(diag.hooked_mask & 64) || (copy.speed_multiplier != 1 && (diag.hooked_mask & 0xc00) != 0xc00)))
         return NM_ERR_SYMBOL_UNVERIFIED;
     animations.emplace(next_handle, Policy<nm_animation_override_t>{id, copy});

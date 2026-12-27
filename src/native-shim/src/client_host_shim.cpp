@@ -627,10 +627,10 @@ static nm_status_t transition_host(const HostInitialization* next) {
     auto& s = state();
     std::unique_lock transition(s.transition_mutex, std::try_to_lock);
     if (!transition) return NM_ERR_ALLOC_FAILED;
-    actions::TeardownGuard teardown;
+    actions::begin_teardown();
     // An adapter can enter host work (or be called from it) and join this
     // thread while holding dispatch_gate. Never wait on it under init_mutex.
-    const bool actions_drained = g_active_work.load() == 0 && teardown.try_drain();
+    const bool actions_drained = g_active_work.load() == 0 && actions::try_drain();
 
 #if defined(_WIN32)
     if (actions_drained && next && next->build_id != NM_BUILD_SYNTHETIC) {
@@ -646,6 +646,7 @@ static nm_status_t transition_host(const HostInitialization* next) {
         s.image_base = 0;
         s.image_size = 0;
         std::memset(s.exe_sha256, 0, sizeof(s.exe_sha256));
+        actions::finish_teardown();
         return NM_OK;
     }
     const auto& [build_id, image_base, image_size, exe_sha256_or_null, startup_epoch] = *next;
@@ -711,6 +712,7 @@ static nm_status_t transition_host(const HostInitialization* next) {
 
     if (startup_epoch) *startup_epoch = s.startup.epoch;
     s.initialized = true;
+    actions::finish_teardown();
     logger_logf("INFO", "nm_initialize_for_build: build=%s (%d) image_base=0x%llX image_size=0x%X sha256=%s",
                 build_version_string(build_id),
                 static_cast<int>(build_id),
