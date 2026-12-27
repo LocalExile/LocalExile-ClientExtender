@@ -972,11 +972,22 @@ static int32_t finish_paused_channel(void* channel, float volume) noexcept {
     return g_fmod.Channel_SetPaused ? g_fmod.Channel_SetPaused(channel, 0) : 67; // FMOD_ERR_UNINITIALIZED
 }
 
+// FMOD_ERR_INVALID_HANDLE means the sound no longer has a valid object to
+// release. Keep every other failure (including channel-only statuses) for retry.
+static int32_t release_sound(void*& sound) noexcept {
+    if (!sound) return 0;
+    if (!g_fmod.Sound_Release) return 67; // FMOD_ERR_UNINITIALIZED
+    const int32_t rc = g_fmod.Sound_Release(sound);
+    if (rc != 0 && rc != 30) return rc;
+    sound = nullptr;
+    return 0;
+}
+
 static bool release_abandoned_handles(void*& sound, void*& channel) noexcept {
     if (channel && g_fmod.Channel_Stop && is_fmod_channel_already_stopped(g_fmod.Channel_Stop(channel))) {
         channel = nullptr;
     }
-    if (sound && g_fmod.Sound_Release && g_fmod.Sound_Release(sound) == 0) sound = nullptr;
+    (void)release_sound(sound);
     return !sound && !channel;
 }
 
@@ -1012,7 +1023,6 @@ bool LiveAudioManager::release_fmod_locked() {
             continue;
         }
         int32_t stop_rc = 0;
-        int32_t rel_rc = 0;
         if (tr.fmod_channel && g_fmod.Channel_Stop) {
             const int32_t rc = g_fmod.Channel_Stop(tr.fmod_channel);
             if (!is_fmod_channel_already_stopped(rc)) {
@@ -1023,14 +1033,7 @@ bool LiveAudioManager::release_fmod_locked() {
         } else {
             tr.fmod_channel = nullptr;
         }
-        if (tr.fmod_sound && g_fmod.Sound_Release) {
-            rel_rc = g_fmod.Sound_Release(tr.fmod_sound);
-            if (rel_rc == 0) {
-                tr.fmod_sound = nullptr;
-            }
-        } else {
-            tr.fmod_sound = nullptr;
-        }
+        const int32_t rel_rc = release_sound(tr.fmod_sound);
         if (stop_rc == 0 && rel_rc == 0) {
             it = tracks_.erase(it);
         } else {
@@ -1197,21 +1200,16 @@ nm_status_t LiveAudioManager::play_ogg(
                              fmod_nosound_ ? "nosound" : "default");
                 return NM_OK;
             }
-            const int32_t stop_rc = (channel && g_fmod.Channel_Stop) ? g_fmod.Channel_Stop(channel) : 0;
-            const int32_t rel_rc = g_fmod.Sound_Release ? g_fmod.Sound_Release(sound) : 0;
-            void* rem_snd = (rel_rc != 0) ? sound : nullptr;
-            void* rem_ch = (channel && !is_fmod_channel_already_stopped(stop_rc)) ? channel : nullptr;
-            if ((rem_snd || rem_ch) && !record_orphan_fmod_handles_locked(rem_snd, rem_ch)) {
-                track_it->second.fmod_sound = rem_snd;
-                track_it->second.fmod_channel = rem_ch;
+            if (!release_abandoned_handles(sound, channel) && !record_orphan_fmod_handles_locked(sound, channel)) {
+                track_it->second.fmod_sound = sound;
+                track_it->second.fmod_channel = channel;
                 track_it->second.active = false;
                 track_guard.committed = true;
             }
             logf_nothrow("WARN", "[AUDIO] FMOD_System_PlaySound failed for '%s' rc=%d", virtual_or_disk_path_utf8, rc);
             return map_fmod_status(rc != 0 ? rc : 67 /* FMOD_ERR_UNINITIALIZED */);
         } else {
-            const int32_t rel_rc = (sound && g_fmod.Sound_Release) ? g_fmod.Sound_Release(sound) : 0;
-            if (sound && rel_rc != 0 && !record_orphan_fmod_handles_locked(sound, nullptr)) {
+            if (release_sound(sound) != 0 && !record_orphan_fmod_handles_locked(sound, nullptr)) {
                 track_it->second.fmod_sound = sound;
                 track_it->second.fmod_channel = nullptr;
                 track_it->second.active = false;
@@ -1564,13 +1562,7 @@ int32_t LiveAudioManager::update_fallback_3d_volumes_locked() {
             const int32_t vol_rc = g_fmod.Channel_SetVolume(tr.fmod_channel, next_eff);
             if (vol_rc != 0) {
                 if (is_fmod_channel_already_stopped(vol_rc)) {
-                    int32_t rel_rc = 0;
-                    if (tr.fmod_sound && g_fmod.Sound_Release) {
-                        rel_rc = g_fmod.Sound_Release(tr.fmod_sound);
-                        if (rel_rc == 0) {
-                            tr.fmod_sound = nullptr;
-                        }
-                    }
+                    const int32_t rel_rc = release_sound(tr.fmod_sound);
                     if (rel_rc != 0) {
                         tr.active = false;
                         tr.fmod_channel = nullptr;
@@ -1732,8 +1724,7 @@ nm_status_t LiveAudioManager::play_ogg_3d(
             if (use_native_3d && g_fmod.Sound_Set3DMinMaxDistance) {
                 const int32_t sdist_rc = g_fmod.Sound_Set3DMinMaxDistance(sound, mn, mx);
                 if (sdist_rc != 0) {
-                    const int32_t rel_rc = g_fmod.Sound_Release ? g_fmod.Sound_Release(sound) : 0;
-                    if (rel_rc != 0 && !record_orphan_fmod_handles_locked(sound, nullptr)) {
+                    if (release_sound(sound) != 0 && !record_orphan_fmod_handles_locked(sound, nullptr)) {
                         track_it->second.fmod_sound = sound;
                         track_it->second.fmod_channel = nullptr;
                         track_it->second.active = false;
@@ -1801,21 +1792,16 @@ nm_status_t LiveAudioManager::play_ogg_3d(
                              use_native_3d ? 1 : 0);
                 return NM_OK;
             }
-            const int32_t stop_rc = (channel && g_fmod.Channel_Stop) ? g_fmod.Channel_Stop(channel) : 0;
-            const int32_t rel_rc = g_fmod.Sound_Release ? g_fmod.Sound_Release(sound) : 0;
-            void* rem_snd = (rel_rc != 0) ? sound : nullptr;
-            void* rem_ch = (channel && !is_fmod_channel_already_stopped(stop_rc)) ? channel : nullptr;
-            if ((rem_snd || rem_ch) && !record_orphan_fmod_handles_locked(rem_snd, rem_ch)) {
-                track_it->second.fmod_sound = rem_snd;
-                track_it->second.fmod_channel = rem_ch;
+            if (!release_abandoned_handles(sound, channel) && !record_orphan_fmod_handles_locked(sound, channel)) {
+                track_it->second.fmod_sound = sound;
+                track_it->second.fmod_channel = channel;
                 track_it->second.active = false;
                 track_guard.committed = true;
             }
             logf_nothrow("WARN", "[AUDIO] FMOD_System_PlaySound(3D) failed for '%s' rc=%d", virtual_or_disk_path_utf8, rc);
             return map_fmod_status(rc != 0 ? rc : 67 /* FMOD_ERR_UNINITIALIZED */);
         } else {
-            const int32_t rel_rc = (sound && g_fmod.Sound_Release) ? g_fmod.Sound_Release(sound) : 0;
-            if (sound && rel_rc != 0 && !record_orphan_fmod_handles_locked(sound, nullptr)) {
+            if (release_sound(sound) != 0 && !record_orphan_fmod_handles_locked(sound, nullptr)) {
                 track_it->second.fmod_sound = sound;
                 track_it->second.fmod_channel = nullptr;
                 track_it->second.active = false;
@@ -2136,6 +2122,7 @@ nm_status_t LiveAudioManager::play_event(
                 }
             }
         } submit_guard{this};
+        bool submitted = false;
         const EmbeddedSymbol* sym_holder  = find_symbol(build, "audio.get_holder");
         const EmbeddedSymbol* sym_wrap    = find_symbol(build, "audio.wrap_request");
         const EmbeddedSymbol* sym_submit  = find_symbol(build, "audio.submit_request");
@@ -2151,6 +2138,7 @@ nm_status_t LiveAudioManager::play_event(
                 uint64_t    destroy_addr;
                 std::wstring wide_name;
                 float       vol;
+                bool        submitted = false;
             };
             EventCallCtx ctx{
                 base + sym_holder->rva,
@@ -2191,6 +2179,7 @@ nm_status_t LiveAudioManager::play_event(
                 wrap_req(req, &ws);
                 std::memcpy(req + 0x64, &c->vol, sizeof(float));
                 submit_req(mgr, req);
+                c->submitted = true;
                 if (w_destroy) {
                     // Destroy req+0x00 and req+0x20 std::wstring buffers (matching Game.exe 0x14010995c).
                     w_destroy(req + 0x20);
@@ -2202,19 +2191,22 @@ nm_status_t LiveAudioManager::play_event(
             int64_t rc = 0;
             nm_exception_info_t ex{};
             const nm_status_t st = invoke_guarded(call_fn, &ctx, &rc, &ex);
-            if (st != NM_OK || rc != 0) {
+            submitted = ctx.submitted;
+            if (!submitted) {
                 logf_nothrow("WARN", "[AUDIO] Failed to submit engine audio event '%s' (vol=%.2f, handle=%d, st=%d, rc=%lld)",
                              fmod_event_utf8, clamped_vol, handle, static_cast<int>(st), static_cast<long long>(rc));
                 std::lock_guard<std::mutex> lock(mutex_);
                 tracks_.erase(handle);
                 return (st != NM_OK) ? st : NM_ERR_NOT_INITIALIZED;
             }
-            logf_nothrow("INFO", "[AUDIO] Submitted engine audio event '%s' (vol=%.2f, handle=%d, st=%d, rc=%lld)",
+            logf_nothrow(st == NM_OK ? "INFO" : "WARN", "[AUDIO] Submitted engine audio event '%s' (vol=%.2f, handle=%d, st=%d, rc=%lld)",
                          fmod_event_utf8, clamped_vol, handle, static_cast<int>(st), static_cast<long long>(rc));
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!accepting_ || lifecycle_epoch_ != epoch_snap ||
-            (expected_host_epoch != 0 && expected_host_epoch != host_epoch_)) {
+        // Submit is irreversible. Closing admission cannot turn a completed
+        // request into a retryable failure. Reset waits for SubmitGuard.
+        if (!submitted && (!accepting_ || lifecycle_epoch_ != epoch_snap ||
+            (expected_host_epoch != 0 && expected_host_epoch != host_epoch_))) {
             tracks_.erase(handle);
             return NM_ERR_NOT_INITIALIZED;
         }
@@ -2256,11 +2248,8 @@ nm_status_t LiveAudioManager::stop(int32_t channel_handle) {
             it->second.fmod_channel = nullptr;
         }
     }
-    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_sound && g_fmod.Sound_Release) {
-        release_rc = g_fmod.Sound_Release(it->second.fmod_sound);
-        if (release_rc == 0) {
-            it->second.fmod_sound = nullptr;
-        }
+    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles) {
+        release_rc = release_sound(it->second.fmod_sound);
     }
     update_fmod_system_locked(nullptr);
     if (stop_rc != 0 || release_rc != 0) {
@@ -2349,13 +2338,7 @@ nm_status_t LiveAudioManager::is_playing(int32_t channel_handle, int32_t* out_pl
         }
         // Confirmed ended or stolen channel: retire regardless of requested looping so stolen loops
         // do not retain FMOD sound ownership indefinitely (retaining only failed releases for retry).
-        int32_t rel_rc = 0;
-        if (it->second.fmod_sound && g_fmod.Sound_Release) {
-            rel_rc = g_fmod.Sound_Release(it->second.fmod_sound);
-            if (rel_rc == 0) {
-                it->second.fmod_sound = nullptr;
-            }
-        }
+        const int32_t rel_rc = release_sound(it->second.fmod_sound);
         if (rel_rc != 0) {
             it->second.fmod_channel = nullptr;
             it->second.active = false;
@@ -2388,13 +2371,7 @@ void LiveAudioManager::tick_update() {
                 int32_t playing = 0;
                 const int32_t rc = g_fmod.Channel_IsPlaying(it->second.fmod_channel, &playing);
                 if ((rc == 0 && playing == 0) || (rc != 0 && is_fmod_channel_already_stopped(rc))) {
-                    int32_t rel_rc = 0;
-                    if (it->second.fmod_sound && g_fmod.Sound_Release) {
-                        rel_rc = g_fmod.Sound_Release(it->second.fmod_sound);
-                        if (rel_rc == 0) {
-                            it->second.fmod_sound = nullptr;
-                        }
-                    }
+                    const int32_t rel_rc = release_sound(it->second.fmod_sound);
                     if (rel_rc != 0) {
                         it->second.fmod_channel = nullptr;
                         it->second.active = false;

@@ -9,6 +9,7 @@
 #include "frame_queue.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "live_audio.hpp"
 #include "live_engine_hooks.hpp"
 #include "overlay_and_channels.hpp"
@@ -81,14 +82,11 @@ ShimState& state() {
 std::atomic<uint32_t> g_active_work{0};
 thread_local uint32_t t_work_depth = 0;
 
-struct ActiveWork {
-    ActiveWork() { ++g_active_work; ++t_work_depth; }
-    ~ActiveWork() { --t_work_depth; --g_active_work; }
-    ActiveWork(const ActiveWork&) = delete;
-    ActiveWork& operator=(const ActiveWork&) = delete;
-};
-
 } // namespace
+
+ActiveWork::ActiveWork() noexcept { ++g_active_work; ++t_work_depth; }
+ActiveWork::~ActiveWork() { --t_work_depth; --g_active_work; }
+bool ActiveWork::admitted() const noexcept { return state().initialized; }
 
 LiveAudioManager& shim_audio_for_tests() { return state().audio; }
 
@@ -339,6 +337,7 @@ const nm_abi_table_t kAbiTable = {
 #if defined(_WIN32)
 wchar_t               g_dll_dir_w[MAX_PATH] = {};
 HookOriginal<void*>   g_frame_trampoline;
+std::atomic<uint64_t> g_frame_startup_epoch{0};
 std::atomic<uint64_t> g_live_frame_count{0};
 std::atomic<bool>     g_auto_clr_triggered{false};
 LARGE_INTEGER         g_qpc_freq{};
@@ -431,7 +430,9 @@ std::atomic<uint64_t> g_frame_work_overlaps{0};
 // Returns the trampoline address in RAX so the stub can tail-jump directly to the original function.
 extern "C" void* NM_CALL on_live_game_frame_tick() {
     ActiveWork work;
-    if (!state().initialized) return g_frame_trampoline.load();
+    if (!work.admitted() || state().startup.epoch != g_frame_startup_epoch.load()) {
+        return g_frame_trampoline.load();
+    }
     const uint64_t frame_num = g_live_frame_count.fetch_add(1, std::memory_order_relaxed) + 1;
 
     if (frame_num == 1) {
@@ -531,6 +532,11 @@ void* build_pass_a_frame_stub() {
 #endif
 
 } // namespace
+
+#if defined(_WIN32) && defined(NATIVEMODS_SHIM_STATIC)
+void bind_frame_for_tests() { g_frame_startup_epoch.store(state().startup.epoch.load()); }
+void deliver_frame_for_tests() { (void)on_live_game_frame_tick(); }
+#endif
 
 } // namespace nativemods
 
@@ -716,6 +722,8 @@ NM_API nm_status_t NM_CALL nm_shutdown(void) {
 NM_API nm_status_t NM_CALL nm_get_host_info(nm_host_info_t* out_info) {
     if (!out_info) return NM_ERR_INVALID_ARG;
     auto& s = state();
+    // An outstanding overlay buffer can be released by teardown under this mutex.
+    if (!s.initialized) return NM_ERR_NOT_INITIALIZED;
     std::lock_guard<std::mutex> lock(s.init_mutex);
     if (!s.initialized) return NM_ERR_NOT_INITIALIZED;
 
@@ -1001,7 +1009,8 @@ NM_API nm_status_t NM_CALL nm_get_active_connection_token(uint64_t* out_token) {
 }
 
 NM_API nm_status_t NM_CALL nm_files_read_stock(const char* virtual_path_utf8, uint8_t** out_data, size_t* out_size) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     auto& s = state();
     return s.live_hooks.files_read_stock(virtual_path_utf8, s.channels, s.allocator, out_data, out_size);
 }
@@ -2992,7 +3001,10 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         auto& s = state();
         auto stage = s.startup.enter(s.init_mutex, startup_epoch);
         if (!stage) return 0;
-        void* stub = s.frame_stub_page ? s.frame_stub_page : build_pass_a_frame_stub();
+        // Only the DLL's deferred startup installs this entry. Never rebind a
+        // retained page: a suspended caller still belongs to its original host.
+        if (s.frame_stub_page) return 0;
+        void* stub = build_pass_a_frame_stub();
         if (!stub) {
             logger_logf("ERROR", "Failed to allocate executable frame hook stub page");
         } else {
@@ -3002,6 +3014,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
             nm_symbol_info_t info{};
             nm_status_t hook_st = nm_lookup_symbol("frame.state_stack_pass_a", &info);
             if (hook_st == NM_OK) {
+                g_frame_startup_epoch.store(startup_epoch);
                 hook_st = s.hooks.install_inline(info.runtime_address, info.expected_bytes_hex, stub,
                     g_frame_trampoline.slot(), &handle, nullptr, HookEngine::ContinuationLifetime::UntilUnload);
             }
@@ -3018,7 +3031,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
                             trampoline,
                             static_cast<unsigned long long>(handle));
             } else {
-                if (stub != s.frame_stub_page) HookEngine::free_exec_page(stub, 4096);
+                HookEngine::free_exec_page(stub, 4096);
                 logger_logf("ERROR", "Failed to install frame hook at 0x%llX (status=%d)",
                             static_cast<unsigned long long>(pass_a_addr),
                             static_cast<int>(hook_st));

@@ -136,6 +136,7 @@ struct CustomUiKindSlot {
     std::wstring                     kind_w;
     bool                             installed_in_live_map = false;
     bool                             unlinking = false;
+    void*                            detached_node = nullptr;
     nm_custom_ui_control_callbacks_t callbacks{};
     void*                            user_data = nullptr;
 };
@@ -5045,7 +5046,7 @@ nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
 #if defined(_WIN32)
         if (slot.installed_in_live_map) {
             const uint64_t get_map = sym_addr_p4(build_id_, image_base_, "ui.control_factory_map_get");
-            if (!get_map || slot.kind_w.empty()) return NM_ERR_SYMBOL_NOT_FOUND;
+            if (!slot.detached_node && (!get_map || slot.kind_w.empty())) return NM_ERR_SYMBOL_NOT_FOUND;
             struct UnlinkCtx {
                 nm_build_id_t  bid;
                 uint64_t       base;
@@ -5053,10 +5054,19 @@ nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
                 const wchar_t* kind_w;
                 GameAllocator* alloc;
                 size_t         slot_idx;
-            } uctx{build_id_, image_base_, get_map, slot.kind_w.c_str(), allocator_, i};
+                void*          detached;
+            } uctx{build_id_, image_base_, get_map, slot.kind_w.c_str(), allocator_, i, slot.detached_node};
 
             auto fn = [](void* raw) -> int64_t {
                 auto* c = static_cast<UnlinkCtx*>(raw);
+                // Once unlinked the node is no longer discoverable in the map.
+                // Retry just its allocation, never the key destructor or a replacement factory.
+                auto release = [c]() -> int64_t {
+                    if (!c->alloc || c->alloc->free(c->detached, 16u) != NM_OK) return -1;
+                    c->detached = nullptr;
+                    return 0;
+                };
+                if (c->detached) return release();
                 using GetMapFn = MsvcRbTreeHeader*(NM_CALL*)();
                 MsvcRbTreeHeader* tree = reinterpret_cast<GetMapFn>(static_cast<uintptr_t>(c->get_map))();
                 if (!tree || !ptr_readable_p4(tree, sizeof(MsvcRbTreeHeader)) || !tree->head) return -1;
@@ -5083,10 +5093,10 @@ nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
                 auto* impl = static_cast<CustomUiFuncImpl*>(factory->impl);
                 if (!impl || impl->vtable != g_custom_ui_impl_vtable || impl->slot_index != c->slot_idx) return 0;
                 if (!Phase4Services::rb_tree_unlink_node(tree, found)) return -1;
+                c->detached = found;
                 auto* key = reinterpret_cast<MsvcWString*>(reinterpret_cast<uint8_t*>(found) + 0x20u);
                 destroy_msvc_ws_unguarded(c->bid, c->base, *key);
-                if (c->alloc && c->alloc->free(found, 16u) != NM_OK) return -1;
-                return 0;
+                return release();
             };
             // The map getter and allocator may reenter. The handle keeps kind_w
             // stable and prevents slot reuse until the unlink has completed.
@@ -5096,6 +5106,7 @@ nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
             const auto st = invoke_guarded(fn, &uctx, &rc, nullptr);
             lock.lock();
             slot.unlinking = false;
+            slot.detached_node = uctx.detached;
             if (st != NM_OK || rc != 0) return NM_ERR_GAME_EXCEPTION;
         }
 #endif

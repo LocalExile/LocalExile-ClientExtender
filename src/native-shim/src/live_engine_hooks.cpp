@@ -5,6 +5,7 @@
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "overlay_and_channels.hpp"
 #include "phase6_services.hpp"
 #include "shim_logger.hpp"
@@ -501,8 +502,9 @@ bool resolve_hash_if_overlay_candidate(
 // --- Route A FileSystem Detours ---
 
 uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
+    ActiveWork work;
     auto orig = g_orig_fs_exists.load();
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     if (ov && path && path->ptr && path->len > 0 && path->len < 4096) {
         LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
@@ -536,8 +538,9 @@ uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
 }
 
 uint64_t NM_CALL detour_fs_size(void* fs, const uint64_t* path_hash) {
+    ActiveWork work;
     auto orig = g_orig_fs_size.load();
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     if (ov && path_hash) {
         LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
@@ -566,8 +569,9 @@ uint64_t NM_CALL detour_fs_read_range(
     uint64_t        offset,
     uint64_t        count,
     void*           dst_buf) {
+    ActiveWork work;
     auto orig = g_orig_fs_read_range.load();
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     if (ov && path_hash) {
         LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
@@ -614,11 +618,13 @@ uint64_t NM_CALL detour_fs_read_range(
 
 FsReadResult* serve_whole_file_common(
     const char*     hook_name,
-    FsReadWholeFn   orig,
+    const HookOriginal<FsReadWholeFn>& original,
     void*           fs,
     FsReadResult*   out,
     const uint64_t* path_hash) {
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    ActiveWork work;
+    auto orig = original.load();
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     auto* alloc = g_live_alloc.load(std::memory_order_acquire);
     if (ov && alloc && out && path_hash) {
         LiveEngineHooks::wait_for_startup_overlays();
@@ -660,11 +666,11 @@ FsReadResult* serve_whole_file_common(
 }
 
 FsReadResult* NM_CALL detour_fs_read_whole(void* fs, FsReadResult* out, const uint64_t* path_hash) {
-    return serve_whole_file_common("read_whole", g_orig_fs_read_whole.load(), fs, out, path_hash);
+    return serve_whole_file_common("read_whole", g_orig_fs_read_whole, fs, out, path_hash);
 }
 
 FsReadResult* NM_CALL detour_fs_read_v5(void* fs, FsReadResult* out, const uint64_t* path_hash) {
-    return serve_whole_file_common("read_v5", g_orig_fs_read_v5.load(), fs, out, path_hash);
+    return serve_whole_file_common("read_v5", g_orig_fs_read_v5, fs, out, path_hash);
 }
 
 // --- UI Control::Load Root Observer Detour ---
@@ -1405,7 +1411,8 @@ bool arm_live_hook(
     std::vector<nm_hook_handle_t>& handles,
     const char*                    sym_name,
     void*                          detour,
-    OrigSlot&                      orig_slot) {
+    OrigSlot&                      orig_slot,
+    HookEngine::ContinuationLifetime lifetime = HookEngine::ContinuationLifetime::Normal) {
     const EmbeddedSymbol* sym = find_symbol(build_id, sym_name);
     if (!sym || sym->rva == 0) return false;
     const uint64_t addr = image_base + sym->rva;
@@ -1413,7 +1420,7 @@ bool arm_live_hook(
 
     nm_hook_handle_t handle = NM_HOOK_INVALID;
     // The detour reads orig_slot; the engine stores the trampoline there before the hook goes live.
-    const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot.slot(), &handle);
+    const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot.slot(), &handle, nullptr, lifetime);
     if (st == NM_OK && orig_slot.load() != nullptr && handle != NM_HOOK_INVALID) {
         handles.push_back(handle);
         return true;
@@ -1426,6 +1433,16 @@ bool arm_live_hook(
 #endif // _WIN32
 
 } // namespace
+
+#if defined(_WIN32) && defined(NATIVEMODS_SHIM_STATIC)
+void query_overlay_for_tests(OverlayAndChannels& overlay) {
+    auto* previous = g_live_overlay.exchange(&overlay);
+    constexpr wchar_t path[] = L"Audio/Mods/fixture.ogg";
+    const WStringView view{path, std::size(path) - 1};
+    (void)detour_fs_exists(nullptr, &view);
+    g_live_overlay.store(previous);
+}
+#endif
 
 bool select_live_connection_ptrs(
     const void*                  app,
@@ -1763,12 +1780,14 @@ void LiveEngineHooks::install_filesystem_hooks(
         }
     }
 
+    // A late, unadmitted read still needs its original after removal.
+    constexpr auto lifetime = HookEngine::ContinuationLifetime::UntilUnload;
     // 1. Universal FileSystem Overlay hooks (Route A)
-    const bool ok_exists = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.exists_query",    reinterpret_cast<void*>(&detour_fs_exists),     g_orig_fs_exists);
-    const bool ok_size   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.size_query",      reinterpret_cast<void*>(&detour_fs_size),       g_orig_fs_size);
-    const bool ok_range  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_2",  reinterpret_cast<void*>(&detour_fs_read_range), g_orig_fs_read_range);
-    const bool ok_whole  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_whole_file", reinterpret_cast<void*>(&detour_fs_read_whole), g_orig_fs_read_whole);
-    const bool ok_v5     = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_5",  reinterpret_cast<void*>(&detour_fs_read_v5),    g_orig_fs_read_v5);
+    const bool ok_exists = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.exists_query",    reinterpret_cast<void*>(&detour_fs_exists),     g_orig_fs_exists, lifetime);
+    const bool ok_size   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.size_query",      reinterpret_cast<void*>(&detour_fs_size),       g_orig_fs_size, lifetime);
+    const bool ok_range  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_2",  reinterpret_cast<void*>(&detour_fs_read_range), g_orig_fs_read_range, lifetime);
+    const bool ok_whole  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_whole_file", reinterpret_cast<void*>(&detour_fs_read_whole), g_orig_fs_read_whole, lifetime);
+    const bool ok_v5     = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_5",  reinterpret_cast<void*>(&detour_fs_read_v5),    g_orig_fs_read_v5, lifetime);
     logger_logf("INFO", "[OVERLAY] Armed live FileSystem hooks (exists=%s size=%s read_range=%s read_whole=%s read_v5=%s hash_lookup=%s)",
                 ok_exists ? "OK" : "SKIP",
                 ok_size   ? "OK" : "SKIP",
@@ -1885,11 +1904,7 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     g_stat_misses.store(0, std::memory_order_relaxed);
     g_stat_serve_us.store(0, std::memory_order_relaxed);
     g_stat_logged_misses.store(0, std::memory_order_relaxed);
-    g_orig_fs_exists.reset();
-    g_orig_fs_size.reset();
-    g_orig_fs_read_range.reset();
-    g_orig_fs_read_whole.reset();
-    g_orig_fs_read_v5.reset();
+    // Retained filesystem continuations remain available to late callers.
     g_orig_ui_control_load.reset();
     g_orig_chat_listener.reset();
     g_orig_ruleset_s2c.reset();

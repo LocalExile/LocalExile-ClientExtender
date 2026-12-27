@@ -13562,6 +13562,14 @@ int test_atlas_central_widgets_registry_and_abi() {
     return 0;
 }
 
+#if defined(_WIN32) && defined(NATIVEMODS_SHIM_STATIC)
+namespace nativemods {
+void bind_frame_for_tests();
+void deliver_frame_for_tests();
+void query_overlay_for_tests(OverlayAndChannels& overlay);
+}
+#endif
+
 int test_shim_reset_failure_propagation() {
     using namespace nativemods;
     auto noop_cb = +[](nm_hook_context_t*, void*) {};
@@ -13671,6 +13679,80 @@ int test_shim_reset_failure_propagation() {
         CHECK(status == NM_ERR_ALLOC_FAILED);
         CHECK(nm_shutdown() == NM_OK);
     }
+
+    // A binary overlay's release callback can query the host while teardown holds init_mutex.
+    for (bool reinit : {false, true}) {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        nm_status_t query = NM_OK;
+        uint64_t token = 0;
+        CHECK(nm_register_file_overlay(+[](const char*, uint8_t** data, size_t* size, void*) {
+            static uint8_t byte = 42;
+            *data = &byte;
+            *size = 1;
+            return NM_OK;
+        }, +[](uint8_t*, void* user) {
+            nm_host_info_t info{};
+            *static_cast<nm_status_t*>(user) = nm_get_host_info(&info);
+        }, &query, &token) == NM_OK);
+        uint8_t* bytes = nullptr;
+        size_t size = 0;
+        CHECK(nm_resolve_file_overlay("Audio/Mods/fixture.ogg", &bytes, &size) == NM_OK);
+        CHECK(size == 1 && bytes && *bytes == 42 && query == NM_OK);
+        CHECK((reinit ? nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x20000000ull, 0x10000u, nullptr)
+                      : nm_shutdown()) == NM_OK);
+        CHECK(query == NM_ERR_NOT_INITIALIZED);
+        if (reinit) CHECK(nm_shutdown() == NM_OK);
+    }
+
+#if defined(_WIN32) && defined(NATIVEMODS_SHIM_STATIC)
+    // A retained entry that resumes after replacement cannot run the new host's queue.
+    {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        bind_frame_for_tests();
+        CHECK(nm_shutdown() == NM_OK);
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x20000000ull, 0x10000u, nullptr) == NM_OK);
+        int frames = 0;
+        CHECK(nm_enqueue_main_thread(+[](void* p) { ++*static_cast<int*>(p); }, &frames) == NM_OK);
+        deliver_frame_for_tests();
+        CHECK(frames == 0);
+        CHECK(nm_drain_main_thread_queue(0.016f, 4) == NM_OK && frames == 1);
+        CHECK(nm_shutdown() == NM_OK);
+    }
+
+    // Exercise the raw filesystem path outside a frame. Its saved resolver list is
+    // live until the last callback returns, including across failed shutdown attempts.
+    {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        OverlayAndChannels overlay;
+        struct Attempt {
+            int older = 0;
+            nm_status_t nested = NM_OK;
+            nm_status_t concurrent = NM_OK;
+            nm_status_t replacement = NM_OK;
+        } attempt;
+        uint64_t token = 0;
+        CHECK(overlay.register_file_overlay(+[](const char*, uint8_t**, size_t*, void* p) {
+            ++static_cast<Attempt*>(p)->older;
+            return NM_ERR_NOT_FOUND;
+        }, nullptr, &attempt, &token) == NM_OK);
+        CHECK(overlay.register_file_overlay(+[](const char*, uint8_t**, size_t*, void* p) {
+            auto& result = *static_cast<Attempt*>(p);
+            result.nested = nm_shutdown();
+            std::thread other([&] {
+                result.concurrent = nm_shutdown();
+                result.replacement = nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x20000000ull, 0x10000u, nullptr);
+            });
+            other.join();
+            return NM_ERR_NOT_FOUND;
+        }, nullptr, &attempt, &token) == NM_OK);
+        query_overlay_for_tests(overlay);
+        CHECK(attempt.nested == NM_ERR_INVALID_ARG && attempt.concurrent == NM_ERR_ALLOC_FAILED);
+        CHECK(attempt.replacement == NM_ERR_ALLOC_FAILED && attempt.older == 1);
+        query_overlay_for_tests(overlay);
+        CHECK(attempt.older == 1); // closed admission
+        CHECK(nm_shutdown() == NM_OK);
+    }
+#endif
 
     // Stale NM_ERR_HOOK_NOT_FOUND handles must not trap reset() in permanent failure.
     {
@@ -13999,15 +14081,35 @@ int test_play_ogg_3d_failure_semantics() {
         CHECK(std::fabs(eff - 0.25f) < 1e-5f);
     }
 
-    // 5. Sound_Set3DMinMaxDistance failure with failing Sound_Release must record orphan.
-    {
+    // Invalid sounds cannot be released again. A genuine failure must still
+    // retain the sound, even if the setup error itself was INVALID_HANDLE.
+    for (int32_t release_rc : {30, 1, 3}) {
         mgr.clear_fmod_for_play_3d_tests(&saved_api);
-        s_mock = MockState{.sdist_rc = 30, .sound_release_rc = 30};
+        mgr.set_accepting(true);
+        s_mock = MockState{.sdist_rc = 30, .sound_release_rc = release_rc};
         mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
         int32_t h_bad = 0;
         CHECK(mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0.0f, 0.0f, 0.0f, 0.8f, 10.0f, 200.0f, 0, &h_bad) == NM_ERR_INVALID_ARG);
         CHECK(h_bad == 0);
-        CHECK(mgr.orphan_count_for_tests() == 1u);
+        CHECK(mgr.orphan_count_for_tests() == (release_rc == 30 ? 0u : 1u));
+        s_mock.sound_release_rc = 30;
+        mgr.tick_update();
+        CHECK(mgr.orphan_count_for_tests() == 0u);
+        CHECK(s_mock.sound_releases == (release_rc == 30 ? 1 : 2));
+        CHECK(mgr.reset() && s_mock.system_releases == 1);
+    }
+
+    // Also discharge an invalid sound that was owned by a published track.
+    for (bool stop : {false, true}) {
+        mgr.clear_fmod_for_play_3d_tests(&saved_api);
+        mgr.set_accepting(true);
+        s_mock = MockState{.sound_release_rc = 30};
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
+        int32_t h = 0;
+        CHECK(mgr.play_ogg("Audio/Mods/fail3d.ogg", 0.8f, 1, &h) == NM_OK);
+        if (stop) CHECK(mgr.stop(h) == NM_OK);
+        CHECK(mgr.reset());
+        CHECK(s_mock.sound_releases == 1 && s_mock.system_releases == 1);
     }
 
     // 6. Genuine stop() failure must maintain strict single ownership in tracks_ (no duplicate orphan),
