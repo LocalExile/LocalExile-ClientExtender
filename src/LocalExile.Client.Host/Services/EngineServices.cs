@@ -3711,6 +3711,7 @@ public sealed class RulesetRegistry : IRulesetRegistry
     private readonly INativeBridge _bridge;
     private readonly Dictionary<byte, (Func<IClientRuleset> Factory, IClientRuleset Instance, IDisposable NativeSub, bool IsNativeCreatorTable)> _rulesets = [];
     private readonly Lock _gate = new();
+    private bool _shutdown;
 
     /// <summary>Creates a new <see cref="RulesetRegistry"/>.</summary>
     public RulesetRegistry(INativeBridge bridge)
@@ -3766,6 +3767,7 @@ public sealed class RulesetRegistry : IRulesetRegistry
         IClientRuleset instance = factory();
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_shutdown, this);
             if (_rulesets.ContainsKey(rulesetId))
             {
                 throw new InvalidOperationException($"Ruleset slot 0x{rulesetId:X2} is already registered.");
@@ -3832,6 +3834,19 @@ public sealed class RulesetRegistry : IRulesetRegistry
 
             sub?.Dispose();
         });
+    }
+
+    internal void Shutdown()
+    {
+        IDisposable[] subscriptions;
+        lock (_gate)
+        {
+            _shutdown = true;
+            subscriptions = [.. _rulesets.Values.Select(entry => entry.NativeSub)];
+            _rulesets.Clear();
+        }
+
+        foreach (var subscription in subscriptions) subscription.Dispose();
     }
 
     /// <inheritdoc/>

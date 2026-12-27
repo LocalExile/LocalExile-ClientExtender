@@ -19,6 +19,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
     private readonly Dictionary<string, (Func<ICustomUiControl> Factory, IDisposable NativeSub)> _factories = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, LiveNativeCustomInstance> _liveNativeInstances = [];
     private readonly Lock _gate = new();
+    private bool _shutdown;
 
     /// <summary>Creates a new <see cref="UiControlRegistry"/> optionally backed by <paramref name="bridge"/>.</summary>
     public UiControlRegistry(Native.INativeBridge? bridge = null)
@@ -52,6 +53,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
         IDisposable nativeSub = Native.NoopDisposable.Instance;
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_shutdown, this);
             if (_factories.ContainsKey(trimmedName))
             {
                 throw new InvalidOperationException($"Custom UI control type '{trimmedName}' is already registered.");
@@ -88,14 +90,35 @@ public sealed class UiControlRegistry : IUiControlRegistry
                 }
             }
 
-            foreach (LiveNativeCustomInstance inst in orphaned)
-            {
-                try { inst.Behavior.OnDestroy(); }
-                catch { }
-            }
-
+            DestroyInstances(orphaned);
             toDispose?.Dispose();
         });
+    }
+
+    internal void Shutdown()
+    {
+        IDisposable[] subscriptions;
+        LiveNativeCustomInstance[] orphaned;
+        lock (_gate)
+        {
+            _shutdown = true;
+            subscriptions = [.. _factories.Values.Select(entry => entry.NativeSub)];
+            _factories.Clear();
+            orphaned = [.. _liveNativeInstances.Values];
+            _liveNativeInstances.Clear();
+        }
+
+        DestroyInstances(orphaned);
+        foreach (var subscription in subscriptions) subscription.Dispose();
+    }
+
+    private static void DestroyInstances(LiveNativeCustomInstance[] instances)
+    {
+        foreach (LiveNativeCustomInstance inst in instances)
+        {
+            try { inst.Behavior.OnDestroy(); }
+            catch { }
+        }
     }
 
     /// <inheritdoc/>
@@ -199,6 +222,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
 
         lock (_gate)
         {
+            if (_shutdown) return;
             _liveNativeInstances[nativeHandle] = new LiveNativeCustomInstance(controlTypeName, hostNode, behavior);
         }
 
