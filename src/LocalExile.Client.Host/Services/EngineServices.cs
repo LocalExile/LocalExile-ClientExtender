@@ -1472,20 +1472,29 @@ public sealed class AudioService : IAudioService
     private readonly PlaybackState _playback;
     private readonly Lock _gate;
 
-    public AudioService(INativeBridge bridge) : this(bridge, new PlaybackState()) { }
+    // A caller can replace a public runtime without passing its predecessor.
+    // Key by bridge identity without keeping a retired backend alive.
+    private static readonly ConditionalWeakTable<INativeBridge, PlaybackState> ManagedPlayback = new();
+    private readonly long _serviceId;
+
+    public AudioService(INativeBridge bridge) : this(bridge, ManagedPlayback.GetOrCreateValue(bridge)) { }
 
     internal AudioService(INativeBridge bridge, AudioService? previous)
-        : this(bridge, previous is not null && previous.SharesPlaybackWith(bridge) ? previous._playback : new PlaybackState()) { }
+        : this(bridge, previous is not null && previous.SharesPlaybackWith(bridge) ? previous._playback : ManagedPlayback.GetOrCreateValue(bridge)) { }
 
     private AudioService(INativeBridge bridge, PlaybackState playback)
     {
         this.bridge = bridge;
         _playback = playback;
         _gate = playback.Gate;
+        _activeChannels = playback.ActiveChannels;
+        _spatialChannels = playback.SpatialChannels;
+        _volumeSync = playback.VolumeSync;
+        lock (_gate) { _serviceId = ++playback.LatestServiceId; }
     }
 
-    // The shim can outlive managed shutdown. Keep its bookkeeping independently
-    // of disposed bridges, active channels and mod load contexts.
+    // The backend can outlive managed shutdown. Channel state carries neither
+    // a reference to the old runtime nor a mod load context.
     internal sealed class PlaybackSession
     {
         private readonly PlaybackState _state = new();
@@ -1497,8 +1506,11 @@ public sealed class AudioService : IAudioService
             {
                 lock (_state.Gate)
                 {
+                    // The loader detaches a mod before running its Unload callback.
+                    // It can still owe a stop when a different backend takes over.
                     return _state.PlaysInFlight != 0 || _state.StoppingChannels.Count != 0 ||
-                        _state.LegacyVolumeDrains.Count != 0;
+                        _state.LegacyVolumeDrains.Count != 0 ||
+                        _state.ActiveChannels.Values.Any(static channel => channel.Owner is not null);
                 }
             }
         }
@@ -1577,6 +1589,7 @@ public sealed class AudioService : IAudioService
 
     private readonly record struct ActiveChannelEntry(
         long Generation,
+        long PublisherId,
         float DesiredVolume,
         bool VolumeDirty = false,
         int VolumeRetriesLeft = 0,
@@ -1591,15 +1604,19 @@ public sealed class AudioService : IAudioService
         public SpatialChannelState? RemovedSpatial;
     }
 
-    private readonly Dictionary<int, ActiveChannelEntry> _activeChannels = [];
-    private readonly Dictionary<int, SpatialChannelState> _spatialChannels = [];
-    private readonly Dictionary<int, ChannelVolumeSync> _volumeSync = [];
-    private long _nextChannelGeneration;
+    private readonly Dictionary<int, ActiveChannelEntry> _activeChannels;
+    private readonly Dictionary<int, SpatialChannelState> _spatialChannels;
+    private readonly Dictionary<int, ChannelVolumeSync> _volumeSync;
 
-    // Stops and play publication order must agree across service replacement.
-    // Native listener writes also target a single listener on this backend.
+    // Publication, ownership, queued writes and stop retries all refer to the
+    // same playback generation, even when a new runtime takes over mid-call.
     private sealed class PlaybackState
     {
+        public long LatestServiceId;
+        public long NextChannelGeneration;
+        public readonly Dictionary<int, ActiveChannelEntry> ActiveChannels = [];
+        public readonly Dictionary<int, SpatialChannelState> SpatialChannels = [];
+        public readonly Dictionary<int, ChannelVolumeSync> VolumeSync = [];
         public readonly Dictionary<int, StoppingChannelState> StoppingChannels = [];
         // Remember publications only while another play can still return an older instance.
         public readonly Dictionary<int, long> PublishedTokens = [];
@@ -1667,13 +1684,27 @@ public sealed class AudioService : IAudioService
     /// <inheritdoc/>
     public int ActiveChannelCount
     {
-        get { lock (_gate) { return _activeChannels.Count; } }
+        get
+        {
+            lock (_gate)
+            {
+                return _serviceId == _playback.LatestServiceId ? _activeChannels.Count :
+                    _activeChannels.Values.Count(channel => channel.PublisherId <= _serviceId);
+            }
+        }
     }
 
     /// <summary>Number of active audio channels currently tracked with 3D spatial attenuation.</summary>
     public int SpatialChannelCount
     {
-        get { lock (_gate) { return _spatialChannels.Count; } }
+        get
+        {
+            lock (_gate)
+            {
+                return _serviceId == _playback.LatestServiceId ? _spatialChannels.Count :
+                    _spatialChannels.Keys.Count(handle => _activeChannels[handle].PublisherId <= _serviceId);
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -1752,12 +1783,11 @@ public sealed class AudioService : IAudioService
             _playback.StoppingChannels.Remove(handle);
             if (_playback.LegacyVolumeDrains.TryGetValue(handle, out var writes) && writes.Publisher != this)
             {
-                writes.Publisher.RemoveChannelLocked(handle);
                 _playback.LegacyVolumeDrains[handle] = (this, writes.Count);
             }
             RemoveChannelLocked(handle);
-            long generation = ++_nextChannelGeneration;
-            _activeChannels[handle] = new ActiveChannelEntry(generation, volume, BridgeToken: token, Owner: owner);
+            long generation = ++_playback.NextChannelGeneration;
+            _activeChannels[handle] = new ActiveChannelEntry(generation, _serviceId, volume, BridgeToken: token, Owner: owner);
             if (spatial is not null)
             {
                 _spatialChannels[handle] = spatial with { Generation = generation };
@@ -1859,9 +1889,13 @@ public sealed class AudioService : IAudioService
         }
     }
 
+    // Public host playback can pass to a successor. A stale host handle must
+    // never authorize a write to a newer publication or to a mod-owned sound.
+    private bool OwnsChannel(ActiveChannelEntry channel, PlaybackOwner? owner) =>
+        channel.Owner == owner && (owner is not null || channel.PublisherId <= _serviceId);
+
     private bool TryGetWritableChannelLocked(int handle, PlaybackOwner? owner, out ActiveChannelEntry channel) =>
-        _activeChannels.TryGetValue(handle, out channel) &&
-        (owner is null || (!owner.Unloaded && channel.Owner == owner));
+        _activeChannels.TryGetValue(handle, out channel) && owner?.Unloaded != true && OwnsChannel(channel, owner);
 
     /// <inheritdoc/>
     public void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance = 1200f) =>
@@ -2069,14 +2103,13 @@ public sealed class AudioService : IAudioService
         {
             if (_playback.StoppingChannels.TryGetValue(channelHandle, out StoppingChannelState? existingStop))
             {
-                if (owner is not null && existingStop.RemovedActive.Owner != owner) return;
+                if (!OwnsChannel(existingStop.RemovedActive, owner)) return;
                 stopState = existingStop;
                 stopState.Count++;
             }
             else
             {
-                if (!_activeChannels.TryGetValue(channelHandle, out var active) ||
-                    (owner is not null && active.Owner != owner))
+                if (!_activeChannels.TryGetValue(channelHandle, out var active) || !OwnsChannel(active, owner))
                 {
                     return;
                 }
