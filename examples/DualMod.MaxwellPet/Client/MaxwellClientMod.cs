@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using DualMod.MaxwellPet.Shared;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Engine;
@@ -54,6 +53,7 @@ public sealed class MaxwellClientMod : IClientMod
     private IUiWindow? _window;
     private MaxwellStateSync? _lastState;
     private int? _activeAudioHandle;
+    private Func<int, bool?>? _queryPlayback;
     private bool _syncingAudio;
     private int _nestedStops;
     private int _resumeChecksLeft;
@@ -199,6 +199,7 @@ public sealed class MaxwellClientMod : IClientMod
 
         _window = null;
         _lastState = null;
+        _queryPlayback = null;
         _context = null;
     }
 
@@ -513,7 +514,7 @@ public sealed class MaxwellClientMod : IClientMod
                 // handles on state sync, even outside the resume window. A new
                 // handle may still be inside another play's publication callback.
                 int stopsBeforeQuery = _nestedStops;
-                if (volume > 0f && (startedHere || CanKeepLoop(audio, handle)))
+                if (volume > 0f && (startedHere || CanKeepLoop(handle)))
                 {
                     // A mute and resume can invalidate even a positive query
                     // without changing the final requested volume.
@@ -535,7 +536,7 @@ public sealed class MaxwellClientMod : IClientMod
                     // another gain. Keep checking ownership until the last write.
                     recovering |= _nestedStops != 0;
                     stopsBeforeQuery = _nestedStops;
-                    if (startedHere || CanKeepLoop(audio, handle))
+                    if (startedHere || CanKeepLoop(handle))
                     {
                         if (stopsBeforeQuery != _nestedStops || volume != DesiredMusicVolume) continue;
                         if (recovering || startedHere) _resumeChecksLeft = ResumeCheckFrames;
@@ -553,7 +554,7 @@ public sealed class MaxwellClientMod : IClientMod
             _nestedStops = 0;
             // A new channel cannot have been affected by a stop on its predecessor.
             _needsPlaybackConfirmation = false;
-            if (!TryStartLoop(context, volume, recovering)) return;
+            if (!TryStartLoop(context, audio, volume, recovering)) return;
             if (volume == DesiredMusicVolume)
             {
                 // A mute and resume during play can end even a same-gain loop.
@@ -567,12 +568,12 @@ public sealed class MaxwellClientMod : IClientMod
         _audioRetrySeconds = null;
     }
 
-    private bool TryStartLoop(IClientContext context, float volume, bool recovering)
+    private bool TryStartLoop(IClientContext context, IAudioService audio, float volume, bool recovering)
     {
         var request = _lastState;
         bool ShouldRetry() => recovering || _nestedStops != 0 || !ReferenceEquals(request, _lastState);
         int handle;
-        try { handle = context.Game.Audio.PlaySoundFile(MaxwellProtocol.MusicOggPath, volume, loop: true); }
+        try { handle = audio.PlaySoundFile(MaxwellProtocol.MusicOggPath, volume, loop: true); }
         catch (Exception ex) when (ShouldRetry())
         {
             context.Logger.Warn($"Could not start Maxwell audio. {ex.Message}");
@@ -587,24 +588,21 @@ public sealed class MaxwellClientMod : IClientMod
         }
 
         _activeAudioHandle = handle;
+        // A legacy query may call back into Unload. Do not retain its service afterward.
+        Func<int, bool?>? query = null;
+        try { query = BindPlaybackQuery(audio, handle); }
+        catch (Exception) { /* A missing or incompatible status API leaves playback unknown. */ }
+        _queryPlayback = _unloading ? null : query;
         if (_window is { IsOpen: true } window)
             window.SetProperty("maxwell_audio_path", MaxwellProtocol.MusicOggPath);
         context.Logger.Info($"Started looping Maxwell audio '{MaxwellProtocol.MusicOggPath}' (handle={handle}, volume={volume:0.00}).");
         return true;
     }
 
-    private bool CanKeepLoop(IAudioService audio, int handle)
+    private bool CanKeepLoop(int handle)
     {
         bool? playing;
-        try { playing = QueryLoop(audio, handle); }
-        catch (MissingMethodException)
-        {
-            // Legacy playback status can detect an ended start, but cannot
-            // establish ownership after a failed or nested stop.
-            if (_audioRetrySeconds.HasValue || _nestedStops != 0) return false;
-            try { playing = audio.IsChannelPlaying(handle); }
-            catch (Exception) { playing = null; }
-        }
+        try { playing = _queryPlayback?.Invoke(handle); }
         catch (Exception) { playing = null; }
 
         // Gain changes during startup also schedule checks. Only a failed or
@@ -612,30 +610,49 @@ public sealed class MaxwellClientMod : IClientMod
         return playing ?? !_needsPlaybackConfirmation;
     }
 
-    // Resolve each optional member inside its caller's try block. Older SDKs
-    // may have only the Boolean ownership query or only global playback.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool? QueryLoop(IAudioService audio, int handle)
+    private static Func<int, bool?> BindPlaybackQuery(IAudioService audio, int handle)
     {
-        try { return QueryOwnedLoop(audio, handle); }
-        catch (MissingMethodException)
-        {
-            // A newer host can expose the full query even with an older SDK assembly.
-            var method = audio.GetType().GetMethod(nameof(IAudioService.QueryOwnedChannelPlaying), [typeof(int)]);
-            if (method?.ReturnType == typeof(bool?))
-                return method.CreateDelegate<Func<int, bool?>>(audio)(handle);
+        // The SDK default collapses a negative Boolean ownership check to unknown.
+        // An implemented nullable query is authoritative even when it returns null.
+        var query = BindQuery<bool?>(audio, nameof(IAudioService.QueryOwnedChannelPlaying));
+        if (query is not null) return query;
 
-            // False alone also covers unavailable status. Global playback can
-            // establish loss, but a playing handle could belong to another mod.
-            if (audio.IsOwnedChannelPlaying(handle)) return true;
-            Func<int, bool> global = audio.IsChannelPlaying;
-            return global.Method.DeclaringType == typeof(IAudioService) || global(handle) ? null : false;
-        }
+        var owned = BindQuery<bool>(audio, nameof(IAudioService.IsOwnedChannelPlaying));
+        // A concrete wrapper can forward an unsupported global query that always returns
+        // false. Establish support on this play before treating a later false as loss.
+        bool observed = QueryLoop(audio, handle) == true;
+        return channel =>
+        {
+            bool confirmed = owned?.Invoke(channel) == true;
+            if (confirmed && observed) return true;
+            bool? playing = QueryLoop(audio, channel);
+            if (playing == true) observed = true;
+            if (confirmed) return true;
+            // Global playback alone cannot confirm ownership after a stop.
+            return observed && playing == false ? false : null;
+        };
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool? QueryOwnedLoop(IAudioService audio, int handle) =>
-        audio.QueryOwnedChannelPlaying(handle);
+    private static Func<int, T>? BindQuery<T>(IAudioService audio, string name)
+    {
+        // Bind through the loaded interface (including explicit implementations) or a
+        // newer host's public method. Neither optional SDK member is a JIT dependency.
+        var method = typeof(IAudioService).GetMethod(name, [typeof(int)]) ??
+            audio.GetType().GetMethod(name, genericParameterCount: 0, [typeof(int)]);
+        if (method?.ReturnType != typeof(T) || method.IsStatic) return null;
+        var query = method.CreateDelegate<Func<int, T>>(audio);
+        return query.Method.DeclaringType == typeof(IAudioService) ? null : query;
+    }
+
+    private static bool? QueryLoop(IAudioService audio, int handle)
+    {
+        try
+        {
+            Func<int, bool> global = audio.IsChannelPlaying;
+            return global.Method.DeclaringType == typeof(IAudioService) ? null : global(handle);
+        }
+        catch (Exception) { return null; }
+    }
 
     private bool TryStopLoop(IClientContext context, int handle)
     {
@@ -658,6 +675,7 @@ public sealed class MaxwellClientMod : IClientMod
         }
 
         _activeAudioHandle = null;
+        _queryPlayback = null;
         if (_window is { IsOpen: true } window)
             window.SetProperty("maxwell_audio_path", string.Empty);
         context.Logger.Info($"Stopped Maxwell audio channel {handle}.");
