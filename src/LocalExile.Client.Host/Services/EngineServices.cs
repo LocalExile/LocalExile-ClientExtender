@@ -1497,7 +1497,8 @@ public sealed class AudioService : IAudioService
             {
                 lock (_state.Gate)
                 {
-                    return _state.PlaysInFlight != 0 || _state.StoppingChannels.Count != 0;
+                    return _state.PlaysInFlight != 0 || _state.StoppingChannels.Count != 0 ||
+                        _state.LegacyVolumeDrains.Count != 0;
                 }
             }
         }
@@ -1559,6 +1560,7 @@ public sealed class AudioService : IAudioService
     {
         public float DesiredVolume;
         public long Generation;
+        public long BridgeToken;
         public bool HasPending;
         public bool Applying;
         public bool Stopped;
@@ -1602,6 +1604,9 @@ public sealed class AudioService : IAudioService
         // Remember publications only while another play can still return an older instance.
         public readonly Dictionary<int, long> PublishedTokens = [];
         public readonly HashSet<int> LegacyWritesDuringPlay = [];
+        // A tokenless write can land on a handle republished by another service.
+        // Keep its latest publisher only until the last queued drain finishes.
+        public readonly Dictionary<int, (AudioService Publisher, int Count)> LegacyVolumeDrains = [];
         public int PlaysInFlight;
         public readonly Lock Gate = new();
         public readonly Lock ListenerPushGate = new();
@@ -1745,6 +1750,11 @@ public sealed class AudioService : IAudioService
             }
 
             _playback.StoppingChannels.Remove(handle);
+            if (_playback.LegacyVolumeDrains.TryGetValue(handle, out var writes) && writes.Publisher != this)
+            {
+                writes.Publisher.RemoveChannelLocked(handle);
+                _playback.LegacyVolumeDrains[handle] = (this, writes.Count);
+            }
             RemoveChannelLocked(handle);
             long generation = ++_nextChannelGeneration;
             _activeChannels[handle] = new ActiveChannelEntry(generation, volume, BridgeToken: token, Owner: owner);
@@ -2441,7 +2451,30 @@ public sealed class AudioService : IAudioService
         }
 
         sync.Applying = true;
+        sync.BridgeToken = _activeChannels[channelHandle].BridgeToken;
+        if (sync.BridgeToken == 0)
+        {
+            int count = _playback.LegacyVolumeDrains.GetValueOrDefault(channelHandle).Count;
+            _playback.LegacyVolumeDrains[channelHandle] = (this, count + 1);
+        }
         return sync;
+    }
+
+    private void FinishVolumeDrainLocked(int handle, ChannelVolumeSync sync)
+    {
+        sync.Applying = false;
+        sync.HasPending = false;
+        if (sync.BridgeToken != 0) return;
+
+        var (publisher, count) = _playback.LegacyVolumeDrains[handle];
+        if (count == 1)
+        {
+            _playback.LegacyVolumeDrains.Remove(handle);
+        }
+        else
+        {
+            _playback.LegacyVolumeDrains[handle] = (publisher, count - 1);
+        }
     }
 
     /// <summary>
@@ -2459,55 +2492,55 @@ public sealed class AudioService : IAudioService
     /// </remarks>
     private void DrainChannelVolume(int channelHandle, ChannelVolumeSync sync)
     {
+        AudioService service = this;
         ExceptionDispatchInfo? firstError = null;
         while (true)
         {
             float vol;
-            long bridgeToken;
             lock (_gate)
             {
                 ChannelVolumeSync? cur = null;
                 if (sync.Stopped ||
-                    !_volumeSync.TryGetValue(channelHandle, out cur) ||
+                    !service._volumeSync.TryGetValue(channelHandle, out cur) ||
                     !ReferenceEquals(cur, sync) ||
                     !sync.HasPending)
                 {
-                    sync.Applying = false;
-                    sync.HasPending = false;
+                    FinishVolumeDrainLocked(channelHandle, sync);
                     if (!sync.Stopped && ReferenceEquals(cur, sync))
                     {
-                        _volumeSync.Remove(channelHandle);
+                        service._volumeSync.Remove(channelHandle);
                     }
                     break;
                 }
 
                 vol = sync.DesiredVolume;
-                bridgeToken = _activeChannels[channelHandle].BridgeToken;
                 sync.HasPending = false;
             }
 
-            ChannelVolumeSync? repairSync = null;
+            float applied = float.NaN;
             try
             {
-                bool applied = bridge.TrySetAudioVolume(channelHandle, vol, bridgeToken);
-                lock (_gate)
+                if (service.bridge.TrySetAudioVolume(channelHandle, vol, sync.BridgeToken))
                 {
-                    repairSync = ReconcileDrainOutcomeLocked(channelHandle, sync, bridgeToken, applied ? vol : float.NaN);
+                    applied = vol;
                 }
             }
             catch (Exception ex)
             {
-                lock (_gate)
-                {
-                    repairSync = ReconcileDrainOutcomeLocked(channelHandle, sync, bridgeToken, float.NaN);
-                }
-
                 firstError ??= ExceptionDispatchInfo.Capture(ex);
             }
 
-            if (repairSync is not null)
+            lock (_gate)
             {
-                sync = repairSync;
+                if (sync.BridgeToken == 0)
+                {
+                    service = _playback.LegacyVolumeDrains[channelHandle].Publisher;
+                }
+                if (service.ReconcileDrainOutcomeLocked(channelHandle, sync, applied) is { } repair)
+                {
+                    FinishVolumeDrainLocked(channelHandle, sync);
+                    sync = repair;
+                }
             }
         }
 
@@ -2517,8 +2550,9 @@ public sealed class AudioService : IAudioService
     // Always call under _gate. Updates cache for the current generation or repairs recycled
     // spatial AND ordinary 2D replacement channels after a late write from a stopped/older sync.
     private ChannelVolumeSync? ReconcileDrainOutcomeLocked(
-        int channelHandle, ChannelVolumeSync sync, long bridgeToken, float appliedOrNaN)
+        int channelHandle, ChannelVolumeSync sync, float appliedOrNaN)
     {
+        long bridgeToken = sync.BridgeToken;
         if (bridgeToken == 0 && _playback.PlaysInFlight != 0)
         {
             _playback.LegacyWritesDuringPlay.Add(channelHandle);
