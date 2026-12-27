@@ -3511,9 +3511,9 @@ internal sealed class ScopedGameServices : IGameServices
             inner.PlaySpatial(pathOrEvent, x, y, z, volume, maxDistance, loop, _owner);
 
         public void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance = 1200f) =>
-            inner.SetChannelPosition(channel, x, y, z, maxDistance);
+            inner.SetChannelPosition(channel, x, y, z, maxDistance, _owner);
 
-        public void SetChannelVolume(int channelHandle, float volume) => inner.SetChannelVolume(channelHandle, volume);
+        public void SetChannelVolume(int channelHandle, float volume) => inner.SetChannelVolume(channelHandle, volume, _owner);
 
         public bool IsChannelPlaying(int channelHandle) => inner.IsChannelPlaying(channelHandle);
 

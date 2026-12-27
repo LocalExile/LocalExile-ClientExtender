@@ -321,6 +321,9 @@ public sealed class ClientHostRuntime : IDisposable
 
     /// <summary>Creates a new <see cref="ClientHostRuntime"/> over <paramref name="bridge"/>.</summary>
     public ClientHostRuntime(INativeBridge bridge, ClientHostOptions? options = null)
+        : this(bridge, options, null) { }
+
+    internal ClientHostRuntime(INativeBridge bridge, ClientHostOptions? options, AudioService? previousAudio)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _options = options ?? new ClientHostOptions();
@@ -339,7 +342,7 @@ public sealed class ClientHostRuntime : IDisposable
         Chat = new ChatService(_bridge);
         GealBuiltins = new GealBuiltinRegistry(_bridge);
         Scripts = new ScriptService(_bridge, GealBuiltins, Chat);
-        Audio = new AudioService(_bridge);
+        Audio = new AudioService(_bridge, previousAudio);
         Stats = new StatsService(_bridge);
         Lifecycle = new GameLifecycle(_bridge);
         Screens = new ScreensService(_bridge, Ui, FileOverlayService, Log);

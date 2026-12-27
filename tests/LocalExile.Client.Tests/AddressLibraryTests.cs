@@ -4,6 +4,7 @@ using System.Text;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Addresses;
 using LocalExile.Client.Host.Native;
+using LocalExile.Client.Sdk;
 using LocalExile.Client.Sdk.Addresses;
 using Xunit;
 
@@ -174,31 +175,8 @@ public sealed class AddressLibraryTests
         }
     }
 
-    [Fact]
-    public unsafe void NativeShimBridge_BindsToUnmanagedAbiTableAndNativeEntryPoint()
+    private static unsafe NmAbiTable CreateMockTable()
     {
-        // Exact C ABI 0.4.0 struct size parity with src/native-shim/include/nativemods_abi.h (x64).
-        Assert.Equal(120, sizeof(NmHostInfo));
-        Assert.Equal(48, sizeof(NmSymbolInfo));
-        Assert.Equal(16, sizeof(NmGameAllocHeader));
-        Assert.Equal(528, sizeof(NmExceptionInfo));
-        Assert.Equal(128, sizeof(NmHookContext));
-        Assert.Equal(104, sizeof(NmNativeCallDesc));
-        Assert.Equal(280, sizeof(NmScreensState));
-        Assert.Equal(40, sizeof(NmInputEvent));
-        Assert.Equal(448, sizeof(NmItemSnapshot));
-        Assert.Equal(952, sizeof(NmHoverState));
-        Assert.Equal(160, sizeof(NmWorldEntityQuery));
-        Assert.Equal(760, sizeof(NmWorldEntitySnapshot));
-        Assert.Equal(8, sizeof(NmStatEntry));
-        Assert.Equal(352, sizeof(NmAreaInfo));
-        Assert.Equal(784, sizeof(NmItemFilterState));
-        Assert.Equal(72, sizeof(NmItemFilterResult));
-        Assert.Equal(120, sizeof(NmCameraState));
-        Assert.Equal(1872, sizeof(NmAbiTable));
-        Assert.Equal(0x00000A00u, NativeShimConstants.AbiVersion);
-        Assert.Equal("LocalExile.Client.Host.NativeEntryPoint", typeof(NativeEntryPoint).FullName);
-
         NmAbiTable table = default;
         table.StructSize = (uint)sizeof(NmAbiTable);
         table.AbiVersion = NativeShimConstants.AbiVersion;
@@ -228,6 +206,75 @@ public sealed class AddressLibraryTests
         table.UiSetText = &MockUiSetText;
         table.UiSubscribeClick = &MockUiSubscribeClick;
         table.UiGetEnabled = &MockUiGetEnabled;
+
+        return table;
+    }
+
+    private sealed class LoopMod : IClientMod
+    {
+        public void Load(IClientContext context) =>
+            context.Game.Audio.PlaySoundAtPosition("Audio/Mods/loop.ogg", 1, 2, 3, loop: true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public unsafe void AudioService_RuntimeReplacement_RetriesUnloadOnlyOnSameShim(bool sameShim)
+    {
+        NmAbiTable table = CreateMockTable();
+        NmAbiTable other = table;
+        try
+        {
+            Assert.Equal(0, NativeEntryPoint.InitializeManaged((nint)(&table)));
+            var runtime = NativeEntryPoint.ActiveRuntime!;
+            runtime.Loader.LoadInProcessMod(new ClientModManifest("loop", "Loop", "1.0.0"), new LoopMod());
+            Assert.True(_mockAudioActive);
+            Assert.Equal(1, runtime.Audio.SpatialChannelCount);
+            _remainingStopFailures = 2;
+            Assert.Equal(0, NativeEntryPoint.InitializeManaged(sameShim ? (nint)(&table) : (nint)(&other)));
+            Assert.Equal(1, _remainingStopFailures);
+            Assert.True(_mockAudioActive);
+            var next = NativeEntryPoint.ActiveRuntime!;
+            next.TickFrame();
+            Assert.True(_mockAudioActive);
+            next.TickFrame();
+            Assert.Equal(!sameShim, _mockAudioActive);
+            Assert.Equal(sameShim ? 0 : 1, _remainingStopFailures);
+        }
+        finally
+        {
+            _remainingStopFailures = 0;
+            NativeEntryPoint.Shutdown();
+            _mockAudioActive = false;
+        }
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridge_BindsToUnmanagedAbiTableAndNativeEntryPoint()
+    {
+        // Exact C ABI 0.4.0 struct size parity with src/native-shim/include/nativemods_abi.h (x64).
+        Assert.Equal(120, sizeof(NmHostInfo));
+        Assert.Equal(48, sizeof(NmSymbolInfo));
+        Assert.Equal(16, sizeof(NmGameAllocHeader));
+        Assert.Equal(528, sizeof(NmExceptionInfo));
+        Assert.Equal(128, sizeof(NmHookContext));
+        Assert.Equal(104, sizeof(NmNativeCallDesc));
+        Assert.Equal(280, sizeof(NmScreensState));
+        Assert.Equal(40, sizeof(NmInputEvent));
+        Assert.Equal(448, sizeof(NmItemSnapshot));
+        Assert.Equal(952, sizeof(NmHoverState));
+        Assert.Equal(160, sizeof(NmWorldEntityQuery));
+        Assert.Equal(760, sizeof(NmWorldEntitySnapshot));
+        Assert.Equal(8, sizeof(NmStatEntry));
+        Assert.Equal(352, sizeof(NmAreaInfo));
+        Assert.Equal(784, sizeof(NmItemFilterState));
+        Assert.Equal(72, sizeof(NmItemFilterResult));
+        Assert.Equal(120, sizeof(NmCameraState));
+        Assert.Equal(1872, sizeof(NmAbiTable));
+        Assert.Equal(0x00000A00u, NativeShimConstants.AbiVersion);
+        Assert.Equal("LocalExile.Client.Host.NativeEntryPoint", typeof(NativeEntryPoint).FullName);
+
+        NmAbiTable table = CreateMockTable();
 
         _lastSentRulesetLen = 0;
         _lastSentChat = null;
@@ -507,6 +554,7 @@ public sealed class AddressLibraryTests
     private static int _lastAudioLoop;
     private static float _lastAudioVolume;
     private static bool _mockAudioActive;
+    private static int _remainingStopFailures;
     private static string? _lastNativeUiText;
     private static int _nativeUiSetTextCalls;
     private static int _lastNativeUiVisible;
@@ -751,6 +799,11 @@ public sealed class AddressLibraryTests
     {
         if (handle == 77)
         {
+            if (_remainingStopFailures > 0)
+            {
+                _remainingStopFailures--;
+                return NmStatus.ErrInvalidArg;
+            }
             _mockAudioActive = false;
         }
 

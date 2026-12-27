@@ -1468,6 +1468,21 @@ public sealed class ChatService(INativeBridge bridge) : IChatService
 /// <summary>Managed <see cref="IAudioService"/> implementation with live 3D camera-distance spatial attenuation.</summary>
 public sealed class AudioService(INativeBridge bridge) : IAudioService
 {
+    internal AudioService(INativeBridge bridge, AudioService? previous) : this(bridge)
+    {
+        // Only stop ownership survives replacement. Share the lock as well so an
+        // old play or stop completing after handoff can still queue a failed unload.
+        if (previous is not null && previous.SharesPlaybackWith(bridge))
+        {
+            _gate = previous._gate;
+            _stoppingChannels = previous._stoppingChannels;
+        }
+    }
+
+    private bool SharesPlaybackWith(INativeBridge other) =>
+        ReferenceEquals(bridge, other) ||
+        (bridge is NativeShimBridge native && other is NativeShimBridge next && native.SharesPlaybackWith(next));
+
     private sealed record SpatialChannelState(
         float X,
         float Y,
@@ -1804,8 +1819,15 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         }
     }
 
+    private bool TryGetWritableChannelLocked(int handle, PlaybackOwner? owner, out ActiveChannelEntry channel) =>
+        _activeChannels.TryGetValue(handle, out channel) &&
+        (owner is null || (!owner.Unloaded && channel.Owner == owner));
+
     /// <inheritdoc/>
-    public void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance = 1200f)
+    public void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance = 1200f) =>
+        SetChannelPosition(channel, x, y, z, maxDistance, null);
+
+    internal void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance, PlaybackOwner? owner)
     {
         ValidateSpatialParams(x, y, z, maxDistance);
         int handle = channel.Value;
@@ -1820,29 +1842,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         long expectedGen;
         lock (_gate)
         {
-            if (_spatialChannels.TryGetValue(handle, out SpatialChannelState? existing))
-            {
-                baseVolume = existing.BaseVolume;
-                isNative3d = existing.IsNative3d;
-                wasTracked = true;
-                expectedGen = existing.Generation;
-            }
-            else if (_stoppingChannels.ContainsKey(handle))
-            {
-                return;
-            }
-            else if (_activeChannels.TryGetValue(handle, out var activeEntry))
-            {
-                baseVolume = activeEntry.DesiredVolume;
-                isNative3d = false;
-                wasTracked = false;
-                expectedGen = activeEntry.Generation;
-            }
-            else
-            {
-                // Do not resurrect unknown or already-stopped 2D handles.
-                return;
-            }
+            if (!TryGetWritableChannelLocked(handle, owner, out var activeEntry)) return;
+            expectedGen = activeEntry.Generation;
+            wasTracked = _spatialChannels.TryGetValue(handle, out SpatialChannelState? existing);
+            baseVolume = existing?.BaseVolume ?? activeEntry.DesiredVolume;
+            isNative3d = existing?.IsNative3d == true;
         }
 
         if (isNative3d)
@@ -1940,7 +1944,10 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     }
 
     /// <inheritdoc/>
-    public void SetChannelVolume(int channelHandle, float volume)
+    public void SetChannelVolume(int channelHandle, float volume) =>
+        SetChannelVolume(channelHandle, volume, null);
+
+    internal void SetChannelVolume(int channelHandle, float volume, PlaybackOwner? owner)
     {
         if (channelHandle <= 0)
         {
@@ -1952,20 +1959,10 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         ChannelVolumeSync? immediateToApply = null;
         lock (_gate)
         {
-            if (_stoppingChannels.ContainsKey(channelHandle))
-            {
-                return;
-            }
+            if (!TryGetWritableChannelLocked(channelHandle, owner, out var activeEntry)) return;
 
             if (!_spatialChannels.TryGetValue(channelHandle, out spatial))
             {
-                // A 2D channel has an active generation before its first spatial update.
-                // A stopped or unknown handle has no safe target for a volume write.
-                if (!_activeChannels.TryGetValue(channelHandle, out var activeEntry))
-                {
-                    return;
-                }
-
                 _activeChannels[channelHandle] = activeEntry with
                 {
                     DesiredVolume = clamped,

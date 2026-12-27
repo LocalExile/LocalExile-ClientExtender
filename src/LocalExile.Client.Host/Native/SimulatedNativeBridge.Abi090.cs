@@ -575,11 +575,6 @@ public sealed partial class SimulatedNativeBridge
     public int PlayAudio3dWithToken(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop, out long channelToken)
     {
         channelToken = 0;
-        if (Volatile.Read(ref _disposed) || FailPlayAudio || FailPlayAudio3d)
-        {
-            return 0;
-        }
-
         if (string.IsNullOrWhiteSpace(virtualOrDiskPath) ||
             !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) || !float.IsFinite(volume) ||
             !float.IsFinite(minDistance) || !float.IsFinite(maxDistance) ||
@@ -592,6 +587,7 @@ public sealed partial class SimulatedNativeBridge
         float baseVol = Math.Clamp(volume, 0f, 1f);
         lock (_gate)
         {
+            if (_disposed || FailPlayAudio || FailPlayAudio3d) return 0;
             float effVol = ComputeSimulated3dAttenuationLocked(baseVol, x, y, z, minDistance, maxDistance);
             int ch = _nextAudioChannel++;
             _audioChannels[ch] = (virtualOrDiskPath, false, effVol, loop, true);

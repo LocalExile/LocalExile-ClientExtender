@@ -2590,6 +2590,9 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         return new GealInvocationResult(true, DeserializeGealValueJson(resultJson));
     }
 
+    // Each running shim exposes one table and allocates monotonic playback handles.
+    internal bool SharesPlaybackWith(NativeShimBridge other) => _table == other._table;
+
     /// <inheritdoc/>
     public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume) =>
         PlayAudio(pathOrEvent, isFmodEvent, volume, loop: false);

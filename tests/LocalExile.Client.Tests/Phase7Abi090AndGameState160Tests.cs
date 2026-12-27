@@ -3116,29 +3116,79 @@ public sealed class Phase7Abi090AndGameState160Tests
             .SetValue(sim, handle);
         using var next = new ScopedGameServices.TrackedAudioService(audio);
         Assert.Equal(handle, next.PlayEvent("event:/Mods/replacement"));
+        mod.SetChannelVolume(handle, 0);
+        mod.SetChannelPosition(new AudioChannelHandle(handle), 100, 200, 300);
+        mod.StopChannel(handle);
         audio.TickSpatialChannels();
-        Assert.True(sim.IsAudioPlaying(handle));
+        Assert.Equal(0, audio.SpatialChannelCount);
+        Assert.True(sim.TryGetSimulatedAudioChannel(handle, out _, out _, out float volume, out _, out bool playing));
+        Assert.True(playing);
+        Assert.Equal(1f, volume);
     }
 
-    [Fact]
-    public void AudioService_ModUnload_DuringPlayRetiresLatePublication()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AudioService_ModUnload_DuringPlayRetiresLatePublication(bool failAfterReplacement)
     {
         var sim = new SimulatedNativeBridge();
-        var bridge = new UnsupportedQueryAudioBridge(sim) { UseTokens = true };
+        var bridge = new UnsupportedQueryAudioBridge(sim) { UseTokens = true, FailStop = failAfterReplacement };
         var audio = new AudioService(bridge);
         using var mod = new ScopedGameServices.TrackedAudioService(audio);
+        AudioService? replacement = null;
         int late = 0;
         bridge.OnReturningPlay = handle =>
         {
             late = handle;
             mod.Dispose();
+            if (failAfterReplacement) replacement = new AudioService(bridge, audio);
         };
 
         Assert.Equal(0, mod.PlaySoundFile("Audio/Mods/Test/late.ogg", 0.8f, loop: true));
         Assert.True(late > 0);
+        if (failAfterReplacement)
+        {
+            Assert.True(sim.IsAudioPlaying(late));
+            bridge.FailStop = false;
+            replacement!.TickSpatialChannels();
+        }
         Assert.False(sim.IsAudioPlaying(late));
         Assert.Equal(0, audio.ActiveChannelCount);
         Assert.Equal(0, mod.PlayEvent("event:/Mods/after-unload"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SimulatedAudio_DisposeBeforePublicationRejectsPlayback(bool spatial)
+    {
+        using var sim = new SimulatedNativeBridge();
+        var gate = (Lock)typeof(SimulatedNativeBridge).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sim)!;
+        int handle = -1;
+        long token = -1;
+        var play = new Thread(() => handle = spatial
+            ? sim.PlayAudio3dWithToken("loop.ogg", 0, 0, 0, 1, 10, 200, true, out token)
+            : sim.PlayAudioWithToken("loop.ogg", false, 1, true, out token));
+        lock (gate)
+        {
+            play.Start();
+            Assert.True(SpinWait.SpinUntil(() => play.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(5)));
+            sim.Dispose();
+        }
+        Assert.True(play.Join(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, handle);
+        Assert.Equal(0, token);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void SimulatedAudio_InvalidHandleRejectsStopAndQuery(int handle)
+    {
+        using var sim = new SimulatedNativeBridge();
+        Assert.False(sim.TryStopAudio(handle));
+        Assert.False(sim.TryQueryAudioPlaying(handle, out bool playing));
+        Assert.False(playing);
     }
 
     [Fact]

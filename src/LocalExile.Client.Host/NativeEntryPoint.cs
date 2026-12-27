@@ -100,7 +100,7 @@ public static class NativeEntryPoint
             {
                 ActiveRuntime?.Dispose();
                 var bridge = new NativeShimBridge(abiTablePtr);
-                var runtime = new ClientHostRuntime(bridge, options);
+                var runtime = new ClientHostRuntime(bridge, options, ActiveRuntime?.Audio);
                 runtime.Start();
                 ActiveRuntime = runtime;
                 return (int)NmStatus.Ok;
@@ -219,7 +219,7 @@ public static class NativeEntryPoint
                     EnableHotReload = enableHotReload,
                 };
 
-                var runtime = new ClientHostRuntime(bridge, options);
+                var runtime = new ClientHostRuntime(bridge, options, ActiveRuntime?.Audio);
                 runtime.Start();
                 ActiveRuntime = runtime;
 

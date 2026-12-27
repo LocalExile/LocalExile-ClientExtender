@@ -1436,13 +1436,9 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     public int PlayAudioWithToken(string pathOrEvent, bool isFmodEvent, float volume, bool loop, out long channelToken)
     {
         channelToken = 0;
-        if (Volatile.Read(ref _disposed) || FailPlayAudio)
-        {
-            return 0;
-        }
-
         lock (_gate)
         {
+            if (_disposed || FailPlayAudio) return 0;
             int handle = _nextAudioChannel++;
             long token = _nextAudioChannelToken++;
             _audioChannels[handle] = (pathOrEvent, isFmodEvent, volume, loop, true);
@@ -1506,13 +1502,9 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     public bool TryQueryAudioPlaying(int channelHandle, out bool isPlaying)
     {
         isPlaying = false;
-        if (Volatile.Read(ref _disposed))
-        {
-            return false;
-        }
-
         lock (_gate)
         {
+            if (_disposed || channelHandle <= 0) return false;
             isPlaying = _audioChannels.TryGetValue(channelHandle, out var entry) && entry.Active;
             return true;
         }
@@ -1524,7 +1516,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public bool TryStopAudio(int channelHandle, long expectedToken)
     {
-        if (Volatile.Read(ref _disposed))
+        if (channelHandle <= 0 || Volatile.Read(ref _disposed))
         {
             return false;
         }
@@ -4970,12 +4962,11 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public unsafe void Dispose()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
+            if (_disposed) return;
+            Volatile.Write(ref _disposed, true);
         }
-
-        _disposed = true;
         lock (_actionGate) { _aliases.Clear(); _adapters.Clear(); _projectiles.Clear(); _animations.Clear(); }
         lock (_gate)
         {
