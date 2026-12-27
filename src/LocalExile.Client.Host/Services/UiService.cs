@@ -15,8 +15,15 @@ public sealed class UiControlRegistry : IUiControlRegistry
 {
     private sealed record LiveNativeCustomInstance(string ControlTypeName, UiControlNode HostNode, ICustomUiControl Behavior);
 
+    // A factory can unregister and re-register the very same delegate while it runs.
+    private sealed class Registration(Func<ICustomUiControl> factory)
+    {
+        public Func<ICustomUiControl> Factory { get; } = factory;
+        public IDisposable NativeSub { get; set; } = Native.NoopDisposable.Instance;
+    }
+
     private readonly Native.INativeBridge? _bridge;
-    private readonly Dictionary<string, (Func<ICustomUiControl> Factory, IDisposable NativeSub)> _factories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Registration> _factories = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, LiveNativeCustomInstance> _liveNativeInstances = [];
     private readonly Lock _gate = new();
     private bool _shutdown;
@@ -50,7 +57,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
         ArgumentNullException.ThrowIfNull(factory);
 
         string trimmedName = controlTypeName.Trim();
-        IDisposable nativeSub = Native.NoopDisposable.Instance;
+        var registration = new Registration(factory);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_shutdown, this);
@@ -61,27 +68,23 @@ public sealed class UiControlRegistry : IUiControlRegistry
 
             if (_bridge is not null)
             {
-                nativeSub = _bridge.RegisterNativeCustomUiControlKind(
+                registration.NativeSub = _bridge.RegisterNativeCustomUiControlKind(
                     trimmedName,
-                    handle => HandleNativeCreated(trimmedName, factory, handle),
+                    handle => HandleNativeCreated(trimmedName, registration, handle),
                     HandleNativePropertyChanged,
                     HandleNativeDestroyed);
             }
 
-            _factories[trimmedName] = (factory, nativeSub);
+            _factories[trimmedName] = registration;
         }
 
         return new Native.ActionDisposable(() =>
         {
-            IDisposable? toDispose = null;
             LiveNativeCustomInstance[] orphaned;
             lock (_gate)
             {
-                if (_factories.TryGetValue(trimmedName, out var entry))
-                {
-                    toDispose = entry.NativeSub;
-                    _factories.Remove(trimmedName);
-                }
+                if (_factories.GetValueOrDefault(trimmedName) != registration) return;
+                _factories.Remove(trimmedName);
 
                 orphaned = [.. _liveNativeInstances.Values.Where(i => string.Equals(i.ControlTypeName, trimmedName, StringComparison.OrdinalIgnoreCase))];
                 foreach (LiveNativeCustomInstance inst in orphaned)
@@ -91,7 +94,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
             }
 
             DestroyInstances(orphaned);
-            toDispose?.Dispose();
+            registration.NativeSub.Dispose();
         });
     }
 
@@ -143,13 +146,18 @@ public sealed class UiControlRegistry : IUiControlRegistry
             return null;
         }
 
-        Func<ICustomUiControl>? factory;
+        string name = controlTypeName.Trim();
+        Registration? registration;
         lock (_gate)
         {
-            factory = _factories.TryGetValue(controlTypeName.Trim(), out var entry) ? entry.Factory : null;
+            if (!_factories.TryGetValue(name, out registration)) return null;
         }
 
-        return factory?.Invoke();
+        var instance = registration.Factory();
+        lock (_gate)
+        {
+            return _factories.GetValueOrDefault(name) == registration ? instance : null;
+        }
     }
 
     internal void TickNativeInstances(float deltaSeconds)
@@ -167,6 +175,12 @@ public sealed class UiControlRegistry : IUiControlRegistry
 
         foreach (LiveNativeCustomInstance inst in snapshot)
         {
+            // An earlier callback can remove a control or shut down the runtime.
+            lock (_gate)
+            {
+                if (!ReferenceEquals(_liveNativeInstances.GetValueOrDefault(inst.HostNode.NativeControlHandle), inst)) continue;
+            }
+
             try { inst.Behavior.OnFrame(deltaSeconds); }
             catch { }
         }
@@ -195,17 +209,22 @@ public sealed class UiControlRegistry : IUiControlRegistry
         }
     }
 
-    private void HandleNativeCreated(string controlTypeName, Func<ICustomUiControl> factory, nint nativeHandle)
+    private void HandleNativeCreated(string controlTypeName, Registration registration, nint nativeHandle)
     {
         if (nativeHandle == nint.Zero)
         {
             return;
         }
 
+        lock (_gate)
+        {
+            if (_factories.GetValueOrDefault(controlTypeName) != registration) return;
+        }
+
         ICustomUiControl behavior;
         try
         {
-            behavior = factory();
+            behavior = registration.Factory();
         }
         catch
         {
@@ -222,7 +241,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
 
         lock (_gate)
         {
-            if (_shutdown) return;
+            if (_factories.GetValueOrDefault(controlTypeName) != registration) return;
             _liveNativeInstances[nativeHandle] = new LiveNativeCustomInstance(controlTypeName, hostNode, behavior);
         }
 
