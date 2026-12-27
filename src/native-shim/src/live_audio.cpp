@@ -1575,12 +1575,17 @@ int32_t LiveAudioManager::update_fallback_3d_volumes_locked() {
                     continue;
                 }
                 if (first_rc == 0) first_rc = vol_rc;
-                logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(fallback-3D) failed rc=%d", vol_rc);
+                // Listener updates retry every frame. Report each uninterrupted failure once per channel.
+                if (!tr.fallback_volume_failure_logged) {
+                    tr.fallback_volume_failure_logged = true;
+                    logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(fallback-3D) failed rc=%d", vol_rc);
+                }
                 ++it;
                 continue;
             }
         }
 #endif
+        tr.fallback_volume_failure_logged = false;
         tr.effective_volume = next_eff;
         ++it;
     }
