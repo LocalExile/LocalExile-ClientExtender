@@ -19,23 +19,7 @@ public static class NativeEntryPoint
     private static readonly Lock Gate = new();
     private static readonly Lock LogGate = new();
 
-    // Accessed under Gate. Each running shim owns one stable ABI table and
-    // monotonic handles, including across an explicit managed Shutdown().
-    private static readonly Dictionary<nint, AudioService.PlaybackSession> PlaybackSessions = [];
-
-    private static AudioService.PlaybackSession PlaybackFor(nint table)
-    {
-        foreach (var (key, session) in PlaybackSessions)
-        {
-            if (key != table && !session.HasPendingWork) PlaybackSessions.Remove(key);
-        }
-        if (!PlaybackSessions.TryGetValue(table, out var playback))
-        {
-            playback = new AudioService.PlaybackSession();
-            PlaybackSessions.Add(table, playback);
-        }
-        return playback;
-    }
+    private static AudioService.PlaybackSession PlaybackFor(nint table) => new(table);
 
     /// <summary>Gets the active managed runtime booted via <see cref="Initialize"/>, if any.</summary>
     public static ClientHostRuntime? ActiveRuntime { get; private set; }

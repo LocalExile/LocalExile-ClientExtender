@@ -2598,7 +2598,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     }
 
     // Each running shim exposes one table and allocates monotonic playback handles.
-    internal bool SharesPlaybackWith(NativeShimBridge other) => _table == other._table;
+    internal nint BackendId => (nint)_table;
 
     /// <inheritdoc/>
     public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume) =>

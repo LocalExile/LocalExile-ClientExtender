@@ -1472,15 +1472,46 @@ public sealed class AudioService : IAudioService
     private readonly PlaybackState _playback;
     private readonly Lock _gate;
 
-    // A caller can replace a public runtime without passing its predecessor.
-    // Key by bridge identity without keeping a retired backend alive.
-    private static readonly ConditionalWeakTable<INativeBridge, PlaybackState> ManagedPlayback = new();
     private readonly long _serviceId;
+    private static readonly ConditionalWeakTable<INativeBridge, PlaybackState> ManagedPlayback = new();
 
-    public AudioService(INativeBridge bridge) : this(bridge, ManagedPlayback.GetOrCreateValue(bridge)) { }
+    // A shim can outlive every wrapper and managed runtime. Share one session
+    // per table, including when the public constructor bypasses NativeEntryPoint.
+    private static readonly Lock SessionGate = new();
+    private static readonly Dictionary<nint, PlaybackSlot> NativePlayback = [];
+
+    private sealed class PlaybackSlot
+    {
+        public required WeakReference<PlaybackState> Current;
+        public PlaybackState? Retained;
+    }
+
+    private static PlaybackState PlaybackFor(nint table)
+    {
+        lock (SessionGate)
+        {
+            if (NativePlayback.TryGetValue(table, out var slot) && slot.Current.TryGetTarget(out var state))
+                return state;
+
+            foreach (var (key, entry) in NativePlayback)
+            {
+                if (!entry.Current.TryGetTarget(out _)) NativePlayback.Remove(key);
+            }
+
+            state = new PlaybackState();
+            NativePlayback[table] = state.Slot = new PlaybackSlot { Current = new(state) };
+            return state;
+        }
+    }
+
+    private static PlaybackState PlaybackFor(INativeBridge bridge) => bridge is NativeShimBridge native
+        ? PlaybackFor(native.BackendId)
+        : ManagedPlayback.GetOrCreateValue(bridge);
+
+    public AudioService(INativeBridge bridge) : this(bridge, PlaybackFor(bridge)) { }
 
     internal AudioService(INativeBridge bridge, AudioService? previous)
-        : this(bridge, previous is not null && previous.SharesPlaybackWith(bridge) ? previous._playback : ManagedPlayback.GetOrCreateValue(bridge)) { }
+        : this(bridge, previous is not null && previous.SharesPlaybackWith(bridge) ? previous._playback : PlaybackFor(bridge)) { }
 
     private AudioService(INativeBridge bridge, PlaybackState playback)
     {
@@ -1497,7 +1528,9 @@ public sealed class AudioService : IAudioService
     // a reference to the old runtime nor a mod load context.
     internal sealed class PlaybackSession
     {
-        private readonly PlaybackState _state = new();
+        private readonly PlaybackState _state;
+        internal PlaybackSession() => _state = new();
+        internal PlaybackSession(nint table) => _state = PlaybackFor(table);
         internal AudioService Attach(INativeBridge bridge) => new(bridge, _state);
 
         internal bool HasPendingWork
@@ -1517,7 +1550,7 @@ public sealed class AudioService : IAudioService
 
     private bool SharesPlaybackWith(INativeBridge other) =>
         ReferenceEquals(bridge, other) ||
-        (bridge is NativeShimBridge native && other is NativeShimBridge next && native.SharesPlaybackWith(next));
+        (bridge is NativeShimBridge native && other is NativeShimBridge next && native.BackendId == next.BackendId);
 
     private sealed record SpatialChannelState(
         float X,
@@ -1616,6 +1649,16 @@ public sealed class AudioService : IAudioService
     // same playback generation, even when a new runtime takes over mid-call.
     private sealed class PlaybackState
     {
+        public PlaybackSlot? Slot;
+
+        // Services, detached owners and in-flight calls keep their state alive.
+        // Between runtimes only tracked playback or an outstanding stop needs a root.
+        public void UpdateRetentionLocked()
+        {
+            if (Slot is not null)
+                Slot.Retained = ActiveChannels.Count != 0 || StoppingChannels.Count != 0 ? this : null;
+        }
+
         public long LatestServiceId;
         public long NextChannelGeneration;
         public readonly Dictionary<int, ActiveChannelEntry> ActiveChannels = [];
@@ -1794,6 +1837,7 @@ public sealed class AudioService : IAudioService
             RemoveChannelLocked(handle);
             long generation = ++_playback.NextChannelGeneration;
             _activeChannels[handle] = new ActiveChannelEntry(generation, _serviceId, volume, BridgeToken: token, Owner: owner);
+            _playback.UpdateRetentionLocked();
             if (spatial is not null)
             {
                 _spatialChannels[handle] = spatial with { Generation = generation };
@@ -2177,6 +2221,7 @@ public sealed class AudioService : IAudioService
                             _spatialChannels[channelHandle] = spatial with { LastAppliedVolume = float.NaN };
                         }
                     }
+                    _playback.UpdateRetentionLocked();
                 }
             }
         }
@@ -2461,6 +2506,7 @@ public sealed class AudioService : IAudioService
         _activeChannels.Remove(channelHandle);
         _spatialChannels.Remove(channelHandle);
         RetireVolumeSyncLocked(channelHandle);
+        _playback.UpdateRetentionLocked();
     }
 
     // Always call under _gate. Returns non-null sync when the caller must drain outside _gate.
