@@ -1538,7 +1538,6 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     {
         public int Count;
         public bool Succeeded;
-        public bool WriteFailedWhileStopping;
         public ActiveChannelEntry RemovedActive;
         public SpatialChannelState? RemovedSpatial;
     }
@@ -2002,7 +2001,6 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                     Count = 1,
                     RemovedActive = active,
                     RemovedSpatial = spatial,
-                    WriteFailedWhileStopping = _volumeSync.ContainsKey(channelHandle),
                 };
                 RetireVolumeSyncLocked(channelHandle);
                 _stoppingChannels[channelHandle] = stopState;
@@ -2039,14 +2037,16 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                     // Only restore when every overlapping stop failed and playback was never replaced.
                     if (!stopState.Succeeded)
                     {
-                        _activeChannels[channelHandle] = stopState.WriteFailedWhileStopping
-                            ? stopState.RemovedActive with { VolumeDirty = true, VolumeRetriesLeft = Max2dVolumeRepairRetries }
-                            : stopState.RemovedActive;
+                        // The backend may have muted playback before failing. Reapply the
+                        // desired gain even when the cache was clean before the stop.
+                        _activeChannels[channelHandle] = stopState.RemovedActive with
+                        {
+                            VolumeDirty = true,
+                            VolumeRetriesLeft = Max2dVolumeRepairRetries,
+                        };
                         if (stopState.RemovedSpatial is { } spatial)
                         {
-                            _spatialChannels[channelHandle] = stopState.WriteFailedWhileStopping
-                                ? spatial with { LastAppliedVolume = float.NaN }
-                                : spatial;
+                            _spatialChannels[channelHandle] = spatial with { LastAppliedVolume = float.NaN };
                         }
                     }
                 }
@@ -2477,15 +2477,6 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                     return QueueChannelVolumeLocked(channelHandle, active2d.DesiredVolume, active2d.Generation);
                 }
             }
-        }
-        else if (_stoppingChannels.TryGetValue(channelHandle, out StoppingChannelState? stopping) &&
-                 (!float.IsFinite(appliedOrNaN) ||
-                  sync.Generation != stopping.RemovedActive.Generation ||
-                  MathF.Abs(appliedOrNaN - stopping.RemovedActive.DesiredVolume) >= 1e-4f))
-        {
-            // A failed, stale-generation, or outdated 2D volume write ran while an overlapping stop held
-            // the active entry; remember it so a failed stop restores VolumeDirty = true / NaN spatial cache.
-            stopping.WriteFailedWhileStopping = true;
         }
 
         return null;

@@ -106,6 +106,7 @@ struct GealBuiltinSlot {
     uint32_t                   min_args = 0;
     uint32_t                   max_args = 0;
     bool                       has_return = false;
+    bool                       installed_in_live_table = false;
     nm_geal_builtin_callback_t cb = nullptr;
     void*                      user_data = nullptr;
 };
@@ -134,6 +135,7 @@ struct CustomUiKindSlot {
     std::string                      kind_utf8;
     std::wstring                     kind_w;
     bool                             installed_in_live_map = false;
+    bool                             unlinking = false;
     nm_custom_ui_control_callbacks_t callbacks{};
     void*                            user_data = nullptr;
 };
@@ -4457,6 +4459,7 @@ nm_status_t Phase4Services::geal_register_builtin(
         auto& slot = g_geal_slots[chosen_idx];
         slot.generation.fetch_add(1u, std::memory_order_acq_rel);
         slot.handle = handle;
+        slot.installed_in_live_table = false;
         slot.name_utf8 = name_str;
         slot.name_w = name_w;
         slot.min_args = min_args;
@@ -4493,6 +4496,8 @@ nm_status_t Phase4Services::geal_register_builtin(
                 slot.user_data = nullptr;
                 return NM_ERR_GAME_EXCEPTION;
             }
+            std::lock_guard<std::mutex> lock(g_geal_mutex);
+            g_geal_slots[chosen_idx].installed_in_live_table = true;
         }
     }
 #endif
@@ -4504,39 +4509,32 @@ nm_status_t Phase4Services::geal_register_builtin(
 nm_status_t Phase4Services::geal_unregister_builtin(uint64_t handle) {
     if (handle == 0) return NM_ERR_INVALID_ARG;
 
-    std::wstring name_w;
-    bool found = false;
-    {
-        std::lock_guard<std::mutex> lock(g_geal_mutex);
-        for (size_t i = 0; i < kMaxGealBuiltins; ++i) {
-            if (g_geal_slots[i].handle == handle) {
-                auto& slot = g_geal_slots[i];
-                name_w = slot.name_w;
-                // Bump generation FIRST so any in-flight or retained FuncWrapper immediately no-ops!
-                slot.generation.fetch_add(1u, std::memory_order_acq_rel);
-                slot.handle = 0;
-                slot.cb = nullptr;
-                slot.user_data = nullptr;
-                found = true;
-                break;
-            }
-        }
-    }
-    if (!found) return NM_ERR_NOT_FOUND;
+    std::lock_guard<std::mutex> lock(g_geal_mutex);
+    for (size_t i = 0; i < kMaxGealBuiltins; ++i) {
+        auto& slot = g_geal_slots[i];
+        if (slot.handle != handle) continue;
 
+        // The caller can release user_data on return. Disable dispatch now, but
+        // reserve this slot and its name until the native entry is gone.
+        slot.generation.fetch_add(1u, std::memory_order_acq_rel);
+        slot.cb = nullptr;
+        slot.user_data = nullptr;
 #if defined(_WIN32)
-    if (build_id_ != NM_BUILD_SYNTHETIC && build_id_ != NM_BUILD_UNKNOWN && image_base_ != 0 && !name_w.empty()) {
-        const uint64_t table_addr = sym_addr_p4(build_id_, image_base_, "geal.builtin_factory_table");
-        if (table_addr != 0) {
+        if (slot.installed_in_live_table) {
+            const uint64_t table_addr = sym_addr_p4(build_id_, image_base_, "geal.builtin_factory_table");
+            if (!table_addr || slot.name_w.empty()) return NM_ERR_SYMBOL_NOT_FOUND;
             struct EraseCtx {
                 uint64_t       table_addr;
                 const wchar_t* name_w;
-            } ectx{table_addr, name_w.c_str()};
+                void*          factory;
+            } ectx{table_addr, slot.name_w.c_str(), reinterpret_cast<void*>(kGealFactoryThunks[i])};
             auto fn = [](void* raw) -> int64_t {
                 auto* c = static_cast<EraseCtx*>(raw);
                 auto* vec = reinterpret_cast<MsvcVectorRaw*>(static_cast<uintptr_t>(c->table_addr));
                 if (!ptr_readable_p4(vec, sizeof(MsvcVectorRaw))) return -1;
-                if (!vec->begin || !vec->end || vec->end <= vec->begin) return 0;
+                if (vec->begin == vec->end) return 0;
+                if (!vec->begin || !vec->end || vec->end < vec->begin ||
+                    (vec->end - vec->begin) % sizeof(GealBuiltinEntry) != 0) return -1;
                 struct GealBuiltinEntryRaw {
                     const wchar_t* name;
                     void*          factory;
@@ -4549,11 +4547,14 @@ nm_status_t Phase4Services::geal_unregister_builtin(uint64_t handle) {
                 size_t hi = n;
                 while (lo < hi) {
                     const size_t mid = lo + (hi - lo) / 2u;
-                    const int cmp = entries[mid].name ? std::wcscmp(entries[mid].name, c->name_w) : -1;
+                    if (!entries[mid].name) return -1;
+                    const int cmp = std::wcscmp(entries[mid].name, c->name_w);
                     if (cmp < 0) lo = mid + 1u;
                     else hi = mid;
                 }
-                if (lo < n && entries[lo].name && std::wcscmp(entries[lo].name, c->name_w) == 0) {
+                if (lo < n && entries[lo].factory == c->factory && std::wcscmp(entries[lo].name, c->name_w) == 0) {
+                    // Do not shift entries if the new end cannot be published.
+                    if (!ptr_writable(&vec->end, sizeof(vec->end))) return -1;
                     const size_t tail = n - lo - 1u;
                     if (tail > 0) {
                         std::memmove(&entries[lo], &entries[lo + 1u], tail * sizeof(GealBuiltinEntryRaw));
@@ -4562,12 +4563,16 @@ nm_status_t Phase4Services::geal_unregister_builtin(uint64_t handle) {
                 }
                 return 0;
             };
-            nm_exception_info_t ex{};
-            (void)invoke_guarded(fn, &ectx, nullptr, &ex);
+            int64_t rc = 0;
+            const auto st = invoke_guarded(fn, &ectx, &rc, nullptr);
+            if (st != NM_OK || rc != 0) return NM_ERR_GAME_EXCEPTION;
         }
-    }
 #endif
-    return NM_OK;
+        slot.installed_in_live_table = false;
+        slot.handle = 0;
+        return NM_OK;
+    }
+    return NM_ERR_NOT_FOUND;
 }
 
 nm_status_t Phase4Services::geal_invoke_function(
@@ -4852,9 +4857,7 @@ nm_status_t Phase4Services::ruleset_register_native(
                 auto* entry_ptr = reinterpret_cast<void**>(
                     static_cast<uintptr_t>(tbl_addr + static_cast<uint64_t>(ruleset_id) * sizeof(void*)));
                 void* existing = nullptr;
-                if (!read_mem_p4(entry_ptr, 0, existing)) {
-                    return NM_ERR_GAME_EXCEPTION;
-                }
+                if (!guarded_access([&] { existing = *entry_ptr; })) return NM_ERR_GAME_EXCEPTION;
                 if (existing != nullptr) {
                     return NM_ERR_ALREADY_EXISTS;
                 }
@@ -4863,7 +4866,12 @@ nm_status_t Phase4Services::ruleset_register_native(
                 slot.user_data = user_data;
                 handle = g_next_ruleset_handle.fetch_add(1u, std::memory_order_relaxed);
                 slot.handle = handle;
-                *entry_ptr = reinterpret_cast<void*>(kRulesetCreatorThunks[ruleset_id]);
+                if (!guarded_access([&] { *entry_ptr = reinterpret_cast<void*>(kRulesetCreatorThunks[ruleset_id]); })) {
+                    slot.handle = 0;
+                    slot.callbacks = {};
+                    slot.user_data = nullptr;
+                    return NM_ERR_GAME_EXCEPTION;
+                }
                 slot.installed_in_live_table = true;
                 *out_handle = handle;
                 return NM_OK;
@@ -4889,24 +4897,22 @@ nm_status_t Phase4Services::ruleset_unregister_native(uint64_t handle) {
     for (uint32_t id = 0; id < NM_RULESET_SLOT_COUNT; ++id) {
         auto& slot = g_ruleset_slots[id];
         if (slot.handle == handle) {
+            slot.generation.fetch_add(1u, std::memory_order_acq_rel);
+            slot.callbacks = {};
+            slot.user_data = nullptr;
 #if defined(_WIN32)
-            if (slot.installed_in_live_table && build_id_ != NM_BUILD_SYNTHETIC && image_base_ != 0) {
-                const uint64_t tbl_addr = sym_addr_p4(build_id_, image_base_, "rulesets.creator_table");
-                if (tbl_addr != 0) {
-                    auto* entry_ptr = reinterpret_cast<void**>(
-                        static_cast<uintptr_t>(tbl_addr + static_cast<uint64_t>(id) * sizeof(void*)));
-                    if (ptr_readable_p4(entry_ptr, sizeof(void*))) {
-                        *entry_ptr = nullptr;
-                    }
+            if (slot.installed_in_live_table) {
+                const uint64_t table = sym_addr_p4(build_id_, image_base_, "rulesets.creator_table");
+                if (!table) return NM_ERR_SYMBOL_NOT_FOUND;
+                auto* entry = reinterpret_cast<void**>(static_cast<uintptr_t>(table)) + id;
+                void* creator = reinterpret_cast<void*>(kRulesetCreatorThunks[id]);
+                if (!guarded_access([&] { if (*entry == creator) *entry = nullptr; })) {
+                    return NM_ERR_GAME_EXCEPTION;
                 }
             }
 #endif
-            // Bump generation FIRST so any live ClientRulesetProxy in client+0xcfd8 safely no-ops!
-            slot.generation.fetch_add(1u, std::memory_order_acq_rel);
             slot.handle = 0;
             slot.installed_in_live_table = false;
-            std::memset(&slot.callbacks, 0, sizeof(slot.callbacks));
-            slot.user_data = nullptr;
             return NM_OK;
         }
     }
@@ -5025,48 +5031,29 @@ nm_status_t Phase4Services::ui_register_custom_control_kind(
 nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
     if (handle == 0) return NM_ERR_INVALID_ARG;
 
-    std::wstring kind_w;
-    bool was_live = false;
-    size_t found_idx = kMaxCustomUiKinds;
-    {
-        std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
-        for (size_t i = 0; i < kMaxCustomUiKinds; ++i) {
-            if (g_custom_ui_slots[i].handle == handle) {
-                auto& slot = g_custom_ui_slots[i];
-                kind_w = slot.kind_w;
-                was_live = slot.installed_in_live_map;
-                found_idx = i;
-                slot.generation.fetch_add(1u, std::memory_order_acq_rel);
-                slot.handle = 0;
-                slot.installed_in_live_map = false;
-                std::memset(&slot.callbacks, 0, sizeof(slot.callbacks));
-                slot.user_data = nullptr;
-                break;
-            }
-        }
-        if (found_idx == kMaxCustomUiKinds) return NM_ERR_NOT_FOUND;
-
-        for (auto it = g_live_custom_controls.begin(); it != g_live_custom_controls.end();) {
-            if (it->second.slot_idx == found_idx) {
-                it = g_live_custom_controls.erase(it);
-            } else {
-                ++it;
-            }
-        }
+    std::unique_lock lock(g_custom_ui_mutex);
+    for (size_t i = 0; i < kMaxCustomUiKinds; ++i) {
+        auto& slot = g_custom_ui_slots[i];
+        if (slot.handle != handle) continue;
+        if (slot.unlinking) return NM_ERR_ALLOC_FAILED;
+        slot.generation.fetch_add(1u, std::memory_order_acq_rel);
+        slot.callbacks = {};
+        slot.user_data = nullptr;
+        std::erase_if(g_live_custom_controls, [i](const auto& entry) { return entry.second.slot_idx == i; });
         g_live_custom_control_count.store(g_live_custom_controls.size(), std::memory_order_release);
-    }
 
 #if defined(_WIN32)
-    if (was_live && build_id_ != NM_BUILD_SYNTHETIC && image_base_ != 0 && !kind_w.empty()) {
-        const uint64_t get_map = sym_addr_p4(build_id_, image_base_, "ui.control_factory_map_get");
-        if (get_map != 0) {
+        if (slot.installed_in_live_map) {
+            const uint64_t get_map = sym_addr_p4(build_id_, image_base_, "ui.control_factory_map_get");
+            if (!get_map || slot.kind_w.empty()) return NM_ERR_SYMBOL_NOT_FOUND;
             struct UnlinkCtx {
                 nm_build_id_t  bid;
                 uint64_t       base;
                 uint64_t       get_map;
                 const wchar_t* kind_w;
                 GameAllocator* alloc;
-            } uctx{build_id_, image_base_, get_map, kind_w.c_str(), allocator_};
+                size_t         slot_idx;
+            } uctx{build_id_, image_base_, get_map, slot.kind_w.c_str(), allocator_, i};
 
             auto fn = [](void* raw) -> int64_t {
                 auto* c = static_cast<UnlinkCtx*>(raw);
@@ -5081,32 +5068,42 @@ nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
                 while (cur && cur->isnil == 0 && guard++ < 256) {
                     const auto* key = reinterpret_cast<const MsvcWString*>(reinterpret_cast<const uint8_t*>(cur) + 0x20u);
                     const wchar_t* chars = (key->cap >= 8u) ? key->ptr : key->buf;
-                    const int cmp = chars ? std::wcscmp(c->kind_w, chars) : -1;
+                    if (!chars) return -1;
+                    const int cmp = std::wcscmp(c->kind_w, chars);
                     if (cmp == 0) {
                         found = cur;
                         break;
                     }
                     cur = (cmp < 0) ? cur->left : cur->right;
                 }
-                if (!found) return 0;
+                if (!found) return cur == tree->head ? 0 : -1;
 
-                if (Phase4Services::rb_tree_unlink_node(tree, found)) {
-                    auto* key = reinterpret_cast<MsvcWString*>(reinterpret_cast<uint8_t*>(found) + 0x20u);
-                    destroy_msvc_ws_unguarded(c->bid, c->base, *key);
-                    if (c->alloc) {
-                        (void)c->alloc->free(found, 16u);
-                    }
-                }
+                // A replacement factory with the same name belongs to its new owner.
+                auto* factory = reinterpret_cast<MsvcStdFunc64*>(reinterpret_cast<uint8_t*>(found) + 0x40u);
+                auto* impl = static_cast<CustomUiFuncImpl*>(factory->impl);
+                if (!impl || impl->vtable != g_custom_ui_impl_vtable || impl->slot_index != c->slot_idx) return 0;
+                if (!Phase4Services::rb_tree_unlink_node(tree, found)) return -1;
+                auto* key = reinterpret_cast<MsvcWString*>(reinterpret_cast<uint8_t*>(found) + 0x20u);
+                destroy_msvc_ws_unguarded(c->bid, c->base, *key);
+                if (c->alloc && c->alloc->free(found, 16u) != NM_OK) return -1;
                 return 0;
             };
-            nm_exception_info_t ex{};
-            (void)invoke_guarded(fn, &uctx, nullptr, &ex);
+            // The map getter and allocator may reenter. The handle keeps kind_w
+            // stable and prevents slot reuse until the unlink has completed.
+            slot.unlinking = true;
+            lock.unlock();
+            int64_t rc = 0;
+            const auto st = invoke_guarded(fn, &uctx, &rc, nullptr);
+            lock.lock();
+            slot.unlinking = false;
+            if (st != NM_OK || rc != 0) return NM_ERR_GAME_EXCEPTION;
         }
-    }
-#else
-    (void)was_live;
 #endif
-    return NM_OK;
+        slot.installed_in_live_map = false;
+        slot.handle = 0;
+        return NM_OK;
+    }
+    return NM_ERR_NOT_FOUND;
 }
 
 // ============================================================================

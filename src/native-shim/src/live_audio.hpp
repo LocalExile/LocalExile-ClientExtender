@@ -171,6 +171,7 @@ public:
     struct FmodPlay3DTestApi {
         int32_t(NM_CALL* create_sound)(void* sys, const char* name, uint32_t mode, void* exinfo, void** out_sound) = nullptr;
         int32_t(NM_CALL* play_sound)(void* sys, void* sound, void* group, int32_t paused, void** out_channel) = nullptr;
+        int32_t(NM_CALL* sound_set_loop_count)(void* sound, int32_t count) = nullptr;
         int32_t(NM_CALL* sound_release)(void* sound) = nullptr;
         int32_t(NM_CALL* sound_set_3d_minmax)(void* sound, float mn, float mx) = nullptr;
         int32_t(NM_CALL* channel_stop)(void* channel) = nullptr;
@@ -179,6 +180,10 @@ public:
         int32_t(NM_CALL* channel_is_playing)(void* channel, int32_t* out_playing) = nullptr;
         int32_t(NM_CALL* system_update)(void* sys) = nullptr;
         int32_t(NM_CALL* system_release)(void* sys) = nullptr;
+        int32_t(NM_CALL* system_get_master_group)(void* sys, void** group) = nullptr;
+        int32_t(NM_CALL* group_set_volume)(void* group, float volume) = nullptr;
+        int32_t(NM_CALL* system_set_listener)(void* sys, int32_t listener, const void* pos, const void* vel,
+                                             const void* fwd, const void* up) = nullptr;
     };
     void seed_fmod_for_play_3d_tests(void* fake_system, bool fmod_3d_ready, const FmodPlay3DTestApi& api,
                                      OverlayAndChannels* overlay, FmodPlay3DTestApi* out_prev = nullptr) noexcept;
@@ -222,6 +227,7 @@ private:
     int32_t allocate_handle_locked() noexcept;
 #if defined(_WIN32)
     void update_fmod_system_locked(const char* context) noexcept;
+    void retry_orphan_fmod_handles_locked() noexcept;
     bool record_orphan_fmod_handles_locked(void* sound, void* channel) noexcept;
 #endif
 

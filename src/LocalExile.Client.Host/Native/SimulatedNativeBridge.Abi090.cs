@@ -646,9 +646,14 @@ public sealed partial class SimulatedNativeBridge
         }
 
         OnBeforeSetAudioListener3d?.Invoke(posX, posY, posZ);
-        Interlocked.Increment(ref _setAudioListener3dCalls);
         lock (_gate)
         {
+            if (_disposed)
+            {
+                return false;
+            }
+
+            Interlocked.Increment(ref _setAudioListener3dCalls);
             if (FailNextSetAudioListener3d)
             {
                 FailNextSetAudioListener3d = false;

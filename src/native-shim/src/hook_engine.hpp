@@ -228,13 +228,18 @@ public:
         const std::atomic<uint32_t>* active;
     };
 
+    // A caller that tail-jumps after leaving its counted callback can still hold
+    // the continuation after any retirement grace period.
+    enum class ContinuationLifetime { Normal, UntilUnload };
+
     nm_status_t install_inline(
         uint64_t          target_address,
         const char*       expected_bytes_hex,
         void*             detour_fn,
         void**            out_trampoline,
         nm_hook_handle_t* out_handle,
-        const InlineBody* body = nullptr) noexcept;
+        const InlineBody* body = nullptr,
+        ContinuationLifetime lifetime = ContinuationLifetime::Normal) noexcept;
 
     // Same publish-before-live contract as install_inline.
     nm_status_t install_vtable(
@@ -335,6 +340,7 @@ private:
         void*            detour_fn = nullptr;
         void*            next_stub = nullptr;      // 16B: FF 25 02 00 00 00 CC CC <u64 next_target>
         size_t           next_stub_size = 0;
+        bool             retain_until_unload = false;
     };
 
     struct Win64RuntimeFunction {
@@ -357,6 +363,7 @@ private:
         size_t                trampoline_page_size = 0;
         void*                 original_vtable_fn = nullptr;
         void*                 original_callable = nullptr;
+        bool                  retain_until_unload = false;
 
         // 16B indirect entry stub for inline hooks: FF 25 00 00 00 00 <u64 entry_target>
         void*                 head_stub_page = nullptr;
@@ -401,6 +408,7 @@ private:
         void*                                 ptr = nullptr;
         size_t                                size = 0;
         std::chrono::steady_clock::time_point retired_at{};
+        bool                                  retain_until_unload = false;
     };
 
     nm_status_t install_raw_locked(TargetChain* chain, nm_hook_kind_t kind, uint64_t target_key, void* detour_fn,

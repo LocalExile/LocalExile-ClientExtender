@@ -2224,7 +2224,7 @@ void HookEngine::sweep_retired_chains_locked(bool force_quiescent) {
     auto it = retired_chains_.begin();
     while (it != retired_chains_.end()) {
         TargetChain* c = it->chain;
-        const bool grace_elapsed = force_quiescent || ((now - it->retired_at) >= kGracePeriod);
+        const bool grace_elapsed = force_quiescent || (!c->retain_until_unload && now - it->retired_at >= kGracePeriod);
         if (grace_elapsed && c->active_calls.load(std::memory_order_acquire) == 0) {
             free_chain_pages(c);
             delete c;
@@ -2240,7 +2240,7 @@ void HookEngine::sweep_retired_stubs_locked(bool force_quiescent) {
     constexpr auto kGracePeriod = std::chrono::milliseconds(50);
     auto it = retired_stubs_.begin();
     while (it != retired_stubs_.end()) {
-        const bool grace_elapsed = force_quiescent || ((now - it->retired_at) >= kGracePeriod);
+        const bool grace_elapsed = force_quiescent || (!it->retain_until_unload && now - it->retired_at >= kGracePeriod);
         if (grace_elapsed) {
             if (it->ptr) {
                 free_exec_page(it->ptr, it->size);
@@ -2728,7 +2728,8 @@ nm_status_t HookEngine::install_inline(
     void*             detour_fn,
     void**            out_trampoline,
     nm_hook_handle_t* out_handle,
-    const InlineBody* body) noexcept {
+    const InlineBody* body,
+    ContinuationLifetime lifetime) noexcept {
     if (target_address == 0 || detour_fn == nullptr || out_handle == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -2742,7 +2743,12 @@ nm_status_t HookEngine::install_inline(
         if (!chain) {
             return st;
         }
-        return install_raw_locked(chain, NM_HOOK_INLINE_DETOUR, target_address, detour_fn, out_trampoline, out_handle);
+        st = install_raw_locked(chain, NM_HOOK_INLINE_DETOUR, target_address, detour_fn, out_trampoline, out_handle);
+        if (st == NM_OK && lifetime == ContinuationLifetime::UntilUnload) {
+            chain->raw_detours.back().retain_until_unload = true;
+            chain->retain_until_unload = true;
+        }
+        return st;
     } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }
@@ -2933,10 +2939,15 @@ nm_status_t HookEngine::remove_locked(nm_hook_handle_t handle) {
         for (auto it = chain->raw_detours.begin(); it != chain->raw_detours.end(); ++it) {
             if (it->handle == handle) {
                 if (it->next_stub) {
+                    if (it->retain_until_unload) {
+                        // Late callers must reach only the retained original, never a removed peer.
+                        update_indirect_slot(it->next_stub, reinterpret_cast<uintptr_t>(chain->original_callable));
+                    }
                     retired_stubs_.push_back(RetiredStub{
                         it->next_stub,
                         it->next_stub_size,
                         std::chrono::steady_clock::now(),
+                        it->retain_until_unload,
                     });
                     it->next_stub = nullptr;
                     it->next_stub_size = 0;

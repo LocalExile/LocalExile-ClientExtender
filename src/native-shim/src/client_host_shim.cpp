@@ -584,11 +584,15 @@ static bool teardown_locked(ShimState& s) {
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
     nativemods::atlas_widget_clear_all();
     s.frame_queue.clear();
-    s.channels.clear();
+    {
+        // Releasing outstanding overlay buffers can call back into the host.
+        ActiveWork work;
+        s.channels.clear();
+    }
     s.allocator.reset();
     s.clr.reset();
-    // A thread can already have fetched the frame stub before entering
-    // on_live_game_frame_tick. Keep the single page mapped and reuse it.
+    // A frame can be suspended before entering ActiveWork or after leaving it.
+    // Keep the entry page and its continuation alive across host resets.
     return true;
 }
 
@@ -939,11 +943,13 @@ NM_API nm_status_t NM_CALL nm_register_file_overlay(
     nm_file_overlay_free_t     free_cb,
     void*                      user_data,
     uint64_t*                  out_token) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().channels.register_file_overlay(cb, free_cb, user_data, out_token);
 }
 
 NM_API nm_status_t NM_CALL nm_unregister_file_overlay(uint64_t token) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().channels.unregister_file_overlay(token);
 }
@@ -952,6 +958,7 @@ NM_API nm_status_t NM_CALL nm_resolve_file_overlay(
     const char* virtual_path_utf8,
     uint8_t**   out_data,
     size_t*     out_size) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().channels.resolve_file_overlay(virtual_path_utf8, out_data, out_size);
 }
@@ -967,11 +974,13 @@ NM_API nm_status_t NM_CALL nm_unregister_file_overlay_dir(uint64_t token) {
 }
 
 NM_API nm_status_t NM_CALL nm_has_file_overlay(const char* virtual_path_utf8, size_t* out_size) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().channels.has_file_overlay(virtual_path_utf8, out_size);
 }
 
 NM_API nm_status_t NM_CALL nm_free_file_overlay_buffer(uint8_t* data) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().channels.free_file_overlay_buffer(data);
 }
@@ -1018,9 +1027,10 @@ NM_API nm_status_t NM_CALL nm_audio_play_ogg(
     float       volume,
     int32_t     loop,
     int32_t*    out_handle) {
+    ActiveWork work;
     auto& s = state();
     const uint64_t host_epoch = s.startup.epoch.load(std::memory_order_acquire);
-    if (!s.initialized.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
+    if (!s.initialized) return NM_ERR_NOT_INITIALIZED;
     return s.audio.play_ogg(virtual_or_disk_path_utf8, volume, loop, out_handle, host_epoch);
 }
 
@@ -1028,23 +1038,27 @@ NM_API nm_status_t NM_CALL nm_audio_play_event(
     const char* fmod_event_utf8,
     float       volume,
     int32_t*    out_handle) {
+    ActiveWork work;
     auto& s = state();
     const uint64_t host_epoch = s.startup.epoch.load(std::memory_order_acquire);
-    if (!s.initialized.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
+    if (!s.initialized) return NM_ERR_NOT_INITIALIZED;
     return s.audio.play_event(fmod_event_utf8, volume, out_handle, host_epoch);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_stop(int32_t channel_handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().audio.stop(channel_handle);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_set_volume(int32_t channel_handle, float volume) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().audio.set_volume(channel_handle, volume);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_is_playing(int32_t channel_handle, int32_t* out_playing) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().audio.is_playing(channel_handle, out_playing);
 }
@@ -1861,6 +1875,7 @@ NM_API nm_status_t NM_CALL nm_geal_register_builtin(
 }
 
 NM_API nm_status_t NM_CALL nm_geal_unregister_builtin(uint64_t handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.geal_unregister_builtin(handle);
 }
@@ -1872,6 +1887,7 @@ NM_API nm_status_t NM_CALL nm_geal_invoke_function(
     char*       out_result_utf8,
     size_t      capacity,
     size_t*     out_len) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.geal_invoke_function(entity_id, script_or_fn_utf8, args_json_utf8, out_result_utf8, capacity, out_len);
 }
@@ -1887,6 +1903,7 @@ NM_API nm_status_t NM_CALL nm_ruleset_register_native(
 }
 
 NM_API nm_status_t NM_CALL nm_ruleset_unregister_native(uint64_t handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ruleset_unregister_native(handle);
 }
@@ -1902,6 +1919,7 @@ NM_API nm_status_t NM_CALL nm_ui_register_custom_control_kind(
 }
 
 NM_API nm_status_t NM_CALL nm_ui_unregister_custom_control_kind(uint64_t handle) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_unregister_custom_control_kind(handle);
 }
@@ -2224,9 +2242,10 @@ NM_API nm_status_t NM_CALL nm_audio_play_ogg_3d(
     float       max_distance,
     int32_t     loop,
     int32_t*    out_handle) {
+    ActiveWork work;
     auto& s = state();
     const uint64_t host_epoch = s.startup.epoch.load(std::memory_order_acquire);
-    if (!s.initialized.load(std::memory_order_acquire)) return NM_ERR_NOT_INITIALIZED;
+    if (!s.initialized) return NM_ERR_NOT_INITIALIZED;
     return s.audio.play_ogg_3d(
         virtual_or_disk_path_utf8, x, y, z, volume, min_distance, max_distance, loop, out_handle, host_epoch);
 }
@@ -2238,6 +2257,7 @@ NM_API nm_status_t NM_CALL nm_audio_set_channel_3d(
     float   z,
     float   min_distance,
     float   max_distance) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().audio.set_channel_3d_attributes(channel_handle, x, y, z, min_distance, max_distance);
 }
@@ -2246,6 +2266,7 @@ NM_API nm_status_t NM_CALL nm_audio_set_listener_3d(
     float pos_x, float pos_y, float pos_z,
     float fwd_x, float fwd_y, float fwd_z,
     float up_x,  float up_y,  float up_z) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().audio.set_listener_3d_attributes(
         pos_x, pos_y, pos_z, fwd_x, fwd_y, fwd_z, up_x, up_y, up_z);
@@ -2739,6 +2760,7 @@ NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,
     const char* runtimeconfig_path_utf8,
     const char* host_assembly_path_utf8) {
+    ActiveWork work;
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     return state().clr.bootstrap_async_or_sync(
         hostfxr_path_utf8, runtimeconfig_path_utf8, host_assembly_path_utf8, &kAbiTable);
@@ -2977,11 +2999,12 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
             nm_hook_handle_t handle = NM_HOOK_INVALID;
             const uint64_t pass_a_addr = base + active_pass_a_sym->rva;
             // The stub reads g_frame_trampoline; the engine release-stores the trampoline there before linking.
-            const nm_status_t hook_st = nm_install_inline_hook(
-                "frame.state_stack_pass_a",
-                stub,
-                g_frame_trampoline.slot(),
-                &handle);
+            nm_symbol_info_t info{};
+            nm_status_t hook_st = nm_lookup_symbol("frame.state_stack_pass_a", &info);
+            if (hook_st == NM_OK) {
+                hook_st = s.hooks.install_inline(info.runtime_address, info.expected_bytes_hex, stub,
+                    g_frame_trampoline.slot(), &handle, nullptr, HookEngine::ContinuationLifetime::UntilUnload);
+            }
             void* trampoline = g_frame_trampoline.load();
             if (hook_st == NM_OK && trampoline != nullptr) {
                 s.frame_hook_handle = handle;
@@ -3030,7 +3053,11 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         }
         Sleep(50);
     }
-    if (!g_auto_clr_triggered.load(std::memory_order_acquire)) {
+    // A delayed timer belongs to the startup that scheduled it, even if another
+    // host has since opened admission. Cover the trigger as well as the worker handoff.
+    ActiveWork work;
+    if (state().initialized && state().startup.epoch == startup_epoch &&
+        !g_auto_clr_triggered.load(std::memory_order_acquire)) {
         trigger_auto_coreclr_bootstrap("startup-timer-fallback");
     }
 

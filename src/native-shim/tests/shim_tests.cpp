@@ -5937,23 +5937,22 @@ int test_phase4_geal_builtin_register_alignment() {
     const EmbeddedSymbol* reg_sym = find_symbol(NM_BUILD_3_29_3D_328228, "geal.builtin_register_entry");
     CHECK(reg_sym != nullptr && reg_sym->rva != 0);
 
-    // Place a 12-byte x64 absolute jump (`mov rax, &mock_geal_builtin_register_entry; jmp rax`)
-    // in an isolated executable page so `fake_base + reg_sym->rva == stub_page`, while all other
-    // 3.29.3d RVAs (hooks + geal.builtin_factory_table) resolve to unmapped memory safely skipped.
-    void* stub_page = HookEngine::alloc_exec_page(4096);
-    CHECK(stub_page != nullptr);
-    auto* stub = static_cast<uint8_t*>(stub_page);
+    const EmbeddedSymbol* table_sym = find_symbol(NM_BUILD_3_29_3D_328228, "geal.builtin_factory_table");
+    CHECK(table_sym && table_sym->rva > reg_sym->rva);
+    // Reserve the mock image so both registration and removal see only fixture memory.
+    // Leave the factory table unavailable until the retry.
+    auto* image = static_cast<uint8_t*>(VirtualAlloc(nullptr, table_sym->rva + 4096, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(image != nullptr);
+    auto* stub = image + reg_sym->rva;
+    CHECK(VirtualAlloc(stub, 12, MEM_COMMIT, PAGE_EXECUTE_READWRITE) != nullptr);
     const uint64_t mock_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&mock_geal_builtin_register_entry));
     stub[0] = 0x48u; // mov rax, imm64
     stub[1] = 0xB8u;
     std::memcpy(stub + 2, &mock_addr, sizeof(mock_addr));
     stub[10] = 0xFFu; // jmp rax
     stub[11] = 0xE0u;
-    FlushInstructionCache(GetCurrentProcess(), stub_page, 4096);
-
-    const uint64_t stub_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(stub_page));
-    const uint64_t fake_base = stub_addr - reg_sym->rva;
-    CHECK(fake_base != 0);
+    FlushInstructionCache(GetCurrentProcess(), stub, 12);
+    const uint64_t fake_base = reinterpret_cast<uintptr_t>(image);
 
     Phase4Services svc;
     HookEngine hooks;
@@ -5974,6 +5973,8 @@ int test_phase4_geal_builtin_register_alignment() {
     CHECK(g_mock_geal_reg_cap.last_name == L"GardenRipen");
     CHECK(g_mock_geal_reg_cap.last_factory != nullptr);
 
+    MockGealBuiltinEntry entries[2]{{L"GardenRipen", g_mock_geal_reg_cap.last_factory}, {}};
+
     // Register a second builtin from a slightly shifted stack frame to stress stack alignment
     auto reg_shifted = [&](uint64_t* out_h) -> nm_status_t {
         volatile uint8_t pad[24] = {};
@@ -5991,10 +5992,19 @@ int test_phase4_geal_builtin_register_alignment() {
     CHECK(g_mock_geal_reg_cap.last_name == L"MaxwellDance");
     CHECK(g_mock_geal_reg_cap.last_factory != nullptr);
 
+    entries[1] = {L"MaxwellDance", g_mock_geal_reg_cap.last_factory};
+    CHECK(svc.geal_unregister_builtin(h2) == NM_ERR_GAME_EXCEPTION);
+    CHECK(!svc.reset(&hooks));
+    struct MockTable { MockGealBuiltinEntry *begin, *end, *cap; };
+    auto* table = reinterpret_cast<MockTable*>(image + table_sym->rva);
+    CHECK(VirtualAlloc(table, sizeof(*table), MEM_COMMIT, PAGE_READWRITE) != nullptr);
+    *table = {entries, entries + 2, entries + 2};
     CHECK(svc.geal_unregister_builtin(h2) == NM_OK);
-    CHECK(svc.geal_unregister_builtin(h1) == NM_OK);
-    svc.reset(&hooks);
-    HookEngine::free_exec_page(stub_page, 4096);
+    CHECK(table->end == entries + 1);
+    CHECK(svc.reset(&hooks));
+    CHECK(table->end == entries);
+    CHECK(svc.geal_unregister_builtin(h1) == NM_ERR_NOT_FOUND);
+    CHECK(VirtualFree(image, 0, MEM_RELEASE));
     CHECK(nm_shutdown() == NM_OK);
 #else
     (void)find_symbol;
@@ -13741,6 +13751,9 @@ int test_play_ogg_3d_failure_semantics() {
         int     sound_releases_ok = 0;
         int     channel_stops = 0;
         int     system_releases = 0;
+        int     loop_count_calls = 0;
+        bool    paused = false;
+        float   gain = 1.0f;
         int     fake_sound_token = 0x1111;
         int     fake_channel_token = 0x2222;
     };
@@ -13754,7 +13767,8 @@ int test_play_ogg_3d_failure_semantics() {
         *out_sound = s_mock.create_null_sound ? nullptr : &s_mock.fake_sound_token;
         return 0;
     };
-    auto play_sound = +[](void*, void*, void*, int32_t, void** out_channel) -> int32_t {
+    auto play_sound = +[](void*, void*, void*, int32_t paused, void** out_channel) -> int32_t {
+        s_mock.paused = paused != 0;
         if (s_mock.play_rc != 0) {
             *out_channel = nullptr;
             return s_mock.play_rc;
@@ -13780,10 +13794,12 @@ int test_play_ogg_3d_failure_semantics() {
         ++s_mock.channel_stops;
         return s_mock.channel_stop_rc;
     };
-    auto channel_set_vol = +[](void*, float) -> int32_t {
+    auto channel_set_vol = +[](void*, float gain) -> int32_t {
+        if (!s_mock.cvol_rc) s_mock.gain = gain;
         return s_mock.cvol_rc;
     };
-    auto channel_set_paused = +[](void*, int32_t) -> int32_t {
+    auto channel_set_paused = +[](void*, int32_t paused) -> int32_t {
+        if (!s_mock.cpause_rc) s_mock.paused = paused != 0;
         return s_mock.cpause_rc;
     };
     auto channel_set_minmax = +[](void*, float, float) -> int32_t {
@@ -13879,6 +13895,11 @@ int test_play_ogg_3d_failure_semantics() {
     LiveAudioManager::FmodPlay3DTestApi api{};
     api.create_sound = create_sound;
     api.play_sound = play_sound;
+    api.sound_set_loop_count = +[](void* sound, int32_t count) -> int32_t {
+        if (sound != &s_mock.fake_sound_token || count != -1) return 1;
+        ++s_mock.loop_count_calls;
+        return 0;
+    };
     api.sound_release = sound_release;
     api.sound_set_3d_minmax = sound_set_minmax;
     api.channel_stop = channel_stop;
@@ -13940,6 +13961,27 @@ int test_play_ogg_3d_failure_semantics() {
         CHECK(s_mock.sound_releases == 1);
     }
 
+    // A failed setup that also fails cleanup stays silent and is retried on the next tick.
+    for (bool spatial : {false, true}) {
+        mgr.clear_fmod_for_play_3d_tests(&saved_api);
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, false, api, &overlay);
+        s_mock = MockState{.sound_release_rc = 1, .channel_stop_rc = 1, .cvol_rc = 29};
+        int32_t h = 123;
+        const auto st = spatial
+            ? mgr.play_ogg_3d("Audio/Mods/fail3d.ogg", 0, 0, 0, 0.8f, 10, 200, 1, &h)
+            : mgr.play_ogg("Audio/Mods/fail3d.ogg", 0.8f, 1, &h);
+        CHECK(st == NM_ERR_INVALID_ARG && h == 0);
+        CHECK(s_mock.loop_count_calls == 1 && s_mock.paused);
+        CHECK(mgr.orphan_count_for_tests() == 1u);
+        s_mock.channel_stop_rc = 0;
+        mgr.tick_update();
+        CHECK(s_mock.channel_stops == 2 && mgr.orphan_count_for_tests() == 1u);
+        s_mock.sound_release_rc = 0;
+        mgr.tick_update();
+        CHECK(s_mock.channel_stops == 2 && s_mock.sound_releases_ok == 1);
+        CHECK(mgr.orphan_count_for_tests() == 0u);
+    }
+
     // 4. LiveAudioManager::set_volume must propagate FMOD error without mutating cached effective volume.
     {
         s_mock = MockState{};
@@ -13980,6 +14022,7 @@ int test_play_ogg_3d_failure_semantics() {
         s_mock.channel_stop_rc = 1; // FMOD_ERR_BADCOMMAND (genuine failure in FMOD 2.03)
         s_mock.sound_release_rc = 1;
         CHECK(mgr.stop(h_stop) == NM_ERR_INVALID_DATA);
+        CHECK(!s_mock.paused && s_mock.gain == 0.8f);
         CHECK(mgr.orphan_count_for_tests() == 0u);
         CHECK(!mgr.reset());
         CHECK(mgr.has_fmod_system_for_tests());
