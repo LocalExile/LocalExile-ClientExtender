@@ -209,6 +209,16 @@ public sealed class UiControlRegistry : IUiControlRegistry
         }
     }
 
+    internal bool CanDraw(UiControlNode node)
+    {
+        lock (_gate)
+        {
+            if (_shutdown || node.IsDestroyed || node.IsCustomDestroyed) return false;
+            return !node.IsNativeStockControl ||
+                ReferenceEquals(_liveNativeInstances.GetValueOrDefault(node.NativeControlHandle)?.HostNode, node);
+        }
+    }
+
     private void HandleNativeCreated(string controlTypeName, Registration registration, nint nativeHandle)
     {
         if (nativeHandle == nint.Zero)
@@ -309,6 +319,7 @@ public class UiControlNode : IUiControl
     internal UiService? OwningUiService { get; set; }
     internal bool IsNativeStockControl { get; set; }
     internal bool IsDestroyed => _destroyed;
+    internal bool IsCustomDestroyed => _customDestroyed;
 
     /// <inheritdoc/>
     public nint NativeHandle => NativeControlHandle;
@@ -2943,7 +2954,7 @@ public sealed class UiService : IUiService
             return;
         }
 
-        var candidates = new List<(ICustomUiDrawable Drawable, UiRect Rect)>(nativeDrawables.Length + (managedDrawables?.Count ?? 0));
+        var candidates = new List<(CustomUiDrawableInstance Instance, UiRect Rect)>(nativeDrawables.Length + (managedDrawables?.Count ?? 0));
         HashSet<nint>? nativeHandles = nativeDrawables.Length > 0 ? [] : null;
         foreach (CustomUiDrawableInstance instance in nativeDrawables)
         {
@@ -2955,7 +2966,7 @@ public sealed class UiService : IUiService
 
             if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
             {
-                candidates.Add((instance.Drawable, rect));
+                candidates.Add((instance, rect));
             }
         }
 
@@ -2972,7 +2983,7 @@ public sealed class UiService : IUiService
 
                 if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
                 {
-                    candidates.Add((instance.Drawable, rect));
+                    candidates.Add((instance, rect));
                 }
             }
         }
@@ -2984,13 +2995,13 @@ public sealed class UiService : IUiService
 
         CameraState camera = GetOverlayCameraState();
         var target = new OverlayUiDrawTarget(ui);
-        var drawList = new List<(ICustomUiDrawable Drawable, UiOverlayDrawContext Context)>(candidates.Count);
-        foreach ((ICustomUiDrawable drawable, UiRect rect) in candidates)
+        var drawList = new List<(CustomUiDrawableInstance Instance, UiOverlayDrawContext Context)>(candidates.Count);
+        foreach (var (instance, rect) in candidates)
         {
             var context = new UiOverlayDrawContext(target, camera, overlayState.DisplayWidth, overlayState.DisplayHeight, rect);
             if (context.IsActive)
             {
-                drawList.Add((drawable, context));
+                drawList.Add((instance, context));
             }
         }
 
@@ -3002,11 +3013,13 @@ public sealed class UiService : IUiService
         ui.BeginScreenDraw(OverlayDrawLayer.Foreground);
         try
         {
-            foreach ((ICustomUiDrawable drawable, UiOverlayDrawContext context) in drawList)
+            foreach (var (instance, context) in drawList)
             {
+                // A previous draw may have closed the window, removed a control or shut down the host.
+                if (!_controlRegistry.CanDraw(instance.HostNode)) continue;
                 try
                 {
-                    drawable.OnDraw(context);
+                    instance.Drawable.OnDraw(context);
                 }
                 catch
                 {
