@@ -1152,7 +1152,6 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         UiTabChanged = 10,
         UiComboBoxChanged = 11,
         UiListBoxChanged = 12,
-        GealBuiltin = 13,
         NativeRuleset = 14,
         CustomUiControl = 15,
     }
@@ -1309,7 +1308,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     private int _pendingWorkCount;
     private readonly ConcurrentDictionary<nint, GCHandle> _pendingWorkHandles = new();
     private readonly ConcurrentDictionary<(CallbackKind Kind, ulong Token), GCHandle> _pinnedCallbacks = new();
-    private readonly ConcurrentDictionary<string, ulong> _pendingGealUnregister = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<ulong, (string Name, GCHandle Pin)> _gealBuiltins = new();
+
+    // A failed unregister belongs to the running backend, not to a wrapper.
+    // Only the inactive callback slot survives, never the handler or its bridge.
+    private static readonly ConcurrentDictionary<(nint Backend, string Name), (ulong Handle, GCHandle Pin)> PendingGealUnregister = new();
     private readonly ConcurrentDictionary<(CallbackKind Kind, nint Control), UiEventSlot> _uiEventSlots = new();
     private readonly ConcurrentDictionary<string, int> _localStats = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<uint, WorldObjectInfo> _clientObjects = new();
@@ -5669,15 +5672,17 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(handler);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
         if (_table->GealRegisterBuiltin is null)
         {
             return NoopDisposable.Instance;
         }
 
         string trimmedName = name.Trim();
-        if (_pendingGealUnregister.TryRemove(trimmedName, out ulong pending))
+        string key = trimmedName.ToUpperInvariant();
+        if (PendingGealUnregister.TryRemove((BackendId, key), out var pending))
         {
-            EnsureOk(UnregisterGealBuiltin(trimmedName, pending), $"GealUnregisterBuiltin({trimmedName})");
+            EnsureOk(ReleaseGealBuiltin(key, pending.Handle, pending.Pin), $"GealUnregisterBuiltin({trimmedName})");
         }
 
         GCHandle gcHandle = GCHandle.Alloc(new GealBuiltinWrapper(this, hasReturnValue, handler));
@@ -5702,19 +5707,30 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             EnsureOk(status, $"GealRegisterBuiltin({name})");
         }
 
-        _pinnedCallbacks[(CallbackKind.GealBuiltin, nativeHandle)] = gcHandle;
+        _gealBuiltins[nativeHandle] = (key, gcHandle);
+        if (Volatile.Read(ref _disposed))
+        {
+            UnregisterGealBuiltin(nativeHandle);
+            throw new ObjectDisposedException(nameof(NativeShimBridge));
+        }
+
         ulong capturedHandle = nativeHandle;
-        return new ActionDisposable(() => UnregisterGealBuiltin(trimmedName, capturedHandle));
+        return new ActionDisposable(() => UnregisterGealBuiltin(capturedHandle));
     }
 
-    private NmStatus UnregisterGealBuiltin(string name, ulong handle)
+    private void UnregisterGealBuiltin(ulong handle)
     {
-        var key = (CallbackKind.GealBuiltin, handle);
-        if (!_pinnedCallbacks.TryRemove(key, out GCHandle pin)) return NmStatus.Ok;
+        if (!_gealBuiltins.TryRemove(handle, out var registration)) return;
 
         // Detach the mod immediately. Until the backend confirms removal the
         // callback still needs a valid slot, but it must return ErrNotFound.
+        GCHandle pin = registration.Pin;
         pin.Target = null;
+        ReleaseGealBuiltin(registration.Name, handle, pin);
+    }
+
+    private NmStatus ReleaseGealBuiltin(string key, ulong handle, GCHandle pin)
+    {
         NmStatus status = _table->GealUnregisterBuiltin is null
             ? NmStatus.ErrNotSupportedOnPlatform
             : _table->GealUnregisterBuiltin(handle);
@@ -5724,8 +5740,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             return NmStatus.Ok;
         }
 
-        _pinnedCallbacks[key] = pin;
-        _pendingGealUnregister[name] = handle;
+        PendingGealUnregister[(BackendId, key)] = (handle, pin);
         return status;
     }
 
@@ -6225,6 +6240,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         while (_pendingWork.TryDequeue(out _))
         {
             Interlocked.Decrement(ref _pendingWorkCount);
+        }
+
+        foreach (ulong handle in _gealBuiltins.Keys)
+        {
+            UnregisterGealBuiltin(handle);
         }
 
         foreach ((CallbackKind Kind, ulong Token) key in _pinnedCallbacks.Keys.ToArray())

@@ -1395,6 +1395,7 @@ public sealed class ClientHostRuntime : IDisposable
         StartupChatBanner.Dispose();
         Tier1Handler.Dispose();
         Loader.Dispose();
+        GealBuiltins.Shutdown();
         Overlay.Dispose();
         StackExtension.Dispose();
         Ui.ResetCompactSockets();

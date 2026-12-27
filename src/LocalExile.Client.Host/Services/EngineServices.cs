@@ -1175,6 +1175,7 @@ public sealed class GealBuiltinRegistry : IGealBuiltinRegistry
     private readonly INativeBridge? _bridge;
     private readonly Dictionary<string, (Func<uint, GealArguments, GealValue> Handler, bool HasReturnValue, IDisposable NativeSub)> _builtins = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
+    private bool _shutdown;
 
     /// <summary>Creates a new <see cref="GealBuiltinRegistry"/> optionally backed by <paramref name="bridge"/>.</summary>
     public GealBuiltinRegistry(INativeBridge? bridge = null)
@@ -1212,6 +1213,7 @@ public sealed class GealBuiltinRegistry : IGealBuiltinRegistry
         IDisposable nativeSub = NoopDisposable.Instance;
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_shutdown, this);
             if (_builtins.ContainsKey(trimmedName))
             {
                 throw new InvalidOperationException($"GEAL built-in '{trimmedName}' is already registered.");
@@ -1239,6 +1241,21 @@ public sealed class GealBuiltinRegistry : IGealBuiltinRegistry
 
             toDispose?.Dispose();
         });
+    }
+
+    // Mod scopes release their own registrations during loader teardown.
+    // Retire any registrations made directly through the runtime as well.
+    internal void Shutdown()
+    {
+        IDisposable[] subscriptions;
+        lock (_gate)
+        {
+            _shutdown = true;
+            subscriptions = [.. _builtins.Values.Select(entry => entry.NativeSub)];
+            _builtins.Clear();
+        }
+
+        foreach (var subscription in subscriptions) subscription.Dispose();
     }
 
     /// <inheritdoc/>
