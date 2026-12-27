@@ -2221,6 +2221,10 @@ public sealed class AudioService : IAudioService
                 throw new InvalidOperationException($"Failed to stop audio channel {channelHandle}.");
             }
         }
+        catch (Exception ex) when (throwOnFailure && ex is not InvalidOperationException)
+        {
+            throw new InvalidOperationException($"Failed to stop audio channel {channelHandle}. {ex.Message}", ex);
+        }
         finally
         {
             lock (_gate)
