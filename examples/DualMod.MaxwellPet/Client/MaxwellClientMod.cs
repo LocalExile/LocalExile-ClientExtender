@@ -50,6 +50,7 @@ public sealed class MaxwellClientMod : IClientMod
     private MaxwellStateSync? _lastState;
     private int? _activeAudioHandle;
     private float _activeAudioVolume = -1f;
+    private float? _stopRetrySeconds;
     private float _currentYawDegrees;
     private float _hoverPhaseRadians;
     private float _currentFloatOffset;
@@ -228,6 +229,13 @@ public sealed class MaxwellClientMod : IClientMod
             return;
 
         _frameCount++;
+        if (_stopRetrySeconds is float remaining)
+        {
+            if (remaining <= deltaSeconds)
+                StopMusicIfPlaying();
+            else
+                _stopRetrySeconds = remaining - deltaSeconds;
+        }
 
         var state = _lastState;
         if (state is { IsSummoned: true })
@@ -419,9 +427,10 @@ public sealed class MaxwellClientMod : IClientMod
         var state = _lastState;
         float spin = state?.SpinSpeedDegPerSec ?? MaxwellProtocol.DefaultSpinSpeedDegPerSec;
         float height = state is { IsSummoned: true } ? _currentFloatOffset : state?.FloatHeight ?? MaxwellProtocol.DefaultFloatHeight;
-        string music = _activeAudioHandle.HasValue
-            ? string.Create(CultureInfo.InvariantCulture, $"Looping ({(int)MathF.Round((state?.MusicVolume ?? MaxwellProtocol.DefaultMusicVolume) * 100f)}%)")
-            : state is { MusicMuted: true } ? "Muted" : "Stopped";
+        string music = _stopRetrySeconds.HasValue ? "Stopping"
+            : _activeAudioHandle.HasValue
+                ? string.Create(CultureInfo.InvariantCulture, $"Looping ({(int)MathF.Round((state?.MusicVolume ?? MaxwellProtocol.DefaultMusicVolume) * 100f)}%)")
+                : state is { MusicMuted: true } ? "Muted" : "Stopped";
 
         telemetry.Text = string.Create(
             CultureInfo.InvariantCulture,
@@ -444,6 +453,7 @@ public sealed class MaxwellClientMod : IClientMod
         lock (_audioGate)
         {
             var audio = context.Game.Audio;
+            _stopRetrySeconds = null;
             if (_activeAudioHandle is int existingHandle && existingHandle > 0)
             {
                 if (MathF.Abs(_activeAudioVolume - state.MusicVolume) > 0.005f)
@@ -469,27 +479,36 @@ public sealed class MaxwellClientMod : IClientMod
 
     private void StopMusicIfPlaying()
     {
-        int? handleToStop;
-        var context = _context;
         lock (_audioGate)
         {
-            handleToStop = _activeAudioHandle;
+            if (_activeAudioHandle is not int handle || _context is not { } context)
+                return;
+
+            var audio = context.Game.Audio;
+            try
+            {
+                audio.StopChannel(handle);
+            }
+            catch (InvalidOperationException ex)
+            {
+                // The host restores the channel after a failed stop. Keep its
+                // handle so unmuting can reuse it and cancel the retry.
+                if (!_stopRetrySeconds.HasValue)
+                    context.Logger.Warn($"Could not stop Maxwell audio channel {handle}. Will retry. {ex.Message}");
+
+                _stopRetrySeconds = 1f;
+                _activeAudioVolume = -1f;
+                try { audio.SetChannelVolume(handle, 0f); }
+                catch (InvalidOperationException) { /* Still retry the stop if silencing also failed. */ }
+                return;
+            }
+
             _activeAudioHandle = null;
             _activeAudioVolume = -1f;
-        }
-
-        try
-        {
-            if (handleToStop is int handle && handle > 0 && context is not null)
-            {
-                context.Game.Audio.StopChannel(handle);
-                context.Logger.Info($"Stopped Maxwell audio channel {handle}.");
-            }
-        }
-        finally
-        {
+            _stopRetrySeconds = null;
             if (_window is { IsOpen: true } window)
                 window.SetProperty("maxwell_audio_path", string.Empty);
+            context.Logger.Info($"Stopped Maxwell audio channel {handle}.");
         }
     }
 
