@@ -251,13 +251,17 @@ public interface INativeBridge : IDisposable
     /// <summary>Returns <c>true</c> if the audio channel is currently playing.</summary>
     bool IsAudioPlaying(int channelHandle) => false;
 
+    // Inspect the bound method once, including explicit interface implementations.
+    // A weak key lets the bridge and its load context go away together.
+    private static readonly ConditionalWeakTable<INativeBridge, Type> AudioQueryImplementations = new();
+
     /// <summary>
-    /// Returns <c>true</c> when this bridge supports reliable playback-status queries via
-    /// <see cref="IsAudioPlaying"/> and <see cref="TryQueryAudioPlaying"/>. Legacy bridges that
-    /// do not implement the query default to <see langword="false"/> so callers do not treat
-    /// unsupported queries as channel completion.
+    /// Returns <c>true</c> when playback status is available. Existing bridges implementing
+    /// <see cref="IsAudioPlaying"/> support pruning by default. The interface fallback alone
+    /// cannot distinguish unsupported queries from completed playback.
     /// </summary>
-    bool SupportsAudioPlayingQuery => false;
+    bool SupportsAudioPlayingQuery => AudioQueryImplementations.GetValue(this, static bridge =>
+        ((Func<int, bool>)bridge.IsAudioPlaying).Method.DeclaringType ?? typeof(INativeBridge)) != typeof(INativeBridge);
 
     /// <summary>
     /// Queries whether an audio channel is currently playing, distinguishing confirmed completion
