@@ -1542,6 +1542,7 @@ public sealed class AudioService : IAudioService
     private readonly Lock _gate;
 
     private readonly long _serviceId;
+    private volatile bool _framesRetired;
     private static readonly ConditionalWeakTable<INativeBridge, PlaybackState> ManagedPlayback = new();
 
     // A shim can outlive every wrapper and managed runtime. Share one session
@@ -2367,17 +2368,23 @@ public sealed class AudioService : IAudioService
         }
     }
 
+    // Playback is shared across runtimes, but each service drives its own frames.
+    // A bridge callback can retire this service and queue work on its successor.
+    internal void RetireFrames() => _framesRetired = true;
+
     /// <summary>
     /// Updates distance attenuation for all active 3D spatial channels on the game thread
     /// and prunes channels that have finished playing.
     /// </summary>
     public void TickSpatialChannels()
     {
+        if (_framesRetired) return;
         KeyValuePair<int, SpatialChannelState>[] snapshot;
         List<(int Handle, PlaybackOwner Owner)>? pendingStops = null;
         List<(int Handle, long Generation)>? nonSpatialActive = null;
         List<(int Handle, long Generation)>? dirtyNonSpatial = null;
         bool canQueryPlaying = bridge.SupportsAudioPlayingQuery;
+        if (_framesRetired) return;
         lock (_gate)
         {
             foreach (var (handle, stop) in _playback.StoppingChannels)
@@ -2413,7 +2420,11 @@ public sealed class AudioService : IAudioService
 
         if (pendingStops is not null)
         {
-            foreach (var (handle, owner) in pendingStops) TryStopUnloadedChannel(handle, owner);
+            foreach (var (handle, owner) in pendingStops)
+            {
+                TryStopUnloadedChannel(handle, owner);
+                if (_framesRetired) return;
+            }
         }
 
         if (nonSpatialActive is not null)
@@ -2421,7 +2432,9 @@ public sealed class AudioService : IAudioService
             List<(int Handle, long Generation)>? endedNonSpatial = null;
             foreach (var (ch, gen) in nonSpatialActive)
             {
-                if (QueryPlayback(ch) == false)
+                bool? playing = QueryPlayback(ch);
+                if (_framesRetired) return;
+                if (playing == false)
                 {
                     endedNonSpatial ??= [];
                     endedNonSpatial.Add((ch, gen));
@@ -2473,6 +2486,7 @@ public sealed class AudioService : IAudioService
                     {
                         // Isolate per-channel background retry failures so remaining frame work proceeds.
                     }
+                    if (_framesRetired) return;
                 }
             }
         }
@@ -2483,6 +2497,7 @@ public sealed class AudioService : IAudioService
         }
 
         CameraState camera = bridge.GetCameraState();
+        if (_framesRetired) return;
         long epoch = Interlocked.Increment(ref _playback.ListenerReadEpoch);
         bool hasNative3d = false;
         bool hasFallback2d = false;
@@ -2505,6 +2520,7 @@ public sealed class AudioService : IAudioService
         WorldPosition3D? listener = hasFallback2d
             ? (camera.IsValid ? camera.Target : bridge.GetLocalPlayerEntity()?.Position)
             : null;
+        if (_framesRetired) return;
         if (hasNative3d)
         {
             PushNativeListener3d(camera, epoch, force: false, background: true);
@@ -2513,7 +2529,10 @@ public sealed class AudioService : IAudioService
 
         foreach (var (handle, state) in snapshot)
         {
-            if (canQueryPlaying && QueryPlayback(handle) == false)
+            if (_framesRetired) return;
+            bool? playing = canQueryPlaying ? QueryPlayback(handle) : null;
+            if (_framesRetired) return;
+            if (playing == false)
             {
                 ended ??= [];
                 ended.Add((handle, state.Generation));
@@ -2589,6 +2608,7 @@ public sealed class AudioService : IAudioService
             }
         }
 
+        if (_framesRetired) return;
         if (ended is not null)
         {
             lock (_gate)

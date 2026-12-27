@@ -1368,6 +1368,7 @@ public sealed class ClientHostRuntime : IDisposable
         }
 
         Volatile.Write(ref _disposed, true);
+        Audio.RetireFrames();
         Loader.ModLoaded -= HandleModSettingsTabSync;
         Loader.ModUnloaded -= HandleModSettingsTabSyncUnload;
         FileOverlayService.AssetInvalidated -= HandleOverlayTextureInvalidated;
