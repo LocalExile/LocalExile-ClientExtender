@@ -2158,6 +2158,12 @@ public sealed class AudioService : IAudioService
 
             if (!_spatialChannels.TryGetValue(channelHandle, out spatial))
             {
+                // An identical request during a write shares its outcome and retry
+                // budget. A later independent sync can still retry an exhausted gain.
+                if (_volumeSync.TryGetValue(channelHandle, out var current) && current.Applying &&
+                    current.Generation == activeEntry.Generation && current.DesiredVolume == clamped)
+                    return;
+
                 _activeChannels[channelHandle] = activeEntry with
                 {
                     DesiredVolume = clamped,
