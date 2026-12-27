@@ -68,17 +68,25 @@ public static partial class ShaderNodeMerger
         }
 
         string normalized = NormalizeTargetPath(virtualPath);
-        if (normalized.Contains(':') || normalized.Contains("..", StringComparison.Ordinal))
+        if (normalized.Contains(':') || normalized.Any(char.IsControl))
         {
-            string[] segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            if (segments.Any(s => s is "." or "..") || normalized.Contains(':'))
-            {
-                return false;
-            }
+            return false;
         }
 
-        return normalized.StartsWith(NodesDirectoryPrefix, StringComparison.OrdinalIgnoreCase)
-               && normalized.EndsWith(".ffx", StringComparison.OrdinalIgnoreCase);
+        string[] segments = normalized.Split('/');
+        if (segments.Any(s => s.Length == 0 || s is "." or ".."))
+        {
+            return false;
+        }
+
+        if (!normalized.StartsWith(NodesDirectoryPrefix, StringComparison.OrdinalIgnoreCase)
+            || !normalized.EndsWith(".ffx", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string fileName = segments[^1];
+        return fileName.Length > ".ffx".Length;
     }
 
     /// <summary>
@@ -164,37 +172,25 @@ public static partial class ShaderNodeMerger
 
             bool foundOpen = false;
             bool foundClose = false;
+            int depth = 0;
             int endIndex = startIndex;
-            bool bodyInBlockComment = false;
 
             while (i < lines.Length)
             {
-                string bodyLine = StripComments(lines[i], ref bodyInBlockComment);
-                if (!foundOpen)
+                string bodyLine = StripComments(lines[i], ref inBlockComment);
+                if (ScanBracePairs(bodyLine, ref foundOpen, ref depth, out int closeEndIdx))
                 {
-                    int openIdx = bodyLine.IndexOf("{{", StringComparison.Ordinal);
-                    if (openIdx >= 0)
+                    foundClose = true;
+                    string trailing = bodyLine[closeEndIdx..].Trim();
+                    if (trailing.Length > 0)
                     {
-                        foundOpen = true;
-                        int closeIdx = bodyLine.IndexOf("}}", openIdx + 2, StringComparison.Ordinal);
-                        if (closeIdx >= 0)
-                        {
-                            foundClose = true;
-                            endIndex = i;
-                            i++;
-                            break;
-                        }
+                        throw new InvalidDataException(
+                            $"Shader node file '{sourceName}' line {i + 1}: unexpected trailing text '{trailing}' after closing '}}}}' for {kind} '{name}'.");
                     }
-                }
-                else
-                {
-                    if (bodyLine.Contains("}}", StringComparison.Ordinal))
-                    {
-                        foundClose = true;
-                        endIndex = i;
-                        i++;
-                        break;
-                    }
+
+                    endIndex = i;
+                    i++;
+                    break;
                 }
 
                 i++;
@@ -370,6 +366,14 @@ public static partial class ShaderNodeMerger
                 }
                 else
                 {
+                    if (!HasModIdPrefix(block.Name, snippet.ModId))
+                    {
+                        string expectedPrefix = NormalizeModIdPrefix(snippet.ModId) + "_";
+                        throw new InvalidDataException(
+                            $"DECLARATIONS '{block.Name}' in mod '{snippet.ModId}' snippet '{snippet.SourcePath}' (target '{normalizedTarget}') " +
+                            $"must be namespaced with prefix '{expectedPrefix}'.");
+                    }
+
                     if (declarationOwners.TryGetValue(block.Name, out string? existingOwner))
                     {
                         bool isStock = existingOwner.StartsWith("stock:", StringComparison.Ordinal);
@@ -410,14 +414,88 @@ public static partial class ShaderNodeMerger
             sha256);
     }
 
+    private static bool ScanBracePairs(string line, ref bool foundOpen, ref int depth, out int closeEndIdx)
+    {
+        closeEndIdx = -1;
+        bool inDoubleQuote = false;
+        bool inSingleQuote = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (inDoubleQuote)
+            {
+                if (c == '\\' && i + 1 < line.Length)
+                {
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inDoubleQuote = false;
+                }
+
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                if (c == '\\' && i + 1 < line.Length)
+                {
+                    i++;
+                }
+                else if (c == '\'')
+                {
+                    inSingleQuote = false;
+                }
+
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inDoubleQuote = true;
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingleQuote = true;
+                continue;
+            }
+
+            if (i + 1 < line.Length && c == '{' && line[i + 1] == '{')
+            {
+                foundOpen = true;
+                depth++;
+                i++;
+                continue;
+            }
+
+            if (foundOpen && i + 1 < line.Length && c == '}' && line[i + 1] == '}')
+            {
+                depth--;
+                i++;
+                if (depth == 0)
+                {
+                    closeEndIdx = i + 1;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static string StripComments(string line, ref bool inBlockComment)
     {
         var sb = new StringBuilder(line.Length);
+        bool inDoubleQuote = false;
+        bool inSingleQuote = false;
         for (int i = 0; i < line.Length; i++)
         {
+            char c = line[i];
             if (inBlockComment)
             {
-                if (i + 1 < line.Length && line[i] == '*' && line[i + 1] == '/')
+                if (i + 1 < line.Length && c == '*' && line[i + 1] == '/')
                 {
                     inBlockComment = false;
                     i++;
@@ -426,19 +504,63 @@ public static partial class ShaderNodeMerger
                 continue;
             }
 
-            if (i + 1 < line.Length && line[i] == '/' && line[i + 1] == '/')
+            if (inDoubleQuote)
+            {
+                sb.Append(c);
+                if (c == '\\' && i + 1 < line.Length)
+                {
+                    sb.Append(line[++i]);
+                }
+                else if (c == '"')
+                {
+                    inDoubleQuote = false;
+                }
+
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                sb.Append(c);
+                if (c == '\\' && i + 1 < line.Length)
+                {
+                    sb.Append(line[++i]);
+                }
+                else if (c == '\'')
+                {
+                    inSingleQuote = false;
+                }
+
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inDoubleQuote = true;
+                sb.Append(c);
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingleQuote = true;
+                sb.Append(c);
+                continue;
+            }
+
+            if (i + 1 < line.Length && c == '/' && line[i + 1] == '/')
             {
                 break;
             }
 
-            if (i + 1 < line.Length && line[i] == '/' && line[i + 1] == '*')
+            if (i + 1 < line.Length && c == '/' && line[i + 1] == '*')
             {
                 inBlockComment = true;
                 i++;
                 continue;
             }
 
-            sb.Append(line[i]);
+            sb.Append(c);
         }
 
         return sb.ToString();

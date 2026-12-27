@@ -1,5 +1,5 @@
-using System.Reflection;
-using LocalExile.Client.Host.Loading;
+using LocalExile.Client.Host;
+using LocalExile.Client.Host.Native;
 using Xunit;
 
 namespace LocalExile.Client.Tests;
@@ -12,14 +12,26 @@ public sealed class HotReloadVfxExtensionsTests
     [InlineData(".pet")]
     [InlineData(".epk")]
     [InlineData(".trl")]
-    public void HotReloadAssetExtensionsIncludesVfxAndShaderNodeTypes(string extension)
+    public void HotReloadAssetOnGameThreadInvalidatesAndRaisesEventForVfxAndShaderNodeTypes(string extension)
     {
-        FieldInfo? field = typeof(ClientModLoader).GetField(
-            "HotReloadAssetExtensions",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.NotNull(field);
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge, new ClientHostOptions
+        {
+            AutoMountMergedCache = false,
+        });
+        string virtualPath = $"Metadata/Effects/Mods/test-mod/live{extension}";
+        string normalized = virtualPath.ToLowerInvariant();
+        string? observedMod = null;
+        string? observedPath = null;
+        host.Loader.AssetHotReloaded += (modId, vp) =>
+        {
+            observedMod = modId;
+            observedPath = vp;
+        };
 
-        var extensions = Assert.IsAssignableFrom<IReadOnlySet<string>>(field.GetValue(null));
-        Assert.Contains(extension, extensions);
+        host.Loader.HotReloadAssetOnGameThread("test-mod", virtualPath);
+
+        Assert.Equal("test-mod", observedMod);
+        Assert.Equal(normalized, observedPath);
     }
 }

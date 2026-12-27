@@ -482,7 +482,10 @@ public static class LeceCacheBridge
 
                     ShaderNodeMergeResult merged = ShaderNodeMerger.Merge(group.Key, stockBytes, group.ToList());
                     foreach (ShaderNodeSnippet snippet in group) includedOverlayMods.Add(snippet.ModId);
-                    extraOverlays[merged.TargetPath] = merged.EncodedBytes;
+                    if (!extraOverlays.TryAdd(merged.TargetPath, merged.EncodedBytes))
+                    {
+                        throw new InvalidDataException($"Conflicting shaderNodes overlay '{merged.TargetPath}'.");
+                    }
                 }
             }
 

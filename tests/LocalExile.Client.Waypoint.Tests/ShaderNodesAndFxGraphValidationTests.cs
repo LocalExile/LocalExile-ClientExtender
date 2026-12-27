@@ -200,4 +200,187 @@ public sealed class ShaderNodesAndFxGraphValidationTests : IDisposable
         Assert.Contains("FRAGMENT StockEffect", mergedText);
         Assert.Contains("FRAGMENT my_boss_CyanTint", mergedText);
     }
+
+    [Fact]
+    public void ValidatorRejectsUnprefixedDeclarationsUnknownNodeMissingAssetAndBomlessFxGraph()
+    {
+        string pkgDir = Path.Combine(_tempDir, "strict-invalid-mod");
+        string snippetPath = Path.Combine(pkgDir, "client", "shaders", "bad_decl.ffx");
+        string graphPath = Path.Combine(pkgDir, "client", "Metadata", "Effects", "Mods", "my-boss", "strict.fxgraph");
+        string bomlessPath = Path.Combine(pkgDir, "client", "Metadata", "Effects", "Mods", "my-boss", "nobom.fxgraph");
+        Directory.CreateDirectory(Path.GetDirectoryName(snippetPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(graphPath)!);
+
+        File.WriteAllBytes(snippetPath, ClientTextEncoding.EncodeUtf16LeBomCrlf("""
+            DECLARATIONS helpers
+            {{
+                float3 Help(float3 c) { return c; }
+            }}
+            """));
+
+        byte[] strictGraph = FxGraphParser.Write(new FxGraphDocument(
+            Version: 3,
+            ShaderGroup: ["Material"],
+            Nodes:
+            [
+                new FxGraphNode(
+                    "my_boss_DoesNotExist",
+                    0,
+                    Parameters:
+                    [
+                        new FxGraphParameter(JsonSerializer.SerializeToElement("Metadata/Effects/Mods/my-boss/missing.dds")),
+                        new FxGraphParameter(JsonSerializer.SerializeToElement("Metadata/Effects/Mods/my-boss/missing.mat")),
+                    ]),
+            ],
+            Links: []));
+        File.WriteAllBytes(graphPath, strictGraph);
+
+        File.WriteAllText(bomlessPath, """
+            { "version": 3, "shader_group": ["Material"], "nodes": [], "links": [] }
+            """);
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/bad_decl.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.False(report.IsValid);
+        Assert.Contains(report.Errors, e => e.Code == "SHD004" && e.Message.Contains("Declarations 'helpers'", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(report.Errors, e => e.Code == "FXG001" && e.Message.Contains("my_boss_DoesNotExist"));
+        Assert.Contains(report.Errors, e => e.Code == "FXG001" && e.Message.Contains("missing.dds"));
+        Assert.Contains(report.Errors, e => e.Code == "FXG001" && e.Message.Contains("missing.mat"));
+        Assert.Contains(report.Errors, e => e.Code == "FXG001" && e.Message.Contains("UTF-16LE with BOM"));
+    }
+
+    [Fact]
+    public void LeceCacheBridgeRejectsTextPatchAndShaderNodeCollision()
+    {
+        string clientDir = Path.Combine(_tempDir, "collide-client");
+        string stockEffectsPath = Path.Combine(clientDir, "shaders", "renderer", "nodes", "effects.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(stockEffectsPath)!);
+        File.WriteAllBytes(stockEffectsPath, ClientTextEncoding.EncodeUtf16LeBomCrlf("""
+            FRAGMENT StockEffect
+            {{
+                out_color = in_color;
+            }}
+            """));
+
+        string modsDir = Path.Combine(clientDir, "Mods");
+        string modDir = Path.Combine(modsDir, "my-boss");
+        string snippetPath = Path.Combine(modDir, "client", "shaders", "boss_node.ffx");
+        string patchPath = Path.Combine(modDir, "client", "patches", "effects.txtpatch.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(snippetPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(patchPath)!);
+
+        File.WriteAllBytes(snippetPath, ClientTextEncoding.EncodeUtf16LeBomCrlf("""
+            FRAGMENT my_boss_CyanTint
+            {{
+                out_color = float3(0, 8, 8);
+            }}
+            """));
+
+        File.WriteAllText(patchPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "my-boss",
+              "targetPath": "shaders/renderer/nodes/effects.ffx",
+              "format": "text",
+              "ops": [ { "op": "replaceOnce", "find": "StockEffect", "value": "StockEffect" } ]
+            }
+            """);
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                TextPatches = ["patches/effects.txtpatch.json"],
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/boss_node.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(modDir, "mod.json"), manifest.ToJson());
+
+        LeceCacheBridge.BridgeResponse res = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "rebuild-cache",
+            ClientDirectory = clientDir,
+            ModsDirectory = modsDir,
+            StockClientDirectory = clientDir,
+        });
+
+        Assert.False(res.Ok);
+        Assert.Contains("Conflicting shaderNodes overlay", res.Error);
+    }
+
+    [Fact]
+    public void WaypointModInstallerInstallsShaderNodesOnlyModIntoMergedCache()
+    {
+        string localExileRoot = Path.Combine(_tempDir, "install-root");
+        string stockDir = Path.Combine(_tempDir, "stock-client");
+        string stockEffectsPath = Path.Combine(stockDir, "shaders", "renderer", "nodes", "effects.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(stockEffectsPath)!);
+        File.WriteAllBytes(stockEffectsPath, ClientTextEncoding.EncodeUtf16LeBomCrlf("""
+            FRAGMENT StockEffect
+            {{
+                out_color = in_color;
+            }}
+            """));
+
+        string pkgDir = Path.Combine(_tempDir, "pkg-shd-only");
+        string snippetPath = Path.Combine(pkgDir, "client", "shaders", "boss_node.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(snippetPath)!);
+        File.WriteAllBytes(snippetPath, ClientTextEncoding.EncodeUtf16LeBomCrlf("""
+            FRAGMENT my_boss_CyanTint
+            {{
+                out_color = float3(0, 8, 8);
+            }}
+            """));
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/boss_node.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        var installer = new WaypointModInstaller();
+        InstallAuditReport res = installer.Install(
+            pkgDir,
+            localExileRoot,
+            new InstallOptions { StockClientDirectory = stockDir });
+
+        Assert.True(res.Succeeded, res.ToHumanReadableSummary());
+        string mergedPath = Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache", "shaders", "renderer", "nodes", "effects.ffx");
+        Assert.True(File.Exists(mergedPath));
+        string mergedText = ClientTextEncoding.DecodeText(File.ReadAllBytes(mergedPath));
+        Assert.Contains("FRAGMENT StockEffect", mergedText);
+        Assert.Contains("FRAGMENT my_boss_CyanTint", mergedText);
+    }
 }

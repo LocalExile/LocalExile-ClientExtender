@@ -454,17 +454,17 @@ public static class DualModPackageValidator
                                 continue;
                             }
 
+                            if (!ShaderNodeMerger.HasModIdPrefix(block.Name, manifest.Id))
+                            {
+                                diagnostics.Add(new(
+                                    DiagnosticSeverity.Error,
+                                    "SHD004",
+                                    $"{block.Kind} '{block.Name}' in '{snippetPath}' (target '{normalizedTarget}') must start with prefix '{ShaderNodeMerger.NormalizeModIdPrefix(manifest.Id)}_'.",
+                                    snippetPath));
+                            }
+
                             if (block.Kind == ShaderNodeBlockKind.Fragment)
                             {
-                                if (!ShaderNodeMerger.HasModIdPrefix(block.Name, manifest.Id))
-                                {
-                                    diagnostics.Add(new(
-                                        DiagnosticSeverity.Error,
-                                        "SHD004",
-                                        $"FRAGMENT '{block.Name}' in '{snippetPath}' (target '{normalizedTarget}') must start with prefix '{ShaderNodeMerger.NormalizeModIdPrefix(manifest.Id)}_'.",
-                                        snippetPath));
-                                }
-
                                 addedModFragmentNames.Add(block.Name);
                             }
                         }
@@ -775,7 +775,7 @@ public static class DualModPackageValidator
 
             if (virtualPath.EndsWith(".fxgraph", StringComparison.OrdinalIgnoreCase))
             {
-                ValidateFxGraphPayloadFile(virtualPath, fullPath, manifest.Id, lowerAssetSet, diagnostics);
+                ValidateFxGraphPayloadFile(virtualPath, fullPath, manifest.Id, lowerAssetSet, addedModFragmentNames, diagnostics);
                 continue;
             }
 
@@ -1671,13 +1671,27 @@ public static class DualModPackageValidator
         string fullPath,
         string modId,
         HashSet<string> lowerAssetSet,
+        HashSet<string> addedModFragmentNames,
         List<ValidationDiagnostic> diagnostics)
     {
+        bool AssetExistsOrExternal(string reference)
+        {
+            string normalized = NormalizeVirtualPath(reference);
+            return !IsModNamespacedPath(normalized, modId)
+                   || lowerAssetSet.Contains(normalized.ToLowerInvariant());
+        }
+
         FxGraphValidationResult result;
         try
         {
             byte[] bytes = File.ReadAllBytes(fullPath);
-            result = FxGraphParser.Validate(bytes, new FxGraphValidationOptions(RequireStrictEncoding: false));
+            result = FxGraphParser.Validate(
+                bytes,
+                new FxGraphValidationOptions(
+                    KnownNodeTypes: addedModFragmentNames,
+                    MaterialExists: AssetExistsOrExternal,
+                    TextureExists: AssetExistsOrExternal,
+                    RequireStrictEncoding: true));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1693,20 +1707,6 @@ public static class DualModPackageValidator
         foreach (string warning in result.Warnings)
         {
             diagnostics.Add(new(DiagnosticSeverity.Warning, "FXG002", $"Shader graph '{virtualPath}': {warning}", virtualPath));
-        }
-
-        foreach (string reference in result.ReferencedMaterials.Concat(result.ReferencedTextures)
-                     .DistinctBy(NormalizeVirtualPath, StringComparer.OrdinalIgnoreCase))
-        {
-            string normalized = NormalizeVirtualPath(reference);
-            if (IsModNamespacedPath(normalized, modId) && !lowerAssetSet.Contains(normalized.ToLowerInvariant()))
-            {
-                diagnostics.Add(new(
-                    DiagnosticSeverity.Warning,
-                    "FXG003",
-                    $"Shader graph '{virtualPath}' references '{reference}' in this mod's namespace, but the payload has no such file.",
-                    virtualPath));
-            }
         }
     }
 

@@ -8,6 +8,8 @@ using System.Text.Json.Serialization;
 using LocalExile.Client.AssetPipeline.Animation;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Text;
+using LocalExile.Client.AssetPipeline.Vfx;
+using LocalExile.Client.Sdk.Engine;
 
 namespace LocalExile.Client.Waypoint;
 
@@ -1055,12 +1057,14 @@ public sealed class WaypointModInstaller
         string? bundleFileName = null;
         if (Directory.Exists(sourcePayloadDir))
         {
-            if (options.DeployLooseOverlays || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.AnimationPatches.Count > 0)
+            if (options.DeployLooseOverlays || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.AnimationPatches.Count > 0 || nc.ShaderNodes is { Count: > 0 })
             {
                 string filesDest = Path.Combine(clientStaging, "files");
                 Directory.CreateDirectory(filesDest);
                 var declaredPatchFiles = new HashSet<string>(
-                    nc.DatPatches.Concat(nc.TextPatches).Select(DualModPackageValidator.NormalizeVirtualPath),
+                    nc.DatPatches.Concat(nc.TextPatches)
+                        .Concat((nc.ShaderNodes ?? new Dictionary<string, IReadOnlyList<string>>()).Values.SelectMany(v => v ?? []))
+                        .Select(DualModPackageValidator.NormalizeVirtualPath),
                     StringComparer.OrdinalIgnoreCase);
 
                 var animationFiles = new List<string>();
@@ -1253,9 +1257,11 @@ public sealed class WaypointModInstaller
         var spritePatches = CollectInstalledModSpritePatches(installedMods);
         var textPatches = preloadedTextPatches ?? CollectInstalledModTextPatches(localExileRoot, installedMods);
         var uiFonts = CollectInstalledModUiFonts(installedMods);
+        var shaderNodes = CollectInstalledModShaderNodes(localExileRoot, installedMods);
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
 
         if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0 && uiFonts.Count == 0 &&
+            shaderNodes.Count == 0 &&
             !installedMods.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
         {
             return ClearMergedCache(mergedCacheDir, deployment);
@@ -1305,11 +1311,13 @@ public sealed class WaypointModInstaller
         List<ModSpriteSheetPatch> spritePatches = preloadedSpritePatches ?? CollectInstalledModSpritePatches(installedMods);
         List<TextAssetPatchDocument> textPatches = preloadedTextPatches ?? CollectInstalledModTextPatches(localExileRoot, installedMods);
         List<UiFontSettingsEntry> uiFonts = preloadedUiFonts ?? CollectInstalledModUiFonts(installedMods);
+        List<ShaderNodeSnippet> shaderNodes = CollectInstalledModShaderNodes(localExileRoot, installedMods);
         string clientRoot = GetClientModsRoot(localExileRoot);
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
         EnsureWithinDirectory(mergedCacheDir, clientRoot);
 
         if (patches.Count == 0 && spritePatches.Count == 0 && textPatches.Count == 0 && uiFonts.Count == 0 &&
+            shaderNodes.Count == 0 &&
             !installedMods.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
         {
             return ClearMergedCache(mergedCacheDir, deployment);
@@ -1396,6 +1404,30 @@ public sealed class WaypointModInstaller
                 if (!overlays.TryAdd(pair.Key, pair.Value))
                     throw new InvalidDataException($"Conflicting animation overlay '{pair.Key}'.");
             foreach (var input in animations) includedMods.Add(input.Document.ModId);
+        }
+
+        if (shaderNodes.Count > 0)
+        {
+            foreach (var group in shaderNodes.GroupBy(s => ShaderNodeMerger.NormalizeTargetPath(s.TargetPath), StringComparer.OrdinalIgnoreCase))
+            {
+                if (!ShaderNodeMerger.IsValidTargetNodePath(group.Key))
+                {
+                    throw new InvalidDataException($"Invalid shaderNodes target path '{group.Key}'.");
+                }
+
+                byte[]? stockBytes = TryReadStockAsset(effectiveStockDir, group.Key);
+                if (stockBytes is null)
+                {
+                    continue;
+                }
+
+                ShaderNodeMergeResult merged = ShaderNodeMerger.Merge(group.Key, stockBytes, group.ToList());
+                foreach (ShaderNodeSnippet snippet in group) includedMods.Add(snippet.ModId);
+                if (!overlays.TryAdd(merged.TargetPath, merged.EncodedBytes))
+                {
+                    throw new InvalidDataException($"Conflicting shaderNodes overlay '{merged.TargetPath}'.");
+                }
+            }
         }
 
         if ((patches.Count == 0 || source is null) && overlays.Count == 0)
@@ -1525,6 +1557,51 @@ public sealed class WaypointModInstaller
         }
 
         return File.Exists(current);
+    }
+
+    private static List<ShaderNodeSnippet> CollectInstalledModShaderNodes(
+        string localExileRoot,
+        IReadOnlyList<InstalledDualModRecord> installedMods)
+    {
+        var snippets = new List<ShaderNodeSnippet>();
+        foreach (InstalledDualModRecord installed in installedMods.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? shaderNodes = installed.Manifest.NativeClient?.ShaderNodes;
+            if (shaderNodes is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            string clientModDir = !string.IsNullOrWhiteSpace(installed.ClientDir)
+                ? Path.Combine(localExileRoot, Path.Combine(installed.ClientDir.Replace('\\', '/').Split('/')))
+                : Path.Combine(GetClientModsRoot(localExileRoot), installed.Id);
+            string filesDir = Path.Combine(clientModDir, "files");
+
+            foreach (var (targetPath, snippetPaths) in shaderNodes.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (!ShaderNodeMerger.IsValidTargetNodePath(targetPath))
+                {
+                    throw new InvalidDataException($"Mod '{installed.Id}' declares invalid shaderNodes target '{targetPath}'.");
+                }
+
+                string normalizedTarget = ShaderNodeMerger.NormalizeTargetPath(targetPath);
+                foreach (string rawRel in snippetPaths ?? [])
+                {
+                    if (!DualModPackageValidator.IsSafeRelativeVirtualPath(rawRel))
+                    {
+                        throw new InvalidDataException($"Mod '{installed.Id}' declares unsafe shaderNodes snippet path '{rawRel}'.");
+                    }
+
+                    string normalized = DualModPackageValidator.NormalizeVirtualPath(rawRel);
+                    string exactPath = Path.Combine(filesDir, Path.Combine(normalized.Split('/')));
+                    string lowerPath = Path.Combine(filesDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
+                    string content = ReadInstalledPatch(exactPath, lowerPath, p => ClientTextEncoding.DecodeText(File.ReadAllBytes(p)));
+                    snippets.Add(new ShaderNodeSnippet(installed.Id, normalizedTarget, normalized, content));
+                }
+            }
+        }
+
+        return snippets;
     }
 
     private static List<TextAssetPatchDocument> CollectInstalledModTextPatches(

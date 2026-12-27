@@ -377,4 +377,270 @@ public sealed class LiveEffectsAssetTests
         byte[] matBytes = built.Files[matKey];
         Assert.False(matBytes[0] == 0xFF && matBytes[1] == 0xFE);
     }
+
+    [Theory]
+    [InlineData("shaders/renderer/nodes/./effects.ffx")]
+    [InlineData("shaders/renderer/nodes//effects.ffx")]
+    [InlineData("shaders/renderer/nodes/.ffx")]
+    [InlineData("shaders/renderer/nodes/../effects.ffx")]
+    public void ShaderNodeMergerRejectsNonCanonicalTargetPaths(string targetPath)
+    {
+        Assert.False(ShaderNodeMerger.IsValidTargetNodePath(targetPath));
+    }
+
+    [Fact]
+    public void ShaderNodeMergerRejectsTrailingDirectivesAfterClosingBraces()
+    {
+        byte[] stockBytes = ClientTextEncoding.EncodeUtf16LeBomCrlf(SampleStockFfx);
+        const string injected = """
+            FRAGMENT my_boss_A
+            {{
+                out_color = in_color;
+            }} FRAGMENT StockTint {{ out_color = float3(0, 0, 0); }}
+            """;
+
+        Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.Merge(
+                "shaders/renderer/nodes/effects.ffx",
+                stockBytes,
+                [new ShaderNodeSnippet("my-boss", "shaders/renderer/nodes/effects.ffx", "inject.ffx", injected)]));
+
+        const string deleted = """
+            FRAGMENT my_boss_A
+            {{
+                out_color = in_color;
+            }} DELETE StockTint
+            """;
+
+        Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.Merge(
+                "shaders/renderer/nodes/effects.ffx",
+                stockBytes,
+                [new ShaderNodeSnippet("my-boss", "shaders/renderer/nodes/effects.ffx", "del.ffx", deleted)]));
+    }
+
+    [Fact]
+    public void ShaderNodeMergerCarriesBlockCommentAcrossClosingLineAndHandlesNestedBracesAndLiterals()
+    {
+        byte[] stockBytes = ClientTextEncoding.EncodeUtf16LeBomCrlf(SampleStockFfx);
+        const string snippet = """
+            FRAGMENT my_boss_Nested
+            {{
+                const char* s = "}} // /* not a comment";
+                const char c = '}';
+                // nested {{ }} pair inside block
+                if (1) {{ out_color = in_color; }}
+            }} /* trailing comment
+            still commented out */
+            FRAGMENT my_boss_AfterComment
+            {{
+                out_color = in_color * 2.0f;
+            }}
+            """;
+
+        ShaderNodeMergeResult merged = ShaderNodeMerger.Merge(
+            "shaders/renderer/nodes/effects.ffx",
+            stockBytes,
+            [new ShaderNodeSnippet("my-boss", "shaders/renderer/nodes/effects.ffx", "nested.ffx", snippet)]);
+
+        Assert.Equal(["my_boss_Nested", "my_boss_AfterComment"], merged.AddedFragments);
+    }
+
+    [Fact]
+    public void ShaderNodeMergerRejectsUnprefixedDeclarations()
+    {
+        byte[] stockBytes = ClientTextEncoding.EncodeUtf16LeBomCrlf(SampleStockFfx);
+        const string snippet = """
+            DECLARATIONS helpers
+            {{
+                float3 Help(float3 c) { return c; }
+            }}
+            """;
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.Merge(
+                "shaders/renderer/nodes/effects.ffx",
+                stockBytes,
+                [new ShaderNodeSnippet("my-boss", "shaders/renderer/nodes/effects.ffx", "decl.ffx", snippet)]));
+
+        Assert.Contains("DECLARATIONS 'helpers'", ex.Message);
+        Assert.Contains("my_boss_", ex.Message);
+    }
+
+    [Fact]
+    public void PetGpuEmittersValidationHandlesMalformedTypesOverflowNaNAndSparseBlocks()
+    {
+        const string badNumericJson = """
+            {
+              "gpu_emitters": [
+                {
+                  "group_size": 1.5,
+                  "particles_count_min": 5,
+                  "particles_count_max": 2,
+                  "update_material": "a/u.mat"
+                }
+              ]
+            }
+            """;
+        VfxValidationResult badNum = VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = badNumericJson }));
+        Assert.False(badNum.IsValid);
+
+        const string overflowJson = """
+            {
+              "gpu_emitters": [
+                { "group_size": 999999999999, "update_material": "a/u.mat" }
+              ]
+            }
+            """;
+        VfxValidationResult overflow = VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = overflowJson }));
+        Assert.False(overflow.IsValid);
+
+        const string invertedCountJson = """
+            {
+              "gpu_emitters": [
+                { "particles_count_min": 5, "particles_count_max": 2, "update_material": "a/u.mat" }
+              ]
+            }
+            """;
+        VfxValidationResult invertedCount = VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = invertedCountJson }));
+        Assert.False(invertedCount.IsValid);
+        Assert.Contains(invertedCount.Errors, e => e.Contains("particles_count"));
+
+        const string badPassJson = """
+            {
+              "gpu_emitters": [
+                { "update_material": "a/u.mat", "render_passes": [ "not-an-object" ] }
+              ]
+            }
+            """;
+        VfxValidationResult badPass = VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = badPassJson }));
+        Assert.False(badPass.IsValid);
+
+        const string badPointJson = """
+            {
+              "gpu_emitters": [
+                { "update_material": "a/u.mat", "particles_per_second": { "points": [ 42 ] } }
+              ]
+            }
+            """;
+        VfxValidationResult badPoint = VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = badPointJson }));
+        Assert.False(badPoint.IsValid);
+
+        const string sparseJson = """
+            { "gpu_emitters": [ { "name": "minimal" } ] }
+            """;
+        VfxValidationResult sparse = VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = sparseJson }));
+        Assert.True(sparse.IsValid, string.Join(" | ", sparse.Errors));
+        Assert.Contains(sparse.Warnings, w => w.Contains("omits 'update_material'"));
+    }
+
+    [Fact]
+    public void FxGraphValidatorRejectsWrongTypedFields()
+    {
+        const string badParamJson = """
+            {
+              "version": 3,
+              "shader_group": ["Material"],
+              "nodes": [ { "type": "AlbedoColor", "parameters": [ "not-an-object" ] } ],
+              "links": []
+            }
+            """;
+        Assert.False(FxGraphParser.Validate(ClientTextEncoding.EncodeUtf16LeBomCrlf(badParamJson)).IsValid);
+
+        const string badPosJson = """
+            {
+              "version": 3,
+              "shader_group": ["Material"],
+              "nodes": [ { "type": "AlbedoColor", "ui_position": [ "bad", 10 ] } ],
+              "links": []
+            }
+            """;
+        Assert.False(FxGraphParser.Validate(ClientTextEncoding.EncodeUtf16LeBomCrlf(badPosJson)).IsValid);
+
+        const string badVersionJson = """
+            {
+              "version": 1.5,
+              "shader_group": ["Material"],
+              "nodes": [],
+              "links": []
+            }
+            """;
+        Assert.False(FxGraphParser.Validate(ClientTextEncoding.EncodeUtf16LeBomCrlf(badVersionJson)).IsValid);
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderRejectsTraversalNonFiniteAndMaterialInjection()
+    {
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "../../evil",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Emitters = [new NeutralEmitterSpec()],
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "safe",
+            NamespaceRoot = "Metadata/../../escape",
+            Emitters = [new NeutralEmitterSpec()],
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "safe",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Emitters = [new NeutralEmitterSpec { Name = "../bad" }],
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "safe",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Emitters = [new NeutralEmitterSpec { EmitterDurationMin = double.NaN }],
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "safe",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Emitters = [new NeutralEmitterSpec { EmitterDurationMax = double.PositiveInfinity }],
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "safe",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss",
+            Emitters =
+            [
+                new NeutralEmitterSpec
+                {
+                    Flipbook = new NeutralFlipbookSpec("tex.dds\"\ninjected \"bad"),
+                },
+            ],
+        }));
+
+        var escapedResult = new NeutralVfxBuildResult(
+            new Dictionary<string, byte[]> { ["../escape.pet"] = [1, 2, 3] },
+            "../escape.pet",
+            null,
+            null,
+            new VfxValidationResult(true, "pet", [], [], []),
+            null,
+            null);
+        string tempOut = Path.Combine(Path.GetTempPath(), $"lece-nvfx-{Guid.NewGuid():N}");
+        try
+        {
+            Assert.Throws<InvalidDataException>(() => NeutralVfxBuilder.WriteToDirectory(escapedResult, tempOut));
+        }
+        finally
+        {
+            if (Directory.Exists(tempOut)) Directory.Delete(tempOut, recursive: true);
+        }
+    }
 }

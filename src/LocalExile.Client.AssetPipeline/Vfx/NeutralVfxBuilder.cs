@@ -184,15 +184,8 @@ public static class NeutralVfxBuilder
         IReadOnlySet<string>? knownNodeTypes = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        if (string.IsNullOrWhiteSpace(spec.Name))
-        {
-            throw new ArgumentException("NeutralVfxSpec.Name must be non-empty.", nameof(spec));
-        }
-
-        if (string.IsNullOrWhiteSpace(spec.NamespaceRoot))
-        {
-            throw new ArgumentException("NeutralVfxSpec.NamespaceRoot must be non-empty.", nameof(spec));
-        }
+        ValidateSafeName(spec.Name, "NeutralVfxSpec.Name");
+        ValidateSafeNamespaceRoot(spec.NamespaceRoot, "NeutralVfxSpec.NamespaceRoot");
 
         if (spec.PetVersion is not (4 or 5))
         {
@@ -236,14 +229,30 @@ public static class NeutralVfxBuilder
         var gpuEmitters = new List<GpuEmitterDefinition>(spec.Emitters.Count);
         foreach (NeutralEmitterSpec em in spec.Emitters)
         {
-            if (em.EmitterDurationMin < 0 || em.EmitterDurationMax < em.EmitterDurationMin)
+            ValidateSafeName(em.Name, "NeutralEmitterSpec.Name");
+            if (!double.IsFinite(em.EmitterDurationMin) || !double.IsFinite(em.EmitterDurationMax)
+                || em.EmitterDurationMin < 0 || em.EmitterDurationMax < em.EmitterDurationMin)
             {
                 throw new ArgumentException($"Emitter '{em.Name}' has invalid emitter duration range.");
             }
 
-            if (em.ParticleDurationMin < 0 || em.ParticleDurationMax < em.ParticleDurationMin)
+            if (!double.IsFinite(em.ParticleDurationMin) || !double.IsFinite(em.ParticleDurationMax)
+                || em.ParticleDurationMin < 0 || em.ParticleDurationMax < em.ParticleDurationMin)
             {
                 throw new ArgumentException($"Emitter '{em.Name}' has invalid particle duration range.");
+            }
+
+            if (!double.IsFinite(em.BurstCount) || !double.IsFinite(em.RateVariance) || !double.IsFinite(em.BoundingSize))
+            {
+                throw new ArgumentException($"Emitter '{em.Name}' has non-finite numeric parameter.");
+            }
+
+            foreach (NeutralCurvePoint pt in em.RateCurve)
+            {
+                if (!double.IsFinite(pt.Time) || !double.IsFinite(pt.Value))
+                {
+                    throw new ArgumentException($"Emitter '{em.Name}' has non-finite rateCurve point.");
+                }
             }
 
             string updateMat = string.IsNullOrWhiteSpace(em.UpdateMaterial)
@@ -317,6 +326,15 @@ public static class NeutralVfxBuilder
         VfxValidationResult? trailValidation = null;
         if (spec.Trails.Count > 0)
         {
+            foreach (NeutralTrailSpec t in spec.Trails)
+            {
+                ValidateSafeName(t.Name, "NeutralTrailSpec.Name");
+                if (!double.IsFinite(t.Width) || t.Width < 0 || !double.IsFinite(t.Lifetime) || t.Lifetime < 0)
+                {
+                    throw new ArgumentException($"Trail '{t.Name}' has invalid width or lifetime.");
+                }
+            }
+
             trailPath = $"{root}/{baseName}.trl";
             var trailBlocks = spec.Trails.Select(t => new TrlTrailBlock(
                 string.IsNullOrWhiteSpace(t.Material) ? defaultMatPath ?? $"{root}/{baseName}_R.mat" : t.Material,
@@ -351,11 +369,81 @@ public static class NeutralVfxBuilder
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputRootDirectory);
+        string rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputRootDirectory)) + Path.DirectorySeparatorChar;
+        StringComparison pathComp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
         foreach (var (virtualPath, bytes) in result.Files)
         {
-            string fullPath = Path.Combine(outputRootDirectory, Path.Combine(virtualPath.Split('/')));
+            if (string.IsNullOrWhiteSpace(virtualPath) || virtualPath.Contains(':') || virtualPath.Any(char.IsControl))
+            {
+                throw new InvalidDataException($"Unsafe output virtual path '{virtualPath}'.");
+            }
+
+            string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+            string[] segments = normalized.Split('/');
+            if (segments.Any(s => s.Length == 0 || s is "." or ".."))
+            {
+                throw new InvalidDataException($"Unsafe output virtual path '{virtualPath}'.");
+            }
+
+            string fullPath = Path.GetFullPath(Path.Combine(outputRootDirectory, Path.Combine(segments)));
+            if (!fullPath.StartsWith(rootFull, pathComp))
+            {
+                throw new InvalidDataException($"Output path '{virtualPath}' escapes destination directory '{outputRootDirectory}'.");
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
             File.WriteAllBytes(fullPath, bytes);
+        }
+    }
+
+    private static void ValidateSafeName(string? value, string fieldName)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException($"{fieldName} must be non-empty.");
+        }
+
+        string trimmed = value.Trim();
+        if (trimmed is "." or ".."
+            || trimmed.Contains('/') || trimmed.Contains('\\') || trimmed.Contains(':') || trimmed.Contains('"')
+            || trimmed.Contains("..", StringComparison.Ordinal)
+            || trimmed.Any(char.IsControl))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' contains invalid path or control characters.");
+        }
+    }
+
+    private static void ValidateSafeNamespaceRoot(string? value, string fieldName)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException($"{fieldName} must be non-empty.");
+        }
+
+        if (value.Contains(':') || value.Contains('"') || value.Any(char.IsControl))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' contains invalid characters.");
+        }
+
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(value).TrimEnd('/');
+        if (normalized.Length == 0)
+        {
+            throw new ArgumentException($"{fieldName} must be non-empty.");
+        }
+
+        string[] segments = normalized.Split('/');
+        if (segments.Any(s => s.Length == 0 || s is "." or ".."))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' contains invalid path segments.");
+        }
+    }
+
+    private static void ValidateMaterialLiteral(string value, string fieldName)
+    {
+        if (value.Contains('"') || value.Contains('\r') || value.Contains('\n') || value.Any(char.IsControl))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' cannot contain quotes or control/newline characters.");
         }
     }
 
@@ -427,14 +515,17 @@ public static class NeutralVfxBuilder
         sb.Append("version 1\n");
         if (!string.IsNullOrWhiteSpace(graphPath))
         {
+            ValidateMaterialLiteral(graphPath, "Material graphPath");
             sb.Append("graph \"").Append(graphPath).Append("\"\n");
         }
 
         if (flipbook is not null)
         {
+            ValidateMaterialLiteral(flipbook.TexturePath, "Flipbook.TexturePath");
             sb.Append("texture \"").Append(flipbook.TexturePath).Append("\"\n");
             if (flipbook.MotionVectors && !string.IsNullOrWhiteSpace(flipbook.MotionVectorTexturePath))
             {
+                ValidateMaterialLiteral(flipbook.MotionVectorTexturePath, "Flipbook.MotionVectorTexturePath");
                 sb.Append("motion_vectors \"").Append(flipbook.MotionVectorTexturePath).Append("\"\n");
             }
         }

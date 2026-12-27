@@ -151,19 +151,24 @@ public static class FxGraphParser
             throw new InvalidDataException(".fxgraph root must be a JSON object.");
         }
 
-        int version = root.TryGetProperty("version", out JsonElement verEl) && verEl.ValueKind == JsonValueKind.Number
-            ? verEl.GetInt32()
-            : 0;
+        int version = ReadIntProperty(root, "version", 0, ".fxgraph");
 
         var shaderGroup = new List<string>();
-        if (root.TryGetProperty("shader_group", out JsonElement sgEl) && sgEl.ValueKind == JsonValueKind.Array)
+        if (root.TryGetProperty("shader_group", out JsonElement sgEl))
         {
+            if (sgEl.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidDataException(".fxgraph 'shader_group' must be an array.");
+            }
+
             foreach (JsonElement item in sgEl.EnumerateArray())
             {
-                if (item.ValueKind == JsonValueKind.String)
+                if (item.ValueKind != JsonValueKind.String)
                 {
-                    shaderGroup.Add(item.GetString() ?? string.Empty);
+                    throw new InvalidDataException($".fxgraph 'shader_group' entries must be strings (got {item.ValueKind}).");
                 }
+
+                shaderGroup.Add(item.GetString() ?? string.Empty);
             }
         }
 
@@ -325,7 +330,7 @@ public static class FxGraphParser
         {
             doc = ParseText(ClientTextEncoding.DecodeText(bytes));
         }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or FormatException)
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or FormatException or OverflowException)
         {
             errors.Add($"Invalid .fxgraph JSON: {ex.Message}");
             return new FxGraphValidationResult(false, errors, warnings, [], [], []);
@@ -557,38 +562,49 @@ public static class FxGraphParser
             throw new InvalidDataException($".fxgraph nodes[{idx}] must be an object.");
         }
 
-        string type = el.TryGetProperty("type", out JsonElement t) && t.ValueKind == JsonValueKind.String
-            ? t.GetString() ?? string.Empty
-            : string.Empty;
-        int index = el.TryGetProperty("index", out JsonElement i) && i.ValueKind == JsonValueKind.Number
-            ? i.GetInt32()
-            : 0;
-        string? stage = el.TryGetProperty("stage", out JsonElement s) && s.ValueKind == JsonValueKind.String
-            ? s.GetString()
+        string type = ReadStringProperty(el, "type", string.Empty, $".fxgraph nodes[{idx}]");
+        int index = ReadIntProperty(el, "index", 0, $".fxgraph nodes[{idx}]");
+        string? stage = el.TryGetProperty("stage", out JsonElement s) && s.ValueKind != JsonValueKind.Null
+            ? (s.ValueKind == JsonValueKind.String
+                ? s.GetString()
+                : throw new InvalidDataException($".fxgraph nodes[{idx}].stage must be a string (got {s.ValueKind})."))
             : null;
 
         List<double>? uiPosition = null;
-        if (el.TryGetProperty("ui_position", out JsonElement posEl) && posEl.ValueKind == JsonValueKind.Array)
+        if (el.TryGetProperty("ui_position", out JsonElement posEl))
         {
+            if (posEl.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidDataException($".fxgraph nodes[{idx}].ui_position must be an array.");
+            }
+
             uiPosition = new List<double>();
             foreach (JsonElement n in posEl.EnumerateArray())
             {
-                if (n.ValueKind == JsonValueKind.Number)
+                if (n.ValueKind != JsonValueKind.Number || !n.TryGetDouble(out double coord) || !double.IsFinite(coord))
                 {
-                    uiPosition.Add(n.GetDouble());
+                    throw new InvalidDataException($".fxgraph nodes[{idx}].ui_position entries must be finite numbers.");
                 }
+
+                uiPosition.Add(coord);
             }
         }
 
         List<FxGraphParameter>? parameters = null;
-        if (el.TryGetProperty("parameters", out JsonElement pEl) && pEl.ValueKind == JsonValueKind.Array)
+        if (el.TryGetProperty("parameters", out JsonElement pEl))
         {
+            if (pEl.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidDataException($".fxgraph nodes[{idx}].parameters must be an array.");
+            }
+
             parameters = new List<FxGraphParameter>();
+            int pIdx = 0;
             foreach (JsonElement paramEl in pEl.EnumerateArray())
             {
                 if (paramEl.ValueKind != JsonValueKind.Object)
                 {
-                    continue;
+                    throw new InvalidDataException($".fxgraph nodes[{idx}].parameters[{pIdx}] must be an object.");
                 }
 
                 JsonElement value = paramEl.TryGetProperty("value", out JsonElement vEl)
@@ -611,6 +627,7 @@ public static class FxGraphParser
                 }
 
                 parameters.Add(new FxGraphParameter(value, layout, pExtras));
+                pIdx++;
             }
         }
 
@@ -663,25 +680,23 @@ public static class FxGraphParser
 
     private static FxGraphEndpoint ParseEndpoint(JsonElement el)
     {
-        string type = el.TryGetProperty("type", out JsonElement t) && t.ValueKind == JsonValueKind.String
-            ? t.GetString() ?? string.Empty
-            : string.Empty;
-        int index = el.TryGetProperty("index", out JsonElement i) && i.ValueKind == JsonValueKind.Number
-            ? i.GetInt32()
-            : 0;
-        string? stage = el.TryGetProperty("stage", out JsonElement s) && s.ValueKind == JsonValueKind.String
-            ? s.GetString()
+        string type = ReadStringProperty(el, "type", string.Empty, ".fxgraph endpoint");
+        int index = ReadIntProperty(el, "index", 0, ".fxgraph endpoint");
+        string? stage = el.TryGetProperty("stage", out JsonElement s) && s.ValueKind != JsonValueKind.Null
+            ? (s.ValueKind == JsonValueKind.String
+                ? s.GetString()
+                : throw new InvalidDataException($".fxgraph endpoint 'stage' must be a string (got {s.ValueKind})."))
             : null;
-        string variable = el.TryGetProperty("variable", out JsonElement v) && v.ValueKind == JsonValueKind.String
-            ? v.GetString() ?? string.Empty
-            : string.Empty;
-        string? swizzle = el.TryGetProperty("swizzle", out JsonElement sw) && sw.ValueKind == JsonValueKind.String
-            ? sw.GetString()
+        string variable = ReadStringProperty(el, "variable", string.Empty, ".fxgraph endpoint");
+        string? swizzle = el.TryGetProperty("swizzle", out JsonElement sw) && sw.ValueKind != JsonValueKind.Null
+            ? (sw.ValueKind == JsonValueKind.String
+                ? sw.GetString()
+                : throw new InvalidDataException($".fxgraph endpoint 'swizzle' must be a string (got {sw.ValueKind})."))
             : null;
-        int? socket = el.TryGetProperty("socket", out JsonElement sk) && sk.ValueKind == JsonValueKind.Number
-            ? sk.GetInt32()
-            : el.TryGetProperty("socket_index", out JsonElement ski) && ski.ValueKind == JsonValueKind.Number
-                ? ski.GetInt32()
+        int? socket = el.TryGetProperty("socket", out JsonElement sk) && sk.ValueKind != JsonValueKind.Null
+            ? ReadIntElement(sk, ".fxgraph endpoint 'socket'")
+            : el.TryGetProperty("socket_index", out JsonElement ski) && ski.ValueKind != JsonValueKind.Null
+                ? ReadIntElement(ski, ".fxgraph endpoint 'socket_index'")
                 : null;
 
         Dictionary<string, JsonElement>? extras = null;
@@ -697,6 +712,41 @@ public static class FxGraphParser
         }
 
         return new FxGraphEndpoint(type, index, stage, variable, swizzle, socket, extras);
+    }
+
+    private static string ReadStringProperty(JsonElement el, string name, string fallback, string context)
+    {
+        if (!el.TryGetProperty(name, out JsonElement prop))
+        {
+            return fallback;
+        }
+
+        if (prop.ValueKind != JsonValueKind.String)
+        {
+            throw new InvalidDataException($"{context} '{name}' must be a string (got {prop.ValueKind}).");
+        }
+
+        return prop.GetString() ?? fallback;
+    }
+
+    private static int ReadIntProperty(JsonElement el, string name, int fallback, string context)
+    {
+        if (!el.TryGetProperty(name, out JsonElement prop))
+        {
+            return fallback;
+        }
+
+        return ReadIntElement(prop, $"{context} '{name}'");
+    }
+
+    private static int ReadIntElement(JsonElement prop, string context)
+    {
+        if (prop.ValueKind != JsonValueKind.Number || !prop.TryGetInt32(out int value))
+        {
+            throw new InvalidDataException($"{context} must be a 32-bit integer (got {prop}).");
+        }
+
+        return value;
     }
 
     private static void WriteNode(Utf8JsonWriter writer, FxGraphNode node)
