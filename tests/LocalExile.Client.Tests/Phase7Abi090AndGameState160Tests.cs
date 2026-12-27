@@ -2114,5 +2114,1185 @@ public sealed class Phase7Abi090AndGameState160Tests
         await newDrain.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(1, newVolCalls);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch2.Value, out _, out _, out float realBridgeVol, out _, out bool realActive));
+        Assert.True(realActive);
+        Assert.Equal(0.9f, realBridgeVol, 4);
+    }
+
+    [Fact]
+    public async Task AudioService_RecycledHandle_OldDrainRepairsBridgeVolumeWithoutSecondWrite()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        // Exercise late-write repair for a bridge without conditional writes.
+        var audio = new AudioService(new UnsupportedQueryAudioBridge(sim));
+        AudioChannelHandle ch1 = audio.PlaySoundAtPosition("Audio/Mods/Test/old.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+
+        using var enteredOldDrain = new ManualResetEventSlim(false);
+        using var allowOldDrainToFinish = new ManualResetEventSlim(false);
+        sim.OnBeforeSetAudioVolume = (handle, vol) =>
+        {
+            if (handle == ch1.Value && MathF.Abs(vol - 0.1f) < 1e-4f)
+            {
+                enteredOldDrain.Set();
+                Assert.True(allowOldDrainToFinish.Wait(TimeSpan.FromSeconds(5)));
+            }
+        };
+
+        Task oldDrain = Task.Run(() => audio.SetChannelVolume(ch1.Value, 0.1f));
+        Assert.True(enteredOldDrain.Wait(TimeSpan.FromSeconds(5)));
+
+        audio.StopChannel(ch1.Value);
+        System.Reflection.FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField(
+            "_nextAudioChannel",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        nextChField!.SetValue(sim, ch1.Value);
+
+        AudioChannelHandle ch2 = audio.PlaySoundAtPosition("Audio/Mods/Test/new.ogg", 0f, 0f, 0f, volume: 0.9f, maxDistance: 500f, loop: true);
+        Assert.Equal(ch1.Value, ch2.Value);
+
+        // No replacement drain is started: oldDrain alone must repair the bridge volume back to 0.9f.
+        allowOldDrainToFinish.Set();
+        await oldDrain.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch2.Value, out _, out _, out float realBridgeVol, out _, out bool realActive));
+        Assert.True(realActive);
+        Assert.Equal(0.9f, realBridgeVol, 4);
+    }
+
+    [Fact]
+    public void AudioService_SetChannelPosition_DoesNotResurrectStopped2dChannel()
+    {
+        var sim = new SimulatedNativeBridge();
+        var audio = new AudioService(sim);
+        int ch = audio.PlaySoundFile("Audio/Mods/Test/sfx.ogg", 0.7f, loop: false);
+        Assert.Equal(1, audio.ActiveChannelCount);
+        audio.StopChannel(ch);
+        Assert.Equal(0, audio.ActiveChannelCount);
+        audio.SetChannelPosition(new AudioChannelHandle(ch), 10f, 20f, 0f, 500f);
+        Assert.Equal(0, audio.ActiveChannelCount);
+        Assert.Equal(0, audio.SpatialChannelCount);
+    }
+
+    [Fact]
+    public async Task AudioService_OverlappingStops_ThrowAfterPeerSuccess_DoesNotRestoreChannel()
+    {
+        var sim = new SimulatedNativeBridge { FailPlayAudio3d = true };
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/loop.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+
+        using var firstEntered = new ManualResetEventSlim(false);
+        using var allowFirstThrow = new ManualResetEventSlim(false);
+        int stopCalls = 0;
+        sim.OnBeforeStopAudio = handle =>
+        {
+            if (handle == ch.Value && Interlocked.Increment(ref stopCalls) == 1)
+            {
+                firstEntered.Set();
+                Assert.True(allowFirstThrow.Wait(TimeSpan.FromSeconds(5)));
+                throw new InvalidOperationException("first stop failed after peer succeeded");
+            }
+        };
+
+        Task firstStop = Task.Run(() => audio.StopChannel(ch.Value));
+        Assert.True(firstEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        // Second overlapping stop succeeds.
+        audio.StopChannel(ch.Value);
+        allowFirstThrow.Set();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => firstStop.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(0, audio.ActiveChannelCount);
+        Assert.Equal(0, audio.SpatialChannelCount);
+    }
+
+    [Fact]
+    public async Task AudioService_OverlappingStops_FailureFirstThenPeerSuccess_DoesNotRestoreChannel()
+    {
+        var sim = new SimulatedNativeBridge { FailPlayAudio3d = true };
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/loop.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+
+        using var firstEntered = new ManualResetEventSlim(false);
+        using var secondEntered = new ManualResetEventSlim(false);
+        using var allowFirstThrow = new ManualResetEventSlim(false);
+        using var allowSecondSucceed = new ManualResetEventSlim(false);
+        int stopCalls = 0;
+        sim.OnBeforeStopAudio = handle =>
+        {
+            if (handle != ch.Value) return;
+            int n = Interlocked.Increment(ref stopCalls);
+            if (n == 1)
+            {
+                firstEntered.Set();
+                Assert.True(allowFirstThrow.Wait(TimeSpan.FromSeconds(5)));
+                throw new InvalidOperationException("first stop threw before peer finished");
+            }
+            if (n == 2)
+            {
+                secondEntered.Set();
+                Assert.True(allowSecondSucceed.Wait(TimeSpan.FromSeconds(5)));
+            }
+        };
+
+        Task firstStop = Task.Run(() => audio.StopChannel(ch.Value));
+        Assert.True(firstEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        Task secondStop = Task.Run(() => audio.StopChannel(ch.Value));
+        Assert.True(secondEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        allowFirstThrow.Set();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => firstStop.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        allowSecondSucceed.Set();
+        await secondStop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, audio.ActiveChannelCount);
+        Assert.Equal(0, audio.SpatialChannelCount);
+    }
+
+    [Fact]
+    public async Task AudioService_StopChannel_SupersededByRecycle_DoesNotResurrectOldGeneration()
+    {
+        var sim = new SimulatedNativeBridge { FailPlayAudio3d = true };
+        var audio = new AudioService(sim);
+        int ch1 = audio.PlaySoundFile("Audio/Mods/Test/a.ogg", 0.6f, loop: true);
+
+        using var oldStopEntered = new ManualResetEventSlim(false);
+        using var allowOldStopThrow = new ManualResetEventSlim(false);
+        int stopCalls = 0;
+        sim.OnBeforeStopAudio = handle =>
+        {
+            if (handle == ch1 && Interlocked.Increment(ref stopCalls) == 1)
+            {
+                oldStopEntered.Set();
+                Assert.True(allowOldStopThrow.Wait(TimeSpan.FromSeconds(5)));
+                throw new InvalidOperationException("old stop failed");
+            }
+        };
+
+        Task oldStop = Task.Run(() => audio.StopChannel(ch1));
+        Assert.True(oldStopEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        System.Reflection.FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField(
+            "_nextAudioChannel",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        nextChField!.SetValue(sim, ch1);
+
+        int ch2 = audio.PlaySoundFile("Audio/Mods/Test/b.ogg", 0.9f, loop: false);
+        Assert.Equal(ch1, ch2);
+        audio.StopChannel(ch2);
+
+        allowOldStopThrow.Set();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => oldStop.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(0, audio.ActiveChannelCount);
+        Assert.Equal(0, audio.SpatialChannelCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AudioService_RecycledOrdinary2dChannel_OldDrainRepairsBridgeVolume(bool beforePublication)
+    {
+        var sim = new SimulatedNativeBridge();
+        // Exercise late-write repair for a bridge without conditional writes.
+        var bridge = new UnsupportedQueryAudioBridge(sim);
+        var audio = new AudioService(bridge);
+        int ch1 = audio.PlaySoundFile("Audio/Mods/Test/old2d.ogg", 0.8f, loop: true);
+
+        using var enteredOldDrain = new ManualResetEventSlim(false);
+        using var allowOldDrainToFinish = new ManualResetEventSlim(false);
+        sim.OnBeforeSetAudioVolume = (handle, vol) =>
+        {
+            if (handle == ch1 && MathF.Abs(vol - 0.1f) < 1e-4f)
+            {
+                enteredOldDrain.Set();
+                Assert.True(allowOldDrainToFinish.Wait(TimeSpan.FromSeconds(5)));
+            }
+        };
+
+        using var finished = new ManualResetEventSlim(false);
+        Task oldDrain = Task.Run(() =>
+        {
+            try { audio.SetChannelVolume(ch1, 0.1f); }
+            finally { finished.Set(); }
+        });
+        Assert.True(enteredOldDrain.Wait(TimeSpan.FromSeconds(5)));
+
+        audio.StopChannel(ch1);
+        System.Reflection.FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField(
+            "_nextAudioChannel",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        nextChField!.SetValue(sim, ch1);
+
+        if (beforePublication)
+        {
+            bridge.OnReturningPlay = _ =>
+            {
+                allowOldDrainToFinish.Set();
+                Assert.True(finished.Wait(TimeSpan.FromSeconds(5)));
+            };
+        }
+        int ch2 = audio.PlaySoundFile("Audio/Mods/Test/new2d.ogg", 0.9f, loop: true);
+        Assert.Equal(ch1, ch2);
+
+        allowOldDrainToFinish.Set();
+        await oldDrain.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch2, out _, out _, out float realVol, out _, out bool active));
+        Assert.True(active);
+        Assert.Equal(0.9f, realVol, 4);
+    }
+
+    [Fact]
+    public void AudioService_SetChannelPosition_Stale2dDoesNotMutateRecycledFallbackSpatialChannel()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+        int ch1 = audio.PlaySoundFile("Audio/Mods/Test/a2d.ogg", 0.5f, loop: true);
+
+        bool recycled = false;
+        sim.OnBeforeGetCameraState = () =>
+        {
+            if (recycled) return;
+            recycled = true;
+            audio.StopChannel(ch1);
+            System.Reflection.FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField(
+                "_nextAudioChannel",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            nextChField!.SetValue(sim, ch1);
+            audio.PlaySoundAtPosition("Audio/Mods/Test/new_spatial.ogg", 100f, 200f, 0f, volume: 0.9f, maxDistance: 600f, loop: true);
+        };
+
+        audio.SetChannelPosition(new AudioChannelHandle(ch1), 1f, 2f, 3f, 250f);
+
+        Assert.True(audio.TryGetSpatialChannelStateForTests(ch1, out float x, out float y, out float z, out float baseVol, out float maxDist));
+        Assert.Equal(100f, x);
+        Assert.Equal(200f, y);
+        Assert.Equal(0f, z);
+        Assert.Equal(0.9f, baseVol, 4);
+        Assert.Equal(600f, maxDist);
+    }
+
+    [Fact]
+    public void AudioService_TickSpatialChannels_IsolatesThrowingNative3dRetry_AndPrunesCompleted2d()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch3d = audio.PlaySoundAtPosition("Audio/Mods/Test/n3d.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        int ch2d = audio.PlayEvent("event:/test/oneshot", 0.5f);
+        Assert.Equal(2, audio.ActiveChannelCount);
+
+        // Fail initial SetChannelVolume so LastAppliedVolume becomes NaN, then throw on tick retry.
+        sim.OnTrySetAudioVolume = (h, _) => h != ch3d.Value;
+        audio.SetChannelVolume(ch3d.Value, 0.4f);
+        sim.OnBeforeSetAudioVolume = (h, _) =>
+        {
+            if (h == ch3d.Value) throw new InvalidOperationException("retry boom");
+        };
+        sim.StopAudio(ch2d);
+
+        // Tick must not throw and must prune the naturally ended 2D one-shot channel.
+        audio.TickSpatialChannels();
+        Assert.Equal(1, audio.ActiveChannelCount);
+        Assert.Equal(1, audio.SpatialChannelCount);
+    }
+
+    [Fact]
+    public void SimulatedNativeBridge_3dTo2dReuse_ClearsSpatialMetadata_AndRejectsInactiveAndDisposed()
+    {
+        var sim = new SimulatedNativeBridge();
+        int h = sim.PlayAudio3d("Audio/Mods/Test/a.ogg", 100f, 0f, 0f, 0.8f, 10f, 500f, loop: true);
+        Assert.True(sim.SetAudioChannel3d(h, 200f, 0f, 0f, 10f, 500f));
+        sim.StopAudio(h);
+        Assert.False(sim.SetAudioChannel3d(h, 0f, 0f, 0f, 10f, 500f));
+
+        System.Reflection.FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField(
+            "_nextAudioChannel",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        nextChField!.SetValue(sim, h);
+
+        int h2 = sim.PlayAudio("Audio/Mods/Test/b.ogg", isFmodEvent: false, volume: 0.6f, loop: false);
+        Assert.Equal(h, h2);
+        Assert.True(sim.TrySetAudioVolume(h2, 0.5f));
+        Assert.True(sim.TryGetSimulatedAudioChannel(h2, out _, out _, out float vol, out _, out bool active));
+        Assert.True(active);
+        Assert.Equal(0.5f, vol, 4);
+
+        sim.Dispose();
+        Assert.Equal(0, sim.PlayAudio("Audio/Mods/Test/c.ogg", isFmodEvent: false, volume: 0.5f));
+        Assert.Equal(0, sim.PlayAudio3d("Audio/Mods/Test/c.ogg", 0f, 0f, 0f, 0.5f, 10f, 500f, false));
+        Assert.False(sim.SetAudioChannel3d(h2, 0f, 0f, 0f, 10f, 500f));
+        Assert.False(sim.IsAudioPlaying(h2));
+    }
+
+    [Fact]
+    public void AudioService_PlaySoundAtPosition_FmodEventReplacesLastNative3d_ClearsCachedListener()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch1 = audio.PlaySoundAtPosition("Audio/Mods/Test/n3d.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(audio.HasLastListenerForTests);
+
+        System.Reflection.FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField(
+            "_nextAudioChannel",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        nextChField!.SetValue(sim, ch1.Value);
+
+        AudioChannelHandle ch2 = audio.PlaySoundAtPosition("event:/test/replace", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: false);
+        Assert.Equal(ch1.Value, ch2.Value);
+        Assert.False(audio.HasLastListenerForTests);
+    }
+
+    [Fact]
+    public void AudioService_StopChannel_RemovesTrackingBeforeStopAudioAndReleasesGate()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/stop-order.ogg", 0f, 0f, 0f, volume: 0.7f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+        Assert.Equal(1, audio.SpatialChannelCount);
+
+        FieldInfo? gateField = typeof(AudioService).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(gateField);
+        object gateObj = gateField!.GetValue(audio)!;
+
+        int stopAudioCalls = 0;
+        bool sawTrackingRemovedInsideStop = false;
+        bool gateUnheldCrossThread = false;
+        sim.OnBeforeStopAudio = handle =>
+        {
+            stopAudioCalls++;
+            // Verify _gate is genuinely NOT held using a separate thread (Lock.TryEnter from another thread).
+            gateUnheldCrossThread = Task.Run(() =>
+            {
+                if (gateObj is Lock l)
+                {
+                    if (!l.TryEnter(0))
+                    {
+                        return false;
+                    }
+                    l.Exit();
+                    return true;
+                }
+
+                bool entered = Monitor.TryEnter(gateObj, 0);
+                if (entered)
+                {
+                    Monitor.Exit(gateObj);
+                }
+                return entered;
+            }).GetAwaiter().GetResult();
+
+            sawTrackingRemovedInsideStop =
+                handle == ch.Value &&
+                !audio.TryGetSpatialChannelStateForTests(handle, out _, out _, out _, out _, out _) &&
+                audio.SpatialChannelCount == 0;
+        };
+
+        audio.StopChannel(ch.Value);
+        Assert.Equal(1, stopAudioCalls);
+        Assert.True(gateUnheldCrossThread);
+        Assert.True(sawTrackingRemovedInsideStop);
+    }
+
+    [Fact]
+    public async Task AudioService_StopChannel_ThrowingStopRestoresTrackingAndBlocksResurrection()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/throw-stop.ogg", 0f, 0f, 0f, volume: 0.7f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+
+        using var inStop = new ManualResetEventSlim(false);
+        using var allowStopThrow = new ManualResetEventSlim(false);
+        sim.OnBeforeStopAudio = _ =>
+        {
+            inStop.Set();
+            Assert.True(allowStopThrow.Wait(TimeSpan.FromSeconds(5)));
+            throw new InvalidOperationException("stop failed");
+        };
+
+        Task stopTask = Task.Run(() => audio.StopChannel(ch.Value));
+        Assert.True(inStop.Wait(TimeSpan.FromSeconds(5)));
+
+        // Concurrent SetChannelPosition while StopAudio is in flight must NOT resurrect the stopping channel.
+        audio.SetChannelPosition(ch, 100f, 0f, 0f, maxDistance: 500f);
+        Assert.Equal(0, audio.SpatialChannelCount);
+
+        allowStopThrow.Set();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => stopTask.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        // After StopAudio threw, tracking is restored so the still-playing channel is not orphaned.
+        Assert.Equal(1, audio.SpatialChannelCount);
+        Assert.True(sim.IsAudioPlaying(ch.Value));
+
+        sim.OnBeforeStopAudio = null;
+        audio.StopChannel(ch.Value);
+        Assert.Equal(0, audio.SpatialChannelCount);
+        Assert.False(sim.IsAudioPlaying(ch.Value));
+    }
+
+    [Fact]
+    public void AudioService_SetChannelVolume_RecycledNative3dDuringListenerReadIsNotOverwritten()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch1 = audio.PlaySoundAtPosition("Audio/Mods/Test/fallback.ogg", 250f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        int reusedHandle = ch1.Value;
+
+        FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField("_nextAudioChannel", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(nextChField);
+
+        bool recycled = false;
+        sim.OnBeforeGetCameraState = () =>
+        {
+            if (recycled)
+            {
+                return;
+            }
+            recycled = true;
+            audio.StopChannel(reusedHandle);
+            sim.FailPlayAudio3d = false;
+            nextChField!.SetValue(sim, reusedHandle);
+            AudioChannelHandle ch2 = audio.PlaySoundAtPosition("Audio/Mods/Test/native3d.ogg", 0f, 0f, 0f, volume: 0.9f, maxDistance: 500f, loop: true);
+            Assert.Equal(reusedHandle, ch2.Value);
+            Assert.True(sim.IsSimulatedAudioChannel3d(reusedHandle));
+        };
+
+        audio.SetChannelVolume(reusedHandle, 0.2f);
+        Assert.True(recycled);
+        Assert.True(audio.TryGetSpatialChannelBaseVolumeForTests(reusedHandle, out float baseVol));
+        Assert.Equal(0.9f, baseVol, 4);
+    }
+
+    [Fact]
+    public void AudioService_TickSpatialChannels_RetriesFailedNative3dVolumeWrite()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = false,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/native3d-retry.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(sim.IsSimulatedAudioChannel3d(ch.Value));
+
+        int attempts = 0;
+        sim.OnTrySetAudioVolume = (_, _) => Interlocked.Increment(ref attempts) != 1;
+        audio.SetChannelVolume(ch.Value, 0.35f);
+        Assert.Equal(1, attempts);
+
+        audio.TickSpatialChannels();
+        Assert.Equal(2, attempts);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch.Value, out _, out _, out float simVol, out _, out _));
+        Assert.Equal(0.35f, simVol, 4);
+    }
+
+    [Fact]
+    public void AudioService_PlaySoundFile_ZeroHandleIsIgnoredAndReuseEvictsStaleSpatial()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+
+        sim.FailPlayAudio = true;
+        Assert.Equal(0, audio.PlaySoundFile("Audio/Mods/Test/missing.ogg"));
+        Assert.Equal(0, audio.ActiveChannelCount);
+        sim.FailPlayAudio = false;
+
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/stale3d.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.Equal(1, audio.SpatialChannelCount);
+
+        // Reuse the same id as a 2D sound without a prior TickSpatialChannels prune.
+        FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField("_nextAudioChannel", BindingFlags.Instance | BindingFlags.NonPublic);
+        nextChField!.SetValue(sim, ch.Value);
+        int h2d = audio.PlaySoundFile("Audio/Mods/Test/reused2d.ogg", volume: 0.6f);
+        Assert.Equal(ch.Value, h2d);
+        Assert.Equal(0, audio.SpatialChannelCount);
+        Assert.Equal(1, audio.ActiveChannelCount);
+    }
+
+    [Fact]
+    public void SimulatedNativeBridge_TrySetAudioVolume_RejectsInvalidUnknownAndStoppedChannels()
+    {
+        var sim = new SimulatedNativeBridge();
+        Assert.False(sim.TrySetAudioVolume(0, 0.5f));
+        Assert.False(sim.TrySetAudioVolume(-1, 0.5f));
+        Assert.False(sim.TrySetAudioVolume(99999, 0.5f));
+
+        int ch = sim.PlayAudio("Audio/Mods/Test/sim-vol.ogg", isFmodEvent: false, volume: 0.7f, loop: true);
+        Assert.True(sim.TrySetAudioVolume(ch, 0.4f));
+        sim.StopAudio(ch);
+        Assert.False(sim.TrySetAudioVolume(ch, 0.9f));
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch, out _, out _, out float vol, out _, out bool active));
+        Assert.False(active);
+        Assert.Equal(0.4f, vol, 4);
+    }
+
+    [Fact]
+    public void AudioService_FirstPositionPreservesVolumeChangedDuringListenerRead()
+    {
+        var sim = new SimulatedNativeBridge();
+        var audio = new AudioService(sim);
+        int channel = audio.PlaySoundFile("Audio/Mods/Test/attach.ogg", 0.8f, loop: true);
+        sim.OnBeforeGetCameraState = () => audio.SetChannelVolume(channel, 0.2f);
+
+        audio.SetChannelPosition(new AudioChannelHandle(channel), 0f, 0f, 0f);
+
+        Assert.True(audio.TryGetSpatialChannelStateForTests(channel, out _, out _, out _, out float gain, out _));
+        Assert.Equal(0.2f, gain, 4);
+        audio.StopChannel(channel);
+    }
+
+    [Fact]
+    public async Task AudioService_SetChannelVolume_UntrackedSerializesWithSetChannelPositionAndStop()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+
+        // Create a 2D (untracked in _spatialChannels) channel.
+        int handle = audio.PlaySoundFile("Audio/Mods/Test/untracked.ogg", volume: 0.8f, loop: true);
+        Assert.True(handle > 0);
+        Assert.Equal(0, audio.SpatialChannelCount);
+
+        using var enteredFirst = new ManualResetEventSlim(false);
+        using var allowFirstToFinish = new ManualResetEventSlim(false);
+        int activeCalls = 0;
+        int maxConcurrentCalls = 0;
+        var seenVolumes = new List<float>();
+
+        sim.OnTrySetAudioVolume = (ch, vol) =>
+        {
+            if (ch != handle)
+            {
+                return true;
+            }
+
+            int now = Interlocked.Increment(ref activeCalls);
+            bool first;
+            lock (seenVolumes)
+            {
+                if (now > maxConcurrentCalls)
+                {
+                    maxConcurrentCalls = now;
+                }
+                seenVolumes.Add(vol);
+                first = seenVolumes.Count == 1;
+            }
+
+            if (first)
+            {
+                enteredFirst.Set();
+                Assert.True(allowFirstToFinish.Wait(TimeSpan.FromSeconds(5)));
+            }
+
+            Interlocked.Decrement(ref activeCalls);
+            return true;
+        };
+
+        Task volTask = Task.Run(() => audio.SetChannelVolume(handle, 0.3f));
+        Assert.True(enteredFirst.Wait(TimeSpan.FromSeconds(5)));
+
+        // Concurrent SetChannelPosition on the previously untracked handle must serialize behind the active volume drain.
+        audio.SetChannelPosition(new AudioChannelHandle(handle), 250f, 0f, 0f, maxDistance: 500f);
+        allowFirstToFinish.Set();
+        await volTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, maxConcurrentCalls);
+        Assert.Equal(2, seenVolumes.Count);
+        Assert.Equal(0.3f, seenVolumes[0], 4);
+        // First spatial attachment must attenuate the requested gain, not reset it to unity.
+        Assert.Equal(0.15f, seenVolumes[1], 4);
+
+        audio.StopChannel(handle);
+
+        // Stop on an untracked in-flight drain must cancel any pending volume write.
+        int handle2 = audio.PlaySoundFile("Audio/Mods/Test/untracked-stop.ogg", volume: 0.8f, loop: true);
+        using var enteredStopTest = new ManualResetEventSlim(false);
+        using var allowStopTest = new ManualResetEventSlim(false);
+        var stopVolumes = new List<float>();
+        sim.OnTrySetAudioVolume = (ch, vol) =>
+        {
+            if (ch == handle2)
+            {
+                lock (stopVolumes)
+                {
+                    stopVolumes.Add(vol);
+                }
+
+                if (MathF.Abs(vol - 0.15f) < 1e-4f)
+                {
+                    enteredStopTest.Set();
+                    Assert.True(allowStopTest.Wait(TimeSpan.FromSeconds(5)));
+                }
+            }
+
+            return true;
+        };
+
+        Task drain2 = Task.Run(() => audio.SetChannelVolume(handle2, 0.15f));
+        Assert.True(enteredStopTest.Wait(TimeSpan.FromSeconds(5)));
+        audio.SetChannelVolume(handle2, 0.45f);
+        audio.StopChannel(handle2);
+        allowStopTest.Set();
+        await drain2.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Single(stopVolumes);
+        Assert.Equal(0.15f, stopVolumes[0], 4);
+    }
+
+    [Fact]
+    public void AudioService_TrySetAudioVolumeFailure_InvalidatesLastAppliedVolumeAndRetries()
+    {
+        var sim = new SimulatedNativeBridge
+        {
+            FailPlayAudio3d = true,
+            SimulatedCameraState = new CameraState(
+                true,
+                new WorldPosition3D(0f, -100f, 100f),
+                new WorldPosition3D(0f, 0f, 0f),
+                1f, -1f, 1f, 1f, 1920f, 1080f,
+                CameraState.Invalid.ViewProjectionMatrix),
+        };
+        var audio = new AudioService(sim);
+
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/fail-return.ogg", 0f, 0f, 0f, volume: 0.8f, maxDistance: 500f, loop: true);
+        Assert.True(ch.Value > 0);
+
+        int attempt = 0;
+        sim.OnTrySetAudioVolume = (_, _) => Interlocked.Increment(ref attempt) != 1;
+
+        audio.SetChannelPosition(ch, 250f, 0f, 0f, maxDistance: 500f);
+        Assert.Equal(1, attempt);
+
+        FieldInfo? spatialField = typeof(AudioService).GetField("_spatialChannels", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(spatialField);
+        var spatialDict = (System.Collections.IDictionary)spatialField!.GetValue(audio)!;
+        object? stateAfterFail = spatialDict[ch.Value];
+        Assert.NotNull(stateAfterFail);
+        float lastAppliedAfterFail = (float)stateAfterFail!.GetType().GetProperty("LastAppliedVolume")!.GetValue(stateAfterFail)!;
+        Assert.True(float.IsNaN(lastAppliedAfterFail));
+
+        audio.TickSpatialChannels();
+        Assert.Equal(2, attempt);
+        object? stateAfterRetry = spatialDict[ch.Value];
+        Assert.NotNull(stateAfterRetry);
+        float lastAppliedAfterRetry = (float)stateAfterRetry!.GetType().GetProperty("LastAppliedVolume")!.GetValue(stateAfterRetry)!;
+        Assert.Equal(0.4f, lastAppliedAfterRetry, 4);
+    }
+
+    private static NmStatus s_mockAudioSetVolumeStatus = NmStatus.Ok;
+    private static int s_mockAudioSetVolumeCalls;
+    private static float s_mockAudioSetVolumeLast;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static NmStatus MockAudioSetVolume(int channelHandle, float volume)
+    {
+        s_mockAudioSetVolumeCalls++;
+        s_mockAudioSetVolumeLast = volume;
+        return s_mockAudioSetVolumeStatus;
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridge_TrySetAudioVolume_ChecksNmStatusAndNullSlot()
+    {
+        s_mockAudioSetVolumeCalls = 0;
+        s_mockAudioSetVolumeLast = -1f;
+        s_mockAudioSetVolumeStatus = NmStatus.ErrInvalidArg;
+
+        NmAbiTable table = default;
+        table.StructSize = (uint)sizeof(NmAbiTable);
+        table.AbiVersion = NativeShimConstants.AbiVersion;
+        table.AudioSetVolume = &MockAudioSetVolume;
+        var bridge = new NativeShimBridge((nint)(&table));
+
+        Assert.False(bridge.TrySetAudioVolume(42, 0.5f));
+        Assert.Equal(1, s_mockAudioSetVolumeCalls);
+        Assert.Equal(0.5f, s_mockAudioSetVolumeLast, 4);
+
+        s_mockAudioSetVolumeStatus = NmStatus.Ok;
+        Assert.True(bridge.TrySetAudioVolume(42, float.NaN));
+        Assert.Equal(0f, s_mockAudioSetVolumeLast);
+        Assert.True(bridge.TrySetAudioVolume(42, float.PositiveInfinity));
+        Assert.Equal(0f, s_mockAudioSetVolumeLast);
+
+        // Failed PlayAudio must return 0 (never a colliding synthetic ID).
+        Assert.Equal(0, bridge.PlayAudio("Audio/Mods/Test/nope.ogg", isFmodEvent: false, volume: 0.5f, loop: false));
+
+        Assert.False(bridge.TrySetAudioVolume(0, 0.5f));
+        Assert.Equal(3, s_mockAudioSetVolumeCalls);
+
+        table.AudioSetVolume = null;
+        Assert.False(bridge.TrySetAudioVolume(42, 0.5f));
+        Assert.Equal(3, s_mockAudioSetVolumeCalls);
+
+        table.AudioSetVolume = &MockAudioSetVolume;
+        table.AudioPlayOgg3d = &MockAudioPlayOgg3d;
+        s_mockAudio3dCalls = 0;
+
+        // Missing AudioStop slot must fail closed instead of reporting successful cleanup.
+        Assert.False(bridge.TryStopAudio(42));
+
+        // Positive finite control must reach native PlayAudioOgg3d.
+        Assert.Equal(42, bridge.PlayAudio3d("Audio/Mods/Test/a.ogg", 0f, 0f, 0f, 0.5f, 10f, 500f, false));
+        Assert.Equal(1, s_mockAudio3dCalls);
+
+        // Nonfinite volume must be rejected by PlayAudio3d with zero additional native calls.
+        Assert.Equal(0, bridge.PlayAudio3d("Audio/Mods/Test/a.ogg", 0f, 0f, 0f, float.NaN, 10f, 500f, false));
+        Assert.Equal(0, bridge.PlayAudio3d("Audio/Mods/Test/a.ogg", 0f, 0f, 0f, float.PositiveInfinity, 10f, 500f, false));
+        Assert.Equal(0, bridge.PlayAudio3d("Audio/Mods/Test/a.ogg", 0f, 0f, 0f, float.NegativeInfinity, 10f, 500f, false));
+        Assert.Equal(1, s_mockAudio3dCalls);
+
+        bridge.Dispose();
+        Assert.False(bridge.TrySetAudioVolume(42, 0.5f));
+        Assert.False(bridge.IsAudioPlaying(42));
+        Assert.False(bridge.TryQueryAudioPlaying(42, out _));
+        Assert.False(bridge.TryStopAudio(42));
+        Assert.Equal(0, bridge.PlayAudio3d("Audio/Mods/Test/a.ogg", 0f, 0f, 0f, 0.5f, 10f, 500f, false));
+        Assert.False(bridge.SetAudioChannel3d(42, 0f, 0f, 0f, 10f, 500f));
+        Assert.False(bridge.SetAudioListener3d(0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, -1f));
+        Assert.Equal(3, s_mockAudioSetVolumeCalls);
+        Assert.Equal(1, s_mockAudio3dCalls);
+    }
+
+    [Fact]
+    public async Task AudioService_SupersededStop_DoesNotDeactivateOrBlockRecycledChannel()
+    {
+        var sim = new SimulatedNativeBridge();
+        var audio = new AudioService(sim);
+        int ch1 = audio.PlaySoundFile("Audio/Mods/Test/old.ogg", 0.6f, loop: true);
+
+        using var oldStopEntered = new ManualResetEventSlim(false);
+        using var allowOldStopProceed = new ManualResetEventSlim(false);
+        int stopCalls = 0;
+        sim.OnBeforeStopAudio = handle =>
+        {
+            if (handle == ch1 && Interlocked.Increment(ref stopCalls) == 1)
+            {
+                oldStopEntered.Set();
+                Assert.True(allowOldStopProceed.Wait(TimeSpan.FromSeconds(5)));
+            }
+        };
+
+        Task oldStop = Task.Run(() => audio.StopChannel(ch1));
+        Assert.True(oldStopEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        System.Reflection.FieldInfo? nextChField = typeof(SimulatedNativeBridge).GetField(
+            "_nextAudioChannel",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        nextChField!.SetValue(sim, ch1);
+
+        int ch2 = audio.PlaySoundFile("Audio/Mods/Test/new.ogg", 0.2f, loop: true);
+        Assert.Equal(ch1, ch2);
+
+        // Replacement channel updates must NOT be blocked by the superseded in-flight stop.
+        audio.SetChannelVolume(ch2, 0.85f);
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch2, out _, out _, out float volAfterUpdate, out _, out bool activeBefore));
+        Assert.True(activeBefore);
+        Assert.Equal(0.85f, volAfterUpdate, 4);
+
+        // Delayed old stop completing must NOT deactivate the replacement generation.
+        allowOldStopProceed.Set();
+        await oldStop.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch2, out _, out _, out float volAfterOldStop, out _, out bool activeAfter));
+        Assert.True(activeAfter);
+        Assert.Equal(0.85f, volAfterOldStop, 4);
+    }
+
+    [Fact]
+    public void AudioService_RecycledOrdinary2dChannel_FailedRepairRetriesOnTick()
+    {
+        var sim = new SimulatedNativeBridge();
+        var audio = new AudioService(sim);
+        int ch = audio.PlaySoundFile("Audio/Mods/Test/retry2d.ogg", 0.2f, loop: true);
+        int failCount = 1;
+        sim.OnBeforeSetAudioVolume = (handle, vol) =>
+        {
+            if (handle == ch && MathF.Abs(vol - 0.9f) < 1e-4f && failCount-- > 0)
+            {
+                throw new InvalidOperationException("transient volume failure");
+            }
+        };
+
+        Assert.Throws<InvalidOperationException>(() => audio.SetChannelVolume(ch, 0.9f));
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch, out _, out _, out float volBeforeTick, out _, out _));
+        Assert.Equal(0.2f, volBeforeTick, 4);
+
+        audio.TickSpatialChannels();
+        Assert.True(sim.TryGetSimulatedAudioChannel(ch, out _, out _, out float volAfterTick, out _, out _));
+        Assert.Equal(0.9f, volAfterTick, 4);
+    }
+
+    [Fact]
+    public void AudioService_PushNativeListener3d_FailureInvalidatesCacheForSubsequentTick()
+    {
+        var sim = new SimulatedNativeBridge();
+        var wrapper = new UnsupportedQueryAudioBridge(sim) { EnableQuery = true };
+        static CameraState Cam(float x) =>
+            new(true, new WorldPosition3D(x, -100f, 100f), new WorldPosition3D(x, 0f, 0f), 1f, -1f, 1f, 1f, 1920f, 1080f, CameraState.Invalid.ViewProjectionMatrix);
+
+        sim.SimulatedCameraState = Cam(0f);
+        var audio = new AudioService(wrapper);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/l3d.ogg", 50f, 0f, 0f, 0.8f, 500f, loop: true);
+        Assert.True(ch.IsValid);
+        Assert.True(audio.HasLastListenerForTests);
+        int callsAfterInit = sim.SetAudioListener3dCalls;
+
+        // Fail update to listener B, then return camera to A: cache MUST be invalidated so A is re-sent.
+        wrapper.FailListener = true;
+        sim.SimulatedCameraState = Cam(100f);
+        audio.TickSpatialChannels();
+        Assert.False(audio.HasLastListenerForTests);
+
+        wrapper.FailListener = false;
+        sim.SimulatedCameraState = Cam(0f);
+        audio.TickSpatialChannels();
+        Assert.True(audio.HasLastListenerForTests);
+        Assert.True(sim.SetAudioListener3dCalls > callsAfterInit);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AudioService_LatePlayCannotReplaceOrReviveANewerInstance(bool stopReplacement)
+    {
+        var sim = new SimulatedNativeBridge();
+        var wrapper = new UnsupportedQueryAudioBridge(sim) { UseTokens = true };
+        var audio = new AudioService(wrapper);
+        int replacement = 0;
+        wrapper.OnReturningPlay = handle =>
+        {
+            wrapper.OnReturningPlay = null;
+            typeof(SimulatedNativeBridge).GetField("_nextAudioChannel",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(sim, handle);
+            replacement = audio.PlayEvent("event:/Mods/replacement", 0.7f);
+            Assert.Equal(handle, replacement);
+            if (stopReplacement)
+            {
+                audio.StopChannel(replacement);
+            }
+        };
+
+        Assert.Equal(0, audio.PlaySoundFile("Audio/Mods/Test/late.ogg"));
+        Assert.Equal(stopReplacement ? 0 : 1, audio.ActiveChannelCount);
+        Assert.Equal(!stopReplacement, sim.IsAudioPlaying(replacement));
+        if (!stopReplacement)
+        {
+            audio.StopChannel(replacement);
+            Assert.False(sim.IsAudioPlaying(replacement));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AudioService_ModUnload_RetriesFailedLoopStop(bool explicitStopFirst)
+    {
+        var sim = new SimulatedNativeBridge();
+        var bridge = new UnsupportedQueryAudioBridge(sim) { FailStop = true };
+        var audio = new AudioService(bridge);
+        using var mod = new ScopedGameServices.TrackedAudioService(audio);
+        int handle = mod.PlaySoundAtPosition("Audio/Mods/Test/loop.ogg", 0, 0, 0, 0.8f, loop: true).Value;
+        Assert.True(sim.IsAudioPlaying(handle));
+        if (explicitStopFirst)
+        {
+            Assert.Throws<InvalidOperationException>(() => mod.StopChannel(handle));
+            Assert.Equal(1, audio.SpatialChannelCount);
+            bridge.FailStop = false;
+        }
+
+        mod.Dispose();
+        Assert.Equal(0, audio.ActiveChannelCount);
+        Assert.Equal(0, audio.SpatialChannelCount);
+        Assert.Equal(!explicitStopFirst, sim.IsAudioPlaying(handle));
+        bridge.FailStop = false;
+        audio.TickSpatialChannels();
+        Assert.False(sim.IsAudioPlaying(handle));
+        audio.TickSpatialChannels();
+        Assert.Equal(2, bridge.StopCalls);
+    }
+
+    [Fact]
+    public void AudioService_ModUnload_DuringStopCannotRestoreOrStopReplacement()
+    {
+        var sim = new SimulatedNativeBridge();
+        var audio = new AudioService(sim);
+        using var mod = new ScopedGameServices.TrackedAudioService(audio);
+        int handle = mod.PlaySoundFile("Audio/Mods/Test/old.ogg", 0.8f, loop: true);
+        sim.OnBeforeStopAudio = _ =>
+        {
+            mod.Dispose();
+            throw new InvalidOperationException("stop failed during unload");
+        };
+        Assert.Throws<InvalidOperationException>(() => mod.StopChannel(handle));
+        Assert.Equal(0, audio.ActiveChannelCount);
+        sim.OnBeforeStopAudio = null;
+        typeof(SimulatedNativeBridge).GetField("_nextAudioChannel", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(sim, handle);
+        using var next = new ScopedGameServices.TrackedAudioService(audio);
+        Assert.Equal(handle, next.PlayEvent("event:/Mods/replacement"));
+        mod.SetChannelVolume(handle, 0);
+        mod.SetChannelPosition(new AudioChannelHandle(handle), 100, 200, 300);
+        mod.StopChannel(handle);
+        audio.TickSpatialChannels();
+        Assert.Equal(0, audio.SpatialChannelCount);
+        Assert.True(sim.TryGetSimulatedAudioChannel(handle, out _, out _, out float volume, out _, out bool playing));
+        Assert.True(playing);
+        Assert.Equal(1f, volume);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AudioService_ModUnload_DuringPlayRetiresLatePublication(bool failAfterReplacement)
+    {
+        var sim = new SimulatedNativeBridge();
+        var bridge = new UnsupportedQueryAudioBridge(sim) { UseTokens = true, FailStop = failAfterReplacement };
+        var audio = new AudioService(bridge);
+        using var mod = new ScopedGameServices.TrackedAudioService(audio);
+        AudioService? replacement = null;
+        int late = 0;
+        bridge.OnReturningPlay = handle =>
+        {
+            late = handle;
+            mod.Dispose();
+            if (failAfterReplacement) replacement = new AudioService(bridge, audio);
+        };
+
+        Assert.Equal(0, mod.PlaySoundFile("Audio/Mods/Test/late.ogg", 0.8f, loop: true));
+        Assert.True(late > 0);
+        if (failAfterReplacement)
+        {
+            Assert.True(sim.IsAudioPlaying(late));
+            bridge.FailStop = false;
+            replacement!.TickSpatialChannels();
+        }
+        Assert.False(sim.IsAudioPlaying(late));
+        Assert.Equal(0, audio.ActiveChannelCount);
+        Assert.Equal(0, mod.PlayEvent("event:/Mods/after-unload"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SimulatedAudio_DisposeBeforePublicationRejectsPlayback(bool spatial)
+    {
+        using var sim = new SimulatedNativeBridge();
+        var gate = (Lock)typeof(SimulatedNativeBridge).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sim)!;
+        int handle = -1;
+        long token = -1;
+        var play = new Thread(() => handle = spatial
+            ? sim.PlayAudio3dWithToken("loop.ogg", 0, 0, 0, 1, 10, 200, true, out token)
+            : sim.PlayAudioWithToken("loop.ogg", false, 1, true, out token));
+        lock (gate)
+        {
+            play.Start();
+            Assert.True(SpinWait.SpinUntil(() => play.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(5)));
+            sim.Dispose();
+        }
+        Assert.True(play.Join(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, handle);
+        Assert.Equal(0, token);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void SimulatedAudio_InvalidHandleRejectsStopAndQuery(int handle)
+    {
+        using var sim = new SimulatedNativeBridge();
+        Assert.False(sim.TryStopAudio(handle));
+        Assert.False(sim.TryQueryAudioPlaying(handle, out bool playing));
+        Assert.False(playing);
+    }
+
+    [Fact]
+    public void SimulatedAudio_StopAfterDisposalPreservesChannel()
+    {
+        var sim = new SimulatedNativeBridge();
+        int handle = sim.PlayAudio3d("Audio/Mods/Test/loop.ogg", 0, 0, 0, 0.8f, 10, 200, true);
+        sim.OnBeforeStopAudio = _ => sim.Dispose();
+        Assert.False(sim.TryStopAudio(handle));
+        Assert.True(sim.IsSimulatedAudioChannel3d(handle));
+        Assert.True(sim.TryGetSimulatedAudioChannel(handle, out _, out _, out _, out _, out bool active));
+        Assert.True(active);
+    }
+
+    private sealed class UnsupportedQueryAudioBridge(SimulatedNativeBridge inner) : INativeBridge
+    {
+        public bool UseTokens { get; init; }
+        public Action<int>? OnReturningPlay { get; set; }
+        public int PlayAudioWithToken(string pathOrEvent, bool isFmodEvent, float volume, bool loop, out long channelToken)
+        {
+            int handle = inner.PlayAudioWithToken(pathOrEvent, isFmodEvent, volume, loop, out channelToken);
+            if (!UseTokens) channelToken = 0;
+            OnReturningPlay?.Invoke(handle);
+            return handle;
+        }
+        public bool FailStop { get; set; }
+        public int StopCalls { get; private set; }
+        public bool TryStopAudio(int channelHandle, long expectedToken)
+        {
+            StopCalls++;
+            return !FailStop && inner.TryStopAudio(channelHandle, expectedToken);
+        }
+        public bool TrySetAudioVolume(int channelHandle, float volume, long expectedToken) =>
+            inner.TrySetAudioVolume(channelHandle, volume, expectedToken);
+        public bool EnableQuery { get; set; }
+        public bool FailListener { get; set; }
+        public bool SupportsAudioPlayingQuery => EnableQuery && inner.SupportsAudioPlayingQuery;
+        public bool IsAudioPlaying(int channelHandle) => EnableQuery && inner.IsAudioPlaying(channelHandle);
+        public bool TryQueryAudioPlaying(int channelHandle, out bool isPlaying)
+        {
+            if (!EnableQuery)
+            {
+                isPlaying = false;
+                return false;
+            }
+
+            return inner.TryQueryAudioPlaying(channelHandle, out isPlaying);
+        }
+        public int PlayAudio3d(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop = false) =>
+            inner.PlayAudio3d(virtualOrDiskPath, x, y, z, volume, minDistance, maxDistance, loop);
+        public bool SetAudioChannel3d(int channelHandle, float x, float y, float z, float minDistance, float maxDistance) =>
+            inner.SetAudioChannel3d(channelHandle, x, y, z, minDistance, maxDistance);
+        public bool SetAudioListener3d(float posX, float posY, float posZ, float fwdX, float fwdY, float fwdZ, float upX, float upY, float upZ) =>
+            !FailListener && inner.SetAudioListener3d(posX, posY, posZ, fwdX, fwdY, fwdZ, upX, upY, upZ);
+        public ClientBuildId DetectedBuild => inner.DetectedBuild;
+        public string BuildVersion => inner.BuildVersion;
+        public string? ExecutableSha256 => inner.ExecutableSha256;
+        public nint ImageBase => inner.ImageBase;
+        public bool IsOnGameThread => inner.IsOnGameThread;
+        public IReadOnlyCollection<AddressEntry> EnumerateSymbols() => inner.EnumerateSymbols();
+        public bool ResolveSymbol(string name, out ulong rva, out nint address) => inner.ResolveSymbol(name, out rva, out address);
+        public bool VerifyExpectedBytes(nint address, string expectedBytesHex) => inner.VerifyExpectedBytes(address, expectedBytesHex);
+        public ulong InstallInlineHook(string symbolName, nint detourTarget, out nint trampoline) => inner.InstallInlineHook(symbolName, detourTarget, out trampoline);
+        public ulong InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot) => inner.InstallVtableHook(vtableAddress, slotIndex, detourTarget, out originalSlot);
+        public bool RemoveHook(ulong hookHandle) => inner.RemoveHook(hookHandle);
+        public void ReadMemory(nint address, Span<byte> destination) => inner.ReadMemory(address, destination);
+        public void WriteMemory(nint address, ReadOnlySpan<byte> data) => inner.WriteMemory(address, data);
+        public nint InvokeNative(string symbolName, ReadOnlySpan<nint> args) => inner.InvokeNative(symbolName, args);
+        public IDisposable RegisterFrameCallback(Action<float> onFrame) => inner.RegisterFrameCallback(onFrame);
+        public bool EnqueueGameThread(Action action) => inner.EnqueueGameThread(action);
+        public int DrainGameThreadQueue(float deltaSeconds = 0f, int maxItems = 256) => inner.DrainGameThreadQueue(deltaSeconds, maxItems);
+        public IDisposable RegisterFileOverlayResolver(Func<string, byte[]?> resolver) => inner.RegisterFileOverlayResolver(resolver);
+        public byte[]? ReadStockGameFile(string virtualPath) => inner.ReadStockGameFile(virtualPath);
+        public void InvalidateCachedAsset(string virtualPath) => inner.InvalidateCachedAsset(virtualPath);
+        public IDisposable RegisterRulesetReceiver(byte rulesetId, Action<ReadOnlyMemory<byte>> onPayload) => inner.RegisterRulesetReceiver(rulesetId, onPayload);
+        public void SendRulesetPacket(byte rulesetId, ReadOnlySpan<byte> payload) => inner.SendRulesetPacket(rulesetId, payload);
+        public IDisposable RegisterChatInterceptor(Func<string, string, bool> onIncomingChat) => inner.RegisterChatInterceptor(onIncomingChat);
+        public void SendChatLine(string text) => inner.SendChatLine(text);
+        public IDisposable RegisterRawOpcodeReceiver(ushort opcode, Action<ReadOnlyMemory<byte>> onPayload) => inner.RegisterRawOpcodeReceiver(opcode, onPayload);
+        public void SendRawPacket(ushort opcode, ReadOnlySpan<byte> payload) => inner.SendRawPacket(opcode, payload);
+        public GealInvocationResult InvokeGeal(uint objectId, string entryName, bool isEvent, ReadOnlySpan<GealValue> args) => inner.InvokeGeal(objectId, entryName, isEvent, args);
+        public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume) => inner.PlayAudio(pathOrEvent, isFmodEvent, volume);
+        public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop) => inner.PlayAudio(pathOrEvent, isFmodEvent, volume, loop);
+        public void SetAudioVolume(int channelHandle, float volume) => inner.SetAudioVolume(channelHandle, volume);
+        public void StopAudio(int channelHandle) => inner.StopAudio(channelHandle);
+        public CameraState GetCameraState() => inner.GetCameraState();
+        public int ReadStat(string statKey, int defaultValue) => inner.ReadStat(statKey, defaultValue);
+        public void WriteLocalStat(string statKey, int value) => inner.WriteLocalStat(statKey, value);
+        public IReadOnlyCollection<WorldObjectInfo> GetWorldObjects() => inner.GetWorldObjects();
+        public uint SpawnClientObject(string metadataPath, float x, float y, float z) => inner.SpawnClientObject(metadataPath, x, y, z);
+        public bool RemoveClientObject(uint objectId) => inner.RemoveClientObject(objectId);
+        public void PlayEffect(uint targetObjectId, string effectPath) => inner.PlayEffect(targetObjectId, effectPath);
+        public void Dispose() => inner.Dispose();
+    }
+
+    [Fact]
+    public void AudioService_TickSpatialChannels_UnsupportedLegacyBridge_DoesNotPruneSpatialChannel()
+    {
+        var sim = new SimulatedNativeBridge { FailPlayAudio3d = true };
+        var legacy = new UnsupportedQueryAudioBridge(sim);
+        var audio = new AudioService(legacy);
+        AudioChannelHandle ch = audio.PlaySoundAtPosition("Audio/Mods/Test/sp.ogg", 10f, 0f, 0f, 0.8f, 500f, loop: true);
+        Assert.True(ch.IsValid);
+        audio.TickSpatialChannels();
+        Assert.Equal(1, audio.SpatialChannelCount);
     }
 }

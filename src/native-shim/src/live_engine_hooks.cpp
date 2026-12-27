@@ -5,6 +5,7 @@
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "overlay_and_channels.hpp"
 #include "phase6_services.hpp"
 #include "shim_logger.hpp"
@@ -501,8 +502,9 @@ bool resolve_hash_if_overlay_candidate(
 // --- Route A FileSystem Detours ---
 
 uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
+    ActiveWork work;
     auto orig = g_orig_fs_exists.load();
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     if (ov && path && path->ptr && path->len > 0 && path->len < 4096) {
         LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
@@ -536,8 +538,9 @@ uint8_t NM_CALL detour_fs_exists(void* fs, const WStringView* path) {
 }
 
 uint64_t NM_CALL detour_fs_size(void* fs, const uint64_t* path_hash) {
+    ActiveWork work;
     auto orig = g_orig_fs_size.load();
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     if (ov && path_hash) {
         LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
@@ -566,8 +569,9 @@ uint64_t NM_CALL detour_fs_read_range(
     uint64_t        offset,
     uint64_t        count,
     void*           dst_buf) {
+    ActiveWork work;
     auto orig = g_orig_fs_read_range.load();
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     if (ov && path_hash) {
         LiveEngineHooks::wait_for_startup_overlays();
         auto idx_guard = ov->acquire_index();
@@ -614,11 +618,13 @@ uint64_t NM_CALL detour_fs_read_range(
 
 FsReadResult* serve_whole_file_common(
     const char*     hook_name,
-    FsReadWholeFn   orig,
+    const HookOriginal<FsReadWholeFn>& original,
     void*           fs,
     FsReadResult*   out,
     const uint64_t* path_hash) {
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    ActiveWork work;
+    auto orig = original.load();
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     auto* alloc = g_live_alloc.load(std::memory_order_acquire);
     if (ov && alloc && out && path_hash) {
         LiveEngineHooks::wait_for_startup_overlays();
@@ -660,17 +666,19 @@ FsReadResult* serve_whole_file_common(
 }
 
 FsReadResult* NM_CALL detour_fs_read_whole(void* fs, FsReadResult* out, const uint64_t* path_hash) {
-    return serve_whole_file_common("read_whole", g_orig_fs_read_whole.load(), fs, out, path_hash);
+    return serve_whole_file_common("read_whole", g_orig_fs_read_whole, fs, out, path_hash);
 }
 
 FsReadResult* NM_CALL detour_fs_read_v5(void* fs, FsReadResult* out, const uint64_t* path_hash) {
-    return serve_whole_file_common("read_v5", g_orig_fs_read_v5.load(), fs, out, path_hash);
+    return serve_whole_file_common("read_v5", g_orig_fs_read_v5, fs, out, path_hash);
 }
 
 // --- UI Control::Load Root Observer Detour ---
 
 void NM_CALL detour_ui_control_load(void* control, const void* wstring_path) {
-    if (control) {
+    ActiveWork work;
+    auto orig = g_orig_ui_control_load.load();
+    if (work.admitted() && control) {
         // Runs for every Control::Load (hundreds per area load): an uncached VirtualQuery per hop
         // cost 0.3-0.6 ms each, so walk with the cached check inside the exception wall instead.
         struct WalkCtx { void* cur; size_t parent_off; void* root; } ctx{control,
@@ -698,7 +706,6 @@ void NM_CALL detour_ui_control_load(void* control, const void* wstring_path) {
             }
         }
     }
-    auto orig = g_orig_ui_control_load.load();
     if (orig) {
         orig(control, wstring_path);
     }
@@ -707,7 +714,9 @@ void NM_CALL detour_ui_control_load(void* control, const void* wstring_path) {
 // --- Chat S->C 0x17 Interceptor Detour ---
 
 void NM_CALL detour_chat_panel_listener(void* panel, void* message) {
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    ActiveWork work;
+    auto orig = g_orig_chat_listener.load();
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     if (ov && message) {
         const nm_build_id_t bid = g_live_build_id.load(std::memory_order_acquire);
         const size_t sender_off = resolve_offset_or(bid, "network.chat_message.sender", 0x00u);
@@ -722,7 +731,6 @@ void NM_CALL detour_chat_panel_listener(void* panel, void* message) {
             }
         }
     }
-    auto orig = g_orig_chat_listener.load();
     if (orig) {
         orig(panel, message);
     }
@@ -733,7 +741,8 @@ void NM_CALL detour_chat_panel_listener(void* panel, void* message) {
 void* NM_CALL nm_handler_group_dtor(void* self, uint64_t /*flags*/) { return self; }
 
 uint8_t NM_CALL nm_handler_group_on_message(void* /*self*/, uint16_t opcode, void* stream) {
-    if (opcode < NM_OPCODE_RESERVED_MIN) {
+    ActiveWork work;
+    if (!work.admitted() || opcode < NM_OPCODE_RESERVED_MIN) {
         return 0;
     }
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
@@ -755,6 +764,9 @@ struct NmMessageHandlerGroup {
 } g_nm_handler_group{g_nm_handler_group_vtable};
 
 uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
+    ActiveWork work;
+    auto orig = g_orig_message_pump.load();
+    if (!work.admitted()) return orig ? orig(pump, stream) : 0;
     if (pump && g_last_registered_pump.load(std::memory_order_acquire) != pump) {
         auto reg_fn = g_register_handler_group.load(std::memory_order_acquire);
         if (reg_fn) {
@@ -799,7 +811,6 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
         snap_ok = (ring_begin0 != nullptr && ring_end0 > ring_begin0);
     }
 
-    auto orig = g_orig_message_pump.load();
     const uint8_t ret = orig ? orig(pump, stream) : 0u;
 
     if (ret != 0u && snap_ok && stream && ptr_readable_cached(stream, 0x2A8u)) {
@@ -826,6 +837,9 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
 // --- Ruleset S->C 0x2c9 Filter Detour ---
 
 uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
+    ActiveWork work;
+    auto orig = g_orig_ruleset_s2c.load();
+    if (!work.admitted()) return orig ? orig(client, msg_ptr_ptr) : 0;
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     // Runs for every server message. The game hands the message in and keeps it alive for the call, so the cached
     // readable check is enough here.
@@ -851,7 +865,6 @@ uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
             }
         }
     }
-    auto orig = g_orig_ruleset_s2c.load();
     return orig ? orig(client, msg_ptr_ptr) : 0;
 }
 
@@ -862,6 +875,8 @@ struct UiClickHandlerRecord {
     void*                  control;
     nm_ui_event_callback_t cb;
     void*                  user_data;
+    // Stable across resubscriptions, unlike the caller's unsubscribe token.
+    const uint64_t         event_id = token;
 };
 
 struct UiWindowCacheKey {
@@ -881,7 +896,7 @@ struct UiWindowCacheKeyHash {
 
 std::mutex                                                      g_ui_handlers_mutex;
 uint64_t                                                        g_ui_next_token = 1;
-std::vector<UiClickHandlerRecord*>                              g_ui_handlers;
+std::unordered_map<uint64_t, UiClickHandlerRecord>              g_ui_handlers;
 std::unordered_map<uint64_t, UiClickHandlerRecord*>             g_ui_token_map;
 std::unordered_map<void*, UiClickHandlerRecord*>                g_ui_button_slots;
 std::unordered_map<void*, UiClickHandlerRecord*>                g_ui_checkbox_slots;
@@ -899,12 +914,25 @@ struct UiLoadedWindow {
 };
 std::unordered_map<UiWindowCacheKey, UiLoadedWindow, UiWindowCacheKeyHash> g_ui_loaded_windows;
 
+// Called with g_ui_handlers_mutex held. References survive map rehashes.
+// The native event list can outlive every record in this map, so it stores
+// only a monotonic ID. Never reset g_ui_next_token during host replacement.
+UiClickHandlerRecord* add_ui_handler_locked(void* control, nm_ui_event_callback_t cb, void* user_data) {
+    const uint64_t id = g_ui_next_token++;
+    return &g_ui_handlers.emplace(id, UiClickHandlerRecord{id, control, cb, user_data}).first->second;
+}
+
+std::atomic_ref<uint64_t> ui_event_id(void* entry) {
+    return std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(entry) + 8));
+}
+
 void NM_CALL detour_tb_text_changed(void* textbox) {
+    ActiveWork work;
     auto orig = g_orig_tb_text_changed.load();
     if (orig) {
         orig(textbox);
     }
-    if (!textbox) return;
+    if (!work.admitted() || !textbox) return;
     nm_ui_event_callback_t cb = nullptr;
     void* ud = nullptr;
     {
@@ -928,11 +956,12 @@ void NM_CALL detour_tb_text_changed(void* textbox) {
 }
 
 void NM_CALL detour_tb_key_down(void* textbox, void* input_event) {
+    ActiveWork work;
     auto orig = g_orig_tb_key_down.load();
     if (orig) {
         orig(textbox, input_event);
     }
-    if (!textbox || !input_event || !is_ptr_readable(input_event, 8)) return;
+    if (!work.admitted() || !textbox || !input_event || !is_ptr_readable(input_event, 8)) return;
     const auto* ev_bytes = static_cast<const uint8_t*>(input_event);
     const uint8_t event_kind = ev_bytes[0];
     uint32_t vk = 0;
@@ -998,9 +1027,9 @@ void* NM_CALL ui_event_destroy(void* self, uint64_t /*flags*/) { return self; }
 uint64_t NM_CALL ui_event_size(void* /*self*/) { return 0x10ull; }
 uint64_t NM_CALL ui_event_kind(void* /*self*/) { return 2ull; }
 void NM_CALL ui_event_invoke(void* entry_slot) {
-    if (!entry_slot) return;
-    auto* rec = *reinterpret_cast<UiClickHandlerRecord**>(static_cast<uint8_t*>(entry_slot) + 8);
-    if (!rec) return;
+    ActiveWork work;
+    if (!work.admitted() || !entry_slot) return;
+    const auto id = ui_event_id(entry_slot).load(std::memory_order_acquire);
 
     struct InvokeCtx {
         void*                  control;
@@ -1010,9 +1039,11 @@ void NM_CALL ui_event_invoke(void* entry_slot) {
 
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        ctx.control   = rec->control;
-        ctx.cb        = rec->cb;
-        ctx.user_data = rec->user_data;
+        auto it = g_ui_handlers.find(id);
+        if (it == g_ui_handlers.end()) return;
+        ctx.control   = it->second.control;
+        ctx.cb        = it->second.cb;
+        ctx.user_data = it->second.user_data;
     }
     if (!ctx.cb) return;
 
@@ -1032,35 +1063,57 @@ void* g_ui_event_vtable[4] = {
     reinterpret_cast<void*>(&ui_event_invoke),
 };
 
-// Whether a control's native event list still holds the record: a button or checkbox the game destroyed can leave its
-// address to a new one, which needs an entry of its own.
-bool ui_event_list_holds(void* event_key, const UiClickHandlerRecord* rec, uint64_t get_addr) {
-    struct Ctx { void* key; const UiClickHandlerRecord* rec; uint64_t get; } ctx{event_key, rec, get_addr};
-    auto fn = [](void* raw) -> int64_t {
-        auto* c = static_cast<Ctx*>(raw);
-        if (!ptr_readable_cached(c->key, sizeof(void*))) return 0;
-        using EventGetFn = void*(NM_CALL*)(void*, void*, uint8_t);
-        using StepFn     = uint64_t(NM_CALL*)(void*);
-        using ReleaseFn  = void(NM_CALL*)(void*);
-        void* shared[2] = {nullptr, nullptr}; // a std::shared_ptr: the list, its control block
-        reinterpret_cast<EventGetFn>(static_cast<uintptr_t>(c->get))(c->key, shared, 0);
-        int64_t held = 0;
-        if (auto* list = static_cast<uint8_t*>(shared[0])) {
-            auto* p = *reinterpret_cast<uint8_t**>(list + 8);
-            for (int n = 0; n < 64 && held == 0; ++n) {
-                void* vt = *reinterpret_cast<void**>(p);
-                if (!vt) break;
-                if (vt == static_cast<void*>(g_ui_event_vtable) && *reinterpret_cast<void**>(p + 8) == c->rec) held = 1;
-                p += reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1])(p);
-            }
-        }
-        if (auto* block = static_cast<uint8_t*>(shared[1])) {
+// event_list_get returns a temporary shared_ptr on both lookup and creation.
+// Keep it outside the guarded operation so early returns and faults release it too.
+struct UiEventListRef {
+    void* pair[2]{};
+
+    UiEventListRef() = default;
+    UiEventListRef(const UiEventListRef&) = delete;
+    UiEventListRef& operator=(const UiEventListRef&) = delete;
+    ~UiEventListRef() {
+        if (!pair[1]) return;
+        auto release = [](void* raw) -> int64_t {
+            using ReleaseFn = void(NM_CALL*)(void*);
+            auto* block = static_cast<uint8_t*>(raw);
             auto** vt = *reinterpret_cast<void***>(block);
             if (InterlockedDecrement(reinterpret_cast<volatile LONG*>(block + 8)) == 0) {
                 reinterpret_cast<ReleaseFn>(vt[0])(block);
                 if (InterlockedDecrement(reinterpret_cast<volatile LONG*>(block + 0xC)) == 0) {
                     reinterpret_cast<ReleaseFn>(vt[1])(block);
                 }
+            }
+            return 0;
+        };
+        nm_exception_info_t ex{};
+        (void)invoke_guarded(release, pair[1], nullptr, &ex);
+    }
+};
+
+// Whether a control's native event list still holds the record: a button or checkbox the game destroyed can leave its
+// address to a new one, which needs an entry of its own.
+bool ui_event_list_holds(void* event_key, const UiClickHandlerRecord* rec, uint64_t get_addr) {
+    struct Ctx {
+        void* key;
+        const UiClickHandlerRecord* rec;
+        uint64_t get;
+        UiEventListRef shared{};
+    } ctx{event_key, rec, get_addr};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!ptr_readable_cached(c->key, sizeof(void*))) return 0;
+        using EventGetFn = void*(NM_CALL*)(void*, void*, uint8_t);
+        using StepFn     = uint64_t(NM_CALL*)(void*);
+        reinterpret_cast<EventGetFn>(static_cast<uintptr_t>(c->get))(c->key, c->shared.pair, 0);
+        int64_t held = 0;
+        if (auto* list = static_cast<uint8_t*>(c->shared.pair[0])) {
+            auto* p = *reinterpret_cast<uint8_t**>(list + 8);
+            for (int n = 0; n < 64 && held == 0; ++n) {
+                void* vt = *reinterpret_cast<void**>(p);
+                if (!vt) break;
+                if (vt == static_cast<void*>(g_ui_event_vtable) &&
+                    ui_event_id(p).load(std::memory_order_acquire) == c->rec->event_id) held = 1;
+                p += reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1])(p);
             }
         }
         return held;
@@ -1405,7 +1458,8 @@ bool arm_live_hook(
     std::vector<nm_hook_handle_t>& handles,
     const char*                    sym_name,
     void*                          detour,
-    OrigSlot&                      orig_slot) {
+    OrigSlot&                      orig_slot,
+    HookEngine::ContinuationLifetime lifetime = HookEngine::ContinuationLifetime::Normal) {
     const EmbeddedSymbol* sym = find_symbol(build_id, sym_name);
     if (!sym || sym->rva == 0) return false;
     const uint64_t addr = image_base + sym->rva;
@@ -1413,7 +1467,7 @@ bool arm_live_hook(
 
     nm_hook_handle_t handle = NM_HOOK_INVALID;
     // The detour reads orig_slot; the engine stores the trampoline there before the hook goes live.
-    const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot.slot(), &handle);
+    const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot.slot(), &handle, nullptr, lifetime);
     if (st == NM_OK && orig_slot.load() != nullptr && handle != NM_HOOK_INVALID) {
         handles.push_back(handle);
         return true;
@@ -1426,6 +1480,16 @@ bool arm_live_hook(
 #endif // _WIN32
 
 } // namespace
+
+#if defined(_WIN32) && defined(NATIVEMODS_SHIM_STATIC)
+void query_overlay_for_tests(OverlayAndChannels& overlay) {
+    auto* previous = g_live_overlay.exchange(&overlay);
+    constexpr wchar_t path[] = L"Audio/Mods/fixture.ogg";
+    const WStringView view{path, std::size(path) - 1};
+    (void)detour_fs_exists(nullptr, &view);
+    g_live_overlay.store(previous);
+}
+#endif
 
 bool select_live_connection_ptrs(
     const void*                  app,
@@ -1763,12 +1827,14 @@ void LiveEngineHooks::install_filesystem_hooks(
         }
     }
 
+    // A late, unadmitted read still needs its original after removal.
+    constexpr auto lifetime = HookEngine::ContinuationLifetime::UntilUnload;
     // 1. Universal FileSystem Overlay hooks (Route A)
-    const bool ok_exists = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.exists_query",    reinterpret_cast<void*>(&detour_fs_exists),     g_orig_fs_exists);
-    const bool ok_size   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.size_query",      reinterpret_cast<void*>(&detour_fs_size),       g_orig_fs_size);
-    const bool ok_range  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_2",  reinterpret_cast<void*>(&detour_fs_read_range), g_orig_fs_read_range);
-    const bool ok_whole  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_whole_file", reinterpret_cast<void*>(&detour_fs_read_whole), g_orig_fs_read_whole);
-    const bool ok_v5     = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_5",  reinterpret_cast<void*>(&detour_fs_read_v5),    g_orig_fs_read_v5);
+    const bool ok_exists = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.exists_query",    reinterpret_cast<void*>(&detour_fs_exists),     g_orig_fs_exists, lifetime);
+    const bool ok_size   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.size_query",      reinterpret_cast<void*>(&detour_fs_size),       g_orig_fs_size, lifetime);
+    const bool ok_range  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_2",  reinterpret_cast<void*>(&detour_fs_read_range), g_orig_fs_read_range, lifetime);
+    const bool ok_whole  = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_whole_file", reinterpret_cast<void*>(&detour_fs_read_whole), g_orig_fs_read_whole, lifetime);
+    const bool ok_v5     = arm_live_hook(build_id, image_base, hooks, installed_handles_, "files.read_variant_5",  reinterpret_cast<void*>(&detour_fs_read_v5),    g_orig_fs_read_v5, lifetime);
     logger_logf("INFO", "[OVERLAY] Armed live FileSystem hooks (exists=%s size=%s read_range=%s read_whole=%s read_v5=%s hash_lookup=%s)",
                 ok_exists ? "OK" : "SKIP",
                 ok_size   ? "OK" : "SKIP",
@@ -1806,13 +1872,14 @@ void LiveEngineHooks::install_live_hooks(
 
     actions::install(build_id, image_base, hooks, installed_handles_);
 
+    // Rejected raw calls still need the original after registrations are removed.
+    constexpr auto lifetime = HookEngine::ContinuationLifetime::UntilUnload;
     // 2. UI root observer hook
-    const bool ok_ui = arm_live_hook(build_id, image_base, hooks, installed_handles_, "ui.control_load", reinterpret_cast<void*>(&detour_ui_control_load), g_orig_ui_control_load);
+    const bool ok_ui = arm_live_hook(build_id, image_base, hooks, installed_handles_, "ui.control_load", reinterpret_cast<void*>(&detour_ui_control_load), g_orig_ui_control_load, lifetime);
     logger_logf("INFO", "[UI] Armed Control::Load root observer (%s)", ok_ui ? "OK" : "SKIP");
 
-    // 3. Mod channel hooks (Chat S->C 0x17 + Ruleset S->C 0x2c9 + MessagePump 0x02FC+)
-    const bool ok_chat = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.chat_panel_listener", reinterpret_cast<void*>(&detour_chat_panel_listener), g_orig_chat_listener);
-    const bool ok_rs   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "rulesets.s2c_0x2c9_filter",   reinterpret_cast<void*>(&detour_ruleset_s2c_filter),  g_orig_ruleset_s2c);
+    const bool ok_chat = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.chat_panel_listener", reinterpret_cast<void*>(&detour_chat_panel_listener), g_orig_chat_listener, lifetime);
+    const bool ok_rs   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "rulesets.s2c_0x2c9_filter",   reinterpret_cast<void*>(&detour_ruleset_s2c_filter),  g_orig_ruleset_s2c, lifetime);
     const EmbeddedSymbol* reg_grp_sym = find_symbol(build_id, "network.register_handler_group");
     if (reg_grp_sym && reg_grp_sym->rva != 0 &&
         is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(image_base + reg_grp_sym->rva)), 16)) {
@@ -1820,7 +1887,7 @@ void LiveEngineHooks::install_live_hooks(
             reinterpret_cast<RegisterGroupFn>(static_cast<uintptr_t>(image_base + reg_grp_sym->rva)),
             std::memory_order_release);
     }
-    const bool ok_pump = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.message_pump", reinterpret_cast<void*>(&detour_network_message_pump), g_orig_message_pump);
+    const bool ok_pump = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.message_pump", reinterpret_cast<void*>(&detour_network_message_pump), g_orig_message_pump, lifetime);
     logger_logf("INFO", "[NET] Armed live channel hooks (chat_rx=%s ruleset_0x2c9=%s msg_pump=%s)",
                 ok_chat ? "OK" : "SKIP",
                 ok_rs   ? "OK" : "SKIP",
@@ -1832,36 +1899,43 @@ void LiveEngineHooks::install_live_hooks(
 #endif
 }
 
-void LiveEngineHooks::reset(HookEngine* hooks) {
-    filesystem_hooks_installed_ = false;
-    filesystem_hooks_armed_ = false;
+bool LiveEngineHooks::reset(HookEngine* hooks) {
     finish_startup_overlay_registration();
     actions::quiesce();
+    bool ok = true;
     if (hooks) {
-        for (nm_hook_handle_t h : installed_handles_) {
-            (void)hooks->remove(h);
-        }
+        if (!hooks->remove_registered(installed_handles_)) ok = false;
 #if defined(_WIN32)
-        if (g_tb_changed_vt_hook != NM_HOOK_INVALID) {
-            (void)hooks->remove(g_tb_changed_vt_hook);
-            g_tb_changed_vt_hook = NM_HOOK_INVALID;
-        }
-        if (g_tb_changed_vt_hook_alt != NM_HOOK_INVALID) {
-            (void)hooks->remove(g_tb_changed_vt_hook_alt);
-            g_tb_changed_vt_hook_alt = NM_HOOK_INVALID;
-        }
-        if (g_tb_submitted_vt_hook != NM_HOOK_INVALID) {
-            (void)hooks->remove(g_tb_submitted_vt_hook);
-            g_tb_submitted_vt_hook = NM_HOOK_INVALID;
-        }
-        if (g_tb_submitted_vt_hook_alt != NM_HOOK_INVALID) {
-            (void)hooks->remove(g_tb_submitted_vt_hook_alt);
-            g_tb_submitted_vt_hook_alt = NM_HOOK_INVALID;
-        }
+        auto remove_tb_hook = [&](nm_hook_handle_t& slot) {
+            if (slot != NM_HOOK_INVALID) {
+                const nm_status_t st = hooks->remove(slot);
+                if (st == NM_OK || st == NM_ERR_HOOK_NOT_FOUND) {
+                    slot = NM_HOOK_INVALID;
+                } else {
+                    ok = false;
+                }
+            }
+        };
+        remove_tb_hook(g_tb_changed_vt_hook);
+        remove_tb_hook(g_tb_changed_vt_hook_alt);
+        remove_tb_hook(g_tb_submitted_vt_hook);
+        remove_tb_hook(g_tb_submitted_vt_hook_alt);
+#endif
+    } else {
+        installed_handles_.clear();
+#if defined(_WIN32)
+        g_tb_changed_vt_hook = NM_HOOK_INVALID;
+        g_tb_changed_vt_hook_alt = NM_HOOK_INVALID;
+        g_tb_submitted_vt_hook = NM_HOOK_INVALID;
+        g_tb_submitted_vt_hook_alt = NM_HOOK_INVALID;
 #endif
     }
-    installed_handles_.clear();
-    actions::reset();
+    if (!ok) {
+        return false;
+    }
+    filesystem_hooks_installed_ = false;
+    filesystem_hooks_armed_ = false;
+    if (!actions::reset()) return false;
     hooks_ = nullptr;
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;
@@ -1878,18 +1952,8 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
     g_stat_misses.store(0, std::memory_order_relaxed);
     g_stat_serve_us.store(0, std::memory_order_relaxed);
     g_stat_logged_misses.store(0, std::memory_order_relaxed);
-    g_orig_fs_exists.reset();
-    g_orig_fs_size.reset();
-    g_orig_fs_read_range.reset();
-    g_orig_fs_read_whole.reset();
-    g_orig_fs_read_v5.reset();
-    g_orig_ui_control_load.reset();
-    g_orig_chat_listener.reset();
-    g_orig_ruleset_s2c.reset();
-    g_orig_message_pump.reset();
+    // Retained filesystem, UI and channel originals remain available to late callers.
     g_register_handler_group.store(nullptr, std::memory_order_release);
-    g_orig_tb_text_changed.reset();
-    g_orig_tb_key_down.reset();
     g_last_registered_pump.store(nullptr, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_pumps_mutex);
@@ -1911,13 +1975,6 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
     }
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        for (UiClickHandlerRecord* rec : g_ui_handlers) {
-            if (rec) {
-                rec->cb = nullptr;
-                rec->user_data = nullptr;
-                delete rec;
-            }
-        }
         g_ui_handlers.clear();
         g_ui_token_map.clear();
         g_ui_button_slots.clear();
@@ -1926,6 +1983,7 @@ void LiveEngineHooks::reset(HookEngine* hooks) {
         g_ui_tb_submitted_slots.clear();
     }
 #endif
+    return true;
 }
 
 nm_status_t LiveEngineHooks::send_live_chat_line(const char* text_utf8) {
@@ -2888,14 +2946,10 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
         }
     }
 
-    auto* rec = new UiClickHandlerRecord{};
+    UiClickHandlerRecord* rec;
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        rec->token = g_ui_next_token++;
-        rec->control = button_control;
-        rec->cb = cb;
-        rec->user_data = user_data;
-        g_ui_handlers.push_back(rec);
+        rec = add_ui_handler_locked(button_control, cb, user_data);
     }
 
     struct SubCtx {
@@ -2904,6 +2958,7 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
         uint64_t              get_addr;
         uint64_t              grow_addr;
         size_t                clicked_event_off;
+        UiEventListRef        shared{};
     } ctx{
         button_control,
         rec,
@@ -2922,9 +2977,8 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
         auto event_get  = reinterpret_cast<EventGetFn>(static_cast<uintptr_t>(c->get_addr));
         auto event_grow = reinterpret_cast<EventGrowFn>(static_cast<uintptr_t>(c->grow_addr));
 
-        void* shared[2] = {nullptr, nullptr};
-        event_get(static_cast<uint8_t*>(c->button) + c->clicked_event_off, shared, 1);
-        auto* list = static_cast<uint8_t*>(shared[0]);
+        event_get(static_cast<uint8_t*>(c->button) + c->clicked_event_off, c->shared.pair, 1);
+        auto* list = static_cast<uint8_t*>(c->shared.pair[0]);
         if (!list) return -1;
 
         auto* start = *reinterpret_cast<uint8_t**>(list + 8);
@@ -2932,6 +2986,11 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
         for (int n = 0; n < 64; ++n) {
             void* vt = *reinterpret_cast<void**>(p);
             if (!vt) break;
+            if (vt == static_cast<void*>(g_ui_event_vtable)) {
+                // A surviving control already has our entry from an earlier host.
+                ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
+                return 0;
+            }
             auto step_fn = reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1]);
             p += step_fn(p);
         }
@@ -2946,9 +3005,9 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
             start = moved;
         }
 
-        *reinterpret_cast<void**>(p)      = static_cast<void*>(g_ui_event_vtable);
-        *reinterpret_cast<void**>(p + 8)  = static_cast<void*>(c->rec);
+        ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
         *reinterpret_cast<void**>(p + 16) = nullptr;
+        *reinterpret_cast<void**>(p) = static_cast<void*>(g_ui_event_vtable);
         return 0;
     };
 
@@ -3352,7 +3411,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
                 129u,
                 reinterpret_cast<void*>(&detour_tb_text_changed),
                 g_orig_tb_text_changed.slot(),
-                &g_tb_changed_vt_hook);
+                &g_tb_changed_vt_hook, HookEngine::ContinuationLifetime::UntilUnload);
             if (hst != NM_OK) return hst;
             const uint64_t alt_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox_alt");
             if (alt_vt != 0 && alt_vt != main_vt && is_hookable_textbox_vtable(build_id_, image_base_, alt_vt)) {
@@ -3366,7 +3425,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
                         129u,
                         reinterpret_cast<void*>(&detour_tb_text_changed),
                         &alt_orig,
-                        &alt_hook);
+                        &alt_hook, HookEngine::ContinuationLifetime::UntilUnload);
                     if (ahst == NM_OK) g_tb_changed_vt_hook_alt = alt_hook;
                 }
             }
@@ -3382,8 +3441,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
             *out_token = it->second->token;
             return NM_OK;
         }
-        auto* rec = new UiClickHandlerRecord{g_ui_next_token++, textbox_control, cb, user_data};
-        g_ui_handlers.push_back(rec);
+        auto* rec = add_ui_handler_locked(textbox_control, cb, user_data);
         g_ui_tb_changed_slots[textbox_control] = rec;
         g_ui_token_map[rec->token] = rec;
         *out_token = rec->token;
@@ -3418,7 +3476,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
                 72u,
                 reinterpret_cast<void*>(&detour_tb_key_down),
                 g_orig_tb_key_down.slot(),
-                &g_tb_submitted_vt_hook);
+                &g_tb_submitted_vt_hook, HookEngine::ContinuationLifetime::UntilUnload);
             if (hst != NM_OK) return hst;
             const uint64_t alt_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox_alt");
             if (alt_vt != 0 && alt_vt != main_vt && is_hookable_textbox_vtable(build_id_, image_base_, alt_vt)) {
@@ -3432,7 +3490,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
                         72u,
                         reinterpret_cast<void*>(&detour_tb_key_down),
                         &alt_orig,
-                        &alt_hook);
+                        &alt_hook, HookEngine::ContinuationLifetime::UntilUnload);
                     if (ahst == NM_OK) g_tb_submitted_vt_hook_alt = alt_hook;
                 }
             }
@@ -3448,8 +3506,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
             *out_token = it->second->token;
             return NM_OK;
         }
-        auto* rec = new UiClickHandlerRecord{g_ui_next_token++, textbox_control, cb, user_data};
-        g_ui_handlers.push_back(rec);
+        auto* rec = add_ui_handler_locked(textbox_control, cb, user_data);
         g_ui_tb_submitted_slots[textbox_control] = rec;
         g_ui_token_map[rec->token] = rec;
         *out_token = rec->token;
@@ -3560,14 +3617,10 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
         }
     }
 
-    auto* rec = new UiClickHandlerRecord{};
+    UiClickHandlerRecord* rec;
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        rec->token = g_ui_next_token++;
-        rec->control = checkbox_control;
-        rec->cb = cb;
-        rec->user_data = user_data;
-        g_ui_handlers.push_back(rec);
+        rec = add_ui_handler_locked(checkbox_control, cb, user_data);
     }
 
     const size_t event_key_off = resolve_offset_or(build_id_, "ui.checkbox.event_key", 0x418u);
@@ -3577,6 +3630,7 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
         uint64_t              get_addr;
         uint64_t              grow_addr;
         size_t                event_key_off;
+        UiEventListRef        shared{};
     } ctx{checkbox_control, rec, image_base_ + sym_get->rva, image_base_ + sym_grow->rva, event_key_off};
 
     auto fn = [](void* raw) -> int64_t {
@@ -3589,9 +3643,8 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
         auto event_get  = reinterpret_cast<EventGetFn>(static_cast<uintptr_t>(c->get_addr));
         auto event_grow = reinterpret_cast<EventGrowFn>(static_cast<uintptr_t>(c->grow_addr));
 
-        void* shared[2] = {nullptr, nullptr};
-        event_get(static_cast<uint8_t*>(c->checkbox) + c->event_key_off, shared, 1);
-        auto* list = static_cast<uint8_t*>(shared[0]);
+        event_get(static_cast<uint8_t*>(c->checkbox) + c->event_key_off, c->shared.pair, 1);
+        auto* list = static_cast<uint8_t*>(c->shared.pair[0]);
         if (!list) return -1;
 
         auto* start = *reinterpret_cast<uint8_t**>(list + 8);
@@ -3599,6 +3652,11 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
         for (int n = 0; n < 64; ++n) {
             void* vt = *reinterpret_cast<void**>(p);
             if (!vt) break;
+            if (vt == static_cast<void*>(g_ui_event_vtable)) {
+                // A surviving control already has our entry from an earlier host.
+                ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
+                return 0;
+            }
             auto step_fn = reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1]);
             p += step_fn(p);
         }
@@ -3613,9 +3671,9 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
             start = moved;
         }
 
-        *reinterpret_cast<void**>(p)      = static_cast<void*>(g_ui_event_vtable);
-        *reinterpret_cast<void**>(p + 8)  = static_cast<void*>(c->rec);
+        ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
         *reinterpret_cast<void**>(p + 16) = nullptr;
+        *reinterpret_cast<void**>(p) = static_cast<void*>(g_ui_event_vtable);
         return 0;
     };
 

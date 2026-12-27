@@ -5,6 +5,21 @@ using LocalExile.Client.Sdk.Extend;
 
 namespace LocalExile.Client.Host.Services;
 
+// A fault-isolated initializer can return normally after the mod callback failed.
+internal interface IFaultIsolatedUiControl : ICustomUiControl
+{
+    bool TryInitialize(IUiControl hostControl);
+
+    void ICustomUiControl.OnInitialize(IUiControl hostControl) => TryInitialize(hostControl);
+
+    static bool Initialize(ICustomUiControl behavior, IUiControl hostControl)
+    {
+        if (behavior is IFaultIsolatedUiControl isolated) return isolated.TryInitialize(hostControl);
+        behavior.OnInitialize(hostControl);
+        return true;
+    }
+}
+
 internal sealed record CustomUiDrawableInstance(ICustomUiDrawable Drawable, UiControlNode HostNode);
 
 /// <summary>
@@ -13,12 +28,27 @@ internal sealed record CustomUiDrawableInstance(ICustomUiDrawable Drawable, UiCo
 /// </summary>
 public sealed class UiControlRegistry : IUiControlRegistry
 {
-    private sealed record LiveNativeCustomInstance(string ControlTypeName, UiControlNode HostNode, ICustomUiControl Behavior);
+    private enum NativeInstanceState { Initializing, Active, Failed }
+
+    private sealed record LiveNativeCustomInstance(
+        Registration Registration, nint Handle, UiControlNode HostNode, ICustomUiControl Behavior)
+    {
+        public NativeInstanceState State { get; set; } = NativeInstanceState.Initializing;
+    }
+
+    // A factory can unregister and re-register the very same delegate while it runs.
+    private sealed class Registration(Func<ICustomUiControl?> factory)
+        : CallbackRegistration<Func<ICustomUiControl?>>(factory)
+    {
+        public bool IsAttached { get; set; }
+        public Dictionary<nint, object> PendingCreations { get; } = [];
+    }
 
     private readonly Native.INativeBridge? _bridge;
-    private readonly Dictionary<string, (Func<ICustomUiControl> Factory, IDisposable NativeSub)> _factories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Registration> _factories = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, LiveNativeCustomInstance> _liveNativeInstances = [];
     private readonly Lock _gate = new();
+    private bool _shutdown;
 
     /// <summary>Creates a new <see cref="UiControlRegistry"/> optionally backed by <paramref name="bridge"/>.</summary>
     public UiControlRegistry(Native.INativeBridge? bridge = null)
@@ -32,10 +62,24 @@ public sealed class UiControlRegistry : IUiControlRegistry
         get { lock (_gate) { return [.. _factories.Keys]; } }
     }
 
-    /// <summary>Number of live native custom UI control instances currently tracked from <c>.ui</c> parser hooks.</summary>
+    /// <summary>
+    /// Number of initialized native custom UI controls currently tracked from <c>.ui</c> parser hooks.
+    /// </summary>
     public int LiveNativeInstanceCount
     {
-        get { lock (_gate) { return _liveNativeInstances.Count; } }
+        get
+        {
+            lock (_gate)
+            {
+                int count = 0;
+                foreach (LiveNativeCustomInstance instance in _liveNativeInstances.Values)
+                {
+                    if (instance.State == NativeInstanceState.Active) count++;
+                }
+
+                return count;
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -43,59 +87,95 @@ public sealed class UiControlRegistry : IUiControlRegistry
         Register(controlTypeName, static () => new TControl());
 
     /// <inheritdoc/>
-    public IDisposable Register(string controlTypeName, Func<ICustomUiControl> factory)
+    public IDisposable Register(string controlTypeName, Func<ICustomUiControl> factory) =>
+        RegisterFactory(controlTypeName, factory);
+
+    internal IDisposable RegisterFactory(string controlTypeName, Func<ICustomUiControl?> factory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(controlTypeName);
         ArgumentNullException.ThrowIfNull(factory);
 
         string trimmedName = controlTypeName.Trim();
-        IDisposable nativeSub = Native.NoopDisposable.Instance;
+        var registration = new Registration(factory);
         lock (_gate)
         {
-            if (_factories.ContainsKey(trimmedName))
+            ObjectDisposedException.ThrowIf(_shutdown, this);
+            if (!_factories.TryAdd(trimmedName, registration))
             {
                 throw new InvalidOperationException($"Custom UI control type '{trimmedName}' is already registered.");
             }
-
-            if (_bridge is not null)
-            {
-                nativeSub = _bridge.RegisterNativeCustomUiControlKind(
-                    trimmedName,
-                    handle => HandleNativeCreated(trimmedName, factory, handle),
-                    HandleNativePropertyChanged,
-                    HandleNativeDestroyed);
-            }
-
-            _factories[trimmedName] = (factory, nativeSub);
         }
 
-        return new Native.ActionDisposable(() =>
+        // Registration can synchronously create a control or shut the host down.
+        // Publish the reservation first and release any subscription that arrives late.
+        try
         {
-            IDisposable? toDispose = null;
-            LiveNativeCustomInstance[] orphaned;
+            registration.Attach(_bridge?.RegisterNativeCustomUiControlKind(
+                trimmedName,
+                handle => HandleNativeCreated(trimmedName, registration, handle),
+                (handle, key, value) => HandleNativePropertyChanged(registration, handle, key, value),
+                handle => HandleNativeDestroyed(registration, handle)) ?? Native.NoopDisposable.Instance);
             lock (_gate)
             {
-                if (_factories.TryGetValue(trimmedName, out var entry))
-                {
-                    toDispose = entry.NativeSub;
-                    _factories.Remove(trimmedName);
-                }
-
-                orphaned = [.. _liveNativeInstances.Values.Where(i => string.Equals(i.ControlTypeName, trimmedName, StringComparison.OrdinalIgnoreCase))];
-                foreach (LiveNativeCustomInstance inst in orphaned)
-                {
-                    _liveNativeInstances.Remove(inst.HostNode.NativeControlHandle);
-                }
+                ObjectDisposedException.ThrowIf(_shutdown, this);
+                registration.IsAttached = true;
             }
+        }
+        catch
+        {
+            Unregister(trimmedName, registration);
+            throw;
+        }
 
-            foreach (LiveNativeCustomInstance inst in orphaned)
-            {
-                try { inst.Behavior.OnDestroy(); }
-                catch { }
-            }
+        return new Native.ActionDisposable(() => Unregister(trimmedName, registration));
+    }
 
-            toDispose?.Dispose();
-        });
+    private void Unregister(string name, Registration registration)
+    {
+        IDisposable subscription;
+        LiveNativeCustomInstance[] orphaned;
+        lock (_gate)
+        {
+            if (_factories.GetValueOrDefault(name) != registration || registration.Target is null) return;
+            subscription = registration.Retire();
+            orphaned = [.. _liveNativeInstances.Values.Where(i => i.Registration == registration)];
+            foreach (var instance in orphaned) _liveNativeInstances.Remove(instance.Handle);
+        }
+
+        // Keep the name reserved until the bridge has released its callbacks.
+        // OnDestroy can then immediately register a replacement with that name.
+        try { subscription.Dispose(); }
+        finally
+        {
+            lock (_gate) { _factories.Remove(name); }
+            DestroyInstances(orphaned);
+        }
+    }
+
+    internal void Shutdown()
+    {
+        IDisposable[] subscriptions;
+        LiveNativeCustomInstance[] orphaned;
+        lock (_gate)
+        {
+            _shutdown = true;
+            subscriptions = [.. _factories.Values.Select(entry => entry.Retire())];
+            _factories.Clear();
+            orphaned = [.. _liveNativeInstances.Values];
+            _liveNativeInstances.Clear();
+        }
+
+        RegistrationCleanup.DisposeAll(subscriptions);
+        DestroyInstances(orphaned);
+    }
+
+    private static void DestroyInstances(LiveNativeCustomInstance[] instances)
+    {
+        foreach (LiveNativeCustomInstance inst in instances)
+        {
+            try { inst.HostNode.DestroyCustomBehavior(); }
+            catch { }
+        }
     }
 
     /// <inheritdoc/>
@@ -120,13 +200,21 @@ public sealed class UiControlRegistry : IUiControlRegistry
             return null;
         }
 
-        Func<ICustomUiControl>? factory;
+        string name = controlTypeName.Trim();
+        Registration? registration;
         lock (_gate)
         {
-            factory = _factories.TryGetValue(controlTypeName.Trim(), out var entry) ? entry.Factory : null;
+            // Only synchronous parser callbacks participate in attachment rollback.
+            // A managed window can outlive the failed registration.
+            if (!_factories.TryGetValue(name, out registration) || !registration.IsAttached) return null;
         }
 
-        return factory?.Invoke();
+        var instance = registration.Target?.Invoke();
+        lock (_gate)
+        {
+            return registration.Target is not null && _factories.GetValueOrDefault(name) == registration
+                ? instance : null;
+        }
     }
 
     internal void TickNativeInstances(float deltaSeconds)
@@ -144,6 +232,9 @@ public sealed class UiControlRegistry : IUiControlRegistry
 
         foreach (LiveNativeCustomInstance inst in snapshot)
         {
+            // An earlier callback can remove a control or shut down the runtime.
+            if (!CanDispatch(inst.HostNode)) continue;
+
             try { inst.Behavior.OnFrame(deltaSeconds); }
             catch { }
         }
@@ -162,7 +253,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
             List<CustomUiDrawableInstance>? drawables = null;
             foreach (LiveNativeCustomInstance inst in _liveNativeInstances.Values)
             {
-                if (inst.Behavior is ICustomUiDrawable drawable)
+                if (CanDispatchLocked(inst.HostNode) && inst.Behavior is ICustomUiDrawable drawable)
                 {
                     (drawables ??= []).Add(new CustomUiDrawableInstance(drawable, inst.HostNode));
                 }
@@ -172,51 +263,128 @@ public sealed class UiControlRegistry : IUiControlRegistry
         }
     }
 
-    private void HandleNativeCreated(string controlTypeName, Func<ICustomUiControl> factory, nint nativeHandle)
+    internal bool CanDispatch(UiControlNode node)
     {
-        if (nativeHandle == nint.Zero)
+        lock (_gate)
         {
-            return;
+            return CanDispatchLocked(node);
+        }
+    }
+
+    internal bool CanDeliverProperty(UiControlNode node)
+    {
+        lock (_gate)
+        {
+            return CanDeliverPropertyLocked(node);
+        }
+    }
+
+    private bool CanDispatchLocked(UiControlNode node)
+    {
+        if (_shutdown || node.IsDestroyed || node.IsCustomDestroyed ||
+            node.OwningWindow is { IsOpen: false })
+        {
+            return false;
         }
 
-        ICustomUiControl behavior;
+        return !node.IsNativeStockControl ||
+            _liveNativeInstances.GetValueOrDefault(node.NativeControlHandle) is
+                { State: NativeInstanceState.Active } inst &&
+            ReferenceEquals(inst.HostNode, node);
+    }
+
+    private bool CanDeliverPropertyLocked(UiControlNode node)
+    {
+        if (_shutdown || node.IsDestroyed || node.IsCustomDestroyed ||
+            node.OwningWindow is { IsOpen: false })
+        {
+            return false;
+        }
+
+        return !node.IsNativeStockControl ||
+            _liveNativeInstances.GetValueOrDefault(node.NativeControlHandle) is
+                { State: NativeInstanceState.Initializing or NativeInstanceState.Active } inst &&
+            ReferenceEquals(inst.HostNode, node);
+    }
+
+    private void HandleNativeCreated(string controlTypeName, Registration registration, nint nativeHandle)
+    {
+        if (nativeHandle == nint.Zero) return;
+
+        // Destruction can run inside the factory. A new creation can even
+        // reuse the same handle before the first factory returns.
+        object creation = new();
+        lock (_gate)
+        {
+            if (registration.Target is null || _liveNativeInstances.ContainsKey(nativeHandle)) return;
+            registration.PendingCreations[nativeHandle] = creation;
+        }
+
+        ICustomUiControl? behavior = null;
+        string id = string.Empty;
         try
         {
-            behavior = factory();
+            id = _bridge?.GetNativeUiId(nativeHandle) ?? string.Empty;
+            lock (_gate)
+            {
+                if (registration.PendingCreations.GetValueOrDefault(nativeHandle) != creation) return;
+            }
+            behavior = registration.Target?.Invoke();
         }
-        catch
+        catch { }
+
+        UiControlNode hostNode;
+        LiveNativeCustomInstance instance;
+        lock (_gate)
         {
-            return;
+            if (registration.PendingCreations.GetValueOrDefault(nativeHandle) != creation) return;
+            registration.PendingCreations.Remove(nativeHandle);
+            if (behavior is null || registration.Target is null || _liveNativeInstances.ContainsKey(nativeHandle))
+                return;
+
+            hostNode = new UiControlNode(id, controlTypeName, null, behavior)
+            {
+                NativeBridge = _bridge,
+                NativeControlHandle = nativeHandle,
+                IsNativeStockControl = true,
+                CustomRegistry = this,
+            };
+
+            instance = new LiveNativeCustomInstance(registration, nativeHandle, hostNode, behavior);
+            _liveNativeInstances[nativeHandle] = instance;
+            // Direct destruction and window teardown may have no bridge notification.
+            hostNode.TrackNodeNativeSubscription(new Native.ActionDisposable(() =>
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_liveNativeInstances.GetValueOrDefault(nativeHandle), instance))
+                        _liveNativeInstances.Remove(nativeHandle);
+                }
+            }));
         }
 
-        string id = _bridge?.GetNativeUiId(nativeHandle) ?? string.Empty;
-        var hostNode = new UiControlNode(id, controlTypeName, null, behavior)
-        {
-            NativeBridge = _bridge,
-            NativeControlHandle = nativeHandle,
-            IsNativeStockControl = true,
-        };
+        bool initialized;
+        try { initialized = hostNode.InitializeCustomBehavior(); }
+        catch { initialized = false; }
 
         lock (_gate)
         {
-            _liveNativeInstances[nativeHandle] = new LiveNativeCustomInstance(controlTypeName, hostNode, behavior);
+            if (!ReferenceEquals(_liveNativeInstances.GetValueOrDefault(nativeHandle), instance)) return;
+            // Failed initialization leaves the instance inactive until teardown retires its node once.
+            instance.State = initialized ? NativeInstanceState.Active : NativeInstanceState.Failed;
         }
-
-        try { behavior.OnInitialize(hostNode); }
-        catch { }
     }
 
-    private void HandleNativePropertyChanged(nint nativeHandle, string propertyName, string value)
+    private void HandleNativePropertyChanged(Registration registration, nint nativeHandle, string propertyName, string value)
     {
         LiveNativeCustomInstance? inst;
         lock (_gate)
         {
-            _liveNativeInstances.TryGetValue(nativeHandle, out inst);
-        }
-
-        if (inst is null)
-        {
-            return;
+            if (!_liveNativeInstances.TryGetValue(nativeHandle, out inst) ||
+                inst.Registration != registration || inst.State != NativeInstanceState.Active)
+            {
+                return;
+            }
         }
 
         try
@@ -225,23 +393,27 @@ public sealed class UiControlRegistry : IUiControlRegistry
         }
         catch
         {
+            // The first callback may have destroyed or replaced this instance before throwing.
+            if (!CanDispatch(inst.HostNode)) return;
             try { inst.Behavior.OnPropertyChanged(propertyName, value); }
             catch { }
         }
     }
 
-    private void HandleNativeDestroyed(nint nativeHandle)
+    private void HandleNativeDestroyed(Registration registration, nint nativeHandle)
     {
         LiveNativeCustomInstance? inst;
         lock (_gate)
         {
-            if (!_liveNativeInstances.Remove(nativeHandle, out inst))
+            registration.PendingCreations.Remove(nativeHandle);
+            if (!_liveNativeInstances.TryGetValue(nativeHandle, out inst) || inst.Registration != registration)
             {
                 return;
             }
+            _liveNativeInstances.Remove(nativeHandle);
         }
 
-        try { inst.Behavior.OnDestroy(); }
+        try { inst.HostNode.DestroyCustomBehavior(); }
         catch { }
     }
 }
@@ -249,6 +421,8 @@ public sealed class UiControlRegistry : IUiControlRegistry
 /// <summary>Base managed representation of a control inside a loaded <c>.ui</c> tree.</summary>
 public class UiControlNode : IUiControl
 {
+    private enum ManagedInitialization { Pending, Started, Complete }
+
     private readonly List<UiControlNode> _children = [];
     private readonly List<IDisposable> _nodeNativeSubscriptions = [];
     private readonly Dictionary<string, string> _properties = new(StringComparer.OrdinalIgnoreCase);
@@ -259,6 +433,7 @@ public class UiControlNode : IUiControl
     private UiRect _rect;
     private bool _destroyed;
     private bool _customDestroyed;
+    private ManagedInitialization _managedInitialization;
 
     internal nint NativeControlHandle { get; set; }
     internal Native.INativeBridge? NativeBridge { get; set; }
@@ -266,6 +441,12 @@ public class UiControlNode : IUiControl
     internal UiService? OwningUiService { get; set; }
     internal bool IsNativeStockControl { get; set; }
     internal bool IsDestroyed => _destroyed;
+    internal bool IsCustomDestroyed => _customDestroyed;
+    internal UiControlRegistry? CustomRegistry { get; init; }
+
+    private ICustomUiControl? PropertyDispatchableBehavior =>
+        _customBehavior is not null && !_customDestroyed && CustomRegistry?.CanDeliverProperty(this) != false
+            ? _customBehavior : null;
 
     /// <inheritdoc/>
     public nint NativeHandle => NativeControlHandle;
@@ -361,7 +542,7 @@ public class UiControlNode : IUiControl
                 NativeBridge.SetNativeUiVisible(NativeControlHandle, value);
             }
 
-            _customBehavior?.OnPropertyChanged("visible", _properties["visible"]);
+            PropertyDispatchableBehavior?.OnPropertyChanged("visible", _properties["visible"]);
         }
     }
 
@@ -405,7 +586,7 @@ public class UiControlNode : IUiControl
                 }
             }
 
-            _customBehavior?.OnPropertyChanged("text", _text);
+            PropertyDispatchableBehavior?.OnPropertyChanged("text", _text);
         }
     }
 
@@ -470,7 +651,7 @@ public class UiControlNode : IUiControl
                 NativeBridge.SetNativeUiEnabled(NativeControlHandle, value);
             }
 
-            _customBehavior?.OnPropertyChanged("enabled", _properties["enabled"]);
+            PropertyDispatchableBehavior?.OnPropertyChanged("enabled", _properties["enabled"]);
         }
     }
 
@@ -960,7 +1141,7 @@ public class UiControlNode : IUiControl
             _rect = _rect with { Width = sw, Height = sh };
         }
 
-        _customBehavior?.OnPropertyChanged(name, value);
+        PropertyDispatchableBehavior?.OnPropertyChanged(name, value);
     }
 
     private static bool TryParseFloatPair(string raw, out float a, out float b)
@@ -1033,18 +1214,14 @@ public class UiControlNode : IUiControl
     {
         ThrowIfDestroyed();
         child.Parent = this;
-        UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
-        if (owner is not null)
-        {
-            AssignOwningWindowRecursive(child, owner);
-        }
+        AssignOwningWindowRecursive(child, this as UiWindowNode ?? OwningWindow);
 
         _children.Add(child);
     }
 
-    private static void AssignOwningWindowRecursive(UiControlNode node, UiWindowNode owner)
+    private static void AssignOwningWindowRecursive(UiControlNode node, UiWindowNode? owner)
     {
-        if (node is UiWindowNode)
+        if (node is UiWindowNode || node.OwningWindow == owner)
         {
             return;
         }
@@ -1072,11 +1249,7 @@ public class UiControlNode : IUiControl
         node.ThrowIfDestroyed();
         node.Parent?.RemoveChild(node);
         node.Parent = this;
-        UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
-        if (owner is not null)
-        {
-            AssignOwningWindowRecursive(node, owner);
-        }
+        AssignOwningWindowRecursive(node, this as UiWindowNode ?? OwningWindow);
 
         if (index >= 0 && index < _children.Count)
         {
@@ -1104,13 +1277,14 @@ public class UiControlNode : IUiControl
         }
 
         string removedPath = node.Path;
+        UiWindowNode? owner = this as UiWindowNode ?? OwningWindow;
+        node.Parent = null;
+        AssignOwningWindowRecursive(node, null);
         if (NativeControlHandle != nint.Zero && node.NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
             NativeBridge.RemoveNativeUiChild(NativeControlHandle, node.NativeControlHandle);
         }
 
-        node.Parent = null;
-        UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
         owner?.NotifyControlSubtreeRemoved(removedPath);
         return true;
     }
@@ -1217,21 +1391,60 @@ public class UiControlNode : IUiControl
         }
     }
 
-    internal void InitializeCustomRecursive()
+    internal bool InitializeCustomBehavior()
     {
-        _customBehavior?.OnInitialize(this);
-        foreach (UiControlNode child in _children.ToArray())
+        if (_destroyed || _customDestroyed || _customBehavior is not { } behavior) return false;
+        return IFaultIsolatedUiControl.Initialize(behavior, this);
+    }
+
+    internal void CollectManagedBehaviors(
+        ref OrderedDictionary<UiControlNode, ICustomUiControl>? controls, bool drawablesOnly = false, int depth = 0)
+    {
+        if (_destroyed || (drawablesOnly && depth > 256)) return;
+
+        // The registry dispatches parser-created controls independently, even when mounted.
+        if (!IsNativeStockControl && !_customDestroyed && _customBehavior is not null &&
+            (!drawablesOnly || (_customBehavior is ICustomUiDrawable &&
+                _managedInitialization == ManagedInitialization.Complete)))
         {
-            child.InitializeCustomRecursive();
+            (controls ??= new(ReferenceEqualityComparer.Instance)).TryAdd(this, _customBehavior);
+        }
+
+        foreach (UiControlNode child in _children)
+        {
+            child.CollectManagedBehaviors(ref controls, drawablesOnly, depth + 1);
         }
     }
 
-    internal void TickCustomRecursive(float deltaSeconds)
+    internal void InitializeCustomRecursive(UiControlRegistry registry)
     {
-        _customBehavior?.OnFrame(deltaSeconds);
-        foreach (UiControlNode child in _children.ToArray())
+        OrderedDictionary<UiControlNode, ICustomUiControl>? controls = null;
+        CollectManagedBehaviors(ref controls);
+        if (controls is null) return;
+
+        foreach (UiControlNode node in controls.Keys)
         {
-            child.TickCustomRecursive(deltaSeconds);
+            try { node.EnsureManagedInitialized(registry); }
+            catch { /* Leave the failed control inactive and initialize its siblings. */ }
+        }
+    }
+
+    private bool IsManagedAttached(UiControlRegistry registry) =>
+        OwningWindow is { IsAttached: true } && registry.CanDispatch(this) &&
+        (CustomRegistry is null || CustomRegistry == registry || CustomRegistry.CanDispatch(this));
+
+    internal bool CanDispatchManaged(UiControlRegistry registry) =>
+        _managedInitialization == ManagedInitialization.Complete && IsManagedAttached(registry);
+
+    internal void EnsureManagedInitialized(UiControlRegistry registry)
+    {
+        if (_managedInitialization == ManagedInitialization.Pending &&
+            _customBehavior is { } behavior && IsManagedAttached(registry))
+        {
+            // A nested frame or a failed initializer must not tick a partially initialized control.
+            _managedInitialization = ManagedInitialization.Started;
+            if (IFaultIsolatedUiControl.Initialize(behavior, this))
+                _managedInitialization = ManagedInitialization.Complete;
         }
     }
 
@@ -1242,10 +1455,17 @@ public class UiControlNode : IUiControl
             child.DestroyCustomRecursive();
         }
 
-        if (!_customDestroyed)
+        DestroyCustomBehavior();
+    }
+
+    internal void DestroyCustomBehavior()
+    {
+        if (_customDestroyed) return;
+        _customDestroyed = true;
+        if (_customBehavior is not null)
         {
-            _customDestroyed = true;
-            _customBehavior?.OnDestroy();
+            ReleaseNodeNativeSubscriptions();
+            _customBehavior.OnDestroy();
         }
     }
 
@@ -1758,6 +1978,27 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
 
     internal bool IsEmbeddedChildWindow { get; }
 
+    // Removing an embedded window or its host frame leaves the window open and
+    // its children's owner unchanged. Follow the current chain before each callback.
+    internal bool IsAttached
+    {
+        get
+        {
+            UiControlNode? node = this;
+            for (int depth = 0; node is not null && depth < 256; depth++, node = node.Parent)
+            {
+                if (node.IsDestroyed) return false;
+                if (node is UiWindowNode window)
+                {
+                    if (!window.IsOpen) return false;
+                    if (!window.IsEmbeddedChildWindow) return true;
+                }
+                if (node.Parent is null) return node.IsNativeStockControl;
+            }
+            return false;
+        }
+    }
+
     /// <summary>
     /// Runs before <see cref="UiControlNode.Destroy"/> touches native controls on this window or any of its children,
     /// which is also how Close, dynamic child Destroy, LIFO mod unload, and a replace by id end for windows under the HUD
@@ -1862,7 +2103,7 @@ public sealed class UiService : IUiService
     private readonly Dictionary<string, UiWindowNode> _windows = new(StringComparer.OrdinalIgnoreCase);
     // Windows created with CreateWindowInto under the InGameUI, with that InGameUI: the game frees them with it.
     private readonly Dictionary<UiWindowNode, nint> _inGameUiWindows = [];
-    // Windows mounted with CreateWindowInto and no id: not in _windows, tracked only so the ctl /ui route can reach them.
+    // Unnamed embedded windows need their own roots for frame callbacks, drawing and the ctl /ui route.
     // Strong on purpose: often nothing else roots a mounted panel (wrappers are not cached). Freed on Close/Destroy/unload.
     private readonly List<UiWindowNode> _unnamedEmbeddedWindows = [];
     private readonly HashSet<string> _compactSocketsOwners = new(StringComparer.OrdinalIgnoreCase);
@@ -2067,7 +2308,7 @@ public sealed class UiService : IUiService
             FinalizeReplacedWindow(replaced, resolvedId);
         }
 
-        window.InitializeCustomRecursive();
+        window.InitializeCustomRecursive(_controlRegistry);
         return window;
     }
 
@@ -2148,7 +2389,7 @@ public sealed class UiService : IUiService
             FinalizeReplacedWindow(replaced, resolvedId);
         }
 
-        window.InitializeCustomRecursive();
+        window.InitializeCustomRecursive(_controlRegistry);
         return window;
     }
 
@@ -2847,27 +3088,45 @@ public sealed class UiService : IUiService
         }
     }
 
-    /// <summary>Advances per-frame callbacks on all custom UI controls in open windows and native parser instances.</summary>
-    public void TickCustomControls(float deltaSeconds)
+    private OrderedDictionary<UiControlNode, ICustomUiControl>? SnapshotManagedBehaviors(bool drawablesOnly)
     {
-        UiWindowNode[]? snapshot = null;
+        // Capture the full frame before any callback can move controls between branches or windows.
+        // Named embedded windows can also occur in both the tree and the window list.
+        OrderedDictionary<UiControlNode, ICustomUiControl>? controls = null;
         lock (_gate)
         {
-            // Every frame: no copy when no window is open (the usual case).
             if (_windows.Count > 0)
             {
-                snapshot = [.. _windows.Values];
+                foreach (UiWindowNode win in _windows.Values)
+                {
+                    if (win.IsAttached) win.CollectManagedBehaviors(ref controls, drawablesOnly);
+                }
+            }
+
+            foreach (UiWindowNode win in _unnamedEmbeddedWindows)
+            {
+                if (win.IsOpen && IsAttachedRoot(win)) win.CollectManagedBehaviors(ref controls, drawablesOnly);
             }
         }
 
-        if (snapshot is not null)
+        return controls;
+    }
+
+    /// <summary>Advances attached managed controls and parser-created controls once per frame.</summary>
+    public void TickCustomControls(float deltaSeconds)
+    {
+        var controls = SnapshotManagedBehaviors(drawablesOnly: false);
+        if (controls is not null)
         {
-            foreach (UiWindowNode win in snapshot)
+            foreach (var (node, behavior) in controls)
             {
-                if (win.IsOpen)
+                try
                 {
-                    win.TickCustomRecursive(deltaSeconds);
+                    // A node detached during initialization may have since been mounted again.
+                    node.EnsureManagedInitialized(_controlRegistry);
+                    if (node.CanDispatchManaged(_controlRegistry)) behavior.OnFrame(deltaSeconds);
                 }
+                catch { /* Continue with the other managed controls and parser instances. */ }
             }
         }
 
@@ -2894,152 +3153,65 @@ public sealed class UiService : IUiService
         }
 
         CustomUiDrawableInstance[] nativeDrawables = _controlRegistry.SnapshotNativeDrawables();
-        List<CustomUiDrawableInstance>? managedDrawables = SnapshotManagedDrawables();
-        if (nativeDrawables.Length == 0 && (managedDrawables is null || managedDrawables.Count == 0))
-        {
-            return;
-        }
+        var managedDrawables = SnapshotManagedBehaviors(drawablesOnly: true);
+        if (nativeDrawables.Length == 0 && managedDrawables is null) return;
 
-        var candidates = new List<(ICustomUiDrawable Drawable, UiRect Rect)>(nativeDrawables.Length + (managedDrawables?.Count ?? 0));
-        HashSet<nint>? nativeHandles = nativeDrawables.Length > 0 ? [] : null;
-        foreach (CustomUiDrawableInstance instance in nativeDrawables)
+        HashSet<nint>? nativeHandles = null;
+        if (managedDrawables is not null && nativeDrawables.Length > 0)
         {
-            nint handle = instance.HostNode.NativeControlHandle;
-            if (handle != nint.Zero)
+            nativeHandles = [];
+            foreach (var instance in nativeDrawables)
             {
-                nativeHandles!.Add(handle);
-            }
-
-            if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
-            {
-                candidates.Add((instance.Drawable, rect));
+                if (instance.HostNode.NativeControlHandle != nint.Zero)
+                    nativeHandles.Add(instance.HostNode.NativeControlHandle);
             }
         }
 
-        if (managedDrawables is not null)
-        {
-            foreach (CustomUiDrawableInstance instance in managedDrawables)
-            {
-                nint handle = instance.HostNode.NativeControlHandle;
-                if (handle != nint.Zero && nativeHandles is not null && nativeHandles.Contains(handle))
-                {
-                    // Native live instance for the same parser-created control is already queued.
-                    continue;
-                }
-
-                if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
-                {
-                    candidates.Add((instance.Drawable, rect));
-                }
-            }
-        }
-
-        if (candidates.Count == 0)
-        {
-            return;
-        }
-
-        CameraState camera = GetOverlayCameraState();
+        CameraState? camera = null;
         var target = new OverlayUiDrawTarget(ui);
-        var drawList = new List<(ICustomUiDrawable Drawable, UiOverlayDrawContext Context)>(candidates.Count);
-        foreach ((ICustomUiDrawable drawable, UiRect rect) in candidates)
-        {
-            var context = new UiOverlayDrawContext(target, camera, overlayState.DisplayWidth, overlayState.DisplayHeight, rect);
-            if (context.IsActive)
-            {
-                drawList.Add((drawable, context));
-            }
-        }
-
-        if (drawList.Count == 0)
-        {
-            return;
-        }
-
-        ui.BeginScreenDraw(OverlayDrawLayer.Foreground);
+        bool drawing = false;
         try
         {
-            foreach ((ICustomUiDrawable drawable, UiOverlayDrawContext context) in drawList)
+            foreach (var instance in nativeDrawables)
             {
-                try
-                {
-                    drawable.OnDraw(context);
-                }
-                catch
-                {
-                    // Isolate a faulting custom control so other controls still draw this frame.
-                }
+                Draw(instance.HostNode, instance.Drawable);
+            }
+
+            if (managedDrawables is null) return;
+            foreach (var (node, behavior) in managedDrawables)
+            {
+                // The parser may already have supplied this control.
+                if (nativeHandles?.Contains(node.NativeControlHandle) == true) continue;
+                Draw(node, (ICustomUiDrawable)behavior);
             }
         }
         finally
         {
-            ui.EndScreenDraw();
+            if (drawing) ui.EndScreenDraw();
         }
-    }
 
-    private List<CustomUiDrawableInstance>? SnapshotManagedDrawables()
-    {
-        UiWindowNode[]? windows = null;
-        UiWindowNode[]? unnamedWindows = null;
-        lock (_gate)
+        bool CanDraw(UiControlNode node) => node.IsNativeStockControl
+            ? _controlRegistry.CanDispatch(node)
+            : node.CanDispatchManaged(_controlRegistry);
+
+        void Draw(UiControlNode node, ICustomUiDrawable drawable)
         {
-            if (_windows.Count > 0)
+            // Earlier draws can move, hide or detach a sibling. Read its current layout
+            // just before delivery, and recheck lifetime after preparing the context.
+            if (!CanDraw(node) || !TryGetCustomDrawableRect(node, out UiRect rect)) return;
+            camera ??= GetOverlayCameraState();
+            var context = new UiOverlayDrawContext(
+                target, camera, overlayState.DisplayWidth, overlayState.DisplayHeight, rect);
+            if (!context.IsActive) return;
+            if (!drawing)
             {
-                windows = [.. _windows.Values];
+                ui.BeginScreenDraw(OverlayDrawLayer.Foreground);
+                drawing = true;
             }
 
-            if (_unnamedEmbeddedWindows.Count > 0)
-            {
-                unnamedWindows = [.. _unnamedEmbeddedWindows];
-            }
-        }
-
-        if (windows is null && unnamedWindows is null)
-        {
-            return null;
-        }
-
-        List<CustomUiDrawableInstance>? drawables = null;
-        if (windows is not null)
-        {
-            foreach (UiWindowNode win in windows)
-            {
-                if (win.IsOpen && !win.IsDestroyed)
-                {
-                    CollectManagedDrawables(win, ref drawables, depth: 0);
-                }
-            }
-        }
-
-        if (unnamedWindows is not null)
-        {
-            foreach (UiWindowNode win in unnamedWindows)
-            {
-                if (win.IsOpen && !win.IsDestroyed)
-                {
-                    CollectManagedDrawables(win, ref drawables, depth: 0);
-                }
-            }
-        }
-
-        return drawables;
-    }
-
-    private static void CollectManagedDrawables(UiControlNode node, ref List<CustomUiDrawableInstance>? drawables, int depth)
-    {
-        if (depth > 256 || node.IsDestroyed)
-        {
-            return;
-        }
-
-        if (node.CustomBehavior is ICustomUiDrawable drawable)
-        {
-            (drawables ??= []).Add(new CustomUiDrawableInstance(drawable, node));
-        }
-
-        foreach (UiControlNode child in node.MutableChildren)
-        {
-            CollectManagedDrawables(child, ref drawables, depth + 1);
+            if (!CanDraw(node)) return;
+            try { drawable.OnDraw(context); }
+            catch { /* Continue with the other drawables. */ }
         }
     }
 
@@ -3112,7 +3284,7 @@ public sealed class UiService : IUiService
             BindChildrenRecursive(window, window.NativeControlHandle, window);
         }
 
-        window.InitializeCustomRecursive();
+        window.InitializeCustomRecursive(_controlRegistry);
     }
 
     private void CloseInternal(UiWindowNode window)
@@ -3541,7 +3713,7 @@ public sealed class UiService : IUiService
         }
 
         ICustomUiControl? custom = _controlRegistry.CreateInstance(typeName);
-        return new UiControlNode(string.Empty, typeName, parent, custom);
+        return new UiControlNode(string.Empty, typeName, parent, custom) { CustomRegistry = _controlRegistry };
     }
 
     private static int FindLineComment(string line)

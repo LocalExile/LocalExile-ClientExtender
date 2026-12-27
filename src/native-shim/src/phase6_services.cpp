@@ -5,6 +5,7 @@
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "phase1_services.hpp"
 #include "phase2_services.hpp"
 #include "phase4_services.hpp"
@@ -250,6 +251,8 @@ void fire_buff_event_guarded(
     uint32_t              entity_id,
     uint16_t              instance_id,
     const nm_buff_info_t* buff_or_null) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_buff_cb.load(std::memory_order_acquire)) return;
     nm_buff_event_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -281,6 +284,8 @@ void fire_player_lifecycle_guarded(
     uint32_t entity_id,
     uint32_t param0,
     uint32_t param1) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_player_lc_cb.load(std::memory_order_acquire)) return;
     nm_player_lifecycle_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -314,6 +319,8 @@ void fire_packet_observed_guarded(
     uint32_t       ruleset_id,
     const uint8_t* payload,
     uint32_t       payload_len) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if ((g_pkt_obs_flags_mask.load(std::memory_order_acquire) & match_flag) == 0u) return;
     std::vector<PacketObserverEntry> snapshot;
     {
@@ -349,6 +356,8 @@ void fire_entity_lifecycle_guarded(
     int32_t                           event_kind,
     uint32_t                          entity_id,
     const nm_world_entity_snapshot_t* snapshot) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_entity_lc_cb.load(std::memory_order_acquire)) return;
     nm_entity_lifecycle_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -376,6 +385,8 @@ void fire_entity_lifecycle_guarded(
 }
 
 void fire_stat_changed_guarded(uint32_t entity_id, int32_t stat_id, int32_t new_value) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_stat_changed_cb.load(std::memory_order_acquire)) return;
     nm_stat_changed_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -1179,7 +1190,7 @@ void NM_CALL hook_socket_send_locked_post(nm_hook_context_t* /*ctx*/, void* /*ud
 } // namespace
 
 Phase6Services::~Phase6Services() {
-    reset(nullptr);
+    (void)reset(nullptr);
 }
 
 void Phase6Services::configure(nm_build_id_t build_id, uint64_t image_base) noexcept {
@@ -1238,13 +1249,10 @@ void Phase6Services::install_live_hooks(
 #endif
 }
 
-void Phase6Services::reset(HookEngine* hooks) {
-    if (hooks) {
-        for (nm_hook_handle_t h : installed_handles_) {
-            (void)hooks->remove(h);
-        }
-    }
+bool Phase6Services::reset(HookEngine* hooks) {
+    if (hooks && !hooks->remove_registered(installed_handles_)) return false;
     installed_handles_.clear();
+
     {
         std::lock_guard<std::mutex> lock(g_p6_cb_mutex);
         g_entity_lc_cb = nullptr;
@@ -1280,6 +1288,7 @@ void Phase6Services::reset(HookEngine* hooks) {
     allocator_ = nullptr;
     g_p6_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
     g_p6_image_base.store(0, std::memory_order_release);
+    return true;
 }
 
 // ============================================================================

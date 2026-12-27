@@ -520,7 +520,10 @@ void Phase5Services::install_live_hooks(
 #endif
 }
 
-void Phase5Services::reset(HookEngine* hooks) {
+bool Phase5Services::reset(HookEngine* hooks) {
+    if (hooks && !hooks->remove_registered(installed_handles_)) return false;
+    installed_handles_.clear();
+
     g_u32_stack_wire_enabled.store(false, std::memory_order_release);
     g_format_millions_enabled.store(false, std::memory_order_release);
     g_compact_sockets_enabled.store(false, std::memory_order_release);
@@ -531,12 +534,6 @@ void Phase5Services::reset(HookEngine* hooks) {
         g_ephemeral_effect_handles.clear();
     }
 
-    if (hooks) {
-        for (nm_hook_handle_t h : installed_handles_) {
-            (void)hooks->remove(h);
-        }
-    }
-    installed_handles_.clear();
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;
     allocator_ = nullptr;
@@ -544,6 +541,7 @@ void Phase5Services::reset(HookEngine* hooks) {
     g_p5_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
     g_p5_image_base.store(0, std::memory_order_release);
     g_p5_allocator.store(nullptr, std::memory_order_release);
+    return true;
 }
 
 // ============================================================================

@@ -40,7 +40,9 @@ public:
         uint64_t       image_base,
         HookEngine&    hooks,
         GameAllocator& allocator);
-    void reset(HookEngine* hooks);
+    bool reset(HookEngine* hooks);
+    void add_handle_for_tests(nm_hook_handle_t handle) { installed_handles_.push_back(handle); }
+    size_t pending_handle_count_for_tests() const noexcept { return installed_handles_.size(); }
 
     // --- UI Control Completeness (ABI 0.9.0) ---
     nm_status_t ui_scrollable_set_range(void* ctrl, float min_offset, float max_offset) const;

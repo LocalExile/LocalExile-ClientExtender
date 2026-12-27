@@ -28,6 +28,8 @@ public:
 
     void install_live_hooks(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks, GameAllocator& allocator);
     bool reset(HookEngine* hooks);
+    void add_handle_for_tests(nm_hook_handle_t handle) { installed_handles_.push_back(handle); }
+    size_t pending_handle_count_for_tests() const noexcept { return installed_handles_.size(); }
 
     // World (0.4.0)
     nm_status_t world_get_local_player(nm_world_entity_snapshot_t* out_entity) const;

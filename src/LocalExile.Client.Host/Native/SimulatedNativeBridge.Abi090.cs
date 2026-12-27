@@ -547,12 +547,16 @@ public sealed partial class SimulatedNativeBridge
     private volatile bool _failPlayAudio3d;
     private volatile Action<float, float, float>? _onBeforeSetAudioListener3d;
     private volatile Action<int, float>? _onBeforeSetAudioVolume;
+    private volatile Func<int, float, bool>? _onTrySetAudioVolume;
+    private volatile Action<int>? _onBeforeStopAudio;
     private volatile Action? _onBeforeGetCameraState;
     internal bool FailNextSetAudioListener3d { get => _failNextSetAudioListener3d; set => _failNextSetAudioListener3d = value; }
     internal bool FailPlayAudio { get => _failPlayAudio; set => _failPlayAudio = value; }
     internal bool FailPlayAudio3d { get => _failPlayAudio3d; set => _failPlayAudio3d = value; }
     internal Action<float, float, float>? OnBeforeSetAudioListener3d { get => _onBeforeSetAudioListener3d; set => _onBeforeSetAudioListener3d = value; }
     internal Action<int, float>? OnBeforeSetAudioVolume { get => _onBeforeSetAudioVolume; set => _onBeforeSetAudioVolume = value; }
+    internal Func<int, float, bool>? OnTrySetAudioVolume { get => _onTrySetAudioVolume; set => _onTrySetAudioVolume = value; }
+    internal Action<int>? OnBeforeStopAudio { get => _onBeforeStopAudio; set => _onBeforeStopAudio = value; }
     internal Action? OnBeforeGetCameraState { get => _onBeforeGetCameraState; set => _onBeforeGetCameraState = value; }
 
     internal bool IsSimulatedAudioChannel3d(int channelHandle)
@@ -564,13 +568,13 @@ public sealed partial class SimulatedNativeBridge
     }
 
     /// <inheritdoc/>
-    public int PlayAudio3d(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop)
-    {
-        if (FailPlayAudio || FailPlayAudio3d)
-        {
-            return 0;
-        }
+    public int PlayAudio3d(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop) =>
+        PlayAudio3dWithToken(virtualOrDiskPath, x, y, z, volume, minDistance, maxDistance, loop, out _);
 
+    /// <inheritdoc/>
+    public int PlayAudio3dWithToken(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop, out long channelToken)
+    {
+        channelToken = 0;
         if (string.IsNullOrWhiteSpace(virtualOrDiskPath) ||
             !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) || !float.IsFinite(volume) ||
             !float.IsFinite(minDistance) || !float.IsFinite(maxDistance) ||
@@ -583,18 +587,26 @@ public sealed partial class SimulatedNativeBridge
         float baseVol = Math.Clamp(volume, 0f, 1f);
         lock (_gate)
         {
+            if (_disposed || FailPlayAudio || FailPlayAudio3d) return 0;
             float effVol = ComputeSimulated3dAttenuationLocked(baseVol, x, y, z, minDistance, maxDistance);
             int ch = _nextAudioChannel++;
             _audioChannels[ch] = (virtualOrDiskPath, false, effVol, loop, true);
+            channelToken = _nextAudioChannelToken++;
+            _audioChannelTokens[ch] = channelToken;
             _simAudio3d[ch] = (x, y, z, minDistance, maxDistance, baseVol);
             return ch;
         }
     }
 
     /// <inheritdoc/>
-    public bool SetAudioChannel3d(int channelHandle, float x, float y, float z, float minDistance, float maxDistance)
+    public bool SetAudioChannel3d(int channelHandle, float x, float y, float z, float minDistance, float maxDistance) =>
+        SetAudioChannel3dWithToken(channelHandle, 0, x, y, z, minDistance, maxDistance);
+
+    /// <inheritdoc/>
+    public bool SetAudioChannel3dWithToken(int channelHandle, long expectedToken, float x, float y, float z, float minDistance, float maxDistance)
     {
-        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) ||
+        if (Volatile.Read(ref _disposed) ||
+            !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) ||
             !float.IsFinite(minDistance) || !float.IsFinite(maxDistance) ||
             minDistance < 0f || maxDistance < 0f ||
             (maxDistance > 0f && minDistance > 0f && maxDistance <= minDistance))
@@ -604,7 +616,8 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
-            if (!_audioChannels.TryGetValue(channelHandle, out var entry))
+            if (_disposed || !_audioChannels.TryGetValue(channelHandle, out var entry) || !entry.Active ||
+                (expectedToken != 0 && _audioChannelTokens.GetValueOrDefault(channelHandle) != expectedToken))
             {
                 return false;
             }
@@ -620,7 +633,8 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public bool SetAudioListener3d(float posX, float posY, float posZ, float fwdX, float fwdY, float fwdZ, float upX, float upY, float upZ)
     {
-        if (!float.IsFinite(posX) || !float.IsFinite(posY) || !float.IsFinite(posZ) ||
+        if (Volatile.Read(ref _disposed) ||
+            !float.IsFinite(posX) || !float.IsFinite(posY) || !float.IsFinite(posZ) ||
             !float.IsFinite(fwdX) || !float.IsFinite(fwdY) || !float.IsFinite(fwdZ) ||
             !float.IsFinite(upX) || !float.IsFinite(upY) || !float.IsFinite(upZ))
         {
@@ -628,9 +642,14 @@ public sealed partial class SimulatedNativeBridge
         }
 
         OnBeforeSetAudioListener3d?.Invoke(posX, posY, posZ);
-        Interlocked.Increment(ref _setAudioListener3dCalls);
         lock (_gate)
         {
+            if (_disposed)
+            {
+                return false;
+            }
+
+            Interlocked.Increment(ref _setAudioListener3dCalls);
             if (FailNextSetAudioListener3d)
             {
                 FailNextSetAudioListener3d = false;

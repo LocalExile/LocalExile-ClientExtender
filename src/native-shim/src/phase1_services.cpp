@@ -5,6 +5,7 @@
 #include "address_table.hpp"
 #include "exception_wall.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "shim_logger.hpp"
 
 #include <algorithm>
@@ -51,6 +52,8 @@ std::string                    g_last_create_name;
 std::string                    g_last_create_league;
 
 void fire_screen_event_guarded(int32_t event_kind, void* primary_handle, uint64_t param0) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_screen_cb.load(std::memory_order_acquire)) return;
     nm_screen_event_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -79,6 +82,8 @@ void fire_screen_event_guarded(int32_t event_kind, void* primary_handle, uint64_
 }
 
 int32_t fire_input_event_guarded(const nm_input_event_t* ev) {
+    ActiveWork work;
+    if (!work.admitted()) return 0;
     if (!ev || !g_has_input_cb.load(std::memory_order_acquire)) return 0;
     nm_input_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -113,6 +118,8 @@ int32_t fire_pregame_creating_guarded(
     const char* start_state_utf8,
     char*       out_start_state_utf8,
     size_t      out_capacity) {
+    ActiveWork work;
+    if (!work.admitted()) return 0;
     if (!out_start_state_utf8 || out_capacity == 0) return 0;
     out_start_state_utf8[0] = '\0';
 
@@ -165,6 +172,8 @@ int32_t fire_pregame_creating_guarded(
 }
 
 void fire_pregame_created_guarded(const char* name_utf8, const char* league_utf8, uint16_t result_code) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!g_has_pregame_created_cb.load(std::memory_order_acquire)) return;
     nm_pregame_created_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -973,17 +982,10 @@ void Phase1Services::install_live_hooks(nm_build_id_t build_id, uint64_t image_b
 #endif
 }
 
-void Phase1Services::reset(HookEngine* hooks) {
-    if (hooks) {
-        for (nm_hook_handle_t h : installed_handles_) {
-            (void)hooks->remove(h);
-        }
-    }
+bool Phase1Services::reset(HookEngine* hooks) {
+    if (hooks && !hooks->remove_registered(installed_handles_)) return false;
     installed_handles_.clear();
-    build_id_ = NM_BUILD_UNKNOWN;
-    image_base_ = 0;
-    g_p1_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
-    g_p1_image_base.store(0, std::memory_order_release);
+
 
     {
         std::lock_guard<std::mutex> lock(g_p1_cb_mutex);
@@ -1005,6 +1007,12 @@ void Phase1Services::reset(HookEngine* hooks) {
         g_last_create_name.clear();
         g_last_create_league.clear();
     }
+
+    build_id_ = NM_BUILD_UNKNOWN;
+    image_base_ = 0;
+    g_p1_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
+    g_p1_image_base.store(0, std::memory_order_release);
+    return true;
 }
 
 // --- Native Stock-Tree UI Traversal & Layout Helpers (0.3.0) ---

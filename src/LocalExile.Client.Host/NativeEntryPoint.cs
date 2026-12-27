@@ -5,6 +5,7 @@ using System.Text;
 using LocalExile.Client.Host.Addresses;
 using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
 
 namespace LocalExile.Client.Host;
 
@@ -17,6 +18,8 @@ public static class NativeEntryPoint
 {
     private static readonly Lock Gate = new();
     private static readonly Lock LogGate = new();
+
+    private static AudioService.PlaybackSession PlaybackFor(nint table) => new(table);
 
     /// <summary>Gets the active managed runtime booted via <see cref="Initialize"/>, if any.</summary>
     public static ClientHostRuntime? ActiveRuntime { get; private set; }
@@ -100,7 +103,7 @@ public static class NativeEntryPoint
             {
                 ActiveRuntime?.Dispose();
                 var bridge = new NativeShimBridge(abiTablePtr);
-                var runtime = new ClientHostRuntime(bridge, options);
+                var runtime = new ClientHostRuntime(bridge, options, PlaybackFor(abiTablePtr));
                 runtime.Start();
                 ActiveRuntime = runtime;
                 return (int)NmStatus.Ok;
@@ -219,7 +222,7 @@ public static class NativeEntryPoint
                     EnableHotReload = enableHotReload,
                 };
 
-                var runtime = new ClientHostRuntime(bridge, options);
+                var runtime = new ClientHostRuntime(bridge, options, PlaybackFor(abiTablePtr));
                 runtime.Start();
                 ActiveRuntime = runtime;
 

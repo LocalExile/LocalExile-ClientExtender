@@ -30,7 +30,9 @@ public:
     Phase4Services& operator=(const Phase4Services&) = delete;
 
     void install_live_hooks(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks, GameAllocator& allocator);
-    void reset(HookEngine* hooks);
+    bool reset(HookEngine* hooks);
+    void add_handle_for_tests(nm_hook_handle_t handle) { installed_handles_.push_back(handle); }
+    size_t pending_handle_count_for_tests() const noexcept { return installed_handles_.size(); }
 
     // Rich UI Controls (0.5.0 & 0.9.0 extended variants)
     nm_status_t ui_create_control(int32_t kind, void* parent_control, const char* id_utf8, void** out_control) const;

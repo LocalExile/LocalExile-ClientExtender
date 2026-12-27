@@ -7,7 +7,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -37,9 +40,15 @@ void log_nothrow(const char* level, const char* msg) noexcept {
 }
 #endif
 
-void logf_nothrow(const char* level, const char* fmt, int32_t rc) noexcept {
+void logf_nothrow(const char* level, const char* fmt, ...) noexcept {
+    char buf[512];
+    va_list args;
+    va_start(args, fmt);
+    const int n = std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    if (n <= 0) return;
     try {
-        logger_logf(level, fmt, rc);
+        logger_logf(level, "%s", buf);
     } catch (...) {
     }
 }
@@ -131,8 +140,10 @@ struct FmodApi {
     FmodChannelSetPausedFn        Channel_SetPaused = nullptr;
     std::atomic<FmodChannelSet3DAttrFn> Channel_Set3DAttributes{nullptr};
     std::atomic<FmodChannelSet3DAttrFn> real_Channel_Set3DAttributes{nullptr};
+    std::atomic<bool> Channel_Set3DAttributes_is_override{false};
     std::atomic<FmodChannelSet3DMinMaxDistFn> Channel_Set3DMinMaxDistance{nullptr};
     std::atomic<FmodChannelSet3DMinMaxDistFn> real_Channel_Set3DMinMaxDistance{nullptr};
+    std::atomic<bool> Channel_Set3DMinMaxDistance_is_override{false};
     FmodChannelStopFn             Channel_Stop = nullptr;
     FmodChannelIsPlayingFn        Channel_IsPlaying = nullptr;
     FmodSystemGetMasterGroupFn    System_GetMasterChannelGroup = nullptr;
@@ -389,12 +400,28 @@ void LiveAudioManager::configure(
     const std::string&  dll_dir_utf8,
     uint64_t            game_image_base,
     nm_build_id_t       build_id,
-    OverlayAndChannels* overlay) {
+    OverlayAndChannels* overlay,
+    uint64_t            host_epoch) {
     std::lock_guard<std::mutex> lock(mutex_);
+    ++lifecycle_epoch_;
+    host_epoch_ = host_epoch;
+    accepting_ = true;
     dll_dir_ = dll_dir_utf8;
     game_image_base_ = game_image_base;
     build_id_ = build_id;
     overlay_ = overlay;
+}
+
+void LiveAudioManager::set_accepting(bool accepting) noexcept {
+    // Shutdown must close admission even when a backend call holds mutex_
+    // and is waiting for the shutdown thread to return.
+    accepting_ = accepting;
+    if (!accepting) ++lifecycle_epoch_;
+}
+
+void LiveAudioManager::set_next_handle_for_tests(int32_t next_handle) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    next_handle_ = next_handle;
 }
 
 #if defined(_WIN32)
@@ -695,9 +722,37 @@ void LiveAudioManager::reset_game_studio_capture_for_tests() noexcept {
 #endif
 }
 
+void LiveAudioManager::evict_excess_event_tracks_locked(int32_t protected_handle) {
+    constexpr size_t kMaxEventTracks = 64;
+    size_t event_count = 0;
+    int32_t oldest_victim = 0;
+    for (const auto& kv : tracks_) {
+        if (kv.second.committed && !kv.second.loop && kv.second.fmod_channel == nullptr && kv.second.fmod_sound == nullptr) {
+            ++event_count;
+            if (kv.first != protected_handle && (oldest_victim == 0 || kv.first < oldest_victim)) {
+                oldest_victim = kv.first;
+            }
+        }
+    }
+    while (event_count > kMaxEventTracks && oldest_victim != 0) {
+        tracks_.erase(oldest_victim);
+        --event_count;
+        oldest_victim = 0;
+        if (event_count > kMaxEventTracks) {
+            for (const auto& kv : tracks_) {
+                if (kv.second.committed && !kv.second.loop && kv.second.fmod_channel == nullptr && kv.second.fmod_sound == nullptr &&
+                    kv.first != protected_handle && (oldest_victim == 0 || kv.first < oldest_victim)) {
+                    oldest_victim = kv.first;
+                }
+            }
+        }
+    }
+}
+
 void LiveAudioManager::apply_game_volume_locked() {
 #if defined(_WIN32)
-    if (!fmod_system_ || !g_fmod.System_GetMasterChannelGroup || !g_fmod.ChannelGroup_SetVolume) return;
+    if (!fmod_system_ || teardown_pending_ || fmod_init_failed_ ||
+        !g_fmod.System_GetMasterChannelGroup || !g_fmod.ChannelGroup_SetVolume) return;
     const float volume = game_sfx_volume();
     if (!game_volume_changed(volume, applied_game_volume_)) return;
     void* master = nullptr;
@@ -742,14 +797,56 @@ int32_t LiveAudioManager::init_fmod_system_with_fallback(
     return rc;
 }
 
-bool LiveAudioManager::ensure_fmod_ready_locked() {
 #if defined(_WIN32)
+static void store_loaded_3d_exports(
+    FmodChannelSet3DAttrFn       loaded_set_3d_attr,
+    FmodChannelSet3DMinMaxDistFn loaded_set_3d_minmax) noexcept {
+    const auto prev_attr = g_fmod.real_Channel_Set3DAttributes.exchange(
+        loaded_set_3d_attr, std::memory_order_acq_rel);
+    if (!g_fmod.Channel_Set3DAttributes_is_override.load(std::memory_order_acquire)) {
+        FmodChannelSet3DAttrFn cur = g_fmod.Channel_Set3DAttributes.load(std::memory_order_acquire);
+        if (cur == nullptr || cur == prev_attr) {
+            g_fmod.Channel_Set3DAttributes.compare_exchange_strong(
+                cur, loaded_set_3d_attr, std::memory_order_acq_rel, std::memory_order_acquire);
+        }
+    }
+    const auto prev_dist = g_fmod.real_Channel_Set3DMinMaxDistance.exchange(
+        loaded_set_3d_minmax, std::memory_order_acq_rel);
+    if (!g_fmod.Channel_Set3DMinMaxDistance_is_override.load(std::memory_order_acquire)) {
+        FmodChannelSet3DMinMaxDistFn cur = g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire);
+        if (cur == nullptr || cur == prev_dist) {
+            g_fmod.Channel_Set3DMinMaxDistance.compare_exchange_strong(
+                cur, loaded_set_3d_minmax, std::memory_order_acq_rel, std::memory_order_acquire);
+        }
+    }
+}
+#endif
+
+#if defined(_WIN32)
+constexpr bool is_fmod_released(int32_t rc) noexcept {
+    return rc == 0 || rc == 30; // FMOD_OK or FMOD_ERR_INVALID_HANDLE
+}
+
+constexpr bool is_fmod_channel_already_stopped(int32_t rc) noexcept {
+    // FMOD 2.03 result enum: 3 = FMOD_ERR_CHANNEL_STOLEN, 30 = FMOD_ERR_INVALID_HANDLE (naturally ended one-shot).
+    // (11 is FMOD_ERR_DSP_SILENCE, NOT stolen.)
+    return is_fmod_released(rc) || rc == 3;
+}
+#endif
+
+LiveAudioManager::FmodReadyState LiveAudioManager::ensure_fmod_ready_locked() {
+#if defined(_WIN32)
+    if (teardown_pending_) {
+        return FmodReadyState::Failed;
+    }
     if (fmod_system_ != nullptr) {
         apply_game_volume_locked();
-        return true;
+        return FmodReadyState::Ready;
     }
+    // Synthetic hosts use only explicitly seeded test doubles, even if a DLL is on PATH.
+    if (build_id_ == NM_BUILD_SYNTHETIC) return FmodReadyState::Unavailable;
     if (fmod_init_attempted_) {
-        return false;
+        return fmod_init_failed_ ? FmodReadyState::Failed : FmodReadyState::Unavailable;
     }
     fmod_init_attempted_ = true;
 
@@ -763,7 +860,8 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     }
     if (!mod) {
         logger_logf("INFO", "[AUDIO] fmod.dll not present in process/directory; using tracked stub audio handles");
-        return false;
+        fmod_init_failed_ = false;
+        return FmodReadyState::Unavailable;
     }
 
     g_fmod.System_Create      = load_fmod_proc<FmodSystemCreateFn>(mod, "FMOD_System_Create");
@@ -781,27 +879,27 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     g_fmod.Channel_SetVolume  = load_fmod_proc<FmodChannelSetVolumeFn>(mod, "FMOD_Channel_SetVolume");
     g_fmod.Channel_SetPaused  = load_fmod_proc<FmodChannelSetPausedFn>(mod, "FMOD_Channel_SetPaused");
     auto* loaded_set_3d_attr = load_fmod_proc<FmodChannelSet3DAttrFn>(mod, "FMOD_Channel_Set3DAttributes");
-    g_fmod.real_Channel_Set3DAttributes.store(loaded_set_3d_attr, std::memory_order_release);
-    g_fmod.Channel_Set3DAttributes.store(loaded_set_3d_attr, std::memory_order_release);
     auto* loaded_set_3d_minmax = load_fmod_proc<FmodChannelSet3DMinMaxDistFn>(mod, "FMOD_Channel_Set3DMinMaxDistance");
-    g_fmod.real_Channel_Set3DMinMaxDistance.store(loaded_set_3d_minmax, std::memory_order_release);
-    g_fmod.Channel_Set3DMinMaxDistance.store(loaded_set_3d_minmax, std::memory_order_release);
+    store_loaded_3d_exports(loaded_set_3d_attr, loaded_set_3d_minmax);
     g_fmod.Channel_Stop       = load_fmod_proc<FmodChannelStopFn>(mod, "FMOD_Channel_Stop");
     g_fmod.Channel_IsPlaying  = load_fmod_proc<FmodChannelIsPlayingFn>(mod, "FMOD_Channel_IsPlaying");
     g_fmod.System_GetMasterChannelGroup = load_fmod_proc<FmodSystemGetMasterGroupFn>(mod, "FMOD_System_GetMasterChannelGroup");
     g_fmod.ChannelGroup_SetVolume = load_fmod_proc<FmodChannelGroupSetVolumeFn>(mod, "FMOD_ChannelGroup_SetVolume");
 
-    if (!g_fmod.System_Create || !g_fmod.System_Init || !g_fmod.System_CreateSound ||
-        !g_fmod.System_PlaySound || !g_fmod.Sound_Release || !g_fmod.Channel_Stop) {
-        logger_logf("WARN", "[AUDIO] fmod.dll loaded at %p but missing required FMOD_System_* exports", static_cast<void*>(mod));
-        return false;
+    if (!g_fmod.System_Create || !g_fmod.System_Init || !g_fmod.System_Release ||
+        !g_fmod.System_CreateSound || !g_fmod.System_PlaySound || !g_fmod.Sound_Release ||
+        !g_fmod.Channel_Stop || !g_fmod.Channel_SetVolume) {
+        logger_logf("WARN", "[AUDIO] fmod.dll loaded at %p but missing required FMOD_System_*/FMOD_Channel_SetVolume exports", static_cast<void*>(mod));
+        fmod_init_failed_ = true;
+        return FmodReadyState::Failed;
     }
 
     void* sys = nullptr;
     int32_t rc = g_fmod.System_Create(&sys, kFmodVersion203);
     if (rc != 0 || !sys) {
         logger_logf("WARN", "[AUDIO] FMOD_System_Create(0x%08X) failed rc=%d", kFmodVersion203, rc);
-        return false;
+        fmod_init_failed_ = true;
+        return FmodReadyState::Failed;
     }
 
     bool nosound = false;
@@ -810,15 +908,20 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
         sys, 64, g_fmod.System_Init, g_fmod.System_SetOutput, &nosound);
 
     if (rc != 0) {
-        logger_logf("ERROR", "[AUDIO] FMOD_System_Init failed even on NOSOUND fallback (rc=%d)", rc);
-        if (g_fmod.System_Release) {
-            (void)g_fmod.System_Release(sys);
+        const int32_t rel_rc = g_fmod.System_Release(sys);
+        if (!is_fmod_released(rel_rc)) {
+            fmod_module_ = static_cast<void*>(mod);
+            fmod_system_ = sys;
+            teardown_pending_ = true;
         }
-        return false;
+        fmod_init_failed_ = true;
+        logf_nothrow("ERROR", "[AUDIO] FMOD_System_Init failed even on NOSOUND fallback (rc=%d, release_rc=%d)", rc, rel_rc);
+        return FmodReadyState::Failed;
     }
 
     fmod_module_ = static_cast<void*>(mod);
     fmod_system_ = sys;
+    fmod_init_failed_ = false;
     fmod_nosound_ = nosound;
     fmod_3d_ready_ =
         (g_fmod.System_Set3DListenerAttributes != nullptr) &&
@@ -844,34 +947,118 @@ bool LiveAudioManager::ensure_fmod_ready_locked() {
     logger_logf("INFO", "[AUDIO] FMOD 2.03 initialized (output=%s, 3d=%d, flags=0x%08X, sys=%p)",
                 nosound ? "nosound" : "default", fmod_3d_ready_ ? 1 : 0, init_flags, sys);
     apply_game_volume_locked();
-    return true;
+    return FmodReadyState::Ready;
 #else
-    return false;
+    return FmodReadyState::Unavailable;
 #endif
 }
 
-void LiveAudioManager::release_fmod_locked() {
+int32_t LiveAudioManager::allocate_handle_locked() noexcept {
+    if (next_handle_ <= 0) {
+        // Exhausted the positive int32 handle space; fail closed instead of wrapping to 1
+        // and overwriting live entries in tracks_.
+        return 0;
+    }
+    const int32_t h = next_handle_;
+    next_handle_ = (next_handle_ == std::numeric_limits<int32_t>::max()) ? 0 : (next_handle_ + 1);
+    return h;
+}
+
 #if defined(_WIN32)
-    for (auto& kv : tracks_) {
-        if (kv.second.owns_fmod_handles && !kv.second.is_fake_for_tests && kv.second.fmod_channel && g_fmod.Channel_Stop) {
-            (void)g_fmod.Channel_Stop(kv.second.fmod_channel);
-        }
-        if (kv.second.owns_fmod_handles && !kv.second.is_fake_for_tests && kv.second.fmod_sound && g_fmod.Sound_Release) {
-            (void)g_fmod.Sound_Release(kv.second.fmod_sound);
+// Keep the channel paused until setup succeeds, even if cleanup itself needs a retry.
+static int32_t finish_paused_channel(void* channel, float volume) noexcept {
+    const int32_t rc = g_fmod.Channel_SetVolume(channel, volume);
+    if (rc != 0) return rc;
+    return g_fmod.Channel_SetPaused ? g_fmod.Channel_SetPaused(channel, 0) : 67; // FMOD_ERR_UNINITIALIZED
+}
+
+// FMOD_ERR_INVALID_HANDLE means the sound no longer has a valid object to
+// release. Keep every other failure (including channel-only statuses) for retry.
+static int32_t release_sound(void*& sound) noexcept {
+    if (!sound) return 0;
+    if (!g_fmod.Sound_Release) return 67; // FMOD_ERR_UNINITIALIZED
+    const int32_t rc = g_fmod.Sound_Release(sound);
+    if (!is_fmod_released(rc)) return rc;
+    sound = nullptr;
+    return 0;
+}
+
+static bool release_abandoned_handles(void*& sound, void*& channel) noexcept {
+    if (channel && g_fmod.Channel_Stop && is_fmod_channel_already_stopped(g_fmod.Channel_Stop(channel))) {
+        channel = nullptr;
+    }
+    (void)release_sound(sound);
+    return !sound && !channel;
+}
+
+void LiveAudioManager::retry_orphan_fmod_handles_locked() noexcept {
+    size_t pending = 0;
+    for (auto [sound, channel] : orphaned_fmod_handles_) {
+        if (!release_abandoned_handles(sound, channel)) {
+            orphaned_fmod_handles_[pending++] = {sound, channel};
         }
     }
-    tracks_.clear();
-    if (fmod_system_ && g_fmod.System_Release) {
-        (void)g_fmod.System_Release(fmod_system_);
+    orphaned_fmod_handles_.resize(pending);
+}
+
+bool LiveAudioManager::record_orphan_fmod_handles_locked(void* sound, void* channel) noexcept {
+    if (!sound && !channel) return true;
+    try {
+        orphaned_fmod_handles_.emplace_back(sound, channel);
+        return true;
+    } catch (...) {
+        return false;
     }
-    fmod_system_ = nullptr;
-    fmod_init_attempted_ = false;
-    fmod_nosound_ = false;
-    fmod_3d_ready_ = false;
+}
+#endif
+
+bool LiveAudioManager::release_fmod_locked() {
+#if defined(_WIN32)
+    // Keep any track whose stop/release fails right inside tracks_ (strict single ownership;
+    // no duplicate append into orphaned_fmod_handles_).
+    for (auto it = tracks_.begin(); it != tracks_.end();) {
+        auto& tr = it->second;
+        if (!tr.owns_fmod_handles || tr.is_fake_for_tests) {
+            it = tracks_.erase(it);
+            continue;
+        }
+        int32_t stop_rc = 0;
+        if (tr.fmod_channel && g_fmod.Channel_Stop) {
+            const int32_t rc = g_fmod.Channel_Stop(tr.fmod_channel);
+            if (!is_fmod_channel_already_stopped(rc)) {
+                stop_rc = rc;
+            } else {
+                tr.fmod_channel = nullptr;
+            }
+        } else {
+            tr.fmod_channel = nullptr;
+        }
+        const int32_t rel_rc = release_sound(tr.fmod_sound);
+        if (stop_rc == 0 && rel_rc == 0) {
+            it = tracks_.erase(it);
+        } else {
+            if (stop_rc == 0) tr.active = false;
+            ++it;
+        }
+    }
+    retry_orphan_fmod_handles_locked();
+    if (tracks_.empty() && orphaned_fmod_handles_.empty()) {
+        if (!fmod_system_ || !g_fmod.System_Release || is_fmod_released(g_fmod.System_Release(fmod_system_))) {
+            fmod_system_ = nullptr;
+            fmod_init_attempted_ = false;
+            fmod_init_failed_ = false;
+            fmod_nosound_ = false;
+            fmod_3d_ready_ = false;
+        }
+    }
+    const bool clean = tracks_.empty() && orphaned_fmod_handles_.empty() && fmod_system_ == nullptr;
+    teardown_pending_ = !clean;
     applied_game_volume_ = 1.0f;
     logged_game_volume_ = 1.0f;
+    return clean;
 #else
     tracks_.clear();
+    return true;
 #endif
 }
 
@@ -879,7 +1066,8 @@ nm_status_t LiveAudioManager::play_ogg(
     const char* virtual_or_disk_path_utf8,
     float       volume,
     int32_t     loop,
-    int32_t*    out_handle) {
+    int32_t*    out_handle,
+    uint64_t    expected_host_epoch) {
     if (!virtual_or_disk_path_utf8 || virtual_or_disk_path_utf8[0] == '\0' || !out_handle) {
         return NM_ERR_INVALID_ARG;
     }
@@ -888,11 +1076,25 @@ nm_status_t LiveAudioManager::play_ogg(
     const float clamped_vol = clamp_volume(volume);
     const bool do_loop = (loop != 0);
 
+    // Snapshot overlay, dll_dir, and lifecycle epoch under mutex_ before calling external callbacks/I/O.
+    OverlayAndChannels* overlay_snap = nullptr;
+    std::string dll_dir_snap;
+    uint64_t epoch_snap = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!accepting_ || (expected_host_epoch != 0 && expected_host_epoch != host_epoch_)) {
+            return NM_ERR_NOT_INITIALIZED;
+        }
+        overlay_snap = overlay_;
+        dll_dir_snap = dll_dir_;
+        epoch_snap = lifecycle_epoch_;
+    }
+
     // Resolve audio bytes from overlay first (outside lock to avoid deadlock with managed callbacks).
     std::vector<uint8_t> audio_bytes;
     bool has_bytes = false;
-    if (overlay_) {
-        has_bytes = overlay_->resolve_file_overlay_owned(virtual_or_disk_path_utf8, audio_bytes);
+    if (overlay_snap) {
+        has_bytes = overlay_snap->resolve_file_overlay_owned(virtual_or_disk_path_utf8, audio_bytes);
     }
     (void)has_bytes;
 
@@ -901,19 +1103,57 @@ nm_status_t LiveAudioManager::play_ogg(
         // Fallback: try direct disk path or relative to dll_dir.
         std::wstring direct_w = utf8_to_wide_audio(virtual_or_disk_path_utf8);
         has_bytes = read_file_bytes_win32(direct_w, audio_bytes);
-        if (!has_bytes && !dll_dir_.empty()) {
+        if (!has_bytes && !dll_dir_snap.empty()) {
             std::string rel = virtual_or_disk_path_utf8;
             std::replace(rel.begin(), rel.end(), '/', '\\');
-            has_bytes = read_file_bytes_win32(utf8_to_wide_audio(dll_dir_ + "\\" + rel), audio_bytes);
+            has_bytes = read_file_bytes_win32(utf8_to_wide_audio(dll_dir_snap + "\\" + rel), audio_bytes);
         }
     }
 #endif
 
     std::lock_guard<std::mutex> lock(mutex_);
-    const int32_t handle = next_handle_++;
+    if (!accepting_ || lifecycle_epoch_ != epoch_snap ||
+        (expected_host_epoch != 0 && expected_host_epoch != host_epoch_)) {
+        return NM_ERR_NOT_INITIALIZED;
+    }
+    // Pre-allocate the map node BEFORE creating any FMOD resources so insertion cannot throw
+    // after live handles exist. Erase by iterator via TrackGuard on any early return.
+    const int32_t handle = allocate_handle_locked();
+    if (handle <= 0) {
+        return NM_ERR_QUEUE_FULL;
+    }
+    std::unordered_map<int32_t, ActiveTrack>::iterator track_it;
+    try {
+        ActiveTrack tr{};
+        tr.handle = handle;
+        tr.path = virtual_or_disk_path_utf8;
+        tr.volume = clamped_vol;
+        tr.effective_volume = clamped_vol;
+        tr.loop = do_loop;
+        tr.active = false;
+        track_it = tracks_.emplace(handle, std::move(tr)).first;
+    } catch (...) {
+        return NM_ERR_ALLOC_FAILED;
+    }
+    struct TrackGuard {
+        std::unordered_map<int32_t, ActiveTrack>& map;
+        std::unordered_map<int32_t, ActiveTrack>::iterator it;
+        bool committed = false;
+        ~TrackGuard() noexcept {
+            if (!committed) map.erase(it);
+        }
+    } track_guard{tracks_, track_it};
 
 #if defined(_WIN32)
-    if (ensure_fmod_ready_locked() && has_bytes && !audio_bytes.empty()) {
+    const FmodReadyState fmod_state = ensure_fmod_ready_locked();
+    if (fmod_state == FmodReadyState::Failed && has_bytes && !audio_bytes.empty()) {
+        return NM_ERR_NOT_INITIALIZED;
+    }
+    if (fmod_state == FmodReadyState::Ready && has_bytes && !audio_bytes.empty()) {
+        if (!g_fmod.Channel_SetVolume) {
+            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume unavailable for '%s'", virtual_or_disk_path_utf8);
+            return NM_ERR_NOT_INITIALIZED;
+        }
         const uint32_t mode = kFmodMode2D | kFmodModeCreateSample | kFmodModeOpenMemory |
                               (do_loop ? kFmodModeLoopNormal : kFmodModeLoopOff);
         FmodCreateSoundExInfo203 exinfo{};
@@ -933,62 +1173,68 @@ nm_status_t LiveAudioManager::play_ogg(
                 (void)g_fmod.Sound_SetLoopCount(sound, -1);
             }
             void* channel = nullptr;
-            rc = g_fmod.System_PlaySound(fmod_system_, sound, nullptr, 0, &channel);
+            rc = g_fmod.System_PlaySound(fmod_system_, sound, nullptr, 1, &channel);
             if (rc == 0 && channel) {
-                if (g_fmod.Channel_SetVolume) {
-                    (void)g_fmod.Channel_SetVolume(channel, clamped_vol);
+                const int32_t setup_rc = finish_paused_channel(channel, clamped_vol);
+                if (setup_rc != 0) {
+                    if (!release_abandoned_handles(sound, channel) && !record_orphan_fmod_handles_locked(sound, channel)) {
+                        track_it->second.fmod_sound = sound;
+                        track_it->second.fmod_channel = channel;
+                        track_guard.committed = true;
+                    }
+                    logf_nothrow("WARN", "[AUDIO] FMOD channel setup failed for '%s' rc=%d", virtual_or_disk_path_utf8, setup_rc);
+                    return map_fmod_status(setup_rc);
                 }
                 update_fmod_system_locked("2D");
-                ActiveTrack tr{};
-                tr.handle = handle;
-                tr.fmod_sound = sound;
-                tr.fmod_channel = channel;
-                tr.path = virtual_or_disk_path_utf8;
-                tr.volume = clamped_vol;
-                tr.effective_volume = clamped_vol;
-                tr.loop = do_loop;
-                tr.active = true;
-                tracks_[handle] = std::move(tr);
+                track_it->second.fmod_sound = sound;
+                track_it->second.fmod_channel = channel;
+                track_it->second.active = true;
+                track_guard.committed = true;
                 *out_handle = handle;
-                logger_logf("INFO", "[AUDIO] Playing OGG '%s' (bytes=%zu, loop=%d, volume=%.2f, handle=%d, output=%s, fmod_rc=0)",
-                            virtual_or_disk_path_utf8,
-                            audio_bytes.size(),
-                            do_loop ? 1 : 0,
-                            clamped_vol,
-                            handle,
-                            fmod_nosound_ ? "nosound" : "default");
+                logf_nothrow("INFO", "[AUDIO] Playing OGG '%s' (bytes=%zu, loop=%d, volume=%.2f, handle=%d, output=%s, fmod_rc=0)",
+                             virtual_or_disk_path_utf8,
+                             audio_bytes.size(),
+                             do_loop ? 1 : 0,
+                             clamped_vol,
+                             handle,
+                             fmod_nosound_ ? "nosound" : "default");
                 return NM_OK;
             }
-            logger_logf("WARN", "[AUDIO] FMOD_System_PlaySound failed for '%s' rc=%d", virtual_or_disk_path_utf8, rc);
-            if (g_fmod.Sound_Release) {
-                (void)g_fmod.Sound_Release(sound);
+            if (!release_abandoned_handles(sound, channel) && !record_orphan_fmod_handles_locked(sound, channel)) {
+                track_it->second.fmod_sound = sound;
+                track_it->second.fmod_channel = channel;
+                track_it->second.active = false;
+                track_guard.committed = true;
             }
+            logf_nothrow("WARN", "[AUDIO] FMOD_System_PlaySound failed for '%s' rc=%d", virtual_or_disk_path_utf8, rc);
+            return map_fmod_status(rc != 0 ? rc : 67 /* FMOD_ERR_UNINITIALIZED */);
         } else {
-            logger_logf("WARN", "[AUDIO] FMOD_System_CreateSound failed for '%s' (bytes=%zu) rc=%d",
-                        virtual_or_disk_path_utf8, audio_bytes.size(), rc);
+            if (release_sound(sound) != 0 && !record_orphan_fmod_handles_locked(sound, nullptr)) {
+                track_it->second.fmod_sound = sound;
+                track_it->second.fmod_channel = nullptr;
+                track_it->second.active = false;
+                track_guard.committed = true;
+            }
+            logf_nothrow("WARN", "[AUDIO] FMOD_System_CreateSound failed for '%s' (bytes=%zu) rc=%d",
+                         virtual_or_disk_path_utf8, audio_bytes.size(), rc);
+            return map_fmod_status(rc != 0 ? rc : 67 /* FMOD_ERR_UNINITIALIZED */);
         }
     } else if (fmod_system_ != nullptr && !has_bytes) {
-        logger_logf("WARN", "[AUDIO] OGG '%s' not found in overlay or disk; returning fallback handle=%d",
-                    virtual_or_disk_path_utf8, handle);
+        logf_nothrow("WARN", "[AUDIO] OGG '%s' not found in overlay or disk; returning fallback handle=%d",
+                     virtual_or_disk_path_utf8, handle);
     }
 #endif
 
     // Deterministic fallback handle (Linux tests, standalone Wine smoke without fmod.dll, or missing file).
-    ActiveTrack tr{};
-    tr.handle = handle;
-    tr.path = virtual_or_disk_path_utf8;
-    tr.volume = clamped_vol;
-    tr.effective_volume = clamped_vol;
-    tr.loop = do_loop;
-    tr.active = true;
-    tracks_[handle] = std::move(tr);
+    track_it->second.active = true;
+    track_guard.committed = true;
     *out_handle = handle;
-    logger_logf("INFO", "[AUDIO] Playing OGG '%s' (bytes=%zu, loop=%d, volume=%.2f, handle=%d, mode=fallback)",
-                virtual_or_disk_path_utf8,
-                audio_bytes.size(),
-                do_loop ? 1 : 0,
-                clamped_vol,
-                handle);
+    logf_nothrow("INFO", "[AUDIO] Playing OGG '%s' (bytes=%zu, loop=%d, volume=%.2f, handle=%d, mode=fallback)",
+                 virtual_or_disk_path_utf8,
+                 audio_bytes.size(),
+                 do_loop ? 1 : 0,
+                 clamped_vol,
+                 handle);
     return NM_OK;
 }
 
@@ -1088,6 +1334,9 @@ bool LiveAudioManager::resolve_channel_3d_distances(
 LiveAudioManager::ChannelSet3DAttrTestFn LiveAudioManager::set_channel_3d_attr_fn_for_tests(ChannelSet3DAttrTestFn fn) noexcept {
 #if defined(_WIN32)
     auto* cast_fn = reinterpret_cast<FmodChannelSet3DAttrFn>(fn);
+    const auto real_fn = g_fmod.real_Channel_Set3DAttributes.load(std::memory_order_acquire);
+    g_fmod.Channel_Set3DAttributes_is_override.store(
+        cast_fn != nullptr && cast_fn != real_fn, std::memory_order_release);
     auto* prev = g_fmod.Channel_Set3DAttributes.exchange(
         cast_fn,
         std::memory_order_acq_rel);
@@ -1101,6 +1350,9 @@ LiveAudioManager::ChannelSet3DAttrTestFn LiveAudioManager::set_channel_3d_attr_f
 LiveAudioManager::ChannelSet3DMinMaxDistTestFn LiveAudioManager::set_channel_3d_minmax_fn_for_tests(ChannelSet3DMinMaxDistTestFn fn) noexcept {
 #if defined(_WIN32)
     auto* cast_fn = reinterpret_cast<FmodChannelSet3DMinMaxDistFn>(fn);
+    const auto real_fn = g_fmod.real_Channel_Set3DMinMaxDistance.load(std::memory_order_acquire);
+    g_fmod.Channel_Set3DMinMaxDistance_is_override.store(
+        cast_fn != nullptr && cast_fn != real_fn, std::memory_order_release);
     auto* prev = g_fmod.Channel_Set3DMinMaxDistance.exchange(
         cast_fn,
         std::memory_order_acq_rel);
@@ -1111,10 +1363,100 @@ LiveAudioManager::ChannelSet3DMinMaxDistTestFn LiveAudioManager::set_channel_3d_
 #endif
 }
 
+#if defined(_WIN32)
+void LiveAudioManager::store_loaded_3d_exports_for_tests(
+    ChannelSet3DAttrTestFn       attr_fn,
+    ChannelSet3DMinMaxDistTestFn dist_fn) noexcept {
+    store_loaded_3d_exports(
+        reinterpret_cast<FmodChannelSet3DAttrFn>(attr_fn),
+        reinterpret_cast<FmodChannelSet3DMinMaxDistFn>(dist_fn));
+}
+
+LiveAudioManager::ChannelSet3DAttrTestFn LiveAudioManager::get_real_channel_3d_attr_fn_for_tests() noexcept {
+    return reinterpret_cast<ChannelSet3DAttrTestFn>(
+        g_fmod.real_Channel_Set3DAttributes.load(std::memory_order_acquire));
+}
+
+LiveAudioManager::ChannelSet3DMinMaxDistTestFn LiveAudioManager::get_real_channel_3d_minmax_fn_for_tests() noexcept {
+    return reinterpret_cast<ChannelSet3DMinMaxDistTestFn>(
+        g_fmod.real_Channel_Set3DMinMaxDistance.load(std::memory_order_acquire));
+}
+
+LiveAudioManager::ChannelSet3DAttrTestFn LiveAudioManager::get_active_channel_3d_attr_fn_for_tests() noexcept {
+    return reinterpret_cast<ChannelSet3DAttrTestFn>(
+        g_fmod.Channel_Set3DAttributes.load(std::memory_order_acquire));
+}
+
+LiveAudioManager::ChannelSet3DMinMaxDistTestFn LiveAudioManager::get_active_channel_3d_minmax_fn_for_tests() noexcept {
+    return reinterpret_cast<ChannelSet3DMinMaxDistTestFn>(
+        g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire));
+}
+
+static void apply_play_test_api(const LiveAudioManager::FmodPlay3DTestApi& api) noexcept {
+    g_fmod.System_CreateSound = reinterpret_cast<FmodSystemCreateSoundFn>(api.create_sound);
+    g_fmod.System_PlaySound = reinterpret_cast<FmodSystemPlaySoundFn>(api.play_sound);
+    g_fmod.Sound_Release = reinterpret_cast<FmodSoundReleaseFn>(api.sound_release);
+    g_fmod.Sound_Set3DMinMaxDistance = api.sound_set_3d_minmax;
+    g_fmod.Channel_Stop = api.channel_stop;
+    g_fmod.Channel_SetVolume = api.channel_set_volume;
+    g_fmod.Channel_SetPaused = api.channel_set_paused;
+    g_fmod.Channel_IsPlaying = api.channel_is_playing;
+    g_fmod.System_Update = api.system_update;
+    g_fmod.System_Release = api.system_release;
+    g_fmod.Sound_SetLoopCount = api.sound_set_loop_count;
+    g_fmod.System_GetMasterChannelGroup = api.system_get_master_group;
+    g_fmod.ChannelGroup_SetVolume = api.group_set_volume;
+    g_fmod.System_Set3DListenerAttributes = reinterpret_cast<FmodSystemSet3DListenerAttrFn>(api.system_set_listener);
+}
+
+void LiveAudioManager::seed_fmod_for_play_3d_tests(
+    void*                     fake_system,
+    bool                      fmod_3d_ready,
+    const FmodPlay3DTestApi&  api,
+    OverlayAndChannels*       overlay,
+    FmodPlay3DTestApi*        out_prev) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (out_prev) {
+        out_prev->create_sound = reinterpret_cast<decltype(out_prev->create_sound)>(g_fmod.System_CreateSound);
+        out_prev->play_sound = reinterpret_cast<decltype(out_prev->play_sound)>(g_fmod.System_PlaySound);
+        out_prev->sound_release = reinterpret_cast<decltype(out_prev->sound_release)>(g_fmod.Sound_Release);
+        out_prev->sound_set_3d_minmax = g_fmod.Sound_Set3DMinMaxDistance;
+        out_prev->channel_stop = g_fmod.Channel_Stop;
+        out_prev->channel_set_volume = g_fmod.Channel_SetVolume;
+        out_prev->channel_set_paused = g_fmod.Channel_SetPaused;
+        out_prev->channel_is_playing = g_fmod.Channel_IsPlaying;
+        out_prev->system_update = g_fmod.System_Update;
+        out_prev->system_release = g_fmod.System_Release;
+        out_prev->sound_set_loop_count = g_fmod.Sound_SetLoopCount;
+        out_prev->system_get_master_group = g_fmod.System_GetMasterChannelGroup;
+        out_prev->group_set_volume = g_fmod.ChannelGroup_SetVolume;
+        out_prev->system_set_listener = reinterpret_cast<decltype(out_prev->system_set_listener)>(g_fmod.System_Set3DListenerAttributes);
+    }
+    overlay_ = overlay;
+    fmod_system_ = fake_system;
+    fmod_3d_ready_ = fmod_3d_ready;
+    fmod_init_attempted_ = true;
+    apply_play_test_api(api);
+}
+
+void LiveAudioManager::clear_fmod_for_play_3d_tests(const FmodPlay3DTestApi* restore) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tracks_.clear();
+    orphaned_fmod_handles_.clear();
+    fmod_system_ = nullptr;
+    fmod_3d_ready_ = false;
+    fmod_init_attempted_ = false;
+    fmod_init_failed_ = false;
+    teardown_pending_ = false;
+    overlay_ = nullptr;
+    apply_play_test_api(restore ? *restore : FmodPlay3DTestApi{});
+}
+#endif
+
 int32_t LiveAudioManager::seed_native_3d_track_for_tests(float x, float y, float z, float min_dist, float max_dist,
                                                          bool is_fake_for_tests) {
     std::lock_guard<std::mutex> lock(mutex_);
-    const int32_t handle = next_handle_++;
+    const int32_t handle = allocate_handle_locked();
     ActiveTrack tr{};
     tr.handle = handle;
     tr.fmod_channel = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234));
@@ -1179,7 +1521,7 @@ float LiveAudioManager::compute_3d_attenuation(
 
 #if defined(_WIN32)
 void LiveAudioManager::update_fmod_system_locked(const char* context) noexcept {
-    if (!fmod_system_ || !g_fmod.System_Update) return;
+    if (!fmod_system_ || teardown_pending_ || fmod_init_failed_ || !g_fmod.System_Update) return;
     const int32_t upd_rc = g_fmod.System_Update(fmod_system_);
     if (upd_rc != 0) {
         const uint64_t fails = ++system_update_fail_count_;
@@ -1202,24 +1544,52 @@ void LiveAudioManager::update_fmod_system_locked(const char* context) noexcept {
 }
 #endif
 
-void LiveAudioManager::update_fallback_3d_volumes_locked() {
-    for (auto& kv : tracks_) {
-        auto& tr = kv.second;
-        if (!tr.active || !tr.is_3d || tr.native_3d) continue;
-        tr.effective_volume = compute_3d_attenuation(
+int32_t LiveAudioManager::update_fallback_3d_volumes_locked() {
+    int32_t first_rc = 0;
+    for (auto it = tracks_.begin(); it != tracks_.end();) {
+        auto& tr = it->second;
+        if (!tr.active || !tr.is_3d || tr.native_3d) {
+            ++it;
+            continue;
+        }
+        const float next_eff = compute_3d_attenuation(
             tr.volume,
             tr.pos_x, tr.pos_y, tr.pos_z,
             listener_pos_[0], listener_pos_[1], listener_pos_[2],
             tr.min_dist, tr.max_dist);
 #if defined(_WIN32)
         if (!tr.is_fake_for_tests && tr.owns_fmod_handles && tr.fmod_channel && g_fmod.Channel_SetVolume) {
-            const int32_t vol_rc = g_fmod.Channel_SetVolume(tr.fmod_channel, tr.effective_volume);
+            const int32_t vol_rc = g_fmod.Channel_SetVolume(tr.fmod_channel, next_eff);
             if (vol_rc != 0) {
-                logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(fallback-3D) failed rc=%d", vol_rc);
+                if (is_fmod_channel_already_stopped(vol_rc)) {
+                    const int32_t rel_rc = release_sound(tr.fmod_sound);
+                    if (rel_rc != 0) {
+                        tr.active = false;
+                        tr.fmod_channel = nullptr;
+                        if (first_rc == 0) first_rc = rel_rc;
+                        logf_nothrow("WARN", "[AUDIO] FMOD_Sound_Release(fallback-3D stolen) failed rc=%d", rel_rc);
+                        ++it;
+                    } else {
+                        it = tracks_.erase(it);
+                    }
+                    continue;
+                }
+                if (first_rc == 0) first_rc = vol_rc;
+                // Listener updates retry every frame. Report each uninterrupted failure once per channel.
+                if (!tr.fallback_volume_failure_logged) {
+                    tr.fallback_volume_failure_logged = true;
+                    logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(fallback-3D) failed rc=%d", vol_rc);
+                }
+                ++it;
+                continue;
             }
         }
 #endif
+        tr.fallback_volume_failure_logged = false;
+        tr.effective_volume = next_eff;
+        ++it;
     }
+    return first_rc;
 }
 
 nm_status_t LiveAudioManager::play_ogg_3d(
@@ -1231,7 +1601,8 @@ nm_status_t LiveAudioManager::play_ogg_3d(
     float       min_distance,
     float       max_distance,
     int32_t     loop,
-    int32_t*    out_handle) {
+    int32_t*    out_handle,
+    uint64_t    expected_host_epoch) {
     if (!virtual_or_disk_path_utf8 || virtual_or_disk_path_utf8[0] == '\0' || !out_handle) {
         return NM_ERR_INVALID_ARG;
     }
@@ -1249,10 +1620,23 @@ nm_status_t LiveAudioManager::play_ogg_3d(
     resolve_play_3d_distances(min_distance, max_distance, mn, mx);
     const bool do_loop = (loop != 0);
 
+    OverlayAndChannels* overlay_snap = nullptr;
+    std::string dll_dir_snap;
+    uint64_t epoch_snap = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!accepting_ || (expected_host_epoch != 0 && expected_host_epoch != host_epoch_)) {
+            return NM_ERR_NOT_INITIALIZED;
+        }
+        overlay_snap = overlay_;
+        dll_dir_snap = dll_dir_;
+        epoch_snap = lifecycle_epoch_;
+    }
+
     std::vector<uint8_t> audio_bytes;
     bool has_bytes = false;
-    if (overlay_) {
-        has_bytes = overlay_->resolve_file_overlay_owned(virtual_or_disk_path_utf8, audio_bytes);
+    if (overlay_snap) {
+        has_bytes = overlay_snap->resolve_file_overlay_owned(virtual_or_disk_path_utf8, audio_bytes);
     }
     (void)has_bytes;
 
@@ -1260,21 +1644,63 @@ nm_status_t LiveAudioManager::play_ogg_3d(
     if (!has_bytes) {
         std::wstring direct_w = utf8_to_wide_audio(virtual_or_disk_path_utf8);
         has_bytes = read_file_bytes_win32(direct_w, audio_bytes);
-        if (!has_bytes && !dll_dir_.empty()) {
+        if (!has_bytes && !dll_dir_snap.empty()) {
             std::string rel = virtual_or_disk_path_utf8;
             std::replace(rel.begin(), rel.end(), '/', '\\');
-            has_bytes = read_file_bytes_win32(utf8_to_wide_audio(dll_dir_ + "\\" + rel), audio_bytes);
+            has_bytes = read_file_bytes_win32(utf8_to_wide_audio(dll_dir_snap + "\\" + rel), audio_bytes);
         }
     }
 #endif
 
     std::lock_guard<std::mutex> lock(mutex_);
-    const int32_t handle = next_handle_++;
+    if (!accepting_ || lifecycle_epoch_ != epoch_snap ||
+        (expected_host_epoch != 0 && expected_host_epoch != host_epoch_)) {
+        return NM_ERR_NOT_INITIALIZED;
+    }
     const float fallback_eff = compute_3d_attenuation(
         clamped_vol, x, y, z, listener_pos_[0], listener_pos_[1], listener_pos_[2], mn, mx);
+    const int32_t handle = allocate_handle_locked();
+    if (handle <= 0) {
+        return NM_ERR_QUEUE_FULL;
+    }
+    std::unordered_map<int32_t, ActiveTrack>::iterator track_it;
+    try {
+        ActiveTrack tr{};
+        tr.handle = handle;
+        tr.path = virtual_or_disk_path_utf8;
+        tr.volume = clamped_vol;
+        tr.effective_volume = fallback_eff;
+        tr.loop = do_loop;
+        tr.active = false;
+        tr.is_3d = true;
+        tr.pos_x = x;
+        tr.pos_y = y;
+        tr.pos_z = z;
+        tr.min_dist = mn;
+        tr.max_dist = mx;
+        track_it = tracks_.emplace(handle, std::move(tr)).first;
+    } catch (...) {
+        return NM_ERR_ALLOC_FAILED;
+    }
+    struct TrackGuard {
+        std::unordered_map<int32_t, ActiveTrack>& map;
+        std::unordered_map<int32_t, ActiveTrack>::iterator it;
+        bool committed = false;
+        ~TrackGuard() noexcept {
+            if (!committed) map.erase(it);
+        }
+    } track_guard{tracks_, track_it};
 
 #if defined(_WIN32)
-    if (ensure_fmod_ready_locked() && has_bytes && !audio_bytes.empty()) {
+    const FmodReadyState fmod_state = ensure_fmod_ready_locked();
+    if (fmod_state == FmodReadyState::Failed && has_bytes && !audio_bytes.empty()) {
+        return NM_ERR_NOT_INITIALIZED;
+    }
+    if (fmod_state == FmodReadyState::Ready && has_bytes && !audio_bytes.empty()) {
+        if (!g_fmod.Channel_SetVolume) {
+            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(3D) unavailable for '%s'", virtual_or_disk_path_utf8);
+            return NM_ERR_NOT_INITIALIZED;
+        }
         const bool use_native_3d = fmod_3d_ready_;
         const uint32_t mode =
             (use_native_3d ? (kFmodMode3D | kFmodMode3DLinearRolloff) : kFmodMode2D) |
@@ -1303,16 +1729,23 @@ nm_status_t LiveAudioManager::play_ogg_3d(
             if (use_native_3d && g_fmod.Sound_Set3DMinMaxDistance) {
                 const int32_t sdist_rc = g_fmod.Sound_Set3DMinMaxDistance(sound, mn, mx);
                 if (sdist_rc != 0) {
+                    if (release_sound(sound) != 0 && !record_orphan_fmod_handles_locked(sound, nullptr)) {
+                        track_it->second.fmod_sound = sound;
+                        track_it->second.fmod_channel = nullptr;
+                        track_it->second.active = false;
+                        track_guard.committed = true;
+                    }
                     logf_nothrow("WARN", "[AUDIO] FMOD_Sound_Set3DMinMaxDistance(3D) failed rc=%d", sdist_rc);
+                    return map_fmod_status(sdist_rc);
                 }
             }
             void* channel = nullptr;
-            rc = g_fmod.System_PlaySound(fmod_system_, sound, nullptr, use_native_3d ? 1 : 0, &channel);
+            rc = g_fmod.System_PlaySound(fmod_system_, sound, nullptr, 1, &channel);
             if (rc == 0 && channel) {
+                int32_t setup_rc = 0;
                 if (use_native_3d) {
                     const FmodVec3 pos{x, y, z};
                     const FmodVec3 vel{0.0f, 0.0f, 0.0f};
-                    int32_t setup_rc = 0;
                     if (auto set_dist_fn = g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire)) {
                         const int32_t dist_rc = set_dist_fn(channel, mn, mx);
                         if (dist_rc != 0) {
@@ -1332,102 +1765,73 @@ nm_status_t LiveAudioManager::play_ogg_3d(
                             logf_nothrow("WARN", "[AUDIO] FMOD_Channel_Set3DAttributes(3D) unavailable rc=%d", setup_rc);
                         }
                     }
-                    if (setup_rc == 0 && g_fmod.Channel_SetVolume) {
-                        const int32_t vol_rc = g_fmod.Channel_SetVolume(channel, clamped_vol);
-                        if (vol_rc != 0) {
-                            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(3D) failed rc=%d", vol_rc);
-                            setup_rc = vol_rc;
-                        }
+                }
+                if (setup_rc == 0) {
+                    setup_rc = finish_paused_channel(channel, use_native_3d ? clamped_vol : fallback_eff);
+                }
+                if (setup_rc != 0) {
+                    if (!release_abandoned_handles(sound, channel) && !record_orphan_fmod_handles_locked(sound, channel)) {
+                        track_it->second.fmod_sound = sound;
+                        track_it->second.fmod_channel = channel;
+                        track_guard.committed = true;
                     }
-                    if (setup_rc == 0 && g_fmod.Channel_SetPaused) {
-                        const int32_t pause_rc = g_fmod.Channel_SetPaused(channel, 0);
-                        if (pause_rc != 0) {
-                            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetPaused(3D) failed rc=%d", pause_rc);
-                            setup_rc = pause_rc;
-                        }
-                    }
-                    if (setup_rc != 0) {
-                        if (g_fmod.Channel_Stop) {
-                            (void)g_fmod.Channel_Stop(channel);
-                        }
-                        if (g_fmod.Sound_Release) {
-                            (void)g_fmod.Sound_Release(sound);
-                        }
-                        return map_fmod_status(setup_rc);
-                    }
-                } else if (g_fmod.Channel_SetVolume) {
-                    const int32_t vol_rc = g_fmod.Channel_SetVolume(channel, fallback_eff);
-                    if (vol_rc != 0) {
-                        logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(3D-fallback) failed rc=%d", vol_rc);
-                    }
+                    logf_nothrow("WARN", "[AUDIO] FMOD channel setup failed for '%s' rc=%d", virtual_or_disk_path_utf8, setup_rc);
+                    return map_fmod_status(setup_rc);
                 }
                 update_fmod_system_locked("3D");
-                ActiveTrack tr{};
-                tr.handle = handle;
-                tr.fmod_sound = sound;
-                tr.fmod_channel = channel;
-                tr.path = virtual_or_disk_path_utf8;
-                tr.volume = clamped_vol;
-                tr.effective_volume = use_native_3d ? clamped_vol : fallback_eff;
-                tr.loop = do_loop;
-                tr.active = true;
-                tr.is_3d = true;
-                tr.native_3d = use_native_3d;
-                tr.pos_x = x;
-                tr.pos_y = y;
-                tr.pos_z = z;
-                tr.min_dist = mn;
-                tr.max_dist = mx;
-                tracks_[handle] = std::move(tr);
+                track_it->second.fmod_sound = sound;
+                track_it->second.fmod_channel = channel;
+                track_it->second.effective_volume = use_native_3d ? clamped_vol : fallback_eff;
+                track_it->second.native_3d = use_native_3d;
+                track_it->second.active = true;
+                track_guard.committed = true;
                 *out_handle = handle;
-                logger_logf("INFO", "[AUDIO] Playing OGG 3D '%s' (bytes=%zu, loop=%d, volume=%.2f, pos=(%.1f,%.1f,%.1f), handle=%d, output=%s, native_3d=%d, fmod_rc=0)",
-                            virtual_or_disk_path_utf8,
-                            audio_bytes.size(),
-                            do_loop ? 1 : 0,
-                            clamped_vol,
-                            x, y, z,
-                            handle,
-                            fmod_nosound_ ? "nosound" : "default",
-                            use_native_3d ? 1 : 0);
+                logf_nothrow("INFO", "[AUDIO] Playing OGG 3D '%s' (bytes=%zu, loop=%d, volume=%.2f, pos=(%.1f,%.1f,%.1f), handle=%d, output=%s, native_3d=%d, fmod_rc=0)",
+                             virtual_or_disk_path_utf8,
+                             audio_bytes.size(),
+                             do_loop ? 1 : 0,
+                             clamped_vol,
+                             x, y, z,
+                             handle,
+                             fmod_nosound_ ? "nosound" : "default",
+                             use_native_3d ? 1 : 0);
                 return NM_OK;
             }
-            logger_logf("WARN", "[AUDIO] FMOD_System_PlaySound(3D) failed for '%s' rc=%d", virtual_or_disk_path_utf8, rc);
-            if (g_fmod.Sound_Release) {
-                (void)g_fmod.Sound_Release(sound);
+            if (!release_abandoned_handles(sound, channel) && !record_orphan_fmod_handles_locked(sound, channel)) {
+                track_it->second.fmod_sound = sound;
+                track_it->second.fmod_channel = channel;
+                track_it->second.active = false;
+                track_guard.committed = true;
             }
+            logf_nothrow("WARN", "[AUDIO] FMOD_System_PlaySound(3D) failed for '%s' rc=%d", virtual_or_disk_path_utf8, rc);
+            return map_fmod_status(rc != 0 ? rc : 67 /* FMOD_ERR_UNINITIALIZED */);
         } else {
-            logger_logf("WARN", "[AUDIO] FMOD_System_CreateSound(3D) failed for '%s' (bytes=%zu) rc=%d",
-                        virtual_or_disk_path_utf8, audio_bytes.size(), rc);
+            if (release_sound(sound) != 0 && !record_orphan_fmod_handles_locked(sound, nullptr)) {
+                track_it->second.fmod_sound = sound;
+                track_it->second.fmod_channel = nullptr;
+                track_it->second.active = false;
+                track_guard.committed = true;
+            }
+            logf_nothrow("WARN", "[AUDIO] FMOD_System_CreateSound(3D) failed for '%s' (bytes=%zu) rc=%d",
+                         virtual_or_disk_path_utf8, audio_bytes.size(), rc);
+            return map_fmod_status(rc != 0 ? rc : 67 /* FMOD_ERR_UNINITIALIZED */);
         }
     } else if (fmod_system_ != nullptr && !has_bytes) {
-        logger_logf("WARN", "[AUDIO] OGG 3D '%s' not found in overlay or disk; returning fallback handle=%d",
-                    virtual_or_disk_path_utf8, handle);
+        logf_nothrow("WARN", "[AUDIO] OGG 3D '%s' not found in overlay or disk; returning fallback handle=%d",
+                     virtual_or_disk_path_utf8, handle);
     }
 #endif
 
-    ActiveTrack tr{};
-    tr.handle = handle;
-    tr.path = virtual_or_disk_path_utf8;
-    tr.volume = clamped_vol;
-    tr.effective_volume = fallback_eff;
-    tr.loop = do_loop;
-    tr.active = true;
-    tr.is_3d = true;
-    tr.native_3d = false;
-    tr.pos_x = x;
-    tr.pos_y = y;
-    tr.pos_z = z;
-    tr.min_dist = mn;
-    tr.max_dist = mx;
-    tracks_[handle] = std::move(tr);
+    track_it->second.active = true;
+    track_guard.committed = true;
     *out_handle = handle;
-    logger_logf("INFO", "[AUDIO] Playing OGG 3D '%s' (bytes=%zu, loop=%d, volume=%.2f, pos=(%.1f,%.1f,%.1f), handle=%d, mode=fallback)",
-                virtual_or_disk_path_utf8,
-                audio_bytes.size(),
-                do_loop ? 1 : 0,
-                clamped_vol,
-                x, y, z,
-                handle);
+    logf_nothrow("INFO", "[AUDIO] Playing OGG 3D '%s' (bytes=%zu, loop=%d, volume=%.2f, pos=(%.1f,%.1f,%.1f), handle=%d, mode=fallback)",
+                 virtual_or_disk_path_utf8,
+                 audio_bytes.size(),
+                 do_loop ? 1 : 0,
+                 clamped_vol,
+                 x, y, z,
+                 handle);
     return NM_OK;
 }
 
@@ -1446,7 +1850,7 @@ nm_status_t LiveAudioManager::set_channel_3d_attributes(
     }
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = tracks_.find(channel_handle);
-    if (it == tracks_.end()) {
+    if (it == tracks_.end() || !it->second.active) {
         return NM_ERR_NOT_FOUND;
     }
     auto& tr = it->second;
@@ -1459,12 +1863,12 @@ nm_status_t LiveAudioManager::set_channel_3d_attributes(
 #if defined(_WIN32)
     auto set_attr_fn = g_fmod.Channel_Set3DAttributes.load(std::memory_order_acquire);
     if (tr.native_3d && tr.fmod_channel && set_attr_fn) {
-        const bool is_test_override = (set_attr_fn != g_fmod.real_Channel_Set3DAttributes.load(std::memory_order_acquire));
+        const bool is_test_override = g_fmod.Channel_Set3DAttributes_is_override.load(std::memory_order_acquire);
         if ((tr.is_fake_for_tests || !tr.owns_fmod_handles) && !is_test_override) {
             return NM_OK;
         }
         auto set_dist_fn = g_fmod.Channel_Set3DMinMaxDistance.load(std::memory_order_acquire);
-        const bool is_dist_override = (set_dist_fn != g_fmod.real_Channel_Set3DMinMaxDistance.load(std::memory_order_acquire));
+        const bool is_dist_override = g_fmod.Channel_Set3DMinMaxDistance_is_override.load(std::memory_order_acquire);
         if (!tr.owns_fmod_handles && !is_dist_override) {
             set_dist_fn = nullptr;
         }
@@ -1505,24 +1909,29 @@ nm_status_t LiveAudioManager::set_channel_3d_attributes(
     }
 #endif
     (void)min_max_changed;
+    const float next_eff = compute_3d_attenuation(
+        tr.volume, x, y, z,
+        listener_pos_[0], listener_pos_[1], listener_pos_[2],
+        new_min, new_max);
+#if defined(_WIN32)
+    if (!tr.is_fake_for_tests && tr.owns_fmod_handles && tr.fmod_channel) {
+        if (!g_fmod.Channel_SetVolume) {
+            return NM_ERR_NOT_INITIALIZED;
+        }
+        const int32_t vol_rc = g_fmod.Channel_SetVolume(tr.fmod_channel, next_eff);
+        if (vol_rc != 0) {
+            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(set_channel_3d) failed rc=%d", vol_rc);
+            return map_fmod_status(vol_rc);
+        }
+    }
+#endif
     tr.is_3d = true;
     tr.pos_x = x;
     tr.pos_y = y;
     tr.pos_z = z;
     tr.min_dist = new_min;
     tr.max_dist = new_max;
-    tr.effective_volume = compute_3d_attenuation(
-        tr.volume, tr.pos_x, tr.pos_y, tr.pos_z,
-        listener_pos_[0], listener_pos_[1], listener_pos_[2],
-        tr.min_dist, tr.max_dist);
-#if defined(_WIN32)
-    if (!tr.is_fake_for_tests && tr.owns_fmod_handles && tr.fmod_channel && g_fmod.Channel_SetVolume) {
-        const int32_t vol_rc = g_fmod.Channel_SetVolume(tr.fmod_channel, tr.effective_volume);
-        if (vol_rc != 0) {
-            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(set_channel_3d) failed rc=%d", vol_rc);
-        }
-    }
-#endif
+    tr.effective_volume = next_eff;
     return NM_OK;
 }
 
@@ -1589,7 +1998,7 @@ nm_status_t LiveAudioManager::set_listener_3d_attributes(
 
     std::lock_guard<std::mutex> lock(mutex_);
 #if defined(_WIN32)
-    if (fmod_system_ && fmod_3d_ready_ && g_fmod.System_Set3DListenerAttributes) {
+    if (fmod_system_ && !teardown_pending_ && !fmod_init_failed_ && fmod_3d_ready_ && g_fmod.System_Set3DListenerAttributes) {
         const FmodVec3 pos{pos_x, pos_y, pos_z};
         const FmodVec3 vel{0.0f, 0.0f, 0.0f};
         const FmodVec3 fwd{fwd_x, fwd_y, fwd_z};
@@ -1611,15 +2020,15 @@ nm_status_t LiveAudioManager::set_listener_3d_attributes(
         listener_fwd_[0] = fwd_x; listener_fwd_[1] = fwd_y; listener_fwd_[2] = fwd_z;
         listener_up_[0]  = up_x;  listener_up_[1]  = up_y;  listener_up_[2]  = up_z;
         update_fmod_system_locked(nullptr);
-        update_fallback_3d_volumes_locked();
-        return NM_OK;
+        const int32_t fb_rc = update_fallback_3d_volumes_locked();
+        return fb_rc == 0 ? NM_OK : map_fmod_status(fb_rc);
     }
 #endif
     listener_pos_[0] = pos_x; listener_pos_[1] = pos_y; listener_pos_[2] = pos_z;
     listener_fwd_[0] = fwd_x; listener_fwd_[1] = fwd_y; listener_fwd_[2] = fwd_z;
     listener_up_[0]  = up_x;  listener_up_[1]  = up_y;  listener_up_[2]  = up_z;
-    update_fallback_3d_volumes_locked();
-    return NM_OK;
+    const int32_t fb_rc = update_fallback_3d_volumes_locked();
+    return fb_rc == 0 ? NM_OK : map_fmod_status(fb_rc);
 }
 
 nm_status_t LiveAudioManager::get_effective_volume(int32_t channel_handle, float* out_volume) {
@@ -1634,52 +2043,91 @@ nm_status_t LiveAudioManager::get_effective_volume(int32_t channel_handle, float
 nm_status_t LiveAudioManager::play_event(
     const char* fmod_event_utf8,
     float       volume,
-    int32_t*    out_handle) {
+    int32_t*    out_handle,
+    uint64_t    expected_host_epoch) {
     if (!fmod_event_utf8 || fmod_event_utf8[0] == '\0' || !out_handle) {
         return NM_ERR_INVALID_ARG;
     }
+    *out_handle = 0;
 
     const float clamped_vol = clamp_volume(volume);
     int32_t handle = 0;
     uint64_t base = 0;
     nm_build_id_t build = NM_BUILD_UNKNOWN;
+    uint64_t epoch_snap = 0;
+#if defined(_WIN32)
+    std::wstring pre_wide_name;
+#endif
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        handle = next_handle_++;
+        if (!accepting_ || (expected_host_epoch != 0 && expected_host_epoch != host_epoch_)) {
+            return NM_ERR_NOT_INITIALIZED;
+        }
+        handle = allocate_handle_locked();
+        if (handle <= 0) {
+            return NM_ERR_QUEUE_FULL;
+        }
         base = game_image_base_;
         build = build_id_;
-        ActiveTrack tr{};
-        tr.handle = handle;
-        tr.path = fmod_event_utf8;
-        tr.volume = clamped_vol;
-        tr.effective_volume = clamped_vol;
-        tr.loop = false;
-        tr.active = true;
-        tracks_[handle] = std::move(tr);
-
-        // Bound fire-and-forget event tracks (those without an FMOD channel/sound) to at most 64 entries.
-        constexpr size_t kMaxEventTracks = 64;
-        size_t event_count = 0;
-        int32_t oldest_event_handle = 0;
-        for (const auto& kv : tracks_) {
-            if (!kv.second.loop && kv.second.fmod_channel == nullptr && kv.second.fmod_sound == nullptr) {
-                ++event_count;
-                if (oldest_event_handle == 0 || kv.first < oldest_event_handle) {
-                    oldest_event_handle = kv.first;
-                }
+        epoch_snap = lifecycle_epoch_;
+        // Pre-allocate wide event name BEFORE inserting into tracks_ or evicting any older event
+        // so OOM cannot leave a phantom active event track behind.
+#if defined(_WIN32)
+        if (build != NM_BUILD_SYNTHETIC && build != NM_BUILD_UNKNOWN && base != 0) {
+            try {
+                pre_wide_name = utf8_to_wide_audio(fmod_event_utf8);
+            } catch (...) {
+                return NM_ERR_ALLOC_FAILED;
             }
         }
-        if (event_count > kMaxEventTracks && oldest_event_handle != 0 && oldest_event_handle != handle) {
-            tracks_.erase(oldest_event_handle);
+#endif
+        try {
+            ActiveTrack tr{};
+            tr.handle = handle;
+            tr.path = fmod_event_utf8;
+            tr.volume = clamped_vol;
+            tr.effective_volume = clamped_vol;
+            tr.loop = false;
+            tr.active = true;
+#if defined(_WIN32)
+            tr.committed = !(build != NM_BUILD_SYNTHETIC && build != NM_BUILD_UNKNOWN && base != 0);
+#else
+            tr.committed = true;
+#endif
+            const bool committed_now = tr.committed;
+            tracks_.emplace(handle, std::move(tr));
+            if (committed_now) {
+                evict_excess_event_tracks_locked(handle);
+            }
+        } catch (...) {
+            return NM_ERR_ALLOC_FAILED;
         }
+#if defined(_WIN32)
+        if (build != NM_BUILD_SYNTHETIC && build != NM_BUILD_UNKNOWN && base != 0) {
+            ++active_event_submits_;
+        }
+#endif
     }
     (void)base;
     (void)build;
+    (void)epoch_snap;
 
 #if defined(_WIN32)
     // Route named FMOD Studio events through PoE's native Audio::GetHolder -> WrapRequest -> SubmitRequest
     // when running inside a live 3.29 client process (08-deep-analysis.md §6).
     if (build != NM_BUILD_SYNTHETIC && build != NM_BUILD_UNKNOWN && base != 0) {
+        struct SubmitGuard {
+            LiveAudioManager* self;
+            ~SubmitGuard() noexcept {
+                try {
+                    std::lock_guard<std::mutex> lock(self->mutex_);
+                    if (self->active_event_submits_ > 0) --self->active_event_submits_;
+                    if (self->active_event_submits_ == 0) self->event_cv_.notify_all();
+                } catch (...) {
+                }
+            }
+        } submit_guard{this};
+        bool submitted = false;
         const EmbeddedSymbol* sym_holder  = find_symbol(build, "audio.get_holder");
         const EmbeddedSymbol* sym_wrap    = find_symbol(build, "audio.wrap_request");
         const EmbeddedSymbol* sym_submit  = find_symbol(build, "audio.submit_request");
@@ -1695,6 +2143,7 @@ nm_status_t LiveAudioManager::play_event(
                 uint64_t    destroy_addr;
                 std::wstring wide_name;
                 float       vol;
+                bool        submitted = false;
             };
             EventCallCtx ctx{
                 base + sym_holder->rva,
@@ -1702,7 +2151,7 @@ nm_status_t LiveAudioManager::play_event(
                 base + sym_submit->rva,
                 base + sym_assign->rva,
                 (sym_destroy && sym_destroy->rva) ? (base + sym_destroy->rva) : 0ull,
-                utf8_to_wide_audio(fmod_event_utf8),
+                std::move(pre_wide_name),
                 clamped_vol,
             };
             auto call_fn = [](void* raw) -> int64_t {
@@ -1735,6 +2184,7 @@ nm_status_t LiveAudioManager::play_event(
                 wrap_req(req, &ws);
                 std::memcpy(req + 0x64, &c->vol, sizeof(float));
                 submit_req(mgr, req);
+                c->submitted = true;
                 if (w_destroy) {
                     // Destroy req+0x00 and req+0x20 std::wstring buffers (matching Game.exe 0x14010995c).
                     w_destroy(req + 0x20);
@@ -1746,9 +2196,31 @@ nm_status_t LiveAudioManager::play_event(
             int64_t rc = 0;
             nm_exception_info_t ex{};
             const nm_status_t st = invoke_guarded(call_fn, &ctx, &rc, &ex);
-            logger_logf("INFO", "[AUDIO] Submitted engine audio event '%s' (vol=%.2f, handle=%d, st=%d, rc=%lld)",
-                        fmod_event_utf8, clamped_vol, handle, static_cast<int>(st), static_cast<long long>(rc));
+            submitted = ctx.submitted;
+            if (!submitted) {
+                logf_nothrow("WARN", "[AUDIO] Failed to submit engine audio event '%s' (vol=%.2f, handle=%d, st=%d, rc=%lld)",
+                             fmod_event_utf8, clamped_vol, handle, static_cast<int>(st), static_cast<long long>(rc));
+                std::lock_guard<std::mutex> lock(mutex_);
+                tracks_.erase(handle);
+                return (st != NM_OK) ? st : NM_ERR_NOT_INITIALIZED;
+            }
+            logf_nothrow(st == NM_OK ? "INFO" : "WARN", "[AUDIO] Submitted engine audio event '%s' (vol=%.2f, handle=%d, st=%d, rc=%lld)",
+                         fmod_event_utf8, clamped_vol, handle, static_cast<int>(st), static_cast<long long>(rc));
         }
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Submit is irreversible. Closing admission cannot turn a completed
+        // request into a retryable failure. Reset waits for SubmitGuard.
+        if (!submitted && (!accepting_ || lifecycle_epoch_ != epoch_snap ||
+            (expected_host_epoch != 0 && expected_host_epoch != host_epoch_))) {
+            tracks_.erase(handle);
+            return NM_ERR_NOT_INITIALIZED;
+        }
+        if (auto cit = tracks_.find(handle); cit != tracks_.end()) {
+            cit->second.committed = true;
+        }
+        // Enforce the 64-event cap atomically with commit under the same lock so out-of-order
+        // completion of an older submission can never permanently exceed the cap.
+        evict_excess_event_tracks_locked(handle);
     }
 #endif
 
@@ -1769,26 +2241,41 @@ nm_status_t LiveAudioManager::stop(int32_t channel_handle) {
     int32_t stop_rc = 0;
     int32_t release_rc = 0;
     if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_channel) {
-        if (g_fmod.Channel_SetVolume) {
-            const int32_t vol_rc = g_fmod.Channel_SetVolume(it->second.fmod_channel, 0.0f);
-            if (vol_rc != 0) {
-                logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(stop) failed rc=%d", vol_rc);
-            }
-        }
+        // Leave the gain intact if Stop fails and this track remains playable.
         if (g_fmod.Channel_Stop) {
-            stop_rc = g_fmod.Channel_Stop(it->second.fmod_channel);
+            const int32_t raw_stop_rc = g_fmod.Channel_Stop(it->second.fmod_channel);
+            if (!is_fmod_channel_already_stopped(raw_stop_rc)) {
+                stop_rc = raw_stop_rc;
+            } else {
+                it->second.fmod_channel = nullptr;
+            }
+        } else {
+            it->second.fmod_channel = nullptr;
         }
     }
-    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_sound && g_fmod.Sound_Release) {
-        release_rc = g_fmod.Sound_Release(it->second.fmod_sound);
+    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles) {
+        release_rc = release_sound(it->second.fmod_sound);
     }
     update_fmod_system_locked(nullptr);
+    if (stop_rc != 0 || release_rc != 0) {
+        // Strict single ownership: keep the failed handle(s) inside tracks_ so retrying stop()
+        // or calling reset() releases each handle exactly once (never duplicate into orphaned_fmod_handles_).
+        if (stop_rc == 0) {
+            it->second.active = false;
+        }
+        // Unloaded owners retry each frame until the remaining resources release.
+        if (!it->second.stop_failure_logged) {
+            it->second.stop_failure_logged = true;
+            logf_nothrow("WARN", "[AUDIO] Stop failed for handle=%d (fmod_rc=%d, release_rc=%d)",
+                         channel_handle, stop_rc, release_rc);
+        }
+        return map_fmod_status(stop_rc != 0 ? stop_rc : release_rc);
+    }
     tracks_.erase(it);
-    logger_logf("INFO", "[AUDIO] Stopped handle=%d (fmod_rc=%d, release_rc=%d)",
-                channel_handle, stop_rc, release_rc);
+    logf_nothrow("INFO", "[AUDIO] Stopped handle=%d (fmod_rc=0, release_rc=0)", channel_handle);
 #else
     tracks_.erase(it);
-    logger_logf("INFO", "[AUDIO] Stopped handle=%d (fmod_rc=0)", channel_handle);
+    logf_nothrow("INFO", "[AUDIO] Stopped handle=%d (fmod_rc=0)", channel_handle);
 #endif
     return NM_OK;
 }
@@ -1800,26 +2287,34 @@ nm_status_t LiveAudioManager::set_volume(int32_t channel_handle, float volume) {
     const float clamped = clamp_volume(volume);
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = tracks_.find(channel_handle);
-    if (it == tracks_.end()) {
+    if (it == tracks_.end() || !it->second.active) {
         return NM_ERR_INVALID_ARG;
     }
-    it->second.volume = clamped;
+    float new_eff = clamped;
     if (it->second.is_3d && !it->second.native_3d) {
-        it->second.effective_volume = compute_3d_attenuation(
+        new_eff = compute_3d_attenuation(
             clamped, it->second.pos_x, it->second.pos_y, it->second.pos_z,
             listener_pos_[0], listener_pos_[1], listener_pos_[2],
             it->second.min_dist, it->second.max_dist);
-    } else {
-        it->second.effective_volume = clamped;
     }
 #if defined(_WIN32)
-    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_channel && g_fmod.Channel_SetVolume) {
-        const int32_t vol_rc = g_fmod.Channel_SetVolume(it->second.fmod_channel, it->second.effective_volume);
+    if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_channel) {
+        if (!g_fmod.Channel_SetVolume) {
+            return NM_ERR_NOT_INITIALIZED;
+        }
+        const int32_t vol_rc = g_fmod.Channel_SetVolume(it->second.fmod_channel, new_eff);
         if (vol_rc != 0) {
-            logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(set_volume) failed rc=%d", vol_rc);
+            const uint64_t fails = ++set_volume_fail_count_;
+            if (fails == 1 || (fails % 60) == 0) {
+                logf_nothrow("WARN", "[AUDIO] FMOD_Channel_SetVolume(set_volume) failed rc=%d (failures=%llu)",
+                             vol_rc, static_cast<unsigned long long>(fails));
+            }
+            return map_fmod_status(vol_rc);
         }
     }
 #endif
+    it->second.volume = clamped;
+    it->second.effective_volume = new_eff;
     return NM_OK;
 }
 
@@ -1844,10 +2339,19 @@ nm_status_t LiveAudioManager::is_playing(int32_t channel_handle, int32_t* out_pl
             *out_playing = 1;
             return NM_OK;
         }
-        if (!it->second.loop) {
-            if (it->second.fmod_sound && g_fmod.Sound_Release) {
-                (void)g_fmod.Sound_Release(it->second.fmod_sound);
-            }
+        if (rc != 0 && !is_fmod_channel_already_stopped(rc)) {
+            // Genuine FMOD query failure: keep track alive and propagate error instead of
+            // misreporting channel completion.
+            *out_playing = 0;
+            return map_fmod_status(rc);
+        }
+        // Confirmed ended or stolen channel: retire regardless of requested looping so stolen loops
+        // do not retain FMOD sound ownership indefinitely (retaining only failed releases for retry).
+        const int32_t rel_rc = release_sound(it->second.fmod_sound);
+        if (rel_rc != 0) {
+            it->second.fmod_channel = nullptr;
+            it->second.active = false;
+        } else {
             tracks_.erase(it);
         }
         *out_playing = 0;
@@ -1861,35 +2365,58 @@ nm_status_t LiveAudioManager::is_playing(int32_t channel_handle, int32_t* out_pl
 void LiveAudioManager::tick_update() {
 #if defined(_WIN32)
     std::lock_guard<std::mutex> lock(mutex_);
+    retry_orphan_fmod_handles_locked();
     apply_game_volume_locked();
     update_fmod_system_locked(nullptr);
-    if (g_fmod.Channel_IsPlaying) {
-        for (auto it = tracks_.begin(); it != tracks_.end();) {
-            if (!it->second.loop && !it->second.is_fake_for_tests && it->second.owns_fmod_handles && it->second.fmod_channel != nullptr) {
-                int32_t playing = 0;
-                const int32_t rc = g_fmod.Channel_IsPlaying(it->second.fmod_channel, &playing);
-                if (rc != 0 || playing == 0) {
-                    if (it->second.fmod_sound && g_fmod.Sound_Release) {
-                        (void)g_fmod.Sound_Release(it->second.fmod_sound);
-                    }
+    for (auto it = tracks_.begin(); it != tracks_.end();) {
+        if (!it->second.is_fake_for_tests && it->second.owns_fmod_handles) {
+            if (!it->second.active) {
+                // Also covers failed setup when allocating an orphan list entry failed.
+                if (release_abandoned_handles(it->second.fmod_sound, it->second.fmod_channel)) {
                     it = tracks_.erase(it);
                     continue;
                 }
+            } else if (g_fmod.Channel_IsPlaying && it->second.fmod_channel != nullptr) {
+                int32_t playing = 0;
+                const int32_t rc = g_fmod.Channel_IsPlaying(it->second.fmod_channel, &playing);
+                if ((rc == 0 && playing == 0) || (rc != 0 && is_fmod_channel_already_stopped(rc))) {
+                    const int32_t rel_rc = release_sound(it->second.fmod_sound);
+                    if (rel_rc != 0) {
+                        it->second.fmod_channel = nullptr;
+                        it->second.active = false;
+                    } else {
+                        it = tracks_.erase(it);
+                        continue;
+                    }
+                }
             }
-            ++it;
         }
+        ++it;
     }
 #endif
 }
 
-void LiveAudioManager::reset() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    release_fmod_locked();
+bool LiveAudioManager::reset() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    accepting_ = false;
+    ++lifecycle_epoch_;
+    if (active_event_submits_ > 0) {
+        if (!event_cv_.wait_for(
+                lock,
+                std::chrono::milliseconds(200),
+                [this] { return active_event_submits_ == 0; })) {
+            return false;
+        }
+    }
+    const bool release_ok = release_fmod_locked();
+    if (!release_ok) {
+        return false;
+    }
     dll_dir_.clear();
     game_image_base_ = 0;
     build_id_ = NM_BUILD_UNKNOWN;
     overlay_ = nullptr;
-    next_handle_ = 1;
+    // Keep next_handle_ monotonic across resets so stale handles cannot collide with new tracks.
     listener_pos_[0] = 0.0f; listener_pos_[1] = 0.0f; listener_pos_[2] = 0.0f;
     listener_fwd_[0] = 0.0f; listener_fwd_[1] = 1.0f; listener_fwd_[2] = 0.0f;
     // -Z is PoE 3.29's true world_up, matching FMOD Core 2.03 default LH (FMOD_INIT_NORMAL = 0x0)
@@ -1897,6 +2424,20 @@ void LiveAudioManager::reset() {
     listener_up_[0]  = 0.0f; listener_up_[1]  = 0.0f; listener_up_[2]  = -1.0f;
     listener_attr_fail_count_ = 0;
     system_update_fail_count_ = 0;
+    set_volume_fail_count_ = 0;
+    return true;
 }
+
+#if defined(_WIN32)
+size_t LiveAudioManager::orphan_count_for_tests() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return orphaned_fmod_handles_.size();
+}
+
+bool LiveAudioManager::has_fmod_system_for_tests() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fmod_system_ != nullptr;
+}
+#endif
 
 } // namespace nativemods

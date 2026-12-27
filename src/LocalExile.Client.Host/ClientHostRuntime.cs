@@ -321,6 +321,9 @@ public sealed class ClientHostRuntime : IDisposable
 
     /// <summary>Creates a new <see cref="ClientHostRuntime"/> over <paramref name="bridge"/>.</summary>
     public ClientHostRuntime(INativeBridge bridge, ClientHostOptions? options = null)
+        : this(bridge, options, null) { }
+
+    internal ClientHostRuntime(INativeBridge bridge, ClientHostOptions? options, AudioService.PlaybackSession? playback)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _options = options ?? new ClientHostOptions();
@@ -339,7 +342,7 @@ public sealed class ClientHostRuntime : IDisposable
         Chat = new ChatService(_bridge);
         GealBuiltins = new GealBuiltinRegistry(_bridge);
         Scripts = new ScriptService(_bridge, GealBuiltins, Chat);
-        Audio = new AudioService(_bridge);
+        Audio = playback?.Attach(_bridge) ?? new AudioService(_bridge);
         Stats = new StatsService(_bridge);
         Lifecycle = new GameLifecycle(_bridge);
         Screens = new ScreensService(_bridge, Ui, FileOverlayService, Log);
@@ -879,6 +882,8 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Advances the host by one frame (draining game-thread queue, ticking mods, custom controls, rulesets, and lifecycle).</summary>
     public void TickFrame(float deltaSeconds = 1f / 60f)
     {
+        if (IsDisposed) return;
+
         if (_bridge is SimulatedNativeBridge sim)
         {
             sim.SimulateFrame(deltaSeconds);
@@ -984,6 +989,9 @@ public sealed class ClientHostRuntime : IDisposable
 
     private void OnFrame(float deltaSeconds)
     {
+        // The bridge may have captured this callback before unregistration.
+        if (IsDisposed) return;
+
         long frame = Interlocked.Increment(ref _frameCount);
         if (frame is 1 or 5 or 60 or 120)
         {
@@ -1108,12 +1116,17 @@ public sealed class ClientHostRuntime : IDisposable
             }
         }
 
+        if (IsDisposed) return;
         _gameThreadScheduler.TickTimers(deltaSeconds);
         Input.Tick(deltaSeconds);
         Screens.Tick();
         Hover.Tick();
         Toasts.Tick(deltaSeconds);
+        // A frame callback can replace this runtime on the same audio backend.
+        // Leave the successor's pending gains and stop retries for its own frame.
+        if (IsDisposed) return;
         Audio.TickSpatialChannels();
+        if (IsDisposed) return;
         Lifecycle.RaiseFrame(deltaSeconds);
         Loader.TickAllMods(deltaSeconds);
         AtlasAscendancy.Tick();
@@ -1355,6 +1368,7 @@ public sealed class ClientHostRuntime : IDisposable
         }
 
         Volatile.Write(ref _disposed, true);
+        Audio.RetireFrames();
         Loader.ModLoaded -= HandleModSettingsTabSync;
         Loader.ModUnloaded -= HandleModSettingsTabSyncUnload;
         FileOverlayService.AssetInvalidated -= HandleOverlayTextureInvalidated;
@@ -1376,7 +1390,7 @@ public sealed class ClientHostRuntime : IDisposable
 
         _systemSubs.Clear();
         (_systemChannel as IDisposable)?.Dispose();
-        _frameSub.Dispose();
+        RegistrationCleanup.DisposeAll([_frameSub]);
         Interlocked.Exchange(ref _hotReloadWatcherHandle, null)?.Dispose();
         Interlocked.Exchange(ref _builtInModSettingsTabHandle, null)?.Dispose();
         lock (_mergedCacheGate)
@@ -1392,6 +1406,9 @@ public sealed class ClientHostRuntime : IDisposable
         StartupChatBanner.Dispose();
         Tier1Handler.Dispose();
         Loader.Dispose();
+        GealBuiltins.Shutdown();
+        Rulesets.Shutdown();
+        UiControls.Shutdown();
         Overlay.Dispose();
         StackExtension.Dispose();
         Ui.ResetCompactSockets();

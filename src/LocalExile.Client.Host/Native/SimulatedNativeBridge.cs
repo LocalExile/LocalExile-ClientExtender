@@ -140,8 +140,14 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private readonly List<Func<StashAffinityItemContext, uint>> _affinityBitsetCallbacks = [];
     private readonly Dictionary<string, (bool HasReturnValue, Func<uint, GealArguments, GealValue> Handler)> _nativeGealBuiltins = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<byte, (Action<AreaEventArgs> OnEntered, Action<ReadOnlyMemory<byte>> OnUpdate, Action<float> OnFrame, Action OnLeft)> _nativeRulesets = [];
-    private readonly Dictionary<string, (Action<nint> OnCreated, Action<nint, string, string> OnProperty, Action<nint> OnDestroyed)> _nativeCustomUiKinds = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<nint, string> _nativeCustomUiInstanceKinds = [];
+    private sealed record CustomUiKind(
+        Action<nint> OnCreated, Action<nint, string, string> OnProperty, Action<nint> OnDestroyed)
+    {
+        // Instance records must not keep retired callbacks alive.
+        public object Identity { get; } = new();
+    }
+    private readonly Dictionary<string, CustomUiKind> _nativeCustomUiKinds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<nint, (string Name, object Identity)> _nativeCustomUiInstanceKinds = [];
     private readonly nint _simulatedUiRootHandle = 0x0F00;
     private readonly Lock _gate = new();
 
@@ -166,6 +172,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private string? _clipboardText;
     private int _gameThreadId;
     private ulong _nextHookHandle = 1;
+    private readonly Dictionary<int, long> _audioChannelTokens = [];
+    private long _nextAudioChannelToken = 1;
     private int _nextAudioChannel = 1;
     private uint _nextClientObjectId = 0x8000_0001u;
     private long _nextNativeUiHandle = 0x1000;
@@ -1427,47 +1435,142 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         PlayAudio(pathOrEvent, isFmodEvent, volume, loop: false);
 
     /// <inheritdoc/>
-    public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop)
-    {
-        if (FailPlayAudio)
-        {
-            return 0;
-        }
+    public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop) =>
+        PlayAudioWithToken(pathOrEvent, isFmodEvent, volume, loop, out _);
 
+    /// <inheritdoc/>
+    public int PlayAudioWithToken(string pathOrEvent, bool isFmodEvent, float volume, bool loop, out long channelToken)
+    {
+        channelToken = 0;
         lock (_gate)
         {
+            if (_disposed || FailPlayAudio) return 0;
             int handle = _nextAudioChannel++;
+            long token = _nextAudioChannelToken++;
             _audioChannels[handle] = (pathOrEvent, isFmodEvent, volume, loop, true);
+            _audioChannelTokens[handle] = token;
+            _simAudio3d.Remove(handle);
+            channelToken = token;
             return handle;
         }
     }
 
     /// <inheritdoc/>
-    public void SetAudioVolume(int channelHandle, float volume)
+    public void SetAudioVolume(int channelHandle, float volume) =>
+        _ = TrySetAudioVolume(channelHandle, volume);
+
+    /// <inheritdoc/>
+    public bool TrySetAudioVolume(int channelHandle, float volume) =>
+        TrySetAudioVolume(channelHandle, volume, 0);
+
+    /// <inheritdoc/>
+    public bool TrySetAudioVolume(int channelHandle, float volume, long expectedToken)
     {
+        if (Volatile.Read(ref _disposed) || channelHandle <= 0)
+        {
+            return false;
+        }
+
         float clamped = Services.AudioService.ClampVolume(volume);
         OnBeforeSetAudioVolume?.Invoke(channelHandle, clamped);
+        if (OnTrySetAudioVolume is { } hook && !hook(channelHandle, clamped))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
-            if (_audioChannels.TryGetValue(channelHandle, out var entry))
+            if (_disposed || !_audioChannels.TryGetValue(channelHandle, out var entry) || !entry.Active ||
+                (expectedToken != 0 && _audioChannelTokens.GetValueOrDefault(channelHandle) != expectedToken))
             {
-                if (_simAudio3d.TryGetValue(channelHandle, out var s3d))
+                return false;
+            }
+
+            if (_simAudio3d.TryGetValue(channelHandle, out var s3d))
+            {
+                _simAudio3d[channelHandle] = s3d with { BaseVolume = clamped };
+                float effVol = ComputeSimulated3dAttenuationLocked(clamped, s3d.X, s3d.Y, s3d.Z, s3d.MinDist, s3d.MaxDist);
+                _audioChannels[channelHandle] = entry with { Volume = effVol };
+            }
+            else
+            {
+                _audioChannels[channelHandle] = entry with { Volume = clamped };
+            }
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SupportsAudioPlayingQuery => !Volatile.Read(ref _disposed);
+
+    /// <inheritdoc/>
+    public bool TryQueryAudioPlaying(int channelHandle, out bool isPlaying)
+    {
+        isPlaying = false;
+        lock (_gate)
+        {
+            if (_disposed || channelHandle <= 0) return false;
+            isPlaying = _audioChannels.TryGetValue(channelHandle, out var entry) && entry.Active;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool TryStopAudio(int channelHandle) => TryStopAudio(channelHandle, 0);
+
+    /// <inheritdoc/>
+    public bool TryStopAudio(int channelHandle, long expectedToken)
+    {
+        if (channelHandle <= 0 || Volatile.Read(ref _disposed))
+        {
+            return false;
+        }
+
+        // Capture the current instance token BEFORE invoking OnBeforeStopAudio so even a repeated
+        // unowned stop (expectedToken == 0) cannot deactivate a handle recycled during the hook.
+        long tokenToStop = expectedToken;
+        if (tokenToStop == 0)
+        {
+            lock (_gate)
+            {
+                if (!_audioChannelTokens.TryGetValue(channelHandle, out tokenToStop))
                 {
-                    _simAudio3d[channelHandle] = s3d with { BaseVolume = clamped };
-                    float effVol = ComputeSimulated3dAttenuationLocked(clamped, s3d.X, s3d.Y, s3d.Z, s3d.MinDist, s3d.MaxDist);
-                    _audioChannels[channelHandle] = entry with { Volume = effVol };
-                }
-                else
-                {
-                    _audioChannels[channelHandle] = entry with { Volume = clamped };
+                    return true;
                 }
             }
         }
+
+        OnBeforeStopAudio?.Invoke(channelHandle);
+        lock (_gate)
+        {
+            if (_disposed) return false;
+            if (tokenToStop != 0 &&
+                _audioChannelTokens.TryGetValue(channelHandle, out long currentToken) &&
+                currentToken != tokenToStop)
+            {
+                return true;
+            }
+
+            if (_audioChannels.TryGetValue(channelHandle, out var entry))
+            {
+                _audioChannels[channelHandle] = entry with { Active = false };
+            }
+
+            _simAudio3d.Remove(channelHandle);
+        }
+
+        return true;
     }
 
     /// <inheritdoc/>
     public bool IsAudioPlaying(int channelHandle)
     {
+        if (Volatile.Read(ref _disposed))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             return _audioChannels.TryGetValue(channelHandle, out var entry) && entry.Active;
@@ -1499,18 +1602,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public void StopAudio(int channelHandle)
-    {
-        lock (_gate)
-        {
-            if (_audioChannels.TryGetValue(channelHandle, out var entry))
-            {
-                _audioChannels[channelHandle] = entry with { Active = false };
-            }
-
-            _simAudio3d.Remove(channelHandle);
-        }
-    }
+    public void StopAudio(int channelHandle) => _ = TryStopAudio(channelHandle, 0);
 
     /// <inheritdoc/>
     public nint GetNativeUiRoot() => !EnableSimulatedNativeUi ? nint.Zero : SimulatedActiveUiRoot != nint.Zero ? SimulatedActiveUiRoot : _simulatedUiRootHandle;
@@ -3905,8 +3997,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         }
 
         bool knownStock = TryMapSimulatedControlKind(shortName, out UiControlKind? kind);
-        Action<nint>? customOnCreated = null;
-        string? customKind = null;
+        CustomUiKind? custom = null;
+        string typeName = shortName;
         nint handle;
         lock (_gate)
         {
@@ -3917,24 +4009,17 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
 
             if (!knownStock)
             {
-                if (_nativeCustomUiKinds.TryGetValue(requested, out var requestedKind))
+                if (_nativeCustomUiKinds.TryGetValue(requested, out custom))
                 {
-                    customKind = requested;
-                    customOnCreated = requestedKind.OnCreated;
+                    typeName = requested;
                 }
-                else if (_nativeCustomUiKinds.TryGetValue(shortName, out var shortKind))
-                {
-                    customKind = shortName;
-                    customOnCreated = shortKind.OnCreated;
-                }
-                else
+                else if (!_nativeCustomUiKinds.TryGetValue(shortName, out custom))
                 {
                     return nint.Zero;
                 }
             }
 
             handle = (nint)Interlocked.Increment(ref _nextNativeUiHandle);
-            string typeName = knownStock ? shortName : customKind!;
             string key = !string.IsNullOrWhiteSpace(id) ? id.Trim() : $"{typeName}_{handle:X}";
             var ctrl = new SimulatedNativeUiControl
             {
@@ -3948,16 +4033,16 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             };
             _nativeUiControls[handle] = ctrl;
             _nativeUiChildren[(parentControl, key)] = handle;
-            if (!knownStock)
+            if (custom is not null)
             {
-                _nativeCustomUiInstanceKinds[handle] = typeName;
+                _nativeCustomUiInstanceKinds[handle] = (typeName, custom.Identity);
             }
         }
 
-        if (customOnCreated is not null)
+        if (custom is not null)
         {
             using var _ = EnterSimulatedGameThreadScope(captureGameThreadId: true);
-            customOnCreated(handle);
+            custom.OnCreated(handle);
         }
 
         return handle;
@@ -4779,16 +4864,19 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(controlTypeName);
         string trimmed = controlTypeName.Trim();
+        var registration = new CustomUiKind(onCreated, onPropertyChanged, onDestroyed);
         lock (_gate)
         {
-            _nativeCustomUiKinds[trimmed] = (onCreated, onPropertyChanged, onDestroyed);
+            _nativeCustomUiKinds[trimmed] = registration;
         }
 
         return new ActionDisposable(() =>
         {
             lock (_gate)
             {
-                _nativeCustomUiKinds.Remove(trimmed);
+                // An earlier runtime may release its subscription after its successor registers.
+                if (ReferenceEquals(_nativeCustomUiKinds.GetValueOrDefault(trimmed), registration))
+                    _nativeCustomUiKinds.Remove(trimmed);
             }
         });
     }
@@ -4814,7 +4902,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
                 Key = id ?? $"{controlTypeName}_{handle:X}",
                 Visible = true,
             };
-            _nativeCustomUiInstanceKinds[handle] = controlTypeName;
+            _nativeCustomUiInstanceKinds[handle] = (controlTypeName, entry.Identity);
         }
 
         using var _ = EnterSimulatedGameThreadScope(captureGameThreadId: true);
@@ -4828,8 +4916,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         Action<nint, string, string>? onProp = null;
         lock (_gate)
         {
-            if (_nativeCustomUiInstanceKinds.TryGetValue(handle, out string? kind) &&
-                _nativeCustomUiKinds.TryGetValue(kind, out var entry))
+            if (_nativeCustomUiInstanceKinds.TryGetValue(handle, out var kind) &&
+                _nativeCustomUiKinds.TryGetValue(kind.Name, out var entry) && entry.Identity == kind.Identity)
             {
                 onProp = entry.OnProperty;
             }
@@ -4851,8 +4939,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         Action<nint>? onDestroyed = null;
         lock (_gate)
         {
-            if (_nativeCustomUiInstanceKinds.Remove(handle, out string? kind) &&
-                _nativeCustomUiKinds.TryGetValue(kind, out var entry))
+            if (_nativeCustomUiInstanceKinds.Remove(handle, out var kind) &&
+                _nativeCustomUiKinds.TryGetValue(kind.Name, out var entry) && entry.Identity == kind.Identity)
             {
                 onDestroyed = entry.OnDestroyed;
             }
@@ -4876,12 +4964,11 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public unsafe void Dispose()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
+            if (_disposed) return;
+            Volatile.Write(ref _disposed, true);
         }
-
-        _disposed = true;
         lock (_actionGate) { _aliases.Clear(); _adapters.Clear(); _projectiles.Clear(); _animations.Clear(); }
         lock (_gate)
         {

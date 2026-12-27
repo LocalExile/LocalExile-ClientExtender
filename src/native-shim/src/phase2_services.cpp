@@ -6,6 +6,7 @@
 #include "exception_wall.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "phase1_services.hpp"
 #include "shim_logger.hpp"
 
@@ -122,6 +123,8 @@ void copy_utf8_fixed(char* dst, size_t cap, const std::string& src) noexcept {
 }
 
 void fire_area_event_guarded(int32_t event_kind, const nm_area_info_t* area_info) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!area_info || !g_has_area_cb.load(std::memory_order_acquire)) return;
     nm_area_event_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -149,6 +152,8 @@ void fire_area_event_guarded(int32_t event_kind, const nm_area_info_t* area_info
 }
 
 void fire_filter_reloaded_guarded(int32_t succeeded, const nm_item_filter_state_t* filter_state) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!filter_state || !g_has_filter_reload_cb.load(std::memory_order_acquire)) return;
     nm_filter_reload_callback_t cb = nullptr;
     void* ud = nullptr;
@@ -697,10 +702,11 @@ uint64_t NM_CALL detour_client_world_init_area(
     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
     uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7,
     uint64_t a8, uint64_t a9) {
+    ActiveWork work;
     const auto orig = g_orig_client_world_init_area.load();
     const uint64_t ret = orig ? orig(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) : 0ull;
 
-    if (!t_in_init_area_hook) {
+    if (work.admitted() && !t_in_init_area_hook) {
         struct ScopedInitAreaGuard {
             ScopedInitAreaGuard() noexcept { t_in_init_area_hook = true; }
             ~ScopedInitAreaGuard() noexcept { t_in_init_area_hook = false; }
@@ -836,7 +842,8 @@ void Phase2Services::install_live_hooks(
 
         nm_hook_handle_t handle = NM_HOOK_INVALID;
         // The detours read orig_slot; the engine stores the trampoline there before the hook goes live.
-        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot, &handle);
+        const nm_status_t st = hooks.install_inline(addr, sym->expected_bytes_hex, detour, orig_slot, &handle,
+                                                    nullptr, HookEngine::ContinuationLifetime::UntilUnload);
         void* tramp = std::atomic_ref<void*>(*orig_slot).load(std::memory_order_acquire);
         if (st == NM_OK && tramp != nullptr && handle != NM_HOOK_INVALID) {
             if (out_tramp) *out_tramp = tramp;
@@ -899,31 +906,21 @@ bool Phase2Services::reset(HookEngine* hooks) {
     bool ok = true;
     if (hooks) {
         if (init_area_hook_handle_ != NM_HOOK_INVALID) {
-            if (hooks->remove(init_area_hook_handle_) == NM_OK) {
+            const nm_status_t st = hooks->remove(init_area_hook_handle_);
+            if (st == NM_OK || st == NM_ERR_HOOK_NOT_FOUND) {
                 init_area_hook_handle_ = NM_HOOK_INVALID;
             } else {
                 ok = false;
             }
         }
-        size_t write = 0;
-        for (size_t i = 0; i < installed_handles_.size(); ++i) {
-            const nm_hook_handle_t h = installed_handles_[i];
-            if (hooks->remove(h) != NM_OK) {
-                ok = false;
-                installed_handles_[write++] = h;
-            }
-        }
-        installed_handles_.resize(write);
+        if (!hooks->remove_registered(installed_handles_)) ok = false;
     } else {
         init_area_hook_handle_ = NM_HOOK_INVALID;
         installed_handles_.clear();
     }
-    if (ok) {
-        init_area_trampoline_ = nullptr;
-#if defined(_WIN32)
-        g_orig_client_world_init_area.reset();
-#endif
-    }
+    if (!ok) return false;
+    init_area_trampoline_ = nullptr;
+    // A delayed raw call still needs its retained original after reset.
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;
     allocator_ = nullptr;
@@ -940,7 +937,7 @@ bool Phase2Services::reset(HookEngine* hooks) {
     }
     g_has_area_cb.store(false, std::memory_order_release);
     g_has_filter_reload_cb.store(false, std::memory_order_release);
-    return ok;
+    return true;
 }
 
 // --- World (0.4.0) ---

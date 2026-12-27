@@ -25,7 +25,9 @@ public:
     Phase1Services& operator=(const Phase1Services&) = delete;
 
     void install_live_hooks(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks);
-    void reset(HookEngine* hooks);
+    bool reset(HookEngine* hooks);
+    void add_handle_for_tests(nm_hook_handle_t handle) { installed_handles_.push_back(handle); }
+    size_t pending_handle_count_for_tests() const noexcept { return installed_handles_.size(); }
 
     // Native stock-tree UI traversal & layout helpers (0.3.0)
     nm_status_t ui_get_active_root(void* fallback_captured_root, void** out_root) const;

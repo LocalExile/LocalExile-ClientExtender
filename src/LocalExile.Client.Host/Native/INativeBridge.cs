@@ -219,14 +219,93 @@ public interface INativeBridge : IDisposable
     int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop) =>
         PlayAudio(pathOrEvent, isFmodEvent, volume);
 
+    /// <summary>
+    /// Plays an audio event or <c>.ogg</c> file and atomically returns its channel handle and instance token.
+    /// Recycling bridges must issue increasing, nonzero tokens atomically with playback.
+    /// </summary>
+    int PlayAudioWithToken(string pathOrEvent, bool isFmodEvent, float volume, bool loop, out long channelToken)
+    {
+        int handle = PlayAudio(pathOrEvent, isFmodEvent, volume, loop);
+        channelToken = 0;
+        return handle;
+    }
+
     /// <summary>Updates linear volume (0.0 to 1.0) on an active audio channel.</summary>
     void SetAudioVolume(int channelHandle, float volume) { }
+
+    /// <summary>
+    /// Updates linear volume (0.0 to 1.0) on an active audio channel and returns whether the update was applied.
+    /// The default implementation provides best-effort compatibility for legacy bridges that only implement
+    /// <see cref="SetAudioVolume"/>.
+    /// </summary>
+    bool TrySetAudioVolume(int channelHandle, float volume)
+    {
+        SetAudioVolume(channelHandle, volume);
+        return true;
+    }
+
+    /// <summary>Applies volume only to the indicated playback instance on a recycling bridge.</summary>
+    bool TrySetAudioVolume(int channelHandle, float volume, long expectedToken) =>
+        expectedToken == 0 && TrySetAudioVolume(channelHandle, volume);
 
     /// <summary>Returns <c>true</c> if the audio channel is currently playing.</summary>
     bool IsAudioPlaying(int channelHandle) => false;
 
+    // Inspect the bound method once, including explicit interface implementations.
+    // A weak key lets the bridge and its load context go away together.
+    private static readonly ConditionalWeakTable<INativeBridge, Type> AudioQueryImplementations = new();
+
+    /// <summary>
+    /// Returns <c>true</c> when playback status is available. Existing bridges implementing
+    /// <see cref="IsAudioPlaying"/> support pruning by default. The interface fallback alone
+    /// cannot distinguish unsupported queries from completed playback.
+    /// </summary>
+    bool SupportsAudioPlayingQuery => AudioQueryImplementations.GetValue(this, static bridge =>
+        ((Func<int, bool>)bridge.IsAudioPlaying).Method.DeclaringType ?? typeof(INativeBridge)) != typeof(INativeBridge);
+
+    /// <summary>
+    /// Queries whether an audio channel is currently playing, distinguishing confirmed completion
+    /// (<c>return true, isPlaying == false</c>) from unsupported or failed queries (<c>return false</c>).
+    /// </summary>
+    bool TryQueryAudioPlaying(int channelHandle, out bool isPlaying)
+    {
+        if (!SupportsAudioPlayingQuery)
+        {
+            isPlaying = false;
+            return false;
+        }
+
+        isPlaying = IsAudioPlaying(channelHandle);
+        return true;
+    }
+
     /// <summary>Stops an audio channel.</summary>
     void StopAudio(int channelHandle);
+
+    /// <summary>
+    /// Stops an audio channel and returns whether the stop completed cleanly.
+    /// Default implementation forwards to <see cref="StopAudio"/> and assumes success for legacy bridges.
+    /// </summary>
+    bool TryStopAudio(int channelHandle)
+    {
+        StopAudio(channelHandle);
+        return true;
+    }
+
+    /// <summary>
+    /// Stops an audio channel only if it still matches <paramref name="expectedToken"/> (when non-zero).
+    /// Default implementation fails closed for nonzero tokens unless a bridge implements atomic
+    /// conditional stopping (preserving binary compatibility with legacy bridges).
+    /// </summary>
+    bool TryStopAudio(int channelHandle, long expectedToken)
+    {
+        if (expectedToken != 0)
+        {
+            return false;
+        }
+
+        return TryStopAudio(channelHandle);
+    }
 
     /// <summary>Returns the live native 3.29 UI root control pointer, or <c>0</c> if unavailable.</summary>
     nint GetNativeUiRoot() => nint.Zero;
@@ -852,8 +931,22 @@ public interface INativeBridge : IDisposable
     /// <summary>Plays a 3D world-positioned <c>.ogg</c> sound via native FMOD spatializer (SDK 1.6.0+).</summary>
     int PlayAudio3d(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop) => 0;
 
+    /// <summary>
+    /// Plays a native-3D spatial audio file and atomically returns its channel handle and instance token.
+    /// Recycling bridges must issue increasing, nonzero tokens atomically with playback.
+    /// </summary>
+    int PlayAudio3dWithToken(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop, out long channelToken)
+    {
+        int handle = PlayAudio3d(virtualOrDiskPath, x, y, z, volume, minDistance, maxDistance, loop);
+        channelToken = 0;
+        return handle;
+    }
+
     /// <summary>Updates the 3D world position and attenuation range of an active audio channel (SDK 1.6.0+).</summary>
     bool SetAudioChannel3d(int channelHandle, float x, float y, float z, float minDistance, float maxDistance) => false;
+
+    bool SetAudioChannel3dWithToken(int channelHandle, long expectedToken, float x, float y, float z, float minDistance, float maxDistance) =>
+        expectedToken == 0 && SetAudioChannel3d(channelHandle, x, y, z, minDistance, maxDistance);
 
     /// <summary>Updates the FMOD 3D listener position and orthogonal forward/up vectors (SDK 1.6.0+).</summary>
     bool SetAudioListener3d(float posX, float posY, float posZ, float fwdX, float fwdY, float fwdZ, float upX, float upY, float upZ) => false;
@@ -1216,6 +1309,13 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     private int _pendingWorkCount;
     private readonly ConcurrentDictionary<nint, GCHandle> _pendingWorkHandles = new();
     private readonly ConcurrentDictionary<(CallbackKind Kind, ulong Token), GCHandle> _pinnedCallbacks = new();
+
+    private readonly record struct ExtensionKey(CallbackKind Kind, string Name);
+    private readonly ConcurrentDictionary<(CallbackKind Kind, ulong Handle), (string Name, GCHandle Pin)> _extensions = new();
+
+    // A failed unregister belongs to the running backend, not to a wrapper.
+    // Only the inactive callback slot survives, never the handler or its bridge.
+    private static readonly ConcurrentDictionary<(nint Backend, ExtensionKey Key), (ulong Handle, GCHandle Pin)> PendingUnregister = new();
     private readonly ConcurrentDictionary<(CallbackKind Kind, nint Control), UiEventSlot> _uiEventSlots = new();
     private readonly ConcurrentDictionary<string, int> _localStats = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<uint, WorldObjectInfo> _clientObjects = new();
@@ -1240,7 +1340,10 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     private bool _filterNativeHooked;
     private bool _tooltipNativeHooked;
     private bool _affinityNativeHooked;
-    private int _nextAudioChannel = 1;
+    private long _audioStopFailures;
+    private long _lastAudioStopLogTickMs = -5000;
+    private long _audioSetVolumeFailures;
+    private long _lastAudioSetVolumeLogTickMs = -5000;
     private uint _nextClientObjectId = 0x8000_0001u;
     private ulong _managedFileOverlayToken;
     private bool _disposed;
@@ -2500,6 +2603,9 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         return new GealInvocationResult(true, DeserializeGealValueJson(resultJson));
     }
 
+    // Each running shim exposes one table and allocates monotonic playback handles.
+    internal nint BackendId => (nint)_table;
+
     /// <inheritdoc/>
     public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume) =>
         PlayAudio(pathOrEvent, isFmodEvent, volume, loop: false);
@@ -2507,60 +2613,119 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop)
     {
+        if (Volatile.Read(ref _disposed))
+        {
+            return 0;
+        }
+
         byte[] utf8 = ToNullTerminatedUtf8(pathOrEvent);
         fixed (byte* pPath = utf8)
         {
             int handle = 0;
             if (isFmodEvent && _table->AudioPlayEvent is not null)
             {
-                if (_table->AudioPlayEvent(pPath, volume, &handle) == NmStatus.Ok && handle > 0)
+                if (_table->AudioPlayEvent(pPath, Services.AudioService.ClampVolume(volume), &handle) == NmStatus.Ok && handle > 0)
                 {
                     return handle;
                 }
             }
             else if (!isFmodEvent && _table->AudioPlayOgg is not null)
             {
-                if (_table->AudioPlayOgg(pPath, volume, loop ? 1 : 0, &handle) == NmStatus.Ok && handle > 0)
+                if (_table->AudioPlayOgg(pPath, Services.AudioService.ClampVolume(volume), loop ? 1 : 0, &handle) == NmStatus.Ok && handle > 0)
                 {
                     return handle;
                 }
             }
         }
 
-        return Interlocked.Increment(ref _nextAudioChannel);
+        // Return 0 on failure so callers never receive a synthetic ID that collides with real native handles.
+        return 0;
     }
 
     /// <inheritdoc/>
-    public void SetAudioVolume(int channelHandle, float volume)
+    public void SetAudioVolume(int channelHandle, float volume) =>
+        _ = TrySetAudioVolume(channelHandle, volume);
+
+    /// <inheritdoc/>
+    public bool TrySetAudioVolume(int channelHandle, float volume)
     {
-        if (_table->AudioSetVolume is not null && channelHandle > 0)
+        if (Volatile.Read(ref _disposed) || _table->AudioSetVolume is null || channelHandle <= 0)
         {
-            _table->AudioSetVolume(channelHandle, Math.Clamp(volume, 0f, 1f));
+            return false;
         }
-    }
 
-    /// <inheritdoc/>
-    public bool IsAudioPlaying(int channelHandle)
-    {
-        if (_table->AudioIsPlaying is not null && channelHandle > 0)
+        float clamped = Services.AudioService.ClampVolume(volume);
+        NmStatus status = _table->AudioSetVolume(channelHandle, clamped);
+        if (status != NmStatus.Ok)
         {
-            int playing = 0;
-            if (_table->AudioIsPlaying(channelHandle, &playing) == NmStatus.Ok)
+            long fails = Interlocked.Increment(ref _audioSetVolumeFailures);
+            long nowMs = Environment.TickCount64;
+            long lastMs = Volatile.Read(ref _lastAudioSetVolumeLogTickMs);
+            if (nowMs - lastMs >= 5000 &&
+                Interlocked.CompareExchange(ref _lastAudioSetVolumeLogTickMs, nowMs, lastMs) == lastMs)
             {
-                return playing != 0;
+                Console.Error.WriteLine($"Native AudioSetVolume failed for channel {channelHandle} ({status}, failures={fails}).");
             }
+
+            return false;
         }
 
-        return false;
+        return true;
     }
 
     /// <inheritdoc/>
-    public void StopAudio(int channelHandle)
+    public bool IsAudioPlaying(int channelHandle) =>
+        TryQueryAudioPlaying(channelHandle, out bool playing) && playing;
+
+    /// <inheritdoc/>
+    public bool TryQueryAudioPlaying(int channelHandle, out bool isPlaying)
     {
-        if (_table->AudioStop is not null && channelHandle > 0)
+        isPlaying = false;
+        if (Volatile.Read(ref _disposed) || _table->AudioIsPlaying is null || channelHandle <= 0)
         {
-            _table->AudioStop(channelHandle);
+            return false;
         }
+
+        int playing = 0;
+        if (_table->AudioIsPlaying(channelHandle, &playing) != NmStatus.Ok)
+        {
+            return false;
+        }
+
+        isPlaying = playing != 0;
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SupportsAudioPlayingQuery =>
+        !Volatile.Read(ref _disposed) && _table->AudioIsPlaying is not null;
+
+    /// <inheritdoc/>
+    public void StopAudio(int channelHandle) =>
+        _ = TryStopAudio(channelHandle);
+
+    /// <inheritdoc/>
+    public bool TryStopAudio(int channelHandle)
+    {
+        if (Volatile.Read(ref _disposed) || channelHandle <= 0 || _table->AudioStop is null)
+        {
+            return false;
+        }
+
+        NmStatus status = _table->AudioStop(channelHandle);
+        if (status != NmStatus.Ok)
+        {
+            long failures = Interlocked.Increment(ref _audioStopFailures);
+            long now = Environment.TickCount64;
+            long last = Volatile.Read(ref _lastAudioStopLogTickMs);
+            if (now - last >= 5000 && Interlocked.CompareExchange(ref _lastAudioStopLogTickMs, now, last) == last)
+            {
+                Console.Error.WriteLine($"Native AudioStop failed for channel {channelHandle} ({status}, failures={failures}).");
+            }
+            return false;
+        }
+
+        return true;
     }
 
     /// <inheritdoc/>
@@ -5510,13 +5675,18 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(handler);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
         if (_table->GealRegisterBuiltin is null)
         {
             return NoopDisposable.Instance;
         }
 
+        string trimmedName = name.Trim();
+        var key = new ExtensionKey(CallbackKind.GealBuiltin, trimmedName.ToUpperInvariant());
+        RetryUnregister(key, nameof(NmAbiTable.GealUnregisterBuiltin));
+
         GCHandle gcHandle = GCHandle.Alloc(new GealBuiltinWrapper(this, hasReturnValue, handler));
-        byte[] nameUtf8 = ToNullTerminatedUtf8(name.Trim());
+        byte[] nameUtf8 = ToNullTerminatedUtf8(trimmedName);
         ulong nativeHandle = 0;
         NmStatus status;
         fixed (byte* pName = nameUtf8)
@@ -5537,21 +5707,59 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             EnsureOk(status, $"GealRegisterBuiltin({name})");
         }
 
-        var key = (CallbackKind.GealBuiltin, nativeHandle);
-        _pinnedCallbacks[key] = gcHandle;
-        ulong capturedHandle = nativeHandle;
-        return new ActionDisposable(() =>
-        {
-            if (_table->GealUnregisterBuiltin is not null)
-            {
-                _table->GealUnregisterBuiltin(capturedHandle);
-            }
+        return TrackExtension(key, nativeHandle, gcHandle);
+    }
 
-            if (_pinnedCallbacks.TryRemove(key, out GCHandle h) && h.IsAllocated)
-            {
-                h.Free();
-            }
-        });
+    private ActionDisposable TrackExtension(ExtensionKey key, ulong handle, GCHandle pin)
+    {
+        var token = (key.Kind, handle);
+        _extensions[token] = (key.Name, pin);
+        if (Volatile.Read(ref _disposed))
+        {
+            UnregisterExtension(token);
+            throw new ObjectDisposedException(nameof(NativeShimBridge));
+        }
+
+        return new ActionDisposable(() => UnregisterExtension(token));
+    }
+
+    private void UnregisterExtension((CallbackKind Kind, ulong Handle) token)
+    {
+        if (!_extensions.TryRemove(token, out var registration)) return;
+
+        // Detach the mod immediately. A backend that retained the reservation
+        // may still deliver callbacks until removal succeeds.
+        GCHandle pin = registration.Pin;
+        pin.Target = null;
+        ReleaseExtension(new ExtensionKey(token.Kind, registration.Name), token.Handle, pin);
+    }
+
+    private void RetryUnregister(ExtensionKey key, string operation)
+    {
+        if (PendingUnregister.TryRemove((BackendId, key), out var pending))
+        {
+            EnsureOk(ReleaseExtension(key, pending.Handle, pending.Pin), $"{operation}({key.Name})");
+        }
+    }
+
+    private NmStatus ReleaseExtension(ExtensionKey key, ulong handle, GCHandle pin)
+    {
+        delegate* unmanaged[Cdecl]<ulong, NmStatus> unregister = key.Kind switch
+        {
+            CallbackKind.GealBuiltin => _table->GealUnregisterBuiltin,
+            CallbackKind.NativeRuleset => _table->RulesetUnregisterNative,
+            CallbackKind.CustomUiControl => _table->UiUnregisterCustomControlKind,
+            _ => throw new ArgumentOutOfRangeException(nameof(key)),
+        };
+        NmStatus status = unregister is null ? NmStatus.ErrNotSupportedOnPlatform : unregister(handle);
+        if (status is NmStatus.Ok or NmStatus.ErrNotFound)
+        {
+            pin.Free();
+            return NmStatus.Ok;
+        }
+
+        PendingUnregister[(BackendId, key)] = (handle, pin);
+        return status;
     }
 
     /// <inheritdoc/>
@@ -5581,12 +5789,15 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(onRulesetUpdate);
         ArgumentNullException.ThrowIfNull(onFrame);
         ArgumentNullException.ThrowIfNull(onAreaLeft);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
 
         if (_table->RulesetRegisterNative is null)
         {
             return RegisterRulesetReceiver(rulesetId, onRulesetUpdate);
         }
 
+        var key = new ExtensionKey(CallbackKind.NativeRuleset, $"0x{rulesetId:X2}");
+        RetryUnregister(key, nameof(NmAbiTable.RulesetUnregisterNative));
         GCHandle gcHandle = GCHandle.Alloc(new NativeRulesetWrapper(
             this, onAreaEntered, onRulesetUpdate, onFrame, onAreaLeft, onCreated, onScriptEvent, onTick));
         NmNativeRulesetCallbacks cbs = default;
@@ -5607,21 +5818,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             EnsureOk(status, $"RulesetRegisterNative(0x{rulesetId:X2})");
         }
 
-        var key = (CallbackKind.NativeRuleset, nativeHandle);
-        _pinnedCallbacks[key] = gcHandle;
-        ulong capturedHandle = nativeHandle;
-        return new ActionDisposable(() =>
-        {
-            if (_table->RulesetUnregisterNative is not null)
-            {
-                _table->RulesetUnregisterNative(capturedHandle);
-            }
-
-            if (_pinnedCallbacks.TryRemove(key, out GCHandle h) && h.IsAllocated)
-            {
-                h.Free();
-            }
-        });
+        return TrackExtension(key, nativeHandle, gcHandle);
     }
 
     /// <inheritdoc/>
@@ -5635,12 +5832,16 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         ArgumentNullException.ThrowIfNull(onCreated);
         ArgumentNullException.ThrowIfNull(onPropertyChanged);
         ArgumentNullException.ThrowIfNull(onDestroyed);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
 
         if (_table->UiRegisterCustomControlKind is null)
         {
             return NoopDisposable.Instance;
         }
 
+        string trimmedName = controlTypeName.Trim();
+        var key = new ExtensionKey(CallbackKind.CustomUiControl, trimmedName.ToUpperInvariant());
+        RetryUnregister(key, nameof(NmAbiTable.UiUnregisterCustomControlKind));
         GCHandle gcHandle = GCHandle.Alloc(new CustomUiControlWrapper(this, onCreated, onPropertyChanged, onDestroyed));
         NmCustomUiControlCallbacks cbs = default;
         cbs.StructSize = (uint)sizeof(NmCustomUiControlCallbacks);
@@ -5648,7 +5849,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         cbs.OnProperty = &OnNativeCustomUiProperty;
         cbs.OnDestroyed = &OnNativeCustomUiDestroyed;
 
-        byte[] kindUtf8 = ToNullTerminatedUtf8(controlTypeName.Trim());
+        byte[] kindUtf8 = ToNullTerminatedUtf8(trimmedName);
         ulong nativeHandle = 0;
         NmStatus status;
         fixed (byte* pKind = kindUtf8)
@@ -5662,21 +5863,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             EnsureOk(status, $"UiRegisterCustomControlKind({controlTypeName})");
         }
 
-        var key = (CallbackKind.CustomUiControl, nativeHandle);
-        _pinnedCallbacks[key] = gcHandle;
-        ulong capturedHandle = nativeHandle;
-        return new ActionDisposable(() =>
-        {
-            if (_table->UiUnregisterCustomControlKind is not null)
-            {
-                _table->UiUnregisterCustomControlKind(capturedHandle);
-            }
-
-            if (_pinnedCallbacks.TryRemove(key, out GCHandle h) && h.IsAllocated)
-            {
-                h.Free();
-            }
-        });
+        return TrackExtension(key, nativeHandle, gcHandle);
     }
 
     private static HoveredItemInfo MapItemSnapshotToHoveredItem(in NmItemSnapshot item) =>
@@ -6050,6 +6237,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         while (_pendingWork.TryDequeue(out _))
         {
             Interlocked.Decrement(ref _pendingWorkCount);
+        }
+
+        foreach (var token in _extensions.Keys)
+        {
+            UnregisterExtension(token);
         }
 
         foreach ((CallbackKind Kind, ulong Token) key in _pinnedCallbacks.Keys.ToArray())

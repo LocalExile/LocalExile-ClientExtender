@@ -930,7 +930,7 @@ bool HookEngine::relocate_instructions(
 }
 
 HookEngine::~HookEngine() {
-    remove_all();
+    if (remove_all()) sweep_retired_now(true);
 }
 
 void* HookEngine::alloc_exec_page(size_t size) {
@@ -2224,7 +2224,7 @@ void HookEngine::sweep_retired_chains_locked(bool force_quiescent) {
     auto it = retired_chains_.begin();
     while (it != retired_chains_.end()) {
         TargetChain* c = it->chain;
-        const bool grace_elapsed = force_quiescent || ((now - it->retired_at) >= kGracePeriod);
+        const bool grace_elapsed = force_quiescent || (!c->retain_until_unload && now - it->retired_at >= kGracePeriod);
         if (grace_elapsed && c->active_calls.load(std::memory_order_acquire) == 0) {
             free_chain_pages(c);
             delete c;
@@ -2240,7 +2240,7 @@ void HookEngine::sweep_retired_stubs_locked(bool force_quiescent) {
     constexpr auto kGracePeriod = std::chrono::milliseconds(50);
     auto it = retired_stubs_.begin();
     while (it != retired_stubs_.end()) {
-        const bool grace_elapsed = force_quiescent || ((now - it->retired_at) >= kGracePeriod);
+        const bool grace_elapsed = force_quiescent || (!it->retain_until_unload && now - it->retired_at >= kGracePeriod);
         if (grace_elapsed) {
             if (it->ptr) {
                 free_exec_page(it->ptr, it->size);
@@ -2684,7 +2684,8 @@ nm_status_t HookEngine::install_raw_locked(
     uint64_t          target_key,
     void*             detour_fn,
     void**            out_trampoline,
-    nm_hook_handle_t* out_handle) {
+    nm_hook_handle_t* out_handle,
+    ContinuationLifetime lifetime) {
     constexpr size_t kNextStubSize = 4096;
     void* next_stub = alloc_exec_page(kNextStubSize);
     const nm_hook_handle_t handle = next_handle_;
@@ -2718,6 +2719,10 @@ nm_status_t HookEngine::install_raw_locked(
         return NM_ERR_ALLOC_FAILED;
     }
 
+    if (lifetime == ContinuationLifetime::UntilUnload) {
+        chain->raw_detours.back().retain_until_unload = true;
+        chain->retain_until_unload = true;
+    }
     *out_handle = handle;
     return NM_OK;
 }
@@ -2728,7 +2733,8 @@ nm_status_t HookEngine::install_inline(
     void*             detour_fn,
     void**            out_trampoline,
     nm_hook_handle_t* out_handle,
-    const InlineBody* body) noexcept {
+    const InlineBody* body,
+    ContinuationLifetime lifetime) noexcept {
     if (target_address == 0 || detour_fn == nullptr || out_handle == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -2742,7 +2748,7 @@ nm_status_t HookEngine::install_inline(
         if (!chain) {
             return st;
         }
-        return install_raw_locked(chain, NM_HOOK_INLINE_DETOUR, target_address, detour_fn, out_trampoline, out_handle);
+        return install_raw_locked(chain, NM_HOOK_INLINE_DETOUR, target_address, detour_fn, out_trampoline, out_handle, lifetime);
     } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }
@@ -2753,7 +2759,8 @@ nm_status_t HookEngine::install_vtable(
     uint32_t          slot_index,
     void*             detour_fn,
     void**            out_original_fn,
-    nm_hook_handle_t* out_handle) noexcept {
+    nm_hook_handle_t* out_handle,
+    ContinuationLifetime lifetime) noexcept {
     if (vtable_address == nullptr || detour_fn == nullptr || out_handle == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -2771,7 +2778,7 @@ nm_status_t HookEngine::install_vtable(
         if (!chain) {
             return st;
         }
-        return install_raw_locked(chain, NM_HOOK_VTABLE_SLOT, target_key, detour_fn, out_original_fn, out_handle);
+        return install_raw_locked(chain, NM_HOOK_VTABLE_SLOT, target_key, detour_fn, out_original_fn, out_handle, lifetime);
     } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }
@@ -2906,6 +2913,12 @@ nm_status_t HookEngine::remove_locked(nm_hook_handle_t handle) {
     if (hit == handles_.end()) {
         return NM_ERR_HOOK_NOT_FOUND;
     }
+    int fail_n = hook_test::fail_remove.load(std::memory_order_relaxed);
+    while (fail_n > 0) {
+        if (hook_test::fail_remove.compare_exchange_weak(fail_n, fail_n - 1, std::memory_order_relaxed)) {
+            return NM_ERR_ALLOC_FAILED;
+        }
+    }
 
     const HandleLocation loc = hit->second;
     const uint64_t key = make_chain_key(loc.kind, loc.target_address);
@@ -2927,10 +2940,15 @@ nm_status_t HookEngine::remove_locked(nm_hook_handle_t handle) {
         for (auto it = chain->raw_detours.begin(); it != chain->raw_detours.end(); ++it) {
             if (it->handle == handle) {
                 if (it->next_stub) {
+                    if (it->retain_until_unload) {
+                        // Late callers must reach only the retained original, never a removed peer.
+                        update_indirect_slot(it->next_stub, reinterpret_cast<uintptr_t>(chain->original_callable));
+                    }
                     retired_stubs_.push_back(RetiredStub{
                         it->next_stub,
                         it->next_stub_size,
                         std::chrono::steady_clock::now(),
+                        it->retain_until_unload,
                     });
                     it->next_stub = nullptr;
                     it->next_stub_size = 0;
@@ -2981,24 +2999,43 @@ nm_status_t HookEngine::remove(nm_hook_handle_t handle) noexcept {
     }
 }
 
-void HookEngine::remove_all() noexcept {
-    // One handle at a time, so this needs no allocation of its own.
-    for (;;) {
-        nm_hook_handle_t h = NM_HOOK_INVALID;
-        try {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (handles_.empty()) break;
-            h = handles_.begin()->first;
-        } catch (...) {
-            return;
-        }
-        if (remove(h) == NM_ERR_ALLOC_FAILED) break; // the handle stays; retrying would spin
+bool HookEngine::remove_registered(std::vector<nm_hook_handle_t>& handles) noexcept {
+    size_t pending = 0;
+    for (nm_hook_handle_t handle : handles) {
+        const nm_status_t st = remove(handle);
+        if (st != NM_OK && st != NM_ERR_HOOK_NOT_FOUND) handles[pending++] = handle;
     }
+    handles.resize(pending);
+    return pending == 0;
+}
+
+bool HookEngine::remove_all() noexcept {
     try {
         std::lock_guard<std::mutex> lock(mutex_);
-        sweep_retired_chains_locked(true);
-        sweep_retired_stubs_locked(true);
+        // Neither operation inserts into the map being visited. Advance before the
+        // erase so we visit every registration once, even if a removal fails.
+        for (auto it = handles_.begin(); it != handles_.end();) {
+            const auto handle = (it++)->first;
+            try {
+                (void)remove_locked(handle);
+            } catch (...) {
+                // Failed reservations leave the handle registered for retry.
+            }
+        }
+        // An empty chain can still be linked after an unsuccessful restoration.
+        for (auto it = chains_.begin(); it != chains_.end();) {
+            auto* chain = (it++)->second;
+            retire_empty_chain_locked(chain);
+        }
+        if (!handles_.empty() || !chains_.empty()) return false;
+        for (const auto& retired : retired_chains_) {
+            if (retired.chain->active_calls.load(std::memory_order_acquire) != 0) return false;
+        }
+        sweep_retired_chains_locked(false);
+        sweep_retired_stubs_locked(false);
+        return true;
     } catch (...) {
+        return false;
     }
 }
 

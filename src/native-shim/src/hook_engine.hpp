@@ -184,6 +184,7 @@ inline std::atomic<int>      fail_protect_check{0};  // the page is no longer wr
 inline std::atomic<int>      fail_enumeration{0};    // NtGetNextThread ends with an error status
 inline std::atomic<int>      fail_thread_context{0}; // GetThreadContext on a frozen thread
 inline std::atomic<int>      fail_move_after{-1};    // moving a thread fails once this many were moved (-1: never)
+inline std::atomic<int>      fail_remove{0};         // HookEngine::remove returns NM_ERR_ALLOC_FAILED without unlinking
 inline std::atomic<uint32_t> hidden_tid{0};          // the thread walk skips this thread, as if created after it
 inline std::atomic<bool>     assume_shadow_stack{false}; // treat the process as enforcing CET shadow stacks
 inline std::atomic<bool>     assume_far_trampoline{false}; // treat the trampoline as out of reach of a 5-byte jump
@@ -227,13 +228,18 @@ public:
         const std::atomic<uint32_t>* active;
     };
 
+    // A caller that tail-jumps after leaving its counted callback can still hold
+    // the continuation after any retirement grace period.
+    enum class ContinuationLifetime { Normal, UntilUnload };
+
     nm_status_t install_inline(
         uint64_t          target_address,
         const char*       expected_bytes_hex,
         void*             detour_fn,
         void**            out_trampoline,
         nm_hook_handle_t* out_handle,
-        const InlineBody* body = nullptr) noexcept;
+        const InlineBody* body = nullptr,
+        ContinuationLifetime lifetime = ContinuationLifetime::Normal) noexcept;
 
     // Same publish-before-live contract as install_inline.
     nm_status_t install_vtable(
@@ -241,7 +247,8 @@ public:
         uint32_t          slot_index,
         void*             detour_fn,
         void**            out_original_fn,
-        nm_hook_handle_t* out_handle) noexcept;
+        nm_hook_handle_t* out_handle,
+        ContinuationLifetime lifetime = ContinuationLifetime::Normal) noexcept;
 
     nm_status_t install_inline_chain(
         uint64_t                 target_address,
@@ -262,7 +269,9 @@ public:
         nm_hook_handle_t*        out_handle) noexcept;
 
     nm_status_t remove(nm_hook_handle_t handle) noexcept;
-    void        remove_all() noexcept;
+    // Remove every registration, leaving only failures in the owner's list for retry.
+    bool        remove_registered(std::vector<nm_hook_handle_t>& handles) noexcept;
+    bool        remove_all() noexcept;
 
     // Copies [address, address + len) into buf as it was before any installed inline hook patched it:
     // live bytes, with the pre-patch bytes of every overlapping hooked prologue. The caller guarantees
@@ -332,6 +341,7 @@ private:
         void*            detour_fn = nullptr;
         void*            next_stub = nullptr;      // 16B: FF 25 02 00 00 00 CC CC <u64 next_target>
         size_t           next_stub_size = 0;
+        bool             retain_until_unload = false;
     };
 
     struct Win64RuntimeFunction {
@@ -354,6 +364,7 @@ private:
         size_t                trampoline_page_size = 0;
         void*                 original_vtable_fn = nullptr;
         void*                 original_callable = nullptr;
+        bool                  retain_until_unload = false;
 
         // 16B indirect entry stub for inline hooks: FF 25 00 00 00 00 <u64 entry_target>
         void*                 head_stub_page = nullptr;
@@ -398,10 +409,11 @@ private:
         void*                                 ptr = nullptr;
         size_t                                size = 0;
         std::chrono::steady_clock::time_point retired_at{};
+        bool                                  retain_until_unload = false;
     };
 
     nm_status_t install_raw_locked(TargetChain* chain, nm_hook_kind_t kind, uint64_t target_key, void* detour_fn,
-                                   void** out_trampoline, nm_hook_handle_t* out_handle);
+                                   void** out_trampoline, nm_hook_handle_t* out_handle, ContinuationLifetime lifetime);
     nm_status_t install_chain_locked(TargetChain* chain, nm_hook_kind_t kind, uint64_t target_key,
                                      nm_hook_phase_t phase, int32_t priority, nm_hook_chain_callback_t cb,
                                      void* user_data, nm_hook_handle_t* out_handle);

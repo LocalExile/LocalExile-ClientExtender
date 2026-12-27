@@ -665,13 +665,13 @@ public interface IGameServices
     /// <summary>Character and Atlas passive skill tree allocation and search highlight service (SDK 1.6.0+).</summary>
     IPassiveTreeService PassiveTree => NullPassiveTreeService.Instance;
 
-    /// <summary>Custom Central Atlas beacons and counter plaques service (unreleased, requires matching SDK, host and shim).</summary>
+    /// <summary>Custom Central Atlas beacons and counter plaques service (SDK 1.8.1+).</summary>
     IAtlasWidgetService AtlasWidgets => NullAtlasWidgetService.Instance;
 
     /// <summary>Native Atlas ascendancy wheels in the Atlas passive tree (unreleased, requires matching SDK, host and shim; 3.29.3d).</summary>
     IAtlasAscendancyService AtlasAscendancy => NullAtlasAscendancyService.Instance;
 
-    /// <summary>League category overrides for single parts of the client (unreleased, requires matching SDK, host and shim).</summary>
+    /// <summary>League category overrides for single parts of the client (SDK 1.9.0+).</summary>
     ILeagueCategoryService LeagueCategory => NullLeagueCategoryService.Instance;
 
     /// <summary>Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+).</summary>

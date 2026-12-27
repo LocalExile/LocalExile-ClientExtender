@@ -30,9 +30,17 @@ public readonly record struct AudioChannelHandle(int Value)
 /// Plays FMOD Studio events and loose/overlaid <c>.ogg</c> audio files through the client's audio manager,
 /// including 3D world-positioned audio with live camera-distance attenuation.
 /// </summary>
+/// <remarks>
+/// When a mod unloads, the host tries to stop every channel the mod owns. If a stop fails,
+/// playback may continue. The host retries on later frames with the same audio backend until
+/// the stop succeeds or another sound reuses the handle.
+/// </remarks>
 public interface IAudioService
 {
-    /// <summary>Gets the number of currently active audio channels (client limit is 0x200).</summary>
+    /// <summary>
+    /// Gets the number of channels the host tracks as active across all mods. Channels being stopped
+    /// or awaiting an unload retry are excluded, so playback can continue even when the count is zero.
+    /// </summary>
     int ActiveChannelCount { get; }
 
     /// <summary>Plays a named FMOD Studio event (for example <c>event:/Harvest/PlotReady</c>).</summary>
@@ -58,7 +66,7 @@ public interface IAudioService
 
     /// <summary>
     /// Plays an FMOD event or <c>.ogg</c> sound anchored at a 3D world coordinate using live camera-distance attenuation.
-    /// Automatically updated each frame on the game thread and stopped when the owning mod unloads.
+    /// The host updates attenuation each frame on the game thread.
     /// Native <c>.ogg</c> 3D audio uses FMOD Core 2.03 default left-handed mode (<c>FMOD_INIT_NORMAL = 0x0</c>)
     /// with true PoE <c>world_up = (0, 0, -1)</c>, matching all three camera axes (right, up, forward) in PoE's Z-down world.
     /// </summary>
@@ -86,8 +94,8 @@ public interface IAudioService
     }
 
     /// <summary>
-    /// Updates (or attaches) the 3D world coordinate and attenuation radius of an active audio channel,
-    /// immediately re-evaluating its distance-attenuated gain against the live camera/listener position.
+    /// Sets or updates the 3D position and attenuation radius of an active channel owned by this mod.
+    /// The host immediately recalculates gain based on listener distance. It ignores changes to other channels.
     /// </summary>
     /// <param name="channel">Active channel handle.</param>
     /// <param name="x">New world X coordinate.</param>
@@ -96,13 +104,36 @@ public interface IAudioService
     /// <param name="maxDistance">Maximum audible distance in world units.</param>
     void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance = 1200f) { }
 
-    /// <summary>Updates the linear volume (0.0 to 1.0) of an active audio channel.</summary>
+    /// <summary>
+    /// Updates the linear volume (0.0 to 1.0) of an active channel owned by this mod.
+    /// The host ignores changes to other channels.
+    /// </summary>
     void SetChannelVolume(int channelHandle, float volume) { }
 
-    /// <summary>Returns <c>true</c> while the specified audio channel is actively playing.</summary>
+    /// <summary>Returns <c>true</c> while the channel is playing, even if another mod owns it.</summary>
     bool IsChannelPlaying(int channelHandle) => false;
 
-    /// <summary>Stops an active audio channel by handle.</summary>
+    /// <summary>
+    /// Returns <c>true</c> only when the host confirms that this mod owns the channel
+    /// and it is playing. Returns <c>false</c> for other owners, missing or stopped channels,
+    /// and unknown playback status. Implementations without ownership support return
+    /// <c>false</c> by default. A false result alone does not confirm that playback ended.
+    /// </summary>
+    bool IsOwnedChannelPlaying(int channelHandle) => false;
+
+    /// <summary>
+    /// Returns <c>true</c> for confirmed owned playback, <c>false</c> if playback ended or
+    /// the host cannot safely attribute the handle to this mod, and <c>null</c> if playback
+    /// status is unknown. The default implementation reports only confirmed playback.
+    /// </summary>
+    bool? QueryOwnedChannelPlaying(int channelHandle) => IsOwnedChannelPlaying(channelHandle) ? true : null;
+
+    /// <summary>
+    /// Stops a channel owned by this mod. If the audio backend reports failure, the host throws
+    /// <see cref="InvalidOperationException"/>. If the mod is still loaded and the channel is still
+    /// current, the host restores tracking so you can retry.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The audio backend reported that the stop failed.</exception>
     void StopChannel(int channelHandle);
 }
 

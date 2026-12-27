@@ -539,8 +539,7 @@ internal sealed class UiPointerRouter : IDisposable
         }
 
         _disposed = true;
-        _mouseSub.Dispose();
-        _frameSub?.Dispose();
+        RegistrationCleanup.DisposeAll([_mouseSub, _frameSub ?? NoopDisposable.Instance]);
         UiControlInteractions[] snapshot;
         lock (_gate)
         {

@@ -1244,6 +1244,8 @@ public readonly record struct AudioChannelHandle(int Value)
 
 Plays FMOD Studio events and loose/overlaid `.ogg` audio files through the client's audio manager, including 3D world-positioned audio with live camera-distance attenuation.
 
+> When a mod unloads, the host tries to stop every channel the mod owns. If a stop fails, playback may continue. The host retries on later frames with the same audio backend until the stop succeeds or another sound reuses the handle.
+
 ```csharp
 public interface IAudioService
 ```
@@ -1252,7 +1254,7 @@ public interface IAudioService
 
 | Property | Summary |
 |---|---|
-| `int ActiveChannelCount { get; }` | Gets the number of currently active audio channels (client limit is 0x200). |
+| `int ActiveChannelCount { get; }` | Gets the number of channels the host tracks as active across all mods. Channels being stopped or awaiting an unload retry are excluded, so playback can continue even when the count is zero. |
 
 **Methods:**
 
@@ -1261,11 +1263,13 @@ public interface IAudioService
 | `int PlayEvent(string fmodEventPath, float volume = 1.0f)` | Plays a named FMOD Studio event (for example `event:/Harvest/PlotReady`). Returns: An opaque channel handle. |
 | `int PlaySoundFile(string virtualOggPath, float volume = 1.0f)` | Plays an `.ogg` audio file resolved through the client's file layer. Returns: An opaque channel handle. |
 | `int PlaySoundFile(string virtualOggPath, float volume, bool loop)` | Plays an `.ogg` audio file resolved through the client's file overlay or disk with optional infinite looping. Returns: An opaque channel handle. |
-| `AudioChannelHandle PlaySoundAtPosition(string pathOrEvent, float x, float y, float z, float volume = 1.0f, float maxDistance = 1200f, bool loop = false)` | Plays an FMOD event or `.ogg` sound anchored at a 3D world coordinate using live camera-distance attenuation. Automatically updated each frame on the game thread and stopped when the owning mod unloads. Native `.ogg` 3D audio uses FMOD Core 2.03 default left-handed mode (`FMOD_INIT_NORMAL = 0x0`) with true PoE `world_up = (0, 0, -1)`, matching all three camera axes (right, up, forward) in PoE's Z-down world. Returns: A strongly typed `AudioChannelHandle` for the started channel. |
-| `void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance = 1200f)` | Updates (or attaches) the 3D world coordinate and attenuation radius of an active audio channel, immediately re-evaluating its distance-attenuated gain against the live camera/listener position. |
-| `void SetChannelVolume(int channelHandle, float volume)` | Updates the linear volume (0.0 to 1.0) of an active audio channel. |
-| `bool IsChannelPlaying(int channelHandle)` | Returns `true` while the specified audio channel is actively playing. |
-| `void StopChannel(int channelHandle)` | Stops an active audio channel by handle. |
+| `AudioChannelHandle PlaySoundAtPosition(string pathOrEvent, float x, float y, float z, float volume = 1.0f, float maxDistance = 1200f, bool loop = false)` | Plays an FMOD event or `.ogg` sound anchored at a 3D world coordinate using live camera-distance attenuation. The host updates attenuation each frame on the game thread. Native `.ogg` 3D audio uses FMOD Core 2.03 default left-handed mode (`FMOD_INIT_NORMAL = 0x0`) with true PoE `world_up = (0, 0, -1)`, matching all three camera axes (right, up, forward) in PoE's Z-down world. Returns: A strongly typed `AudioChannelHandle` for the started channel. |
+| `void SetChannelPosition(AudioChannelHandle channel, float x, float y, float z, float maxDistance = 1200f)` | Sets or updates the 3D position and attenuation radius of an active channel owned by this mod. The host immediately recalculates gain based on listener distance. It ignores changes to other channels. |
+| `void SetChannelVolume(int channelHandle, float volume)` | Updates the linear volume (0.0 to 1.0) of an active channel owned by this mod. The host ignores changes to other channels. |
+| `bool IsChannelPlaying(int channelHandle)` | Returns `true` while the channel is playing, even if another mod owns it. |
+| `bool IsOwnedChannelPlaying(int channelHandle)` | Returns `true` only when the host confirms that this mod owns the channel and it is playing. Returns `false` for other owners, missing or stopped channels, and unknown playback status. Implementations without ownership support return `false` by default. A false result alone does not confirm that playback ended. |
+| `bool? QueryOwnedChannelPlaying(int channelHandle)` | Returns `true` for confirmed owned playback, `false` if playback ended or the host cannot safely attribute the handle to this mod, and `null` if playback status is unknown. The default implementation reports only confirmed playback. |
+| `void StopChannel(int channelHandle)` | Stops a channel owned by this mod. If the audio backend reports failure, the host throws `InvalidOperationException`. If the mod is still loaded and the channel is still current, the host restores tracking so you can retry. |
 
 ---
 

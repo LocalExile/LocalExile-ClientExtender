@@ -2,6 +2,7 @@
 
 #include "exception_wall.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "readable_cache.hpp"
 #include "shim_logger.hpp"
 
@@ -1593,6 +1594,8 @@ std::vector<AtlasWidgetRecord> atlas_widget_registry_snapshot() {
 }
 
 bool atlas_widget_dispatch_click(uint32_t widget_id) noexcept {
+    ActiveWork work;
+    if (!work.admitted()) return false;
     if (widget_id == 0) {
         return false;
     }
