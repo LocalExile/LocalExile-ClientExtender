@@ -2558,7 +2558,8 @@ internal sealed class ScopedGameServices : IGameServices
         _mod = mod;
         Services = services;
         Events = events;
-        var ui = new TrackedUiService(runtime.Ui, mod.Manifest.Id, track);
+        UiControls = new TrackedUiControlRegistry(runtime.UiControls, loader, mod.Manifest.Id, track);
+        var ui = new TrackedUiService(runtime.Ui, UiControls, mod.Manifest.Id, track);
         track(ui);
         Ui = ui;
         Chat = new TrackedChatService(runtime.Chat, loader, mod.Manifest.Id, track);
@@ -2615,7 +2616,6 @@ internal sealed class ScopedGameServices : IGameServices
         track(stackExtension);
         StackExtension = stackExtension;
         GealBuiltins = new TrackedGealBuiltinRegistry(runtime.GealBuiltins, loader, mod.Manifest.Id, track);
-        UiControls = new TrackedUiControlRegistry(runtime.UiControls, loader, mod.Manifest.Id, track);
         Rulesets = new TrackedRulesetRegistry(runtime.Rulesets, loader, mod.Manifest.Id, track);
         Opcodes = new TrackedOpcodeRegistry(runtime.Opcodes, loader, mod.Manifest.Id, track);
         Content = new TrackedContentRegistry(runtime.Content, track);
@@ -3151,7 +3151,8 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedUiService(UiService inner, string modId, Action<IDisposable> track) : IUiService, IDisposable
+    private sealed class TrackedUiService(
+        UiService inner, IUiControlRegistry controls, string modId, Action<IDisposable> track) : IUiService, IDisposable
     {
         private bool _disposed;
         private readonly TrackedUiShapeService _shapes = new(inner.Shapes, track);
@@ -3185,8 +3186,11 @@ internal sealed class ScopedGameServices : IGameServices
         public IUiWindow? GetWindow(string windowId) => inner.GetWindow(windowId);
         public bool CloseWindow(string windowId) => inner.CloseWindow(windowId);
         public void ReloadWindow(string windowId) => inner.ReloadWindow(windowId);
-        public IDisposable RegisterControl<TControl>(string controlTypeName) where TControl : class, ICustomUiControl, new() { IDisposable d = inner.RegisterControl<TControl>(controlTypeName); track(d); return d; }
-        public IDisposable RegisterControl(string controlTypeName, Func<ICustomUiControl> factory) { IDisposable d = inner.RegisterControl(controlTypeName, factory); track(d); return d; }
+        public IDisposable RegisterControl<TControl>(string controlTypeName)
+            where TControl : class, ICustomUiControl, new() => controls.Register<TControl>(controlTypeName);
+
+        public IDisposable RegisterControl(string controlTypeName, Func<ICustomUiControl> factory) =>
+            controls.Register(controlTypeName, factory);
 
         public IUiControl CreateControl(IUiControl parent, UiControlKind kind, string? id = null)
         {
@@ -4138,41 +4142,34 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class FaultIsolatedCustomUiControlProxy(ICustomUiControl inner, ClientModLoader loader, string modId) : ICustomUiControl
+    private class FaultIsolatedCustomUiControlProxy<T>(
+        T inner, ClientModLoader loader, string modId) : IFaultIsolatedUiControl where T : ICustomUiControl
     {
-        public string ControlTypeName => inner.ControlTypeName;
+        protected T Inner { get; } = inner;
+        public string ControlTypeName => Inner.ControlTypeName;
 
-        public void OnInitialize(IUiControl hostControl) =>
-            loader.ExecuteFaultIsolated(modId, () => inner.OnInitialize(hostControl));
+        protected bool Invoke(Action callback) => loader.ExecuteFaultIsolated(modId, callback);
+
+        public bool TryInitialize(IUiControl hostControl)
+        {
+            // A factory can itself return an instance from another tracked registration.
+            bool initialized = false;
+            return Invoke(() => initialized = IFaultIsolatedUiControl.Initialize(Inner, hostControl)) && initialized;
+        }
 
         public void OnPropertyChanged(string propertyName, string value) =>
-            loader.ExecuteFaultIsolated(modId, () => inner.OnPropertyChanged(propertyName, value));
+            Invoke(() => Inner.OnPropertyChanged(propertyName, value));
 
-        public void OnFrame(float deltaSeconds) =>
-            loader.ExecuteFaultIsolated(modId, () => inner.OnFrame(deltaSeconds));
+        public void OnFrame(float deltaSeconds) => Invoke(() => Inner.OnFrame(deltaSeconds));
 
-        public void OnDestroy() =>
-            loader.ExecuteFaultIsolated(modId, inner.OnDestroy);
+        public void OnDestroy() => Invoke(Inner.OnDestroy);
     }
 
-    private sealed class FaultIsolatedCustomUiDrawableProxy(ICustomUiDrawable inner, ClientModLoader loader, string modId) : ICustomUiDrawable
+    private sealed class FaultIsolatedCustomUiDrawableProxy(
+        ICustomUiDrawable inner, ClientModLoader loader, string modId)
+        : FaultIsolatedCustomUiControlProxy<ICustomUiDrawable>(inner, loader, modId), ICustomUiDrawable
     {
-        public string ControlTypeName => inner.ControlTypeName;
-
-        public void OnInitialize(IUiControl hostControl) =>
-            loader.ExecuteFaultIsolated(modId, () => inner.OnInitialize(hostControl));
-
-        public void OnPropertyChanged(string propertyName, string value) =>
-            loader.ExecuteFaultIsolated(modId, () => inner.OnPropertyChanged(propertyName, value));
-
-        public void OnFrame(float deltaSeconds) =>
-            loader.ExecuteFaultIsolated(modId, () => inner.OnFrame(deltaSeconds));
-
-        public void OnDraw(IUiDrawContext context) =>
-            loader.ExecuteFaultIsolated(modId, () => inner.OnDraw(context));
-
-        public void OnDestroy() =>
-            loader.ExecuteFaultIsolated(modId, inner.OnDestroy);
+        public void OnDraw(IUiDrawContext context) => Invoke(() => Inner.OnDraw(context));
     }
 
     private sealed class TrackedGealBuiltinRegistry(IGealBuiltinRegistry inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IGealBuiltinRegistry
@@ -4220,7 +4217,7 @@ internal sealed class ScopedGameServices : IGameServices
                 ICustomUiControl instance = factory();
                 return instance is ICustomUiDrawable drawable
                     ? new FaultIsolatedCustomUiDrawableProxy(drawable, loader, modId)
-                    : new FaultIsolatedCustomUiControlProxy(instance, loader, modId);
+                    : new FaultIsolatedCustomUiControlProxy<ICustomUiControl>(instance, loader, modId);
             });
             track(d);
             return d;

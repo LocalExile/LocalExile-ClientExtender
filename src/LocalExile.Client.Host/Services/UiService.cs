@@ -5,6 +5,21 @@ using LocalExile.Client.Sdk.Extend;
 
 namespace LocalExile.Client.Host.Services;
 
+// A fault-isolated initializer can return normally after the mod callback failed.
+internal interface IFaultIsolatedUiControl : ICustomUiControl
+{
+    bool TryInitialize(IUiControl hostControl);
+
+    void ICustomUiControl.OnInitialize(IUiControl hostControl) => TryInitialize(hostControl);
+
+    static bool Initialize(ICustomUiControl behavior, IUiControl hostControl)
+    {
+        if (behavior is IFaultIsolatedUiControl isolated) return isolated.TryInitialize(hostControl);
+        behavior.OnInitialize(hostControl);
+        return true;
+    }
+}
+
 internal sealed record CustomUiDrawableInstance(ICustomUiDrawable Drawable, UiControlNode HostNode);
 
 /// <summary>
@@ -1360,8 +1375,8 @@ public class UiControlNode : IUiControl
         {
             // A nested frame or a failed initializer must not tick a partially initialized control.
             _managedInitialization = ManagedInitialization.Started;
-            behavior.OnInitialize(this);
-            _managedInitialization = ManagedInitialization.Complete;
+            if (IFaultIsolatedUiControl.Initialize(behavior, this))
+                _managedInitialization = ManagedInitialization.Complete;
         }
     }
 
@@ -3029,7 +3044,7 @@ public sealed class UiService : IUiService
         return controls;
     }
 
-    /// <summary>Advances per-frame callbacks on all custom UI controls in open windows and native parser instances.</summary>
+    /// <summary>Advances attached managed controls and parser-created controls once per frame.</summary>
     public void TickCustomControls(float deltaSeconds)
     {
         var controls = SnapshotManagedBehaviors(drawablesOnly: false);
