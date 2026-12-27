@@ -3517,7 +3517,10 @@ internal sealed class ScopedGameServices : IGameServices
 
         public bool IsChannelPlaying(int channelHandle) => inner.IsChannelPlaying(channelHandle);
 
-        public bool IsOwnedChannelPlaying(int channelHandle) => inner.IsOwnedChannelPlaying(channelHandle, _owner);
+        public bool IsOwnedChannelPlaying(int channelHandle) => QueryOwnedChannelPlaying(channelHandle) == true;
+
+        public bool? QueryOwnedChannelPlaying(int channelHandle) =>
+            inner.QueryOwnedChannelPlaying(channelHandle, _owner);
 
         public void StopChannel(int channelHandle) => inner.StopChannel(channelHandle, _owner);
 

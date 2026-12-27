@@ -122,6 +122,13 @@ public interface IAudioService
     bool IsOwnedChannelPlaying(int channelHandle) => false;
 
     /// <summary>
+    /// Returns <c>true</c> for confirmed owned playback, <c>false</c> if playback ended or
+    /// the host cannot safely attribute the handle to this mod, and <c>null</c> if playback
+    /// status is unknown. The default implementation reports only confirmed playback.
+    /// </summary>
+    bool? QueryOwnedChannelPlaying(int channelHandle) => IsOwnedChannelPlaying(channelHandle) ? true : null;
+
+    /// <summary>
     /// Stops a channel owned by this mod. If the audio backend reports failure, the host throws
     /// <see cref="InvalidOperationException"/>. If the mod is still loaded and the channel is still
     /// current, the host restores tracking so you can retry.

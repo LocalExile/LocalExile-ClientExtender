@@ -508,7 +508,7 @@ public sealed class MaxwellClientMod : IClientMod
                 // handles on state sync, even outside the resume window. A new
                 // handle may still be inside another play's publication callback.
                 int stopsBeforeQuery = _nestedStops;
-                if (volume > 0f && (startedHere || CanKeepLoop(audio, handle)))
+                if (volume > 0f && (startedHere || CanKeepLoop(audio, handle, recovering)))
                 {
                     // A mute and resume can invalidate even a positive query
                     // without changing the final requested volume.
@@ -530,7 +530,7 @@ public sealed class MaxwellClientMod : IClientMod
                     // another gain. Keep checking ownership until the last write.
                     recovering |= _nestedStops != 0;
                     stopsBeforeQuery = _nestedStops;
-                    if (startedHere || CanKeepLoop(audio, handle))
+                    if (startedHere || CanKeepLoop(audio, handle, recovering))
                     {
                         if (stopsBeforeQuery != _nestedStops || volume != DesiredMusicVolume) continue;
                         if (recovering || startedHere) _resumeChecksLeft = ResumeCheckFrames;
@@ -585,25 +585,37 @@ public sealed class MaxwellClientMod : IClientMod
         return true;
     }
 
-    private bool CanKeepLoop(IAudioService audio, int handle)
+    private bool CanKeepLoop(IAudioService audio, int handle, bool recovering)
     {
-        try { return IsOwnedLoopPlaying(audio, handle); }
+        bool? playing;
+        try { playing = QueryLoop(audio, handle); }
         catch (MissingMethodException)
         {
             // Legacy playback status can detect an ended start, but cannot
             // establish ownership after a failed or nested stop.
             if (_audioRetrySeconds.HasValue || _nestedStops != 0) return false;
-            try { return audio.IsChannelPlaying(handle); }
-            catch (Exception) { return false; }
+            try { playing = audio.IsChannelPlaying(handle); }
+            catch (Exception) { playing = null; }
         }
-        catch (Exception) { return false; }
+        catch (Exception) { playing = null; }
+
+        // A failed query alone must not silence a healthy loop on an ordinary sync.
+        // After a stop, require confirmation before reusing the handle.
+        return playing ?? (!recovering && _nestedStops == 0);
     }
 
-    // Older SDK assemblies lack this member. Resolve it inside the caller's
-    // try block so they can still fall back to stopping before restarting.
+    // Resolve each optional member inside its caller's try block. Older SDKs
+    // may have only the Boolean ownership query or only global playback.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool IsOwnedLoopPlaying(IAudioService audio, int handle) =>
-        audio.IsOwnedChannelPlaying(handle);
+    private static bool? QueryLoop(IAudioService audio, int handle)
+    {
+        try { return QueryOwnedLoop(audio, handle); }
+        catch (MissingMethodException) { return audio.IsOwnedChannelPlaying(handle); }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool? QueryOwnedLoop(IAudioService audio, int handle) =>
+        audio.QueryOwnedChannelPlaying(handle);
 
     private bool TryStopLoop(IClientContext context, int handle)
     {

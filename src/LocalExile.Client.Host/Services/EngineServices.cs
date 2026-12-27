@@ -2222,9 +2222,12 @@ public sealed class AudioService : IAudioService
         bridge.IsAudioPlaying(channelHandle);
 
     /// <inheritdoc/>
-    public bool IsOwnedChannelPlaying(int channelHandle) => IsOwnedChannelPlaying(channelHandle, null);
+    public bool IsOwnedChannelPlaying(int channelHandle) => QueryOwnedChannelPlaying(channelHandle) == true;
 
-    internal bool IsOwnedChannelPlaying(int channelHandle, PlaybackOwner? owner)
+    /// <inheritdoc/>
+    public bool? QueryOwnedChannelPlaying(int channelHandle) => QueryOwnedChannelPlaying(channelHandle, null);
+
+    internal bool? QueryOwnedChannelPlaying(int channelHandle, PlaybackOwner? owner)
     {
         long generation;
         lock (_gate)
@@ -2237,12 +2240,13 @@ public sealed class AudioService : IAudioService
         }
 
         // The bridge can reenter playback and recycle the handle during the query.
-        if (QueryPlayback(channelHandle) != true) return false;
+        bool? playing = QueryPlayback(channelHandle);
         lock (_gate)
         {
-            return _playback.PlaysInFlight == 0 &&
-                TryGetWritableChannelLocked(channelHandle, owner, out var current) &&
-                current.Generation == generation;
+            if (_playback.PlaysInFlight != 0 ||
+                !TryGetWritableChannelLocked(channelHandle, owner, out var current) ||
+                current.Generation != generation) return false;
+            return playing;
         }
     }
 

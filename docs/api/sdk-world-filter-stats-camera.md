@@ -1268,6 +1268,7 @@ public interface IAudioService
 | `void SetChannelVolume(int channelHandle, float volume)` | Updates the linear volume (0.0 to 1.0) of an active channel owned by this mod. The host ignores changes to other channels. |
 | `bool IsChannelPlaying(int channelHandle)` | Returns `true` while the channel is playing, even if another mod owns it. |
 | `bool IsOwnedChannelPlaying(int channelHandle)` | Returns `true` only when the host confirms that this mod owns the channel and it is playing. Returns `false` for other owners, missing or stopped channels, and unknown playback status. Implementations without ownership support return `false` by default. A false result alone does not confirm that playback ended. |
+| `bool? QueryOwnedChannelPlaying(int channelHandle)` | Returns `true` for confirmed owned playback, `false` if playback ended or the host cannot safely attribute the handle to this mod, and `null` if playback status is unknown. The default implementation reports only confirmed playback. |
 | `void StopChannel(int channelHandle)` | Stops a channel owned by this mod. If the audio backend reports failure, the host throws `InvalidOperationException`. If the mod is still loaded and the channel is still current, the host restores tracking so you can retry. |
 
 ---
