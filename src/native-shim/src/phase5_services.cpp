@@ -58,6 +58,8 @@ std::atomic<bool> g_u32_stack_wire_enabled{false};
 std::atomic<bool> g_format_millions_enabled{false};
 std::atomic<bool> g_compact_sockets_enabled{false};
 std::atomic<bool> g_compact_sockets_ever_enabled{false};
+std::atomic<size_t> g_active_fx_handle_count{0u};
+std::atomic<Phase5Services*> g_p5_self{nullptr};
 
 constexpr size_t kMaxTrackedEphemeralEffects = 64u;
 std::mutex           g_effect_handles_mutex;
@@ -485,6 +487,19 @@ void NM_CALL hook_ingame_state_leave_reset_p5(nm_hook_context_t* /*ctx*/, void* 
     g_u32_stack_wire_enabled.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(g_effect_handles_mutex);
     g_ephemeral_effect_handles.clear();
+    if (Phase5Services* self = g_p5_self.load(std::memory_order_acquire)) {
+        self->invalidate_all_effect_handles_no_destroy();
+    }
+}
+
+void NM_CALL hook_entity_mgr_remove_fx_pre(nm_hook_context_t* ctx, void* /*ud*/) {
+    if (!ctx) return;
+    if (g_active_fx_handle_count.load(std::memory_order_acquire) == 0u) return;
+    const uint64_t ent_ptr = ctx->args[1];
+    if (ent_ptr == 0u) return;
+    if (Phase5Services* self = g_p5_self.load(std::memory_order_acquire)) {
+        self->invalidate_effect_handles_for_entity(ent_ptr);
+    }
 }
 
 #endif // _WIN32
@@ -506,6 +521,7 @@ void Phase5Services::install_live_hooks(
     g_p5_build_id.store(build_id, std::memory_order_release);
     g_p5_image_base.store(image_base, std::memory_order_release);
     g_p5_allocator.store(&allocator, std::memory_order_release);
+    g_p5_self.store(this, std::memory_order_release);
 
 #if defined(_WIN32)
     if (build_id == NM_BUILD_SYNTHETIC || build_id == NM_BUILD_UNKNOWN || image_base == 0) {
@@ -534,14 +550,16 @@ void Phase5Services::install_live_hooks(
     const bool ok_sock_cell   = arm_chain("ui.socket_overlay_set_cell_side", NM_HOOK_PHASE_PRE, &hook_socket_overlay_set_cell_side_pre);
     const bool ok_sock_rebd   = arm_chain("ui.socket_overlay_rebuild",       NM_HOOK_PHASE_PRE, &hook_socket_overlay_rebuild_pre);
     const bool ok_ig_leave    = arm_chain("frame.ingame_state_leave",        NM_HOOK_PHASE_PRE, &hook_ingame_state_leave_reset_p5);
+    const bool ok_ent_remove  = arm_chain("world.entity_mgr_remove",         NM_HOOK_PHASE_PRE, &hook_entity_mgr_remove_fx_pre);
 
     logger_logf("INFO",
-                "[PHASE5] Armed live hooks (stack_deser=%s fmt_count=%s sock_cell=%s sock_rebuild=%s ig_leave=%s)",
+                "[PHASE5] Armed live hooks (stack_deser=%s fmt_count=%s sock_cell=%s sock_rebuild=%s ig_leave=%s ent_remove=%s)",
                 ok_stack_deser ? "OK" : "SKIP",
                 ok_fmt_count   ? "OK" : "SKIP",
                 ok_sock_cell   ? "OK" : "SKIP",
                 ok_sock_rebd   ? "OK" : "SKIP",
-                ok_ig_leave    ? "OK" : "SKIP");
+                ok_ig_leave    ? "OK" : "SKIP",
+                ok_ent_remove  ? "OK" : "SKIP");
 #else
     (void)hooks;
 #endif
@@ -569,6 +587,8 @@ bool Phase5Services::reset(HookEngine* hooks) {
     g_p5_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
     g_p5_image_base.store(0, std::memory_order_release);
     g_p5_allocator.store(nullptr, std::memory_order_release);
+    Phase5Services* expected = this;
+    g_p5_self.compare_exchange_strong(expected, nullptr, std::memory_order_release);
     return true;
 }
 
@@ -1419,7 +1439,11 @@ constexpr uint64_t kRvaSkeletonGetBoneCount        = 0x133ac10ull;
 constexpr uint64_t kRvaGetBoneWorldPosition        = 0x2920490ull;
 
 constexpr size_t   kOffEntityFlags                 = 0x8cu;
+constexpr uint32_t kEntityFlagPendingDelete        = 0x01u;
 constexpr uint32_t kEntityFlagCannotBeDelete       = 0x10u;
+constexpr size_t   kOffEntityMgrDeferredBegin      = 0xe8u;
+constexpr size_t   kOffEntityMgrDeferredEnd        = 0xf0u;
+constexpr size_t   kMaxDeferredEntitiesScan        = 4096u;
 constexpr size_t   kOffAnimatedChildEntity         = 0x260u;
 constexpr size_t   kOffClientAnimCtrlSkeleton      = 0x190u;
 constexpr size_t   kOffResHandleRefCount           = 0x3cu;
@@ -1439,14 +1463,65 @@ bool is_live_effect_entity_unguarded(
     nm_build_id_t bid,
     uint64_t      base,
     uint64_t      entity_ptr,
-    uint32_t      entity_id) {
-    if (bid != NM_BUILD_3_29_3D_328228 || base == 0u || entity_ptr == 0u || entity_id == 0u) {
+    uint32_t      entity_id,
+    const char**  out_reason = nullptr) {
+    auto fail = [&](const char* r) {
+        if (out_reason) *out_reason = r;
         return false;
+    };
+    if (bid != NM_BUILD_3_29_3D_328228 || base == 0u || entity_ptr == 0u || entity_id == 0u) {
+        return fail("invalid_arg");
     }
     void* world = resolve_client_world_unguarded(bid, base);
-    if (!world) return false;
+    if (!world) return fail("world_null");
+
     void* live = resolve_entity_unguarded(bid, world, entity_id);
-    return live != nullptr && static_cast<uint64_t>(reinterpret_cast<uintptr_t>(live)) == entity_ptr;
+    if (live != nullptr) {
+        if (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(live)) != entity_ptr) {
+            return fail("ptr_mismatch");
+        }
+    } else {
+        // When EntityManager+0x104 == 0, world.create_client_object (0x1ec49e7) pushes new
+        // entities into the deferred-insert vector [em+0xe8 .. em+0xf0] before tree insertion.
+        const size_t em_off = off_or_p5(bid, "world.client_world.entity_manager", 0xA18u);
+        const auto* em = static_cast<const uint8_t*>(world) + em_off;
+        uintptr_t begin = 0u, end = 0u;
+        if (!read_mem_p5(em, kOffEntityMgrDeferredBegin, begin) ||
+            !read_mem_p5(em, kOffEntityMgrDeferredEnd, end) ||
+            begin == 0u || end <= begin) {
+            return fail("not_in_maps");
+        }
+        const size_t byte_len = static_cast<size_t>(end - begin);
+        const size_t count = (byte_len / sizeof(void*)) < kMaxDeferredEntitiesScan
+                                 ? (byte_len / sizeof(void*))
+                                 : kMaxDeferredEntitiesScan;
+        bool found = false;
+        for (size_t i = 0u; i < count; ++i) {
+            uint64_t cand = 0u;
+            if (!read_mem_p5(reinterpret_cast<const void*>(begin), i * sizeof(uint64_t), cand)) break;
+            if (cand == entity_ptr) {
+                uint32_t cand_id = 0u;
+                if (read_mem_p5(reinterpret_cast<const void*>(static_cast<uintptr_t>(cand)),
+                                off_or_p5(bid, "world.entity.id", 0x88u), cand_id) &&
+                    cand_id == entity_id) {
+                    found = true;
+                }
+                break;
+            }
+        }
+        if (!found) return fail("not_in_maps_or_deferred");
+    }
+
+    auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(entity_ptr));
+    uint32_t flags = 0u;
+    if (!read_mem_p5(ent, kOffEntityFlags, flags)) {
+        return fail("flags_unreadable");
+    }
+    if ((flags & kEntityFlagPendingDelete) != 0u) {
+        return fail("pending_delete");
+    }
+    if (out_reason) *out_reason = "ok";
+    return true;
 }
 
 void destroy_effect_entity_unguarded(
@@ -1458,7 +1533,8 @@ void destroy_effect_entity_unguarded(
     auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(entity_ptr));
     if (!ptr_readable_p5(ent, 0x90u)) return;
     uint32_t flags = 0u;
-    if (read_mem_p5(ent, kOffEntityFlags, flags) && (flags & kEntityFlagCannotBeDelete) != 0u) {
+    if (read_mem_p5(ent, kOffEntityFlags, flags) &&
+        (flags & (kEntityFlagCannotBeDelete | kEntityFlagPendingDelete)) != 0u) {
         return;
     }
     using DestroyFn = void(NM_CALL*)(void*);
@@ -1534,6 +1610,7 @@ nm_effect_handle_t Phase5Services::alloc_fx_handle(
                 std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
                 s.has_base_bounds = false;
             }
+            g_active_fx_handle_count.fetch_add(1u, std::memory_order_release);
             return make_fx_handle(static_cast<uint32_t>(i), s.generation);
         }
     }
@@ -1548,6 +1625,7 @@ nm_effect_handle_t Phase5Services::alloc_fx_handle(
     }
     s.active = true;
     live_fx_slots_.push_back(s);
+    g_active_fx_handle_count.fetch_add(1u, std::memory_order_release);
     return make_fx_handle(idx, s.generation);
 }
 
@@ -1604,7 +1682,41 @@ bool Phase5Services::release_fx_handle(nm_effect_handle_t handle, uint64_t* out_
     std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
     s.has_base_bounds = false;
     s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
+    g_active_fx_handle_count.fetch_sub(1u, std::memory_order_release);
     return true;
+}
+
+void Phase5Services::invalidate_effect_handles_for_entity(uint64_t entity_ptr) {
+    if (entity_ptr == 0u) return;
+    std::lock_guard<std::mutex> lock(live_fx_mutex_);
+    for (size_t i = 1u; i < live_fx_slots_.size(); ++i) {
+        auto& s = live_fx_slots_[i];
+        if (s.active && s.entity_ptr == entity_ptr) {
+            s.active = false;
+            s.entity_ptr = 0u;
+            s.entity_id = 0u;
+            std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
+            s.has_base_bounds = false;
+            s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
+            g_active_fx_handle_count.fetch_sub(1u, std::memory_order_release);
+        }
+    }
+}
+
+void Phase5Services::invalidate_all_effect_handles_no_destroy() {
+    std::lock_guard<std::mutex> lock(live_fx_mutex_);
+    for (size_t i = 1u; i < live_fx_slots_.size(); ++i) {
+        auto& s = live_fx_slots_[i];
+        if (s.active) {
+            s.active = false;
+            s.entity_ptr = 0u;
+            s.entity_id = 0u;
+            std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
+            s.has_base_bounds = false;
+            s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
+        }
+    }
+    g_active_fx_handle_count.store(0u, std::memory_order_release);
 }
 
 nm_effect_handle_t Phase5Services::register_effect_handle_for_tests(uint64_t entity_ptr, uint32_t entity_id) {
@@ -1646,6 +1758,7 @@ void Phase5Services::clear_effect_handles() {
                 s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
             }
         }
+        g_active_fx_handle_count.store(0u, std::memory_order_release);
         to_release_res.swap(preloaded_effect_handles_);
     }
 
@@ -1920,6 +2033,11 @@ nm_status_t Phase5Services::world_play_effect_ex(
     if (ctx.spawned_ptr == 0u) return NM_ERR_NOT_FOUND;
 
     *out_handle = alloc_fx_handle(ctx.spawned_ptr, ctx.spawned_id, ctx.has_base_bounds ? ctx.base_bounds : nullptr);
+    logger_logf("INFO", "[FX] Spawned handle=0x%llx ptr=0x%llx id=0x%x path='%s'",
+                static_cast<unsigned long long>(*out_handle),
+                static_cast<unsigned long long>(ctx.spawned_ptr),
+                ctx.spawned_id,
+                normalized.c_str());
     return NM_OK;
 #else
     (void)kRvaSpawnEffectEntity;
@@ -1960,15 +2078,16 @@ nm_status_t Phase5Services::world_effect_set_transform(
         float         base_bounds[3];
         bool          has_base_bounds;
         bool          captured_base_bounds;
+        const char*   live_reason;
         nm_status_t   status = NM_ERR_NOT_FOUND;
     } ctx{
         build_id_, image_base_, entity_ptr, entity_id, x, y, z, rotation_rad, eff_scale,
-        {base_bounds[0], base_bounds[1], base_bounds[2]}, has_base_bounds, false, NM_ERR_NOT_FOUND,
+        {base_bounds[0], base_bounds[1], base_bounds[2]}, has_base_bounds, false, "unknown", NM_ERR_NOT_FOUND,
     };
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<TransformCtx*>(raw);
-        if (!is_live_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id)) {
+        if (!is_live_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id, &c->live_reason)) {
             return -1;
         }
         auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(c->ent_ptr));
@@ -2014,6 +2133,11 @@ nm_status_t Phase5Services::world_effect_set_transform(
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
     if (st == NM_OK && rc == -1) {
+        logger_logf("INFO", "[FX] SetTransform rejected handle=0x%llx ptr=0x%llx id=0x%x reason=%s",
+                    static_cast<unsigned long long>(handle),
+                    static_cast<unsigned long long>(entity_ptr),
+                    entity_id,
+                    ctx.live_reason ? ctx.live_reason : "unknown");
         (void)release_fx_handle(handle, nullptr, nullptr);
         return NM_ERR_NOT_FOUND;
     }

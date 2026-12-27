@@ -89,6 +89,8 @@ public:
     bool               lookup_effect_handle_for_tests(nm_effect_handle_t handle, uint64_t* out_entity_ptr = nullptr, uint32_t* out_entity_id = nullptr) const;
     size_t             active_effect_handle_count_for_tests() const;
     void               clear_effect_handles();
+    void               invalidate_effect_handles_for_entity(uint64_t entity_ptr);
+    void               invalidate_all_effect_handles_no_destroy();
 
     // State query helpers for deterministic unit tests
     bool is_u32_wire_enabled() const noexcept;
