@@ -4004,9 +4004,12 @@ void arm_shader_diag_hook(
 
 void reset_shader_diag_hook() noexcept {
     if (!LiveEngineHooks::drain_shader_diag_calls(500u)) {
-        logger_logf(
-            "WARN",
-            "[FX] Log::WriteMessage detour still active after 500ms drain; keeping trampoline");
+        try {
+            logger_logf(
+                "WARN",
+                "[FX] Log::WriteMessage detour still active after 500ms drain; keeping trampoline");
+        } catch (...) {
+        }
         return;
     }
     g_orig_log_write_message.reset();
