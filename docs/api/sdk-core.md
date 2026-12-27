@@ -225,9 +225,9 @@ public interface IGameServices
 | `IPlayerService Player { get; }` | Player identity, class/ascendancy, death/respawn/level-up lifecycle, and actor skills/cooldowns service (SDK 1.6.0+). |
 | `ITerrainService Terrain { get; }` | Terrain walkability grid, elevation height, and world minimap icon service (SDK 1.6.0+). |
 | `IPassiveTreeService PassiveTree { get; }` | Character and Atlas passive skill tree allocation and search highlight service (SDK 1.6.0+). |
-| `IAtlasWidgetService AtlasWidgets { get; }` | Custom Central Atlas beacons and counter plaques service (unreleased, requires matching SDK, host and shim). |
+| `IAtlasWidgetService AtlasWidgets { get; }` | Custom Central Atlas beacons and counter plaques service (SDK 1.8.1+). |
 | `IAtlasAscendancyService AtlasAscendancy { get; }` | Native Atlas ascendancy wheels in the Atlas passive tree (unreleased, requires matching SDK, host and shim; 3.29.3d). |
-| `ILeagueCategoryService LeagueCategory { get; }` | League category overrides for single parts of the client (unreleased, requires matching SDK, host and shim). |
+| `ILeagueCategoryService LeagueCategory { get; }` | League category overrides for single parts of the client (SDK 1.9.0+). |
 | `IPacketObserverService PacketObserver { get; }` | Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+). |
 
 **Events:**
