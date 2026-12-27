@@ -2175,6 +2175,27 @@ public sealed class AudioService : IAudioService
         bridge.IsAudioPlaying(channelHandle);
 
     /// <inheritdoc/>
+    public bool IsOwnedChannelPlaying(int channelHandle) => IsOwnedChannelPlaying(channelHandle, null);
+
+    internal bool IsOwnedChannelPlaying(int channelHandle, PlaybackOwner? owner)
+    {
+        long generation;
+        lock (_gate)
+        {
+            if (!TryGetWritableChannelLocked(channelHandle, owner, out var entry)) return false;
+            generation = entry.Generation;
+        }
+
+        // The bridge can reenter playback and recycle the handle during the query.
+        if (QueryPlayback(channelHandle) != true) return false;
+        lock (_gate)
+        {
+            return TryGetWritableChannelLocked(channelHandle, owner, out var current) &&
+                current.Generation == generation;
+        }
+    }
+
+    /// <inheritdoc/>
     public void StopChannel(int channelHandle) => StopChannel(channelHandle, null);
 
     internal void StopChannel(int channelHandle, PlaybackOwner? owner, bool throwOnFailure = true)
@@ -2282,17 +2303,17 @@ public sealed class AudioService : IAudioService
         catch { /* Failed stops remain queued until success or replacement. */ }
     }
 
-    private bool HasPlaybackEnded(int handle)
+    private bool? QueryPlayback(int handle)
     {
         try
         {
-            return bridge.TryQueryAudioPlaying(handle, out bool playing) && !playing;
+            return bridge.TryQueryAudioPlaying(handle, out bool playing) ? playing : null;
         }
         catch (Exception)
         {
-            // A legacy bridge can throw from IsAudioPlaying. Keep this track
-            // until completion is confirmed and continue polling the others.
-            return false;
+            // A legacy bridge can throw from IsAudioPlaying. Unknown playback
+            // confirms neither completion for pruning nor playback for reuse.
+            return null;
         }
     }
 
@@ -2350,7 +2371,7 @@ public sealed class AudioService : IAudioService
             List<(int Handle, long Generation)>? endedNonSpatial = null;
             foreach (var (ch, gen) in nonSpatialActive)
             {
-                if (HasPlaybackEnded(ch))
+                if (QueryPlayback(ch) == false)
                 {
                     endedNonSpatial ??= [];
                     endedNonSpatial.Add((ch, gen));
@@ -2442,7 +2463,7 @@ public sealed class AudioService : IAudioService
 
         foreach (var (handle, state) in snapshot)
         {
-            if (canQueryPlaying && HasPlaybackEnded(handle))
+            if (canQueryPlaying && QueryPlayback(handle) == false)
             {
                 ended ??= [];
                 ended.Add((handle, state.Generation));
