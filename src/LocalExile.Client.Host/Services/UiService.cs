@@ -342,6 +342,8 @@ public sealed class UiControlRegistry : IUiControlRegistry
 /// <summary>Base managed representation of a control inside a loaded <c>.ui</c> tree.</summary>
 public class UiControlNode : IUiControl
 {
+    private enum ManagedInitialization { Pending, Started, Complete }
+
     private readonly List<UiControlNode> _children = [];
     private readonly List<IDisposable> _nodeNativeSubscriptions = [];
     private readonly Dictionary<string, string> _properties = new(StringComparer.OrdinalIgnoreCase);
@@ -352,6 +354,7 @@ public class UiControlNode : IUiControl
     private UiRect _rect;
     private bool _destroyed;
     private bool _customDestroyed;
+    private ManagedInitialization _managedInitialization;
 
     internal nint NativeControlHandle { get; set; }
     internal Native.INativeBridge? NativeBridge { get; set; }
@@ -1311,31 +1314,44 @@ public class UiControlNode : IUiControl
 
     internal void InitializeCustomBehavior() => DispatchableBehavior?.OnInitialize(this);
 
-    internal void InitializeCustomRecursive()
+    internal void CollectManagedBehaviors(ref OrderedDictionary<UiControlNode, ICustomUiControl>? controls)
     {
-        // Parser-created nodes already received initialization from the registry.
-        if (!IsNativeStockControl) InitializeCustomBehavior();
-        foreach (UiControlNode child in _children.ToArray())
+        // The registry dispatches parser-created controls independently, even when mounted.
+        if (!IsNativeStockControl && !_customDestroyed && _customBehavior is not null)
         {
-            child.InitializeCustomRecursive();
+            (controls ??= new(ReferenceEqualityComparer.Instance)).TryAdd(this, _customBehavior);
+        }
+
+        foreach (UiControlNode child in _children)
+        {
+            child.CollectManagedBehaviors(ref controls);
         }
     }
 
-    internal void TickCustomRecursive(float deltaSeconds, UiControlRegistry registry)
+    internal void InitializeCustomRecursive()
     {
-        // An earlier sibling in the snapshot can close the window or dispose the host.
-        // A parser-created node can also be mounted under a managed window.
-        // The registry dispatches its frame once, even if it moves mid-frame.
-        if (!IsNativeStockControl && _customBehavior is not null && registry.CanDispatch(this))
+        OrderedDictionary<UiControlNode, ICustomUiControl>? controls = null;
+        CollectManagedBehaviors(ref controls);
+        if (controls is null) return;
+
+        foreach (UiControlNode node in controls.Keys)
         {
-            try { _customBehavior.OnFrame(deltaSeconds); }
-            catch { /* Continue with the other managed controls and parser instances. */ }
+            node.EnsureManagedInitialized();
+        }
+    }
+
+    internal bool EnsureManagedInitialized()
+    {
+        if (_managedInitialization == ManagedInitialization.Pending &&
+            OwningWindow is { IsOpen: true } && DispatchableBehavior is { } behavior)
+        {
+            // A nested frame or a failed initializer must not tick a partially initialized control.
+            _managedInitialization = ManagedInitialization.Started;
+            behavior.OnInitialize(this);
+            _managedInitialization = ManagedInitialization.Complete;
         }
 
-        foreach (UiControlNode child in _children.ToArray())
-        {
-            child.TickCustomRecursive(deltaSeconds, registry);
-        }
+        return _managedInitialization == ManagedInitialization.Complete;
     }
 
     internal void DestroyCustomRecursive()
@@ -2960,24 +2976,32 @@ public sealed class UiService : IUiService
     /// <summary>Advances per-frame callbacks on all custom UI controls in open windows and native parser instances.</summary>
     public void TickCustomControls(float deltaSeconds)
     {
-        UiWindowNode[]? snapshot = null;
+        // Capture the full frame before any callback can move controls between branches or windows.
+        // Named embedded windows can also occur in both the tree and the window list.
+        OrderedDictionary<UiControlNode, ICustomUiControl>? controls = null;
         lock (_gate)
         {
-            // Every frame: no copy when no window is open (the usual case).
             if (_windows.Count > 0)
             {
-                snapshot = [.. _windows.Values];
+                foreach (UiWindowNode win in _windows.Values)
+                {
+                    if (win.IsOpen) win.CollectManagedBehaviors(ref controls);
+                }
             }
         }
 
-        if (snapshot is not null)
+        if (controls is not null)
         {
-            foreach (UiWindowNode win in snapshot)
+            foreach (var (node, behavior) in controls)
             {
-                if (win.IsOpen)
+                try
                 {
-                    win.TickCustomRecursive(deltaSeconds, _controlRegistry);
+                    // A node detached during initialization may have since been mounted again.
+                    if (node.EnsureManagedInitialized() && node.OwningWindow is { IsOpen: true } &&
+                        _controlRegistry.CanDispatch(node))
+                        behavior.OnFrame(deltaSeconds);
                 }
+                catch { /* Continue with the other managed controls and parser instances. */ }
             }
         }
 
