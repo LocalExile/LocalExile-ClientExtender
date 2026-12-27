@@ -875,6 +875,8 @@ struct UiClickHandlerRecord {
     void*                  control;
     nm_ui_event_callback_t cb;
     void*                  user_data;
+    // Stable across resubscriptions, unlike the caller's unsubscribe token.
+    const uint64_t         event_id = token;
 };
 
 struct UiWindowCacheKey {
@@ -894,7 +896,7 @@ struct UiWindowCacheKeyHash {
 
 std::mutex                                                      g_ui_handlers_mutex;
 uint64_t                                                        g_ui_next_token = 1;
-std::vector<UiClickHandlerRecord*>                              g_ui_handlers;
+std::unordered_map<uint64_t, UiClickHandlerRecord>              g_ui_handlers;
 std::unordered_map<uint64_t, UiClickHandlerRecord*>             g_ui_token_map;
 std::unordered_map<void*, UiClickHandlerRecord*>                g_ui_button_slots;
 std::unordered_map<void*, UiClickHandlerRecord*>                g_ui_checkbox_slots;
@@ -911,6 +913,18 @@ struct UiLoadedWindow {
     std::wstring id;  // the control's id right after LECE loaded it; empty if it could not be read
 };
 std::unordered_map<UiWindowCacheKey, UiLoadedWindow, UiWindowCacheKeyHash> g_ui_loaded_windows;
+
+// Called with g_ui_handlers_mutex held. References survive map rehashes.
+// The native event list can outlive every record in this map, so it stores
+// only a monotonic ID. Never reset g_ui_next_token during host replacement.
+UiClickHandlerRecord* add_ui_handler_locked(void* control, nm_ui_event_callback_t cb, void* user_data) {
+    const uint64_t id = g_ui_next_token++;
+    return &g_ui_handlers.emplace(id, UiClickHandlerRecord{id, control, cb, user_data}).first->second;
+}
+
+std::atomic_ref<uint64_t> ui_event_id(void* entry) {
+    return std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(entry) + 8));
+}
 
 void NM_CALL detour_tb_text_changed(void* textbox) {
     ActiveWork work;
@@ -1015,8 +1029,7 @@ uint64_t NM_CALL ui_event_kind(void* /*self*/) { return 2ull; }
 void NM_CALL ui_event_invoke(void* entry_slot) {
     ActiveWork work;
     if (!work.admitted() || !entry_slot) return;
-    auto* rec = *reinterpret_cast<UiClickHandlerRecord**>(static_cast<uint8_t*>(entry_slot) + 8);
-    if (!rec) return;
+    const auto id = ui_event_id(entry_slot).load(std::memory_order_acquire);
 
     struct InvokeCtx {
         void*                  control;
@@ -1026,9 +1039,11 @@ void NM_CALL ui_event_invoke(void* entry_slot) {
 
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        ctx.control   = rec->control;
-        ctx.cb        = rec->cb;
-        ctx.user_data = rec->user_data;
+        auto it = g_ui_handlers.find(id);
+        if (it == g_ui_handlers.end()) return;
+        ctx.control   = it->second.control;
+        ctx.cb        = it->second.cb;
+        ctx.user_data = it->second.user_data;
     }
     if (!ctx.cb) return;
 
@@ -1048,35 +1063,57 @@ void* g_ui_event_vtable[4] = {
     reinterpret_cast<void*>(&ui_event_invoke),
 };
 
-// Whether a control's native event list still holds the record: a button or checkbox the game destroyed can leave its
-// address to a new one, which needs an entry of its own.
-bool ui_event_list_holds(void* event_key, const UiClickHandlerRecord* rec, uint64_t get_addr) {
-    struct Ctx { void* key; const UiClickHandlerRecord* rec; uint64_t get; } ctx{event_key, rec, get_addr};
-    auto fn = [](void* raw) -> int64_t {
-        auto* c = static_cast<Ctx*>(raw);
-        if (!ptr_readable_cached(c->key, sizeof(void*))) return 0;
-        using EventGetFn = void*(NM_CALL*)(void*, void*, uint8_t);
-        using StepFn     = uint64_t(NM_CALL*)(void*);
-        using ReleaseFn  = void(NM_CALL*)(void*);
-        void* shared[2] = {nullptr, nullptr}; // a std::shared_ptr: the list, its control block
-        reinterpret_cast<EventGetFn>(static_cast<uintptr_t>(c->get))(c->key, shared, 0);
-        int64_t held = 0;
-        if (auto* list = static_cast<uint8_t*>(shared[0])) {
-            auto* p = *reinterpret_cast<uint8_t**>(list + 8);
-            for (int n = 0; n < 64 && held == 0; ++n) {
-                void* vt = *reinterpret_cast<void**>(p);
-                if (!vt) break;
-                if (vt == static_cast<void*>(g_ui_event_vtable) && *reinterpret_cast<void**>(p + 8) == c->rec) held = 1;
-                p += reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1])(p);
-            }
-        }
-        if (auto* block = static_cast<uint8_t*>(shared[1])) {
+// event_list_get returns a temporary shared_ptr on both lookup and creation.
+// Keep it outside the guarded operation so early returns and faults release it too.
+struct UiEventListRef {
+    void* pair[2]{};
+
+    UiEventListRef() = default;
+    UiEventListRef(const UiEventListRef&) = delete;
+    UiEventListRef& operator=(const UiEventListRef&) = delete;
+    ~UiEventListRef() {
+        if (!pair[1]) return;
+        auto release = [](void* raw) -> int64_t {
+            using ReleaseFn = void(NM_CALL*)(void*);
+            auto* block = static_cast<uint8_t*>(raw);
             auto** vt = *reinterpret_cast<void***>(block);
             if (InterlockedDecrement(reinterpret_cast<volatile LONG*>(block + 8)) == 0) {
                 reinterpret_cast<ReleaseFn>(vt[0])(block);
                 if (InterlockedDecrement(reinterpret_cast<volatile LONG*>(block + 0xC)) == 0) {
                     reinterpret_cast<ReleaseFn>(vt[1])(block);
                 }
+            }
+            return 0;
+        };
+        nm_exception_info_t ex{};
+        (void)invoke_guarded(release, pair[1], nullptr, &ex);
+    }
+};
+
+// Whether a control's native event list still holds the record: a button or checkbox the game destroyed can leave its
+// address to a new one, which needs an entry of its own.
+bool ui_event_list_holds(void* event_key, const UiClickHandlerRecord* rec, uint64_t get_addr) {
+    struct Ctx {
+        void* key;
+        const UiClickHandlerRecord* rec;
+        uint64_t get;
+        UiEventListRef shared{};
+    } ctx{event_key, rec, get_addr};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<Ctx*>(raw);
+        if (!ptr_readable_cached(c->key, sizeof(void*))) return 0;
+        using EventGetFn = void*(NM_CALL*)(void*, void*, uint8_t);
+        using StepFn     = uint64_t(NM_CALL*)(void*);
+        reinterpret_cast<EventGetFn>(static_cast<uintptr_t>(c->get))(c->key, c->shared.pair, 0);
+        int64_t held = 0;
+        if (auto* list = static_cast<uint8_t*>(c->shared.pair[0])) {
+            auto* p = *reinterpret_cast<uint8_t**>(list + 8);
+            for (int n = 0; n < 64 && held == 0; ++n) {
+                void* vt = *reinterpret_cast<void**>(p);
+                if (!vt) break;
+                if (vt == static_cast<void*>(g_ui_event_vtable) &&
+                    ui_event_id(p).load(std::memory_order_acquire) == c->rec->event_id) held = 1;
+                p += reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1])(p);
             }
         }
         return held;
@@ -1938,13 +1975,6 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     }
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        for (UiClickHandlerRecord* rec : g_ui_handlers) {
-            if (rec) {
-                rec->cb = nullptr;
-                rec->user_data = nullptr;
-                delete rec;
-            }
-        }
         g_ui_handlers.clear();
         g_ui_token_map.clear();
         g_ui_button_slots.clear();
@@ -2916,14 +2946,10 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
         }
     }
 
-    auto* rec = new UiClickHandlerRecord{};
+    UiClickHandlerRecord* rec;
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        rec->token = g_ui_next_token++;
-        rec->control = button_control;
-        rec->cb = cb;
-        rec->user_data = user_data;
-        g_ui_handlers.push_back(rec);
+        rec = add_ui_handler_locked(button_control, cb, user_data);
     }
 
     struct SubCtx {
@@ -2932,6 +2958,7 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
         uint64_t              get_addr;
         uint64_t              grow_addr;
         size_t                clicked_event_off;
+        UiEventListRef        shared{};
     } ctx{
         button_control,
         rec,
@@ -2950,9 +2977,8 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
         auto event_get  = reinterpret_cast<EventGetFn>(static_cast<uintptr_t>(c->get_addr));
         auto event_grow = reinterpret_cast<EventGrowFn>(static_cast<uintptr_t>(c->grow_addr));
 
-        void* shared[2] = {nullptr, nullptr};
-        event_get(static_cast<uint8_t*>(c->button) + c->clicked_event_off, shared, 1);
-        auto* list = static_cast<uint8_t*>(shared[0]);
+        event_get(static_cast<uint8_t*>(c->button) + c->clicked_event_off, c->shared.pair, 1);
+        auto* list = static_cast<uint8_t*>(c->shared.pair[0]);
         if (!list) return -1;
 
         auto* start = *reinterpret_cast<uint8_t**>(list + 8);
@@ -2960,6 +2986,11 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
         for (int n = 0; n < 64; ++n) {
             void* vt = *reinterpret_cast<void**>(p);
             if (!vt) break;
+            if (vt == static_cast<void*>(g_ui_event_vtable)) {
+                // A surviving control already has our entry from an earlier host.
+                ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
+                return 0;
+            }
             auto step_fn = reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1]);
             p += step_fn(p);
         }
@@ -2974,9 +3005,9 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
             start = moved;
         }
 
-        *reinterpret_cast<void**>(p)      = static_cast<void*>(g_ui_event_vtable);
-        *reinterpret_cast<void**>(p + 8)  = static_cast<void*>(c->rec);
+        ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
         *reinterpret_cast<void**>(p + 16) = nullptr;
+        *reinterpret_cast<void**>(p) = static_cast<void*>(g_ui_event_vtable);
         return 0;
     };
 
@@ -3410,8 +3441,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
             *out_token = it->second->token;
             return NM_OK;
         }
-        auto* rec = new UiClickHandlerRecord{g_ui_next_token++, textbox_control, cb, user_data};
-        g_ui_handlers.push_back(rec);
+        auto* rec = add_ui_handler_locked(textbox_control, cb, user_data);
         g_ui_tb_changed_slots[textbox_control] = rec;
         g_ui_token_map[rec->token] = rec;
         *out_token = rec->token;
@@ -3476,8 +3506,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
             *out_token = it->second->token;
             return NM_OK;
         }
-        auto* rec = new UiClickHandlerRecord{g_ui_next_token++, textbox_control, cb, user_data};
-        g_ui_handlers.push_back(rec);
+        auto* rec = add_ui_handler_locked(textbox_control, cb, user_data);
         g_ui_tb_submitted_slots[textbox_control] = rec;
         g_ui_token_map[rec->token] = rec;
         *out_token = rec->token;
@@ -3588,14 +3617,10 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
         }
     }
 
-    auto* rec = new UiClickHandlerRecord{};
+    UiClickHandlerRecord* rec;
     {
         std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        rec->token = g_ui_next_token++;
-        rec->control = checkbox_control;
-        rec->cb = cb;
-        rec->user_data = user_data;
-        g_ui_handlers.push_back(rec);
+        rec = add_ui_handler_locked(checkbox_control, cb, user_data);
     }
 
     const size_t event_key_off = resolve_offset_or(build_id_, "ui.checkbox.event_key", 0x418u);
@@ -3605,6 +3630,7 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
         uint64_t              get_addr;
         uint64_t              grow_addr;
         size_t                event_key_off;
+        UiEventListRef        shared{};
     } ctx{checkbox_control, rec, image_base_ + sym_get->rva, image_base_ + sym_grow->rva, event_key_off};
 
     auto fn = [](void* raw) -> int64_t {
@@ -3617,9 +3643,8 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
         auto event_get  = reinterpret_cast<EventGetFn>(static_cast<uintptr_t>(c->get_addr));
         auto event_grow = reinterpret_cast<EventGrowFn>(static_cast<uintptr_t>(c->grow_addr));
 
-        void* shared[2] = {nullptr, nullptr};
-        event_get(static_cast<uint8_t*>(c->checkbox) + c->event_key_off, shared, 1);
-        auto* list = static_cast<uint8_t*>(shared[0]);
+        event_get(static_cast<uint8_t*>(c->checkbox) + c->event_key_off, c->shared.pair, 1);
+        auto* list = static_cast<uint8_t*>(c->shared.pair[0]);
         if (!list) return -1;
 
         auto* start = *reinterpret_cast<uint8_t**>(list + 8);
@@ -3627,6 +3652,11 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
         for (int n = 0; n < 64; ++n) {
             void* vt = *reinterpret_cast<void**>(p);
             if (!vt) break;
+            if (vt == static_cast<void*>(g_ui_event_vtable)) {
+                // A surviving control already has our entry from an earlier host.
+                ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
+                return 0;
+            }
             auto step_fn = reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1]);
             p += step_fn(p);
         }
@@ -3641,9 +3671,9 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
             start = moved;
         }
 
-        *reinterpret_cast<void**>(p)      = static_cast<void*>(g_ui_event_vtable);
-        *reinterpret_cast<void**>(p + 8)  = static_cast<void*>(c->rec);
+        ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
         *reinterpret_cast<void**>(p + 16) = nullptr;
+        *reinterpret_cast<void**>(p) = static_cast<void*>(g_ui_event_vtable);
         return 0;
     };
 
