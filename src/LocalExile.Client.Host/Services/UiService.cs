@@ -28,10 +28,12 @@ internal sealed record CustomUiDrawableInstance(ICustomUiDrawable Drawable, UiCo
 /// </summary>
 public sealed class UiControlRegistry : IUiControlRegistry
 {
+    private enum NativeInstanceState { Initializing, Active, Failed }
+
     private sealed record LiveNativeCustomInstance(
         Registration Registration, nint Handle, UiControlNode HostNode, ICustomUiControl Behavior)
     {
-        public bool IsActive { get; set; }
+        public NativeInstanceState State { get; set; } = NativeInstanceState.Initializing;
     }
 
     // A factory can unregister and re-register the very same delegate while it runs.
@@ -72,7 +74,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
                 int count = 0;
                 foreach (LiveNativeCustomInstance instance in _liveNativeInstances.Values)
                 {
-                    if (instance.IsActive) count++;
+                    if (instance.State == NativeInstanceState.Active) count++;
                 }
 
                 return count;
@@ -269,6 +271,14 @@ public sealed class UiControlRegistry : IUiControlRegistry
         }
     }
 
+    internal bool CanDeliverProperty(UiControlNode node)
+    {
+        lock (_gate)
+        {
+            return CanDeliverPropertyLocked(node);
+        }
+    }
+
     private bool CanDispatchLocked(UiControlNode node)
     {
         if (_shutdown || node.IsDestroyed || node.IsCustomDestroyed ||
@@ -278,7 +288,22 @@ public sealed class UiControlRegistry : IUiControlRegistry
         }
 
         return !node.IsNativeStockControl ||
-            _liveNativeInstances.GetValueOrDefault(node.NativeControlHandle) is { IsActive: true } inst &&
+            _liveNativeInstances.GetValueOrDefault(node.NativeControlHandle) is
+                { State: NativeInstanceState.Active } inst &&
+            ReferenceEquals(inst.HostNode, node);
+    }
+
+    private bool CanDeliverPropertyLocked(UiControlNode node)
+    {
+        if (_shutdown || node.IsDestroyed || node.IsCustomDestroyed ||
+            node.OwningWindow is { IsOpen: false })
+        {
+            return false;
+        }
+
+        return !node.IsNativeStockControl ||
+            _liveNativeInstances.GetValueOrDefault(node.NativeControlHandle) is
+                { State: NativeInstanceState.Initializing or NativeInstanceState.Active } inst &&
             ReferenceEquals(inst.HostNode, node);
     }
 
@@ -346,7 +371,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
         {
             if (!ReferenceEquals(_liveNativeInstances.GetValueOrDefault(nativeHandle), instance)) return;
             // Failed initialization leaves the instance inactive until teardown retires its node once.
-            if (initialized) instance.IsActive = true;
+            instance.State = initialized ? NativeInstanceState.Active : NativeInstanceState.Failed;
         }
     }
 
@@ -356,7 +381,7 @@ public sealed class UiControlRegistry : IUiControlRegistry
         lock (_gate)
         {
             if (!_liveNativeInstances.TryGetValue(nativeHandle, out inst) ||
-                inst.Registration != registration || !inst.IsActive)
+                inst.Registration != registration || inst.State != NativeInstanceState.Active)
             {
                 return;
             }
@@ -419,8 +444,8 @@ public class UiControlNode : IUiControl
     internal bool IsCustomDestroyed => _customDestroyed;
     internal UiControlRegistry? CustomRegistry { get; init; }
 
-    private ICustomUiControl? DispatchableBehavior =>
-        _customBehavior is not null && !_customDestroyed && CustomRegistry?.CanDispatch(this) != false
+    private ICustomUiControl? PropertyDispatchableBehavior =>
+        _customBehavior is not null && !_customDestroyed && CustomRegistry?.CanDeliverProperty(this) != false
             ? _customBehavior : null;
 
     /// <inheritdoc/>
@@ -517,7 +542,7 @@ public class UiControlNode : IUiControl
                 NativeBridge.SetNativeUiVisible(NativeControlHandle, value);
             }
 
-            DispatchableBehavior?.OnPropertyChanged("visible", _properties["visible"]);
+            PropertyDispatchableBehavior?.OnPropertyChanged("visible", _properties["visible"]);
         }
     }
 
@@ -561,7 +586,7 @@ public class UiControlNode : IUiControl
                 }
             }
 
-            DispatchableBehavior?.OnPropertyChanged("text", _text);
+            PropertyDispatchableBehavior?.OnPropertyChanged("text", _text);
         }
     }
 
@@ -626,7 +651,7 @@ public class UiControlNode : IUiControl
                 NativeBridge.SetNativeUiEnabled(NativeControlHandle, value);
             }
 
-            DispatchableBehavior?.OnPropertyChanged("enabled", _properties["enabled"]);
+            PropertyDispatchableBehavior?.OnPropertyChanged("enabled", _properties["enabled"]);
         }
     }
 
@@ -1116,7 +1141,7 @@ public class UiControlNode : IUiControl
             _rect = _rect with { Width = sw, Height = sh };
         }
 
-        DispatchableBehavior?.OnPropertyChanged(name, value);
+        PropertyDispatchableBehavior?.OnPropertyChanged(name, value);
     }
 
     private static bool TryParseFloatPair(string raw, out float a, out float b)
