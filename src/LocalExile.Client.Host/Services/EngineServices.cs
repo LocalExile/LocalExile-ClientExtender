@@ -2264,6 +2264,20 @@ public sealed class AudioService : IAudioService
         catch { /* Failed stops remain queued until success or replacement. */ }
     }
 
+    private bool HasPlaybackEnded(int handle)
+    {
+        try
+        {
+            return bridge.TryQueryAudioPlaying(handle, out bool playing) && !playing;
+        }
+        catch (Exception)
+        {
+            // A legacy bridge can throw from IsAudioPlaying. Keep this track
+            // until completion is confirmed and continue polling the others.
+            return false;
+        }
+    }
+
     /// <summary>
     /// Updates distance attenuation for all active 3D spatial channels on the game thread
     /// and prunes channels that have finished playing.
@@ -2318,7 +2332,7 @@ public sealed class AudioService : IAudioService
             List<(int Handle, long Generation)>? endedNonSpatial = null;
             foreach (var (ch, gen) in nonSpatialActive)
             {
-                if (bridge.TryQueryAudioPlaying(ch, out bool chPlaying) && !chPlaying)
+                if (HasPlaybackEnded(ch))
                 {
                     endedNonSpatial ??= [];
                     endedNonSpatial.Add((ch, gen));
@@ -2410,7 +2424,7 @@ public sealed class AudioService : IAudioService
 
         foreach (var (handle, state) in snapshot)
         {
-            if (canQueryPlaying && bridge.TryQueryAudioPlaying(handle, out bool spatialPlaying) && !spatialPlaying)
+            if (canQueryPlaying && HasPlaybackEnded(handle))
             {
                 ended ??= [];
                 ended.Add((handle, state.Generation));
