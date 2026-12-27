@@ -1314,17 +1314,22 @@ public class UiControlNode : IUiControl
 
     internal void InitializeCustomBehavior() => DispatchableBehavior?.OnInitialize(this);
 
-    internal void CollectManagedBehaviors(ref OrderedDictionary<UiControlNode, ICustomUiControl>? controls)
+    internal void CollectManagedBehaviors(
+        ref OrderedDictionary<UiControlNode, ICustomUiControl>? controls, bool drawablesOnly = false, int depth = 0)
     {
+        if (_destroyed || (drawablesOnly && depth > 256)) return;
+
         // The registry dispatches parser-created controls independently, even when mounted.
-        if (!IsNativeStockControl && !_customDestroyed && _customBehavior is not null)
+        if (!IsNativeStockControl && !_customDestroyed && _customBehavior is not null &&
+            (!drawablesOnly || (_customBehavior is ICustomUiDrawable &&
+                _managedInitialization == ManagedInitialization.Complete)))
         {
             (controls ??= new(ReferenceEqualityComparer.Instance)).TryAdd(this, _customBehavior);
         }
 
         foreach (UiControlNode child in _children)
         {
-            child.CollectManagedBehaviors(ref controls);
+            child.CollectManagedBehaviors(ref controls, drawablesOnly, depth + 1);
         }
     }
 
@@ -3000,8 +3005,7 @@ public sealed class UiService : IUiService
         }
     }
 
-    /// <summary>Advances per-frame callbacks on all custom UI controls in open windows and native parser instances.</summary>
-    public void TickCustomControls(float deltaSeconds)
+    private OrderedDictionary<UiControlNode, ICustomUiControl>? SnapshotManagedBehaviors(bool drawablesOnly)
     {
         // Capture the full frame before any callback can move controls between branches or windows.
         // Named embedded windows can also occur in both the tree and the window list.
@@ -3012,16 +3016,23 @@ public sealed class UiService : IUiService
             {
                 foreach (UiWindowNode win in _windows.Values)
                 {
-                    if (win.IsAttached) win.CollectManagedBehaviors(ref controls);
+                    if (win.IsAttached) win.CollectManagedBehaviors(ref controls, drawablesOnly);
                 }
             }
 
             foreach (UiWindowNode win in _unnamedEmbeddedWindows)
             {
-                if (win.IsOpen && IsAttachedRoot(win)) win.CollectManagedBehaviors(ref controls);
+                if (win.IsOpen && IsAttachedRoot(win)) win.CollectManagedBehaviors(ref controls, drawablesOnly);
             }
         }
 
+        return controls;
+    }
+
+    /// <summary>Advances per-frame callbacks on all custom UI controls in open windows and native parser instances.</summary>
+    public void TickCustomControls(float deltaSeconds)
+    {
+        var controls = SnapshotManagedBehaviors(drawablesOnly: false);
         if (controls is not null)
         {
             foreach (var (node, behavior) in controls)
@@ -3059,154 +3070,65 @@ public sealed class UiService : IUiService
         }
 
         CustomUiDrawableInstance[] nativeDrawables = _controlRegistry.SnapshotNativeDrawables();
-        List<CustomUiDrawableInstance>? managedDrawables = SnapshotManagedDrawables();
-        if (nativeDrawables.Length == 0 && (managedDrawables is null || managedDrawables.Count == 0))
-        {
-            return;
-        }
+        var managedDrawables = SnapshotManagedBehaviors(drawablesOnly: true);
+        if (nativeDrawables.Length == 0 && managedDrawables is null) return;
 
-        var candidates = new List<(CustomUiDrawableInstance Instance, UiRect Rect)>(nativeDrawables.Length + (managedDrawables?.Count ?? 0));
-        HashSet<nint>? nativeHandles = nativeDrawables.Length > 0 ? [] : null;
-        foreach (CustomUiDrawableInstance instance in nativeDrawables)
+        HashSet<nint>? nativeHandles = null;
+        if (managedDrawables is not null && nativeDrawables.Length > 0)
         {
-            nint handle = instance.HostNode.NativeControlHandle;
-            if (handle != nint.Zero)
+            nativeHandles = [];
+            foreach (var instance in nativeDrawables)
             {
-                nativeHandles!.Add(handle);
-            }
-
-            if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
-            {
-                candidates.Add((instance, rect));
+                if (instance.HostNode.NativeControlHandle != nint.Zero)
+                    nativeHandles.Add(instance.HostNode.NativeControlHandle);
             }
         }
 
-        if (managedDrawables is not null)
-        {
-            foreach (CustomUiDrawableInstance instance in managedDrawables)
-            {
-                nint handle = instance.HostNode.NativeControlHandle;
-                if (handle != nint.Zero && nativeHandles is not null && nativeHandles.Contains(handle))
-                {
-                    // Native live instance for the same parser-created control is already queued.
-                    continue;
-                }
-
-                if (TryGetCustomDrawableRect(instance.HostNode, out UiRect rect))
-                {
-                    candidates.Add((instance, rect));
-                }
-            }
-        }
-
-        if (candidates.Count == 0)
-        {
-            return;
-        }
-
-        CameraState camera = GetOverlayCameraState();
+        CameraState? camera = null;
         var target = new OverlayUiDrawTarget(ui);
-        var drawList = new List<(CustomUiDrawableInstance Instance, UiOverlayDrawContext Context)>(candidates.Count);
-        foreach (var (instance, rect) in candidates)
-        {
-            var context = new UiOverlayDrawContext(target, camera, overlayState.DisplayWidth, overlayState.DisplayHeight, rect);
-            if (context.IsActive)
-            {
-                drawList.Add((instance, context));
-            }
-        }
-
-        if (drawList.Count == 0)
-        {
-            return;
-        }
-
-        ui.BeginScreenDraw(OverlayDrawLayer.Foreground);
+        bool drawing = false;
         try
         {
-            foreach (var (instance, context) in drawList)
+            foreach (var instance in nativeDrawables)
             {
-                // A previous draw may have closed the window, removed a control or shut down the host.
-                if (!_controlRegistry.CanDispatch(instance.HostNode)) continue;
-                try
-                {
-                    instance.Drawable.OnDraw(context);
-                }
-                catch
-                {
-                    // Isolate a faulting custom control so other controls still draw this frame.
-                }
+                Draw(instance.HostNode, instance.Drawable);
+            }
+
+            if (managedDrawables is null) return;
+            foreach (var (node, behavior) in managedDrawables)
+            {
+                // The parser may already have supplied this control.
+                if (nativeHandles?.Contains(node.NativeControlHandle) == true) continue;
+                Draw(node, (ICustomUiDrawable)behavior);
             }
         }
         finally
         {
-            ui.EndScreenDraw();
+            if (drawing) ui.EndScreenDraw();
         }
-    }
 
-    private List<CustomUiDrawableInstance>? SnapshotManagedDrawables()
-    {
-        UiWindowNode[]? windows = null;
-        UiWindowNode[]? unnamedWindows = null;
-        lock (_gate)
+        bool CanDraw(UiControlNode node) => node.IsNativeStockControl
+            ? _controlRegistry.CanDispatch(node)
+            : node.CanDispatchManaged(_controlRegistry);
+
+        void Draw(UiControlNode node, ICustomUiDrawable drawable)
         {
-            if (_windows.Count > 0)
+            // Earlier draws can move, hide or detach a sibling. Read its current layout
+            // just before delivery, and recheck lifetime after preparing the context.
+            if (!CanDraw(node) || !TryGetCustomDrawableRect(node, out UiRect rect)) return;
+            camera ??= GetOverlayCameraState();
+            var context = new UiOverlayDrawContext(
+                target, camera, overlayState.DisplayWidth, overlayState.DisplayHeight, rect);
+            if (!context.IsActive) return;
+            if (!drawing)
             {
-                windows = [.. _windows.Values];
+                ui.BeginScreenDraw(OverlayDrawLayer.Foreground);
+                drawing = true;
             }
 
-            if (_unnamedEmbeddedWindows.Count > 0)
-            {
-                unnamedWindows = [.. _unnamedEmbeddedWindows];
-            }
-        }
-
-        if (windows is null && unnamedWindows is null)
-        {
-            return null;
-        }
-
-        List<CustomUiDrawableInstance>? drawables = null;
-        if (windows is not null)
-        {
-            foreach (UiWindowNode win in windows)
-            {
-                if (win.IsOpen && !win.IsDestroyed)
-                {
-                    CollectManagedDrawables(win, ref drawables, depth: 0);
-                }
-            }
-        }
-
-        if (unnamedWindows is not null)
-        {
-            foreach (UiWindowNode win in unnamedWindows)
-            {
-                if (win.IsOpen && !win.IsDestroyed)
-                {
-                    CollectManagedDrawables(win, ref drawables, depth: 0);
-                }
-            }
-        }
-
-        return drawables;
-    }
-
-    private static void CollectManagedDrawables(UiControlNode node, ref List<CustomUiDrawableInstance>? drawables, int depth)
-    {
-        if (depth > 256 || node.IsDestroyed)
-        {
-            return;
-        }
-
-        if (node.CustomBehavior is ICustomUiDrawable drawable)
-        {
-            (drawables ??= []).Add(new CustomUiDrawableInstance(drawable, node));
-        }
-
-        foreach (UiControlNode child in node.MutableChildren)
-        {
-            CollectManagedDrawables(child, ref drawables, depth + 1);
+            if (!CanDraw(node)) return;
+            try { drawable.OnDraw(context); }
+            catch { /* Continue with the other drawables. */ }
         }
     }
 
