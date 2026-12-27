@@ -1132,18 +1132,14 @@ public class UiControlNode : IUiControl
     {
         ThrowIfDestroyed();
         child.Parent = this;
-        UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
-        if (owner is not null)
-        {
-            AssignOwningWindowRecursive(child, owner);
-        }
+        AssignOwningWindowRecursive(child, this as UiWindowNode ?? OwningWindow);
 
         _children.Add(child);
     }
 
-    private static void AssignOwningWindowRecursive(UiControlNode node, UiWindowNode owner)
+    private static void AssignOwningWindowRecursive(UiControlNode node, UiWindowNode? owner)
     {
-        if (node is UiWindowNode)
+        if (node is UiWindowNode || node.OwningWindow == owner)
         {
             return;
         }
@@ -1171,11 +1167,7 @@ public class UiControlNode : IUiControl
         node.ThrowIfDestroyed();
         node.Parent?.RemoveChild(node);
         node.Parent = this;
-        UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
-        if (owner is not null)
-        {
-            AssignOwningWindowRecursive(node, owner);
-        }
+        AssignOwningWindowRecursive(node, this as UiWindowNode ?? OwningWindow);
 
         if (index >= 0 && index < _children.Count)
         {
@@ -1203,13 +1195,14 @@ public class UiControlNode : IUiControl
         }
 
         string removedPath = node.Path;
+        UiWindowNode? owner = this as UiWindowNode ?? OwningWindow;
+        node.Parent = null;
+        AssignOwningWindowRecursive(node, null);
         if (NativeControlHandle != nint.Zero && node.NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
             NativeBridge.RemoveNativeUiChild(NativeControlHandle, node.NativeControlHandle);
         }
 
-        node.Parent = null;
-        UiWindowNode? owner = (this as UiWindowNode) ?? OwningWindow;
         owner?.NotifyControlSubtreeRemoved(removedPath);
         return true;
     }
@@ -1334,7 +1327,10 @@ public class UiControlNode : IUiControl
         // A parser-created node can also be mounted under a managed window.
         // The registry dispatches its frame once, even if it moves mid-frame.
         if (!IsNativeStockControl && _customBehavior is not null && registry.CanDispatch(this))
-            _customBehavior.OnFrame(deltaSeconds);
+        {
+            try { _customBehavior.OnFrame(deltaSeconds); }
+            catch { /* Continue with the other managed controls and parser instances. */ }
+        }
 
         foreach (UiControlNode child in _children.ToArray())
         {
