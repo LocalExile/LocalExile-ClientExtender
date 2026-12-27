@@ -5,6 +5,7 @@ using System.Text;
 using LocalExile.Client.Host.Addresses;
 using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
 
 namespace LocalExile.Client.Host;
 
@@ -17,6 +18,24 @@ public static class NativeEntryPoint
 {
     private static readonly Lock Gate = new();
     private static readonly Lock LogGate = new();
+
+    // Accessed under Gate. Each running shim owns one stable ABI table and
+    // monotonic handles, including across an explicit managed Shutdown().
+    private static readonly Dictionary<nint, AudioService.PlaybackSession> PlaybackSessions = [];
+
+    private static AudioService.PlaybackSession PlaybackFor(nint table)
+    {
+        foreach (var (key, session) in PlaybackSessions)
+        {
+            if (key != table && !session.HasPendingWork) PlaybackSessions.Remove(key);
+        }
+        if (!PlaybackSessions.TryGetValue(table, out var playback))
+        {
+            playback = new AudioService.PlaybackSession();
+            PlaybackSessions.Add(table, playback);
+        }
+        return playback;
+    }
 
     /// <summary>Gets the active managed runtime booted via <see cref="Initialize"/>, if any.</summary>
     public static ClientHostRuntime? ActiveRuntime { get; private set; }
@@ -100,7 +119,7 @@ public static class NativeEntryPoint
             {
                 ActiveRuntime?.Dispose();
                 var bridge = new NativeShimBridge(abiTablePtr);
-                var runtime = new ClientHostRuntime(bridge, options, ActiveRuntime?.Audio);
+                var runtime = new ClientHostRuntime(bridge, options, PlaybackFor(abiTablePtr));
                 runtime.Start();
                 ActiveRuntime = runtime;
                 return (int)NmStatus.Ok;
@@ -219,7 +238,7 @@ public static class NativeEntryPoint
                     EnableHotReload = enableHotReload,
                 };
 
-                var runtime = new ClientHostRuntime(bridge, options, ActiveRuntime?.Audio);
+                var runtime = new ClientHostRuntime(bridge, options, PlaybackFor(abiTablePtr));
                 runtime.Start();
                 ActiveRuntime = runtime;
 

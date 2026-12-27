@@ -1466,16 +1466,40 @@ public sealed class ChatService(INativeBridge bridge) : IChatService
 }
 
 /// <summary>Managed <see cref="IAudioService"/> implementation with live 3D camera-distance spatial attenuation.</summary>
-public sealed class AudioService(INativeBridge bridge) : IAudioService
+public sealed class AudioService : IAudioService
 {
-    internal AudioService(INativeBridge bridge, AudioService? previous) : this(bridge)
+    private readonly INativeBridge bridge;
+    private readonly PlaybackState _playback;
+    private readonly Lock _gate;
+
+    public AudioService(INativeBridge bridge) : this(bridge, new PlaybackState()) { }
+
+    internal AudioService(INativeBridge bridge, AudioService? previous)
+        : this(bridge, previous is not null && previous.SharesPlaybackWith(bridge) ? previous._playback : new PlaybackState()) { }
+
+    private AudioService(INativeBridge bridge, PlaybackState playback)
     {
-        // Only stop ownership survives replacement. Share the lock as well so an
-        // old play or stop completing after handoff can still queue a failed unload.
-        if (previous is not null && previous.SharesPlaybackWith(bridge))
+        this.bridge = bridge;
+        _playback = playback;
+        _gate = playback.Gate;
+    }
+
+    // The shim can outlive managed shutdown. Keep its bookkeeping independently
+    // of disposed bridges, active channels and mod load contexts.
+    internal sealed class PlaybackSession
+    {
+        private readonly PlaybackState _state = new();
+        internal AudioService Attach(INativeBridge bridge) => new(bridge, _state);
+
+        internal bool HasPendingWork
         {
-            _gate = previous._gate;
-            _stoppingChannels = previous._stoppingChannels;
+            get
+            {
+                lock (_state.Gate)
+                {
+                    return _state.PlaysInFlight != 0 || _state.StoppingChannels.Count != 0;
+                }
+            }
         }
     }
 
@@ -1568,25 +1592,31 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     private readonly Dictionary<int, ActiveChannelEntry> _activeChannels = [];
     private readonly Dictionary<int, SpatialChannelState> _spatialChannels = [];
     private readonly Dictionary<int, ChannelVolumeSync> _volumeSync = [];
-    private readonly Dictionary<int, StoppingChannelState> _stoppingChannels = [];
-    // Remember publications only while another play can still return an older instance.
-    private readonly Dictionary<int, long> _publishedTokens = [];
-    private readonly HashSet<int> _legacyWritesDuringPlay = [];
-    private int _playsInFlight;
     private long _nextChannelGeneration;
-    private readonly Lock _gate = new();
-    private readonly Lock _listenerPushGate = new();
-    private long _listenerReadEpoch;
-    private long _lastListenerEpoch;
-    private long _listenerClearGen;
-    private bool _hasLastListener;
-    private float _lastListenerPosX, _lastListenerPosY, _lastListenerPosZ;
-    private float _lastListenerFwdX, _lastListenerFwdY, _lastListenerFwdZ;
-    private float _lastListenerUpX, _lastListenerUpY, _lastListenerUpZ;
+
+    // Stops and play publication order must agree across service replacement.
+    // Native listener writes also target a single listener on this backend.
+    private sealed class PlaybackState
+    {
+        public readonly Dictionary<int, StoppingChannelState> StoppingChannels = [];
+        // Remember publications only while another play can still return an older instance.
+        public readonly Dictionary<int, long> PublishedTokens = [];
+        public readonly HashSet<int> LegacyWritesDuringPlay = [];
+        public int PlaysInFlight;
+        public readonly Lock Gate = new();
+        public readonly Lock ListenerPushGate = new();
+        public long ListenerReadEpoch;
+        public long LastListenerEpoch;
+        public long ListenerClearGen;
+        public bool HasLastListener;
+        public float LastListenerPosX, LastListenerPosY, LastListenerPosZ;
+        public float LastListenerFwdX, LastListenerFwdY, LastListenerFwdZ;
+        public float LastListenerUpX, LastListenerUpY, LastListenerUpZ;
+    }
 
     internal bool HasLastListenerForTests
     {
-        get { lock (_listenerPushGate) { return _hasLastListener; } }
+        get { lock (_playback.ListenerPushGate) { return _playback.HasLastListener; } }
     }
 
     internal bool TryGetSpatialChannelBaseVolumeForTests(int channelHandle, out float baseVolume)
@@ -1658,7 +1688,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         lock (_gate)
         {
             if (owner?.Unloaded == true) return false;
-            _playsInFlight++;
+            _playback.PlaysInFlight++;
             return true;
         }
     }
@@ -1683,10 +1713,10 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     {
         lock (_gate)
         {
-            if (--_playsInFlight == 0)
+            if (--_playback.PlaysInFlight == 0)
             {
-                _publishedTokens.Clear();
-                _legacyWritesDuringPlay.Clear();
+                _playback.PublishedTokens.Clear();
+                _playback.LegacyWritesDuringPlay.Clear();
             }
         }
     }
@@ -1704,17 +1734,17 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         {
             if (token != 0)
             {
-                if (_publishedTokens.TryGetValue(handle, out long latest) && token < latest)
+                if (_playback.PublishedTokens.TryGetValue(handle, out long latest) && token < latest)
                 {
                     return 0;
                 }
-                if (_playsInFlight > 1)
+                if (_playback.PlaysInFlight > 1)
                 {
-                    _publishedTokens[handle] = token;
+                    _playback.PublishedTokens[handle] = token;
                 }
             }
 
-            _stoppingChannels.Remove(handle);
+            _playback.StoppingChannels.Remove(handle);
             RemoveChannelLocked(handle);
             long generation = ++_nextChannelGeneration;
             _activeChannels[handle] = new ActiveChannelEntry(generation, volume, BridgeToken: token, Owner: owner);
@@ -1727,7 +1757,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                 ClearCachedListenerLocked();
             }
             unloadedOwner = owner is { Unloaded: true } ? owner : null;
-            if (unloadedOwner is null && token == 0 && _legacyWritesDuringPlay.Contains(handle))
+            if (unloadedOwner is null && token == 0 && _playback.LegacyWritesDuringPlay.Contains(handle))
             {
                 repair = QueueChannelVolumeLocked(handle, volume, generation);
             }
@@ -1780,7 +1810,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
             if (!isFmodEvent)
             {
                 camera = bridge.GetCameraState();
-                long epoch = Interlocked.Increment(ref _listenerReadEpoch);
+                long epoch = Interlocked.Increment(ref _playback.ListenerReadEpoch);
                 PushNativeListener3d(camera, epoch, force: true);
                 float minDist = ComputeNativeMinDistance(nativeMax);
                 handle = bridge.PlayAudio3dWithToken(pathOrEvent, x, y, z, baseVolume, minDist, nativeMax, loop, out token);
@@ -1852,7 +1882,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         if (isNative3d)
         {
             CameraState camera = bridge.GetCameraState();
-            long epoch = Interlocked.Increment(ref _listenerReadEpoch);
+            long epoch = Interlocked.Increment(ref _playback.ListenerReadEpoch);
             PushNativeListener3d(camera, epoch, force: false);
             long expectedBridgeToken;
             lock (_gate)
@@ -1896,7 +1926,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         ChannelVolumeSync? volumeToApply = null;
         lock (_gate)
         {
-            if (_stoppingChannels.ContainsKey(handle))
+            if (_playback.StoppingChannels.ContainsKey(handle))
             {
                 return;
             }
@@ -2022,12 +2052,12 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     /// <inheritdoc/>
     public void StopChannel(int channelHandle) => StopChannel(channelHandle, null);
 
-    internal void StopChannel(int channelHandle, PlaybackOwner? owner)
+    internal void StopChannel(int channelHandle, PlaybackOwner? owner, bool throwOnFailure = true)
     {
         StoppingChannelState stopState;
         lock (_gate)
         {
-            if (_stoppingChannels.TryGetValue(channelHandle, out StoppingChannelState? existingStop))
+            if (_playback.StoppingChannels.TryGetValue(channelHandle, out StoppingChannelState? existingStop))
             {
                 if (owner is not null && existingStop.RemovedActive.Owner != owner) return;
                 stopState = existingStop;
@@ -2050,7 +2080,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                     RemovedSpatial = spatial,
                 };
                 RetireVolumeSyncLocked(channelHandle);
-                _stoppingChannels[channelHandle] = stopState;
+                _playback.StoppingChannels[channelHandle] = stopState;
             }
             if (!HasAnyNative3dChannelLocked())
             {
@@ -2061,11 +2091,11 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         bool stopped = false;
         try
         {
-            if (!bridge.TryStopAudio(channelHandle, stopState.RemovedActive.BridgeToken))
+            stopped = bridge.TryStopAudio(channelHandle, stopState.RemovedActive.BridgeToken);
+            if (!stopped && throwOnFailure)
             {
                 throw new InvalidOperationException($"Failed to stop audio channel {channelHandle}.");
             }
-            stopped = true;
         }
         finally
         {
@@ -2077,13 +2107,13 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
                 }
 
                 stopState.Count--;
-                if (stopState.Count == 0 && _stoppingChannels.TryGetValue(channelHandle, out var current)
+                if (stopState.Count == 0 && _playback.StoppingChannels.TryGetValue(channelHandle, out var current)
                     && ReferenceEquals(current, stopState))
                 {
                     // Keep failed unloads in the stopping set for the next frame. Do not
                     // restore gain or expose a channel that no longer has a live owner.
                     bool retryOnUnload = !stopState.Succeeded && stopState.RemovedActive.Owner?.Unloaded == true;
-                    if (!retryOnUnload) _stoppingChannels.Remove(channelHandle);
+                    if (!retryOnUnload) _playback.StoppingChannels.Remove(channelHandle);
                     if (!stopState.Succeeded && !retryOnUnload)
                     {
                         // The backend may have muted playback before failing. Reapply the
@@ -2117,7 +2147,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
 
     private void TryStopUnloadedChannel(int handle, PlaybackOwner owner)
     {
-        try { StopChannel(handle, owner); }
+        try { StopChannel(handle, owner, throwOnFailure: false); }
         catch { /* Failed stops remain queued until success or replacement. */ }
     }
 
@@ -2134,7 +2164,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         bool canQueryPlaying = bridge.SupportsAudioPlayingQuery;
         lock (_gate)
         {
-            foreach (var (handle, stop) in _stoppingChannels)
+            foreach (var (handle, stop) in _playback.StoppingChannels)
             {
                 if (stop.Count == 0 && stop.RemovedActive.Owner is { Unloaded: true } owner)
                 {
@@ -2237,7 +2267,7 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         }
 
         CameraState camera = bridge.GetCameraState();
-        long epoch = Interlocked.Increment(ref _listenerReadEpoch);
+        long epoch = Interlocked.Increment(ref _playback.ListenerReadEpoch);
         bool hasNative3d = false;
         bool hasFallback2d = false;
         foreach (var (_, state) in snapshot)
@@ -2489,9 +2519,9 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
     private ChannelVolumeSync? ReconcileDrainOutcomeLocked(
         int channelHandle, ChannelVolumeSync sync, long bridgeToken, float appliedOrNaN)
     {
-        if (bridgeToken == 0 && _playsInFlight != 0)
+        if (bridgeToken == 0 && _playback.PlaysInFlight != 0)
         {
-            _legacyWritesDuringPlay.Add(channelHandle);
+            _playback.LegacyWritesDuringPlay.Add(channelHandle);
         }
 
         // Conditional writes cannot have touched a different instance. Leave its cache
@@ -2582,13 +2612,13 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         return false;
     }
 
-    // Always call under _gate (fixed lock order: _gate -> _listenerPushGate).
+    // Always call under _gate (fixed lock order: _gate -> _playback.ListenerPushGate).
     private void ClearCachedListenerLocked()
     {
-        lock (_listenerPushGate)
+        lock (_playback.ListenerPushGate)
         {
-            _hasLastListener = false;
-            _listenerClearGen++;
+            _playback.HasLastListener = false;
+            _playback.ListenerClearGen++;
         }
     }
 
@@ -2685,47 +2715,47 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         }
 
         long clearGen;
-        lock (_listenerPushGate)
+        lock (_playback.ListenerPushGate)
         {
-            if (epoch < _lastListenerEpoch)
+            if (epoch < _playback.LastListenerEpoch)
             {
                 return;
             }
 
-            if (!force && _hasLastListener &&
-                MathF.Abs(px - _lastListenerPosX) < 1e-3f &&
-                MathF.Abs(py - _lastListenerPosY) < 1e-3f &&
-                MathF.Abs(pz - _lastListenerPosZ) < 1e-3f &&
-                MathF.Abs(fx - _lastListenerFwdX) < 1e-4f &&
-                MathF.Abs(fy - _lastListenerFwdY) < 1e-4f &&
-                MathF.Abs(fz - _lastListenerFwdZ) < 1e-4f &&
-                MathF.Abs(ux - _lastListenerUpX) < 1e-4f &&
-                MathF.Abs(uy - _lastListenerUpY) < 1e-4f &&
-                MathF.Abs(uz - _lastListenerUpZ) < 1e-4f)
+            if (!force && _playback.HasLastListener &&
+                MathF.Abs(px - _playback.LastListenerPosX) < 1e-3f &&
+                MathF.Abs(py - _playback.LastListenerPosY) < 1e-3f &&
+                MathF.Abs(pz - _playback.LastListenerPosZ) < 1e-3f &&
+                MathF.Abs(fx - _playback.LastListenerFwdX) < 1e-4f &&
+                MathF.Abs(fy - _playback.LastListenerFwdY) < 1e-4f &&
+                MathF.Abs(fz - _playback.LastListenerFwdZ) < 1e-4f &&
+                MathF.Abs(ux - _playback.LastListenerUpX) < 1e-4f &&
+                MathF.Abs(uy - _playback.LastListenerUpY) < 1e-4f &&
+                MathF.Abs(uz - _playback.LastListenerUpZ) < 1e-4f)
             {
                 return;
             }
 
-            clearGen = _listenerClearGen;
+            clearGen = _playback.ListenerClearGen;
         }
 
         // Invoke native P/Invoke outside locks so concurrent audio calls are never blocked.
         if (bridge.SetAudioListener3d(px, py, pz, fx, fy, fz, ux, uy, uz))
         {
-            lock (_listenerPushGate)
+            lock (_playback.ListenerPushGate)
             {
-                if (clearGen == _listenerClearGen && epoch >= _lastListenerEpoch)
+                if (clearGen == _playback.ListenerClearGen && epoch >= _playback.LastListenerEpoch)
                 {
-                    _hasLastListener = true;
-                    _lastListenerEpoch = epoch;
-                    _lastListenerPosX = px; _lastListenerPosY = py; _lastListenerPosZ = pz;
-                    _lastListenerFwdX = fx; _lastListenerFwdY = fy; _lastListenerFwdZ = fz;
-                    _lastListenerUpX = ux; _lastListenerUpY = uy; _lastListenerUpZ = uz;
+                    _playback.HasLastListener = true;
+                    _playback.LastListenerEpoch = epoch;
+                    _playback.LastListenerPosX = px; _playback.LastListenerPosY = py; _playback.LastListenerPosZ = pz;
+                    _playback.LastListenerFwdX = fx; _playback.LastListenerFwdY = fy; _playback.LastListenerFwdZ = fz;
+                    _playback.LastListenerUpX = ux; _playback.LastListenerUpY = uy; _playback.LastListenerUpZ = uz;
                 }
                 else
                 {
                     // A newer push or cache clear ran while this call was in flight; force the next tick to resync native state.
-                    _hasLastListener = false;
+                    _playback.HasLastListener = false;
                 }
             }
         }
@@ -2733,10 +2763,10 @@ public sealed class AudioService(INativeBridge bridge) : IAudioService
         {
             // A failed listener update may still have partially updated native listener/fallback volumes;
             // always invalidate cached listener state so A -> failed B -> A forces a resync.
-            lock (_listenerPushGate)
+            lock (_playback.ListenerPushGate)
             {
-                _hasLastListener = false;
-                _listenerClearGen++;
+                _playback.HasLastListener = false;
+                _playback.ListenerClearGen++;
             }
         }
     }

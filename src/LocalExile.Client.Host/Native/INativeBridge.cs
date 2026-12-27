@@ -1329,6 +1329,8 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     private bool _filterNativeHooked;
     private bool _tooltipNativeHooked;
     private bool _affinityNativeHooked;
+    private long _audioStopFailures;
+    private long _lastAudioStopLogTickMs = -5000;
     private long _audioSetVolumeFailures;
     private long _lastAudioSetVolumeLogTickMs = -5000;
     private uint _nextClientObjectId = 0x8000_0001u;
@@ -2702,7 +2704,13 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         NmStatus status = _table->AudioStop(channelHandle);
         if (status != NmStatus.Ok)
         {
-            Console.Error.WriteLine($"Native AudioStop failed for channel {channelHandle} ({status}).");
+            long failures = Interlocked.Increment(ref _audioStopFailures);
+            long now = Environment.TickCount64;
+            long last = Volatile.Read(ref _lastAudioStopLogTickMs);
+            if (now - last >= 5000 && Interlocked.CompareExchange(ref _lastAudioStopLogTickMs, now, last) == last)
+            {
+                Console.Error.WriteLine($"Native AudioStop failed for channel {channelHandle} ({status}, failures={failures}).");
+            }
             return false;
         }
 

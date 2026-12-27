@@ -323,7 +323,7 @@ public sealed class ClientHostRuntime : IDisposable
     public ClientHostRuntime(INativeBridge bridge, ClientHostOptions? options = null)
         : this(bridge, options, null) { }
 
-    internal ClientHostRuntime(INativeBridge bridge, ClientHostOptions? options, AudioService? previousAudio)
+    internal ClientHostRuntime(INativeBridge bridge, ClientHostOptions? options, AudioService.PlaybackSession? playback)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _options = options ?? new ClientHostOptions();
@@ -342,7 +342,7 @@ public sealed class ClientHostRuntime : IDisposable
         Chat = new ChatService(_bridge);
         GealBuiltins = new GealBuiltinRegistry(_bridge);
         Scripts = new ScriptService(_bridge, GealBuiltins, Chat);
-        Audio = new AudioService(_bridge, previousAudio);
+        Audio = playback?.Attach(_bridge) ?? new AudioService(_bridge);
         Stats = new StatsService(_bridge);
         Lifecycle = new GameLifecycle(_bridge);
         Screens = new ScreensService(_bridge, Ui, FileOverlayService, Log);

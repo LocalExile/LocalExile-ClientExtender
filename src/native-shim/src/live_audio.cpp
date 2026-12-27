@@ -2258,8 +2258,12 @@ nm_status_t LiveAudioManager::stop(int32_t channel_handle) {
         if (stop_rc == 0) {
             it->second.active = false;
         }
-        logf_nothrow("WARN", "[AUDIO] Stop failed for handle=%d (fmod_rc=%d, release_rc=%d)",
-                     channel_handle, stop_rc, release_rc);
+        // Unloaded owners retry each frame until the remaining resources release.
+        if (!it->second.stop_failure_logged) {
+            it->second.stop_failure_logged = true;
+            logf_nothrow("WARN", "[AUDIO] Stop failed for handle=%d (fmod_rc=%d, release_rc=%d)",
+                         channel_handle, stop_rc, release_rc);
+        }
         return map_fmod_status(stop_rc != 0 ? stop_rc : release_rc);
     }
     tracks_.erase(it);
