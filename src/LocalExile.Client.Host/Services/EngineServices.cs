@@ -1166,6 +1166,33 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     }
 }
 
+// A bridge may retain a callback even if unregistration fails. Keep the mod
+// behind a per-registration reference that can be cleared before any releases.
+internal abstract class CallbackRegistration<T>(T target) where T : class
+{
+    private T? _target = target;
+    private IDisposable? _subscription = NoopDisposable.Instance;
+
+    internal T? Target => Volatile.Read(ref _target);
+
+    internal IDisposable Retire()
+    {
+        Volatile.Write(ref _target, null);
+        return Interlocked.Exchange(ref _subscription, null) ?? NoopDisposable.Instance;
+    }
+
+    internal void Attach(IDisposable subscription)
+    {
+        // Registration can synchronously call into a mod that shuts the host down.
+        // If shutdown already retired this entry, release the late subscription.
+        if (Interlocked.CompareExchange(ref _subscription, subscription, NoopDisposable.Instance) is null)
+        {
+            RegistrationCleanup.DisposeAll([subscription]);
+            throw new ObjectDisposedException(GetType().Name);
+        }
+    }
+}
+
 internal static class RegistrationCleanup
 {
     internal static void DisposeAll(IDisposable[] subscriptions)
@@ -1186,8 +1213,14 @@ internal static class RegistrationCleanup
 /// </summary>
 public sealed class GealBuiltinRegistry : IGealBuiltinRegistry
 {
+    private sealed class Registration(Func<uint, GealArguments, GealValue> handler)
+        : CallbackRegistration<Func<uint, GealArguments, GealValue>>(handler)
+    {
+        public GealValue Invoke(uint id, GealArguments args) => Target?.Invoke(id, args) ?? GealValue.Null;
+    }
+
     private readonly INativeBridge? _bridge;
-    private readonly Dictionary<string, (Func<uint, GealArguments, GealValue> Handler, bool HasReturnValue, IDisposable NativeSub)> _builtins = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Registration> _builtins = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
     private bool _shutdown;
 
@@ -1224,32 +1257,37 @@ public sealed class GealBuiltinRegistry : IGealBuiltinRegistry
         ArgumentNullException.ThrowIfNull(handler);
 
         string trimmedName = name.Trim();
-        IDisposable nativeSub = NoopDisposable.Instance;
+        var registration = new Registration(handler);
+        IDisposable nativeSub;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_shutdown, this);
-            if (_builtins.ContainsKey(trimmedName))
+            if (!_builtins.TryAdd(trimmedName, registration))
             {
                 throw new InvalidOperationException($"GEAL built-in '{trimmedName}' is already registered.");
             }
 
-            if (_bridge is not null)
+            try
             {
-                nativeSub = _bridge.RegisterNativeGealBuiltin(trimmedName, hasReturnValue, handler);
+                nativeSub = _bridge?.RegisterNativeGealBuiltin(trimmedName, hasReturnValue, registration.Invoke) ?? NoopDisposable.Instance;
             }
-
-            _builtins[trimmedName] = (handler, hasReturnValue, nativeSub);
+            catch
+            {
+                registration.Retire();
+                _builtins.Remove(trimmedName);
+                throw;
+            }
         }
+        registration.Attach(nativeSub);
 
         return new ActionDisposable(() =>
         {
             IDisposable? toDispose = null;
             lock (_gate)
             {
-                if (_builtins.TryGetValue(trimmedName, out var entry))
+                if (_builtins.Remove(trimmedName, out var entry))
                 {
-                    toDispose = entry.NativeSub;
-                    _builtins.Remove(trimmedName);
+                    toDispose = entry.Retire();
                 }
             }
 
@@ -1265,7 +1303,7 @@ public sealed class GealBuiltinRegistry : IGealBuiltinRegistry
         lock (_gate)
         {
             _shutdown = true;
-            subscriptions = [.. _builtins.Values.Select(entry => entry.NativeSub)];
+            subscriptions = [.. _builtins.Values.Select(entry => entry.Retire())];
             _builtins.Clear();
         }
 
@@ -1292,7 +1330,7 @@ public sealed class GealBuiltinRegistry : IGealBuiltinRegistry
         Func<uint, GealArguments, GealValue>? handler;
         lock (_gate)
         {
-            handler = _builtins.TryGetValue(name, out var entry) ? entry.Handler : null;
+            handler = _builtins.GetValueOrDefault(name)?.Target;
         }
 
         if (handler is null)
@@ -3776,8 +3814,56 @@ public sealed class GameLifecycle : IGameLifecycle
 /// </summary>
 public sealed class RulesetRegistry : IRulesetRegistry
 {
+    private sealed class Registration(IClientRuleset instance, bool isNativeCreatorTable)
+        : CallbackRegistration<IClientRuleset>(instance)
+    {
+        public bool IsNativeCreatorTable { get; } = isNativeCreatorTable;
+
+        public void Enter(AreaEventArgs area)
+        {
+            try { Target?.OnAreaEntered(area); }
+            catch { }
+        }
+
+        public void Update(ReadOnlyMemory<byte> payload)
+        {
+            try { Target?.OnRulesetUpdate(payload.Span); }
+            catch { }
+        }
+
+        public void Frame(float dt)
+        {
+            try { Target?.OnFrame(dt); }
+            catch { }
+        }
+
+        public void Leave()
+        {
+            try { Target?.OnAreaLeft(); }
+            catch { }
+        }
+
+        public void Created(nint instanceClient)
+        {
+            try { Target?.OnCreated(instanceClient); }
+            catch { }
+        }
+
+        public void ScriptEvent(uint sourceEntityId, string eventName)
+        {
+            try { Target?.OnScriptEvent(sourceEntityId, eventName); }
+            catch { }
+        }
+
+        public void Tick(float fixedDt)
+        {
+            try { Target?.OnTick(fixedDt); }
+            catch { }
+        }
+    }
+
     private readonly INativeBridge _bridge;
-    private readonly Dictionary<byte, (Func<IClientRuleset> Factory, IClientRuleset Instance, IDisposable NativeSub, bool IsNativeCreatorTable)> _rulesets = [];
+    private readonly Dictionary<byte, Registration> _rulesets = [];
     private readonly Lock _gate = new();
     private bool _shutdown;
 
@@ -3832,71 +3918,40 @@ public sealed class RulesetRegistry : IRulesetRegistry
                 $"Use IRulesetRegistry.FirstFreeNativeRulesetId (0x{IRulesetRegistry.FirstFreeNativeRulesetId:X2}) or another verified free slot (0xAE, 0xAA, 0xA9, 0xA3, 0x9C, 0x90).");
         }
 
-        IClientRuleset instance = factory();
+        var registration = new Registration(factory(), isFreeNativeSlot);
+        IDisposable nativeSub;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_shutdown, this);
-            if (_rulesets.ContainsKey(rulesetId))
+            if (!_rulesets.TryAdd(rulesetId, registration))
             {
                 throw new InvalidOperationException($"Ruleset slot 0x{rulesetId:X2} is already registered.");
             }
 
-            IDisposable sub = isFreeNativeSlot
-                ? _bridge.RegisterNativeRuleset(
-                    rulesetId,
-                    area =>
-                    {
-                        try { instance.OnAreaEntered(area); }
-                        catch { }
-                    },
-                    payload =>
-                    {
-                        try { instance.OnRulesetUpdate(payload.Span); }
-                        catch { }
-                    },
-                    dt =>
-                    {
-                        try { instance.OnFrame(dt); }
-                        catch { }
-                    },
-                    () =>
-                    {
-                        try { instance.OnAreaLeft(); }
-                        catch { }
-                    },
-                    instanceClient =>
-                    {
-                        try { instance.OnCreated(instanceClient); }
-                        catch { }
-                    },
-                    (sourceEntityId, eventName) =>
-                    {
-                        try { instance.OnScriptEvent(sourceEntityId, eventName); }
-                        catch { }
-                    },
-                    fixedDt =>
-                    {
-                        try { instance.OnTick(fixedDt); }
-                        catch { }
-                    })
-                : _bridge.RegisterRulesetReceiver(rulesetId, payload =>
-                {
-                    try { instance.OnRulesetUpdate(payload.Span); }
-                    catch { }
-                });
-
-            _rulesets[rulesetId] = (factory, instance, sub, isFreeNativeSlot);
+            try
+            {
+                nativeSub = isFreeNativeSlot
+                    ? _bridge.RegisterNativeRuleset(rulesetId, registration.Enter, registration.Update, registration.Frame,
+                        registration.Leave, registration.Created, registration.ScriptEvent, registration.Tick)
+                    : _bridge.RegisterRulesetReceiver(rulesetId, registration.Update);
+            }
+            catch
+            {
+                registration.Retire();
+                _rulesets.Remove(rulesetId);
+                throw;
+            }
         }
+        registration.Attach(nativeSub);
 
         return new ActionDisposable(() =>
         {
             IDisposable? sub = null;
             lock (_gate)
             {
-                if (_rulesets.TryGetValue(rulesetId, out var entry))
+                if (_rulesets.Remove(rulesetId, out var entry))
                 {
-                    sub = entry.NativeSub;
-                    _rulesets.Remove(rulesetId);
+                    sub = entry.Retire();
                 }
             }
 
@@ -3910,7 +3965,7 @@ public sealed class RulesetRegistry : IRulesetRegistry
         lock (_gate)
         {
             _shutdown = true;
-            subscriptions = [.. _rulesets.Values.Select(entry => entry.NativeSub)];
+            subscriptions = [.. _rulesets.Values.Select(entry => entry.Retire())];
             _rulesets.Clear();
         }
 
@@ -3932,7 +3987,7 @@ public sealed class RulesetRegistry : IRulesetRegistry
         IClientRuleset? instance;
         lock (_gate)
         {
-            instance = _rulesets.TryGetValue(rulesetId, out var entry) ? entry.Instance : null;
+            instance = _rulesets.GetValueOrDefault(rulesetId)?.Target;
         }
 
         if (instance is null)
@@ -3945,58 +4000,31 @@ public sealed class RulesetRegistry : IRulesetRegistry
         return true;
     }
 
-    internal void NotifyAreaEntered(AreaEventArgs args)
+    private Registration[] SnapshotLifecycle()
     {
-        IClientRuleset[] instances;
         bool nativeDrives = _bridge.DrivesNativeRulesetLifecycle;
         lock (_gate)
         {
-            instances = [.. _rulesets.Values.Where(v => !(nativeDrives && v.IsNativeCreatorTable)).Select(v => v.Instance)];
+            // Keep registration identities so a callback can retire another entry
+            // even if the same ruleset instance is immediately registered again.
+            if (_rulesets.Count == 0) return [];
+            return [.. _rulesets.Values.Where(v => !(nativeDrives && v.IsNativeCreatorTable))];
         }
+    }
 
-        foreach (IClientRuleset rs in instances)
-        {
-            try { rs.OnAreaEntered(args); }
-            catch { }
-        }
+    internal void NotifyAreaEntered(AreaEventArgs args)
+    {
+        foreach (var registration in SnapshotLifecycle()) registration.Enter(args);
     }
 
     internal void NotifyFrame(float dt)
     {
-        IClientRuleset[] instances;
-        bool nativeDrives = _bridge.DrivesNativeRulesetLifecycle;
-        lock (_gate)
-        {
-            // Every frame: skip the LINQ copy when nothing is registered (the usual case).
-            if (_rulesets.Count == 0)
-            {
-                return;
-            }
-
-            instances = [.. _rulesets.Values.Where(v => !(nativeDrives && v.IsNativeCreatorTable)).Select(v => v.Instance)];
-        }
-
-        foreach (IClientRuleset rs in instances)
-        {
-            try { rs.OnFrame(dt); }
-            catch { }
-        }
+        foreach (var registration in SnapshotLifecycle()) registration.Frame(dt);
     }
 
     internal void NotifyAreaLeft()
     {
-        IClientRuleset[] instances;
-        bool nativeDrives = _bridge.DrivesNativeRulesetLifecycle;
-        lock (_gate)
-        {
-            instances = [.. _rulesets.Values.Where(v => !(nativeDrives && v.IsNativeCreatorTable)).Select(v => v.Instance)];
-        }
-
-        foreach (IClientRuleset rs in instances)
-        {
-            try { rs.OnAreaLeft(); }
-            catch { }
-        }
+        foreach (var registration in SnapshotLifecycle()) registration.Leave();
     }
 }
 
