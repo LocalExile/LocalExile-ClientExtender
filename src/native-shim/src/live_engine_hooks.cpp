@@ -713,7 +713,9 @@ void NM_CALL detour_ui_control_load(void* control, const void* wstring_path) {
 // --- Chat S->C 0x17 Interceptor Detour ---
 
 void NM_CALL detour_chat_panel_listener(void* panel, void* message) {
-    auto* ov = g_live_overlay.load(std::memory_order_acquire);
+    ActiveWork work;
+    auto orig = g_orig_chat_listener.load();
+    auto* ov = work.admitted() ? g_live_overlay.load(std::memory_order_acquire) : nullptr;
     if (ov && message) {
         const nm_build_id_t bid = g_live_build_id.load(std::memory_order_acquire);
         const size_t sender_off = resolve_offset_or(bid, "network.chat_message.sender", 0x00u);
@@ -728,7 +730,6 @@ void NM_CALL detour_chat_panel_listener(void* panel, void* message) {
             }
         }
     }
-    auto orig = g_orig_chat_listener.load();
     if (orig) {
         orig(panel, message);
     }
@@ -739,7 +740,8 @@ void NM_CALL detour_chat_panel_listener(void* panel, void* message) {
 void* NM_CALL nm_handler_group_dtor(void* self, uint64_t /*flags*/) { return self; }
 
 uint8_t NM_CALL nm_handler_group_on_message(void* /*self*/, uint16_t opcode, void* stream) {
-    if (opcode < NM_OPCODE_RESERVED_MIN) {
+    ActiveWork work;
+    if (!work.admitted() || opcode < NM_OPCODE_RESERVED_MIN) {
         return 0;
     }
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
@@ -761,6 +763,9 @@ struct NmMessageHandlerGroup {
 } g_nm_handler_group{g_nm_handler_group_vtable};
 
 uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
+    ActiveWork work;
+    auto orig = g_orig_message_pump.load();
+    if (!work.admitted()) return orig ? orig(pump, stream) : 0;
     if (pump && g_last_registered_pump.load(std::memory_order_acquire) != pump) {
         auto reg_fn = g_register_handler_group.load(std::memory_order_acquire);
         if (reg_fn) {
@@ -805,7 +810,6 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
         snap_ok = (ring_begin0 != nullptr && ring_end0 > ring_begin0);
     }
 
-    auto orig = g_orig_message_pump.load();
     const uint8_t ret = orig ? orig(pump, stream) : 0u;
 
     if (ret != 0u && snap_ok && stream && ptr_readable_cached(stream, 0x2A8u)) {
@@ -832,6 +836,9 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
 // --- Ruleset S->C 0x2c9 Filter Detour ---
 
 uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
+    ActiveWork work;
+    auto orig = g_orig_ruleset_s2c.load();
+    if (!work.admitted()) return orig ? orig(client, msg_ptr_ptr) : 0;
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     // Runs for every server message. The game hands the message in and keeps it alive for the call, so the cached
     // readable check is enough here.
@@ -857,7 +864,6 @@ uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
             }
         }
     }
-    auto orig = g_orig_ruleset_s2c.load();
     return orig ? orig(client, msg_ptr_ptr) : 0;
 }
 
@@ -906,11 +912,12 @@ struct UiLoadedWindow {
 std::unordered_map<UiWindowCacheKey, UiLoadedWindow, UiWindowCacheKeyHash> g_ui_loaded_windows;
 
 void NM_CALL detour_tb_text_changed(void* textbox) {
+    ActiveWork work;
     auto orig = g_orig_tb_text_changed.load();
     if (orig) {
         orig(textbox);
     }
-    if (!textbox) return;
+    if (!work.admitted() || !textbox) return;
     nm_ui_event_callback_t cb = nullptr;
     void* ud = nullptr;
     {
@@ -934,11 +941,12 @@ void NM_CALL detour_tb_text_changed(void* textbox) {
 }
 
 void NM_CALL detour_tb_key_down(void* textbox, void* input_event) {
+    ActiveWork work;
     auto orig = g_orig_tb_key_down.load();
     if (orig) {
         orig(textbox, input_event);
     }
-    if (!textbox || !input_event || !is_ptr_readable(input_event, 8)) return;
+    if (!work.admitted() || !textbox || !input_event || !is_ptr_readable(input_event, 8)) return;
     const auto* ev_bytes = static_cast<const uint8_t*>(input_event);
     const uint8_t event_kind = ev_bytes[0];
     uint32_t vk = 0;
@@ -1004,7 +1012,8 @@ void* NM_CALL ui_event_destroy(void* self, uint64_t /*flags*/) { return self; }
 uint64_t NM_CALL ui_event_size(void* /*self*/) { return 0x10ull; }
 uint64_t NM_CALL ui_event_kind(void* /*self*/) { return 2ull; }
 void NM_CALL ui_event_invoke(void* entry_slot) {
-    if (!entry_slot) return;
+    ActiveWork work;
+    if (!work.admitted() || !entry_slot) return;
     auto* rec = *reinterpret_cast<UiClickHandlerRecord**>(static_cast<uint8_t*>(entry_slot) + 8);
     if (!rec) return;
 
@@ -1829,9 +1838,11 @@ void LiveEngineHooks::install_live_hooks(
     const bool ok_ui = arm_live_hook(build_id, image_base, hooks, installed_handles_, "ui.control_load", reinterpret_cast<void*>(&detour_ui_control_load), g_orig_ui_control_load);
     logger_logf("INFO", "[UI] Armed Control::Load root observer (%s)", ok_ui ? "OK" : "SKIP");
 
-    // 3. Mod channel hooks (Chat S->C 0x17 + Ruleset S->C 0x2c9 + MessagePump 0x02FC+)
-    const bool ok_chat = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.chat_panel_listener", reinterpret_cast<void*>(&detour_chat_panel_listener), g_orig_chat_listener);
-    const bool ok_rs   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "rulesets.s2c_0x2c9_filter",   reinterpret_cast<void*>(&detour_ruleset_s2c_filter),  g_orig_ruleset_s2c);
+    // Like filesystem reads, a rejected channel callback can still call the
+    // original after the host has finished removing its registrations.
+    constexpr auto lifetime = HookEngine::ContinuationLifetime::UntilUnload;
+    const bool ok_chat = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.chat_panel_listener", reinterpret_cast<void*>(&detour_chat_panel_listener), g_orig_chat_listener, lifetime);
+    const bool ok_rs   = arm_live_hook(build_id, image_base, hooks, installed_handles_, "rulesets.s2c_0x2c9_filter",   reinterpret_cast<void*>(&detour_ruleset_s2c_filter),  g_orig_ruleset_s2c, lifetime);
     const EmbeddedSymbol* reg_grp_sym = find_symbol(build_id, "network.register_handler_group");
     if (reg_grp_sym && reg_grp_sym->rva != 0 &&
         is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(image_base + reg_grp_sym->rva)), 16)) {
@@ -1839,7 +1850,7 @@ void LiveEngineHooks::install_live_hooks(
             reinterpret_cast<RegisterGroupFn>(static_cast<uintptr_t>(image_base + reg_grp_sym->rva)),
             std::memory_order_release);
     }
-    const bool ok_pump = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.message_pump", reinterpret_cast<void*>(&detour_network_message_pump), g_orig_message_pump);
+    const bool ok_pump = arm_live_hook(build_id, image_base, hooks, installed_handles_, "network.message_pump", reinterpret_cast<void*>(&detour_network_message_pump), g_orig_message_pump, lifetime);
     logger_logf("INFO", "[NET] Armed live channel hooks (chat_rx=%s ruleset_0x2c9=%s msg_pump=%s)",
                 ok_chat ? "OK" : "SKIP",
                 ok_rs   ? "OK" : "SKIP",
@@ -1904,14 +1915,9 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     g_stat_misses.store(0, std::memory_order_relaxed);
     g_stat_serve_us.store(0, std::memory_order_relaxed);
     g_stat_logged_misses.store(0, std::memory_order_relaxed);
-    // Retained filesystem continuations remain available to late callers.
+    // Retained filesystem, channel and textbox originals remain available to late callers.
     g_orig_ui_control_load.reset();
-    g_orig_chat_listener.reset();
-    g_orig_ruleset_s2c.reset();
-    g_orig_message_pump.reset();
     g_register_handler_group.store(nullptr, std::memory_order_release);
-    g_orig_tb_text_changed.reset();
-    g_orig_tb_key_down.reset();
     g_last_registered_pump.store(nullptr, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_pumps_mutex);
@@ -3375,7 +3381,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
                 129u,
                 reinterpret_cast<void*>(&detour_tb_text_changed),
                 g_orig_tb_text_changed.slot(),
-                &g_tb_changed_vt_hook);
+                &g_tb_changed_vt_hook, HookEngine::ContinuationLifetime::UntilUnload);
             if (hst != NM_OK) return hst;
             const uint64_t alt_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox_alt");
             if (alt_vt != 0 && alt_vt != main_vt && is_hookable_textbox_vtable(build_id_, image_base_, alt_vt)) {
@@ -3389,7 +3395,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_changed(
                         129u,
                         reinterpret_cast<void*>(&detour_tb_text_changed),
                         &alt_orig,
-                        &alt_hook);
+                        &alt_hook, HookEngine::ContinuationLifetime::UntilUnload);
                     if (ahst == NM_OK) g_tb_changed_vt_hook_alt = alt_hook;
                 }
             }
@@ -3441,7 +3447,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
                 72u,
                 reinterpret_cast<void*>(&detour_tb_key_down),
                 g_orig_tb_key_down.slot(),
-                &g_tb_submitted_vt_hook);
+                &g_tb_submitted_vt_hook, HookEngine::ContinuationLifetime::UntilUnload);
             if (hst != NM_OK) return hst;
             const uint64_t alt_vt = resolve_vtable_addr(build_id_, image_base_, "ui.vtable_textbox_alt");
             if (alt_vt != 0 && alt_vt != main_vt && is_hookable_textbox_vtable(build_id_, image_base_, alt_vt)) {
@@ -3455,7 +3461,7 @@ nm_status_t LiveEngineHooks::ui_textbox_subscribe_submitted(
                         72u,
                         reinterpret_cast<void*>(&detour_tb_key_down),
                         &alt_orig,
-                        &alt_hook);
+                        &alt_hook, HookEngine::ContinuationLifetime::UntilUnload);
                     if (ahst == NM_OK) g_tb_submitted_vt_hook_alt = alt_hook;
                 }
             }

@@ -12,6 +12,7 @@
 #include "readable_cache.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
+#include "host_work.hpp"
 #include "live_audio.hpp"
 #include "live_engine_hooks.hpp"
 #include "overlay_and_channels.hpp"
@@ -37,6 +38,7 @@
 #include <fstream>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -13570,6 +13572,27 @@ void query_overlay_for_tests(OverlayAndChannels& overlay);
 }
 #endif
 
+// A callback may join a thread requesting teardown. Neither call can wait for
+// the callback, and neither may tear down the host underneath its caller.
+struct TeardownAttempt {
+    nm_status_t nested = NM_OK;
+    nm_status_t concurrent = NM_OK;
+    nm_status_t replacement = NM_OK;
+
+    void run() {
+        nested = nm_shutdown();
+        std::thread other([this] {
+            concurrent = nm_shutdown();
+            replacement = nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x20000000ull, 0x10000u, nullptr);
+        });
+        other.join();
+    }
+
+    bool rejected() const {
+        return nested == NM_ERR_INVALID_ARG && concurrent == NM_ERR_ALLOC_FAILED && replacement == NM_ERR_ALLOC_FAILED;
+    }
+};
+
 int test_shim_reset_failure_propagation() {
     using namespace nativemods;
     auto noop_cb = +[](nm_hook_context_t*, void*) {};
@@ -13680,10 +13703,53 @@ int test_shim_reset_failure_propagation() {
         CHECK(nm_shutdown() == NM_OK);
     }
 
+    // Teardown cannot overtake an exported channel callback or the rest of its snapshot.
+    for (int route = 0; route < 4; ++route) {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        TeardownAttempt attempt;
+        uint64_t token = 0;
+        if (route == 0) {
+            int remaining = 0;
+            CHECK(nm_register_chat_channel_handler(+[](const char*, const char*, void* p) {
+                static_cast<TeardownAttempt*>(p)->run();
+                return 0;
+            }, &attempt, &token) == NM_OK);
+            CHECK(nm_register_chat_channel_handler(+[](const char*, const char*, void* p) {
+                return ++*static_cast<int*>(p);
+            }, &remaining, &token) == NM_OK);
+            CHECK(nm_dispatch_chat_rx("sender", "first") == 1 && remaining == 1);
+            CHECK(nm_dispatch_chat_rx("sender", "late") == 0 && remaining == 1);
+        } else if (route == 1) {
+            CHECK(nm_register_ruleset_handler(1, +[](uint32_t, const uint8_t*, uint32_t, void* p) {
+                static_cast<TeardownAttempt*>(p)->run();
+            }, &attempt, &token) == NM_OK);
+            CHECK(nm_dispatch_ruleset_rx(1, nullptr, 0) == NM_OK);
+        } else if (route == 2) {
+            CHECK(nm_register_opcode_handler_group(NM_OPCODE_RESERVED_MIN, NM_OPCODE_RESERVED_MIN,
+                +[](uint16_t, void*, const uint8_t*, uint32_t, void* p) {
+                    static_cast<TeardownAttempt*>(p)->run();
+                    return 1;
+                }, &attempt, &token) == NM_OK);
+            int32_t handled = 0;
+            CHECK(nm_dispatch_opcode_rx(NM_OPCODE_RESERVED_MIN, nullptr, 0, &handled) == NM_OK && handled == 1);
+        } else {
+            CHECK(nm_set_packet_tx_override(+[](uint16_t, uint32_t, const uint8_t*, uint32_t, void* p) {
+                static_cast<TeardownAttempt*>(p)->run();
+                return NM_OK;
+            }, &attempt) == NM_OK);
+            CHECK(nm_send_ruleset_packet(1, nullptr, 0) == NM_OK);
+        }
+        CHECK(attempt.rejected());
+        CHECK(nm_shutdown() == NM_OK);
+    }
+
     // A binary overlay's release callback can query the host while teardown holds init_mutex.
     for (bool reinit : {false, true}) {
         CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
-        nm_status_t query = NM_OK;
+        struct Release : TeardownAttempt {
+            nm_status_t query = NM_OK;
+            std::optional<ActiveWork> late_entry;
+        } release;
         uint64_t token = 0;
         CHECK(nm_register_file_overlay(+[](const char*, uint8_t** data, size_t* size, void*) {
             static uint8_t byte = 42;
@@ -13692,15 +13758,21 @@ int test_shim_reset_failure_propagation() {
             return NM_OK;
         }, +[](uint8_t*, void* user) {
             nm_host_info_t info{};
-            *static_cast<nm_status_t*>(user) = nm_get_host_info(&info);
-        }, &query, &token) == NM_OK);
+            auto& attempt = *static_cast<Release*>(user);
+            attempt.query = nm_get_host_info(&info);
+            attempt.run();
+            attempt.late_entry.emplace();
+        }, &release, &token) == NM_OK);
         uint8_t* bytes = nullptr;
         size_t size = 0;
         CHECK(nm_resolve_file_overlay("Audio/Mods/fixture.ogg", &bytes, &size) == NM_OK);
-        CHECK(size == 1 && bytes && *bytes == 42 && query == NM_OK);
+        CHECK(size == 1 && bytes && *bytes == 42 && release.query == NM_OK);
         CHECK((reinit ? nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x20000000ull, 0x10000u, nullptr)
                       : nm_shutdown()) == NM_OK);
-        CHECK(query == NM_ERR_NOT_INITIALIZED);
+        CHECK(release.query == NM_ERR_NOT_INITIALIZED && release.rejected());
+        // An entry denied during cleanup must stay denied even after reinit.
+        CHECK(release.late_entry && !release.late_entry->admitted());
+        release.late_entry.reset();
         if (reinit) CHECK(nm_shutdown() == NM_OK);
     }
 
@@ -13724,30 +13796,18 @@ int test_shim_reset_failure_propagation() {
     {
         CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
         OverlayAndChannels overlay;
-        struct Attempt {
-            int older = 0;
-            nm_status_t nested = NM_OK;
-            nm_status_t concurrent = NM_OK;
-            nm_status_t replacement = NM_OK;
-        } attempt;
+        struct Attempt : TeardownAttempt { int older = 0; } attempt;
         uint64_t token = 0;
         CHECK(overlay.register_file_overlay(+[](const char*, uint8_t**, size_t*, void* p) {
             ++static_cast<Attempt*>(p)->older;
             return NM_ERR_NOT_FOUND;
         }, nullptr, &attempt, &token) == NM_OK);
         CHECK(overlay.register_file_overlay(+[](const char*, uint8_t**, size_t*, void* p) {
-            auto& result = *static_cast<Attempt*>(p);
-            result.nested = nm_shutdown();
-            std::thread other([&] {
-                result.concurrent = nm_shutdown();
-                result.replacement = nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x20000000ull, 0x10000u, nullptr);
-            });
-            other.join();
+            static_cast<Attempt*>(p)->run();
             return NM_ERR_NOT_FOUND;
         }, nullptr, &attempt, &token) == NM_OK);
         query_overlay_for_tests(overlay);
-        CHECK(attempt.nested == NM_ERR_INVALID_ARG && attempt.concurrent == NM_ERR_ALLOC_FAILED);
-        CHECK(attempt.replacement == NM_ERR_ALLOC_FAILED && attempt.older == 1);
+        CHECK(attempt.rejected() && attempt.older == 1);
         query_overlay_for_tests(overlay);
         CHECK(attempt.older == 1); // closed admission
         CHECK(nm_shutdown() == NM_OK);
@@ -14110,6 +14170,55 @@ int test_play_ogg_3d_failure_semantics() {
         if (stop) CHECK(mgr.stop(h) == NM_OK);
         CHECK(mgr.reset());
         CHECK(s_mock.sound_releases == 1 && s_mock.system_releases == 1);
+    }
+
+    // INVALID_HANDLE is terminal for systems too. Channel-only and transient
+    // errors retain the system until another release succeeds.
+    for (int32_t result : {30, 3, 1}) {
+        mgr.clear_fmod_for_play_3d_tests(&saved_api);
+        s_mock = MockState{.sys_release_rc = result};
+        mgr.seed_fmod_for_play_3d_tests(&fake_sys, true, api, &overlay);
+        CHECK(mgr.reset() == (result == 30));
+        CHECK(mgr.has_fmod_system_for_tests() == (result != 30));
+        s_mock.sys_release_rc = 0;
+        CHECK(mgr.reset() && s_mock.system_releases == (result == 30 ? 1 : 2));
+    }
+
+    // Exercise the shim's own manager. Create and volume hold the audio lock,
+    // while system release runs under the host initialization lock.
+    for (bool during_create : {false, true}) {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        static TeardownAttempt backend, release;
+        backend = {};
+        release = {};
+        s_mock = MockState{};
+        auto callbacks = api;
+        if (during_create) {
+            callbacks.create_sound = +[](void*, const char*, uint32_t, void*, void** sound) -> int32_t {
+                backend.run();
+                *sound = &s_mock.fake_sound_token;
+                return 0;
+            };
+        }
+        callbacks.system_release = +[](void*) -> int32_t {
+            release.run();
+            return 30;
+        };
+        auto& shim = shim_audio_for_tests();
+        shim.seed_fmod_for_play_3d_tests(&fake_sys, true, callbacks, &overlay);
+        int32_t handle = 0;
+        CHECK(nm_audio_play_ogg("Audio/Mods/fail3d.ogg", 0.8f, 1, &handle) == NM_OK && handle > 0);
+        if (!during_create) {
+            callbacks.channel_set_volume = +[](void*, float) -> int32_t { backend.run(); return 0; };
+            shim.seed_fmod_for_play_3d_tests(&fake_sys, true, callbacks, &overlay);
+            CHECK(nm_audio_set_volume(handle, 0.5f) == NM_OK);
+        }
+        CHECK(backend.rejected());
+        CHECK((during_create ? nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x20000000ull, 0x10000u, nullptr)
+                             : nm_shutdown()) == NM_OK);
+        CHECK(release.rejected() && !shim.has_fmod_system_for_tests());
+        shim.clear_fmod_for_play_3d_tests(&saved_api);
+        if (during_create) CHECK(nm_shutdown() == NM_OK);
     }
 
     // 6. Genuine stop() failure must maintain strict single ownership in tracks_ (no duplicate orphan),

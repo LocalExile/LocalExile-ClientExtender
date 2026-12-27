@@ -11,7 +11,11 @@ public:
     ActiveWork(const ActiveWork&) = delete;
     ActiveWork& operator=(const ActiveWork&) = delete;
 
-    bool admitted() const noexcept;
+    bool admitted() const noexcept { return admitted_; }
+
+private:
+    // A rejected callback may resume after the next host has started.
+    bool admitted_;
 };
 
 } // namespace nativemods

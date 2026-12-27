@@ -413,14 +413,10 @@ void LiveAudioManager::configure(
 }
 
 void LiveAudioManager::set_accepting(bool accepting) noexcept {
-    try {
-        std::lock_guard<std::mutex> lock(mutex_);
-        accepting_ = accepting;
-        if (!accepting) {
-            ++lifecycle_epoch_;
-        }
-    } catch (...) {
-    }
+    // Shutdown must close admission even when a backend call holds mutex_
+    // and is waiting for the shutdown thread to return.
+    accepting_ = accepting;
+    if (!accepting) ++lifecycle_epoch_;
 }
 
 void LiveAudioManager::set_next_handle_for_tests(int32_t next_handle) noexcept {
@@ -827,10 +823,14 @@ static void store_loaded_3d_exports(
 #endif
 
 #if defined(_WIN32)
+constexpr bool is_fmod_released(int32_t rc) noexcept {
+    return rc == 0 || rc == 30; // FMOD_OK or FMOD_ERR_INVALID_HANDLE
+}
+
 constexpr bool is_fmod_channel_already_stopped(int32_t rc) noexcept {
     // FMOD 2.03 result enum: 3 = FMOD_ERR_CHANNEL_STOLEN, 30 = FMOD_ERR_INVALID_HANDLE (naturally ended one-shot).
     // (11 is FMOD_ERR_DSP_SILENCE, NOT stolen.)
-    return rc == 0 || rc == 3 || rc == 30;
+    return is_fmod_released(rc) || rc == 3;
 }
 #endif
 
@@ -909,7 +909,7 @@ LiveAudioManager::FmodReadyState LiveAudioManager::ensure_fmod_ready_locked() {
 
     if (rc != 0) {
         const int32_t rel_rc = g_fmod.System_Release(sys);
-        if (rel_rc != 0) {
+        if (!is_fmod_released(rel_rc)) {
             fmod_module_ = static_cast<void*>(mod);
             fmod_system_ = sys;
             teardown_pending_ = true;
@@ -978,7 +978,7 @@ static int32_t release_sound(void*& sound) noexcept {
     if (!sound) return 0;
     if (!g_fmod.Sound_Release) return 67; // FMOD_ERR_UNINITIALIZED
     const int32_t rc = g_fmod.Sound_Release(sound);
-    if (rc != 0 && rc != 30) return rc;
+    if (!is_fmod_released(rc)) return rc;
     sound = nullptr;
     return 0;
 }
@@ -1043,7 +1043,7 @@ bool LiveAudioManager::release_fmod_locked() {
     }
     retry_orphan_fmod_handles_locked();
     if (tracks_.empty() && orphaned_fmod_handles_.empty()) {
-        if (!fmod_system_ || !g_fmod.System_Release || g_fmod.System_Release(fmod_system_) == 0) {
+        if (!fmod_system_ || !g_fmod.System_Release || is_fmod_released(g_fmod.System_Release(fmod_system_))) {
             fmod_system_ = nullptr;
             fmod_init_attempted_ = false;
             fmod_init_failed_ = false;

@@ -2,6 +2,7 @@
 
 #include "nativemods_abi.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -234,10 +235,10 @@ private:
     std::mutex                             mutex_;
     std::condition_variable                event_cv_;
     uint32_t                               active_event_submits_ = 0;
-    bool                                   accepting_ = true;
+    std::atomic<bool>                      accepting_{true};
     bool                                   teardown_pending_ = false;
     uint64_t                               host_epoch_ = 0;
-    uint64_t                               lifecycle_epoch_ = 1;
+    std::atomic<uint64_t>                  lifecycle_epoch_{1};
     std::string                            dll_dir_;
     uint64_t                               game_image_base_ = 0;
     nm_build_id_t                          build_id_ = NM_BUILD_UNKNOWN;

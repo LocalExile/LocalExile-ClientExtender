@@ -247,7 +247,8 @@ public:
         uint32_t          slot_index,
         void*             detour_fn,
         void**            out_original_fn,
-        nm_hook_handle_t* out_handle) noexcept;
+        nm_hook_handle_t* out_handle,
+        ContinuationLifetime lifetime = ContinuationLifetime::Normal) noexcept;
 
     nm_status_t install_inline_chain(
         uint64_t                 target_address,
@@ -412,7 +413,7 @@ private:
     };
 
     nm_status_t install_raw_locked(TargetChain* chain, nm_hook_kind_t kind, uint64_t target_key, void* detour_fn,
-                                   void** out_trampoline, nm_hook_handle_t* out_handle);
+                                   void** out_trampoline, nm_hook_handle_t* out_handle, ContinuationLifetime lifetime);
     nm_status_t install_chain_locked(TargetChain* chain, nm_hook_kind_t kind, uint64_t target_key,
                                      nm_hook_phase_t phase, int32_t priority, nm_hook_chain_callback_t cb,
                                      void* user_data, nm_hook_handle_t* out_handle);

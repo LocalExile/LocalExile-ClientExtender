@@ -39,6 +39,9 @@ namespace nativemods {
 namespace {
 
 struct ShimState {
+    // Cleanup can call foreign code that joins another shutdown/reinit thread.
+    // Reject overlapping transitions before quiescing actions or taking init_mutex.
+    std::mutex          transition_mutex;
     std::mutex          init_mutex;
     HookStartup         startup;
     std::atomic<bool>   initialized{false};
@@ -84,9 +87,12 @@ thread_local uint32_t t_work_depth = 0;
 
 } // namespace
 
-ActiveWork::ActiveWork() noexcept { ++g_active_work; ++t_work_depth; }
+ActiveWork::ActiveWork() noexcept {
+    ++g_active_work;
+    ++t_work_depth;
+    admitted_ = state().initialized;
+}
 ActiveWork::~ActiveWork() { --t_work_depth; --g_active_work; }
-bool ActiveWork::admitted() const noexcept { return state().initialized; }
 
 LiveAudioManager& shim_audio_for_tests() { return state().audio; }
 
@@ -556,6 +562,7 @@ static bool teardown_locked(ShimState& s) {
     ++s.startup.epoch;
     s.audio.set_accepting(false);
     if (g_active_work.load() != 0 || s.clr.is_booting()) return false;
+    ActiveWork cleanup; // Also reject synchronous reentry from any release callback.
     if (s.frame_hook_handle != NM_HOOK_INVALID) {
         const nm_status_t st = s.hooks.remove(s.frame_hook_handle);
         if (st != NM_OK && st != NM_ERR_HOOK_NOT_FOUND) return false;
@@ -590,11 +597,7 @@ static bool teardown_locked(ShimState& s) {
     nativemods::atlas_widget_set_click_callback(nullptr, nullptr);
     nativemods::atlas_widget_clear_all();
     s.frame_queue.clear();
-    {
-        // Releasing outstanding overlay buffers can call back into the host.
-        ActiveWork work;
-        s.channels.clear();
-    }
+    s.channels.clear();
     s.allocator.reset();
     s.clr.reset();
     // A frame can be suspended before entering ActiveWork or after leaving it.
@@ -602,30 +605,45 @@ static bool teardown_locked(ShimState& s) {
     return true;
 }
 
-static nm_status_t initialize_for_build(
-    nm_build_id_t build_id,
-    uint64_t      image_base,
-    uint32_t      image_size,
-    const char*   exe_sha256_or_null,
-    uint64_t*     startup_epoch) {
+struct HostInitialization {
+    nm_build_id_t build_id;
+    uint64_t      image_base;
+    uint32_t      image_size;
+    const char*   exe_sha256_or_null;
+    uint64_t*     startup_epoch;
+};
+
+// Both entry points must reject reentry before acquiring any teardown locks.
+static nm_status_t transition_host(const HostInitialization* next) {
     if (t_work_depth || actions::in_detour()) {
         return NM_ERR_INVALID_ARG;
     }
-    if (build_id == NM_BUILD_UNKNOWN) {
+    if (next && next->build_id == NM_BUILD_UNKNOWN) {
         return NM_ERR_UNSUPPORTED_BUILD;
     }
-    if (image_base == 0) {
+    if (next && next->image_base == 0) {
         return NM_ERR_INVALID_ARG;
     }
+    auto& s = state();
+    std::unique_lock transition(s.transition_mutex, std::try_to_lock);
+    if (!transition) return NM_ERR_ALLOC_FAILED;
     actions::TeardownGuard teardown;
 
 #if defined(_WIN32)
-    if (build_id != NM_BUILD_SYNTHETIC) LiveAudioManager::prepare_game_studio_capture(GetModuleHandleW(nullptr));
+    if (next && next->build_id != NM_BUILD_SYNTHETIC) LiveAudioManager::prepare_game_studio_capture(GetModuleHandleW(nullptr));
 #endif
-    auto& s = state();
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
     if (!teardown_locked(s)) return NM_ERR_ALLOC_FAILED;
+    if (!next) {
+        s.build_id = NM_BUILD_UNKNOWN;
+        s.flags = NM_HOST_FLAG_NONE;
+        s.image_base = 0;
+        s.image_size = 0;
+        std::memset(s.exe_sha256, 0, sizeof(s.exe_sha256));
+        return NM_OK;
+    }
+    const auto& [build_id, image_base, image_size, exe_sha256_or_null, startup_epoch] = *next;
 #if defined(_WIN32)
     g_live_frame_count.store(0, std::memory_order_relaxed);
     g_auto_clr_triggered.store(false, std::memory_order_release);
@@ -702,21 +720,12 @@ NM_API nm_status_t NM_CALL nm_initialize_for_build(
     uint64_t      image_base,
     uint32_t      image_size,
     const char*   exe_sha256_or_null) {
-    return initialize_for_build(build_id, image_base, image_size, exe_sha256_or_null, nullptr);
+    const HostInitialization next{build_id, image_base, image_size, exe_sha256_or_null, nullptr};
+    return transition_host(&next);
 }
 
 NM_API nm_status_t NM_CALL nm_shutdown(void) {
-    if (t_work_depth || actions::in_detour()) return NM_ERR_INVALID_ARG;
-    actions::TeardownGuard teardown;
-    auto& s = state();
-    std::lock_guard<std::mutex> lock(s.init_mutex);
-    if (!teardown_locked(s)) return NM_ERR_ALLOC_FAILED;
-    s.build_id = NM_BUILD_UNKNOWN;
-    s.flags = NM_HOST_FLAG_NONE;
-    s.image_base = 0;
-    s.image_size = 0;
-    std::memset(s.exe_sha256, 0, sizeof(s.exe_sha256));
-    return NM_OK;
+    return transition_host(nullptr);
 }
 
 NM_API nm_status_t NM_CALL nm_get_host_info(nm_host_info_t* out_info) {
@@ -814,6 +823,7 @@ NM_API nm_status_t NM_CALL nm_install_inline_hook(
     nm_hook_handle_t* out_handle) {
     ActiveWork work;
     if (!symbol_name || !detour_fn || !out_handle) return NM_ERR_INVALID_ARG;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     nm_symbol_info_t info{};
     const nm_status_t lookup_st = nm_lookup_symbol(symbol_name, &info);
     if (lookup_st != NM_OK) {
@@ -830,7 +840,7 @@ NM_API nm_status_t NM_CALL nm_install_inline_hook_at(
     void**            out_trampoline,
     nm_hook_handle_t* out_handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().hooks.install_inline(address, expected_bytes_hex, detour_fn, out_trampoline, out_handle);
 }
 
@@ -841,7 +851,7 @@ NM_API nm_status_t NM_CALL nm_install_vtable_hook(
     void**            out_original_fn,
     nm_hook_handle_t* out_handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().hooks.install_vtable(vtable_address, slot_index, detour_fn, out_original_fn, out_handle);
 }
 
@@ -854,7 +864,7 @@ NM_API nm_status_t NM_CALL nm_install_inline_chain_hook(
     void*                    user_data,
     nm_hook_handle_t*        out_handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().hooks.install_inline_chain(
         address, expected_bytes_hex, static_cast<nm_hook_phase_t>(phase), priority, cb, user_data, out_handle);
 }
@@ -868,6 +878,7 @@ NM_API nm_status_t NM_CALL nm_install_inline_chain_hook_sym(
     nm_hook_handle_t*        out_handle) {
     ActiveWork work;
     if (!symbol_name || !cb || !out_handle) return NM_ERR_INVALID_ARG;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     nm_symbol_info_t info{};
     const nm_status_t lookup_st = nm_lookup_symbol(symbol_name, &info);
     if (lookup_st != NM_OK) {
@@ -886,7 +897,7 @@ NM_API nm_status_t NM_CALL nm_install_vtable_chain_hook(
     void*                    user_data,
     nm_hook_handle_t*        out_handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().hooks.install_vtable_chain(
         vtable_address, slot_index, static_cast<nm_hook_phase_t>(phase), priority, cb, user_data, out_handle);
 }
@@ -901,7 +912,7 @@ NM_API nm_status_t NM_CALL nm_register_frame_callback(
     void*               user_data,
     uint64_t*           out_token) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().frame_queue.register_frame_callback(cb, user_data, out_token);
 }
 
@@ -912,13 +923,13 @@ NM_API nm_status_t NM_CALL nm_unregister_frame_callback(uint64_t token) {
 
 NM_API nm_status_t NM_CALL nm_enqueue_main_thread(nm_work_callback_t cb, void* user_data) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().frame_queue.enqueue(cb, user_data);
 }
 
 NM_API nm_status_t NM_CALL nm_drain_main_thread_queue(float delta_seconds, uint32_t max_items) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().frame_queue.drain(delta_seconds, max_items);
 }
 
@@ -952,13 +963,13 @@ NM_API nm_status_t NM_CALL nm_register_file_overlay(
     void*                      user_data,
     uint64_t*                  out_token) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.register_file_overlay(cb, free_cb, user_data, out_token);
 }
 
 NM_API nm_status_t NM_CALL nm_unregister_file_overlay(uint64_t token) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.unregister_file_overlay(token);
 }
 
@@ -967,7 +978,7 @@ NM_API nm_status_t NM_CALL nm_resolve_file_overlay(
     uint8_t**   out_data,
     size_t*     out_size) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.resolve_file_overlay(virtual_path_utf8, out_data, out_size);
 }
 
@@ -983,13 +994,13 @@ NM_API nm_status_t NM_CALL nm_unregister_file_overlay_dir(uint64_t token) {
 
 NM_API nm_status_t NM_CALL nm_has_file_overlay(const char* virtual_path_utf8, size_t* out_size) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.has_file_overlay(virtual_path_utf8, out_size);
 }
 
 NM_API nm_status_t NM_CALL nm_free_file_overlay_buffer(uint8_t* data) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.free_file_overlay_buffer(data);
 }
 
@@ -1039,7 +1050,7 @@ NM_API nm_status_t NM_CALL nm_audio_play_ogg(
     ActiveWork work;
     auto& s = state();
     const uint64_t host_epoch = s.startup.epoch.load(std::memory_order_acquire);
-    if (!s.initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return s.audio.play_ogg(virtual_or_disk_path_utf8, volume, loop, out_handle, host_epoch);
 }
 
@@ -1050,25 +1061,25 @@ NM_API nm_status_t NM_CALL nm_audio_play_event(
     ActiveWork work;
     auto& s = state();
     const uint64_t host_epoch = s.startup.epoch.load(std::memory_order_acquire);
-    if (!s.initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return s.audio.play_event(fmod_event_utf8, volume, out_handle, host_epoch);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_stop(int32_t channel_handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().audio.stop(channel_handle);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_set_volume(int32_t channel_handle, float volume) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().audio.set_volume(channel_handle, volume);
 }
 
 NM_API nm_status_t NM_CALL nm_audio_is_playing(int32_t channel_handle, int32_t* out_playing) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().audio.is_playing(channel_handle, out_playing);
 }
 
@@ -1111,7 +1122,8 @@ NM_API nm_status_t NM_CALL nm_ui_subscribe_click(
     nm_ui_event_callback_t cb,
     void*                  user_data,
     uint64_t*              out_token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().live_hooks.ui_subscribe_click(button_control, cb, user_data, out_token);
 }
 
@@ -1183,7 +1195,8 @@ NM_API nm_status_t NM_CALL nm_ui_textbox_subscribe_changed(
     nm_ui_event_callback_t cb,
     void*                  user_data,
     uint64_t*              out_token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().live_hooks.ui_textbox_subscribe_changed(textbox_control, cb, user_data, out_token);
 }
 
@@ -1192,7 +1205,8 @@ NM_API nm_status_t NM_CALL nm_ui_textbox_subscribe_submitted(
     nm_ui_event_callback_t cb,
     void*                  user_data,
     uint64_t*              out_token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().live_hooks.ui_textbox_subscribe_submitted(textbox_control, cb, user_data, out_token);
 }
 
@@ -1211,12 +1225,14 @@ NM_API nm_status_t NM_CALL nm_ui_checkbox_subscribe_changed(
     nm_ui_event_callback_t cb,
     void*                  user_data,
     uint64_t*              out_token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().live_hooks.ui_checkbox_subscribe_changed(checkbox_control, cb, user_data, out_token);
 }
 
 NM_API nm_status_t NM_CALL nm_ui_unsubscribe(uint64_t token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     if (state().phase4.try_ui_unsubscribe(token)) return NM_OK;
     return state().live_hooks.ui_unsubscribe(token);
 }
@@ -1236,12 +1252,14 @@ NM_API nm_status_t NM_CALL nm_register_ruleset_handler(
     nm_ruleset_rx_callback_t cb,
     void*                    user_data,
     uint64_t*                out_token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.register_ruleset_handler(ruleset_id, cb, user_data, out_token);
 }
 
 NM_API nm_status_t NM_CALL nm_unregister_ruleset_handler(uint64_t token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.unregister_ruleset_handler(token);
 }
 
@@ -1249,7 +1267,8 @@ NM_API nm_status_t NM_CALL nm_send_ruleset_packet(
     uint32_t       ruleset_id,
     const uint8_t* payload,
     uint32_t       length) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     const nm_status_t st = state().channels.send_ruleset_packet(ruleset_id, payload, length);
     if (st == NM_ERR_NOT_SUPPORTED_ON_PLATFORM) {
         return state().live_hooks.send_live_ruleset_packet(ruleset_id, payload, length);
@@ -1261,17 +1280,20 @@ NM_API nm_status_t NM_CALL nm_register_chat_channel_handler(
     nm_chat_rx_callback_t cb,
     void*                 user_data,
     uint64_t*             out_token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.register_chat_handler(cb, user_data, out_token);
 }
 
 NM_API nm_status_t NM_CALL nm_unregister_chat_channel_handler(uint64_t token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.unregister_chat_handler(token);
 }
 
 NM_API nm_status_t NM_CALL nm_send_chat_line(const char* text_utf8) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     const nm_status_t st = state().channels.send_chat_line(text_utf8);
     if (st == NM_ERR_NOT_SUPPORTED_ON_PLATFORM) {
         return state().live_hooks.send_live_chat_line(text_utf8);
@@ -1280,7 +1302,8 @@ NM_API nm_status_t NM_CALL nm_send_chat_line(const char* text_utf8) {
 }
 
 NM_API nm_status_t NM_CALL nm_send_raw_packet(uint16_t opcode, const uint8_t* payload, uint32_t length) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     if (length == 0 || payload == nullptr) return NM_ERR_INVALID_ARG;
     if (length > 65536u) return NM_ERR_PAYLOAD_TOO_LARGE;
     const nm_status_t st = state().channels.try_send_raw_packet_override(opcode, payload, length);
@@ -1296,12 +1319,14 @@ NM_API nm_status_t NM_CALL nm_register_opcode_handler_group(
     nm_opcode_handler_t cb,
     void*               user_data,
     uint64_t*           out_token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.register_opcode_handler_group(min_opcode, max_opcode, cb, user_data, out_token);
 }
 
 NM_API nm_status_t NM_CALL nm_unregister_opcode_handler_group(uint64_t token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.unregister_opcode_handler_group(token);
 }
 
@@ -1314,12 +1339,14 @@ NM_API nm_status_t NM_CALL nm_dispatch_ruleset_rx(
     uint32_t       ruleset_id,
     const uint8_t* payload,
     uint32_t       length) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.dispatch_ruleset_rx(ruleset_id, payload, length);
 }
 
 NM_API int32_t NM_CALL nm_dispatch_chat_rx(const char* sender_utf8, const char* text_utf8) {
-    if (!state().initialized) return 0;
+    ActiveWork work;
+    if (!work.admitted()) return 0;
     return state().channels.dispatch_chat_rx(sender_utf8, text_utf8);
 }
 
@@ -1328,12 +1355,14 @@ NM_API nm_status_t NM_CALL nm_dispatch_opcode_rx(
     const uint8_t* payload,
     uint32_t       length,
     int32_t*       out_handled) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.dispatch_opcode_rx(opcode, nullptr, payload, length, out_handled);
 }
 
 NM_API nm_status_t NM_CALL nm_set_packet_tx_override(nm_packet_tx_override_t tx_fn, void* user_data) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().channels.set_tx_override(tx_fn, user_data);
 }
 
@@ -1879,13 +1908,13 @@ NM_API nm_status_t NM_CALL nm_geal_register_builtin(
     void*                      user_data,
     uint64_t*                  out_handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.geal_register_builtin(name_utf8, min_args, max_args, has_return, cb, user_data, out_handle);
 }
 
 NM_API nm_status_t NM_CALL nm_geal_unregister_builtin(uint64_t handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.geal_unregister_builtin(handle);
 }
 
@@ -1897,7 +1926,7 @@ NM_API nm_status_t NM_CALL nm_geal_invoke_function(
     size_t      capacity,
     size_t*     out_len) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.geal_invoke_function(entity_id, script_or_fn_utf8, args_json_utf8, out_result_utf8, capacity, out_len);
 }
 
@@ -1907,13 +1936,13 @@ NM_API nm_status_t NM_CALL nm_ruleset_register_native(
     void*                                user_data,
     uint64_t*                            out_handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ruleset_register_native(ruleset_id, callbacks, user_data, out_handle);
 }
 
 NM_API nm_status_t NM_CALL nm_ruleset_unregister_native(uint64_t handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ruleset_unregister_native(handle);
 }
 
@@ -1923,13 +1952,13 @@ NM_API nm_status_t NM_CALL nm_ui_register_custom_control_kind(
     void*                                   user_data,
     uint64_t*                               out_handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_register_custom_control_kind(kind_name_utf8, callbacks, user_data, out_handle);
 }
 
 NM_API nm_status_t NM_CALL nm_ui_unregister_custom_control_kind(uint64_t handle) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase4.ui_unregister_custom_control_kind(handle);
 }
 
@@ -2254,7 +2283,7 @@ NM_API nm_status_t NM_CALL nm_audio_play_ogg_3d(
     ActiveWork work;
     auto& s = state();
     const uint64_t host_epoch = s.startup.epoch.load(std::memory_order_acquire);
-    if (!s.initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return s.audio.play_ogg_3d(
         virtual_or_disk_path_utf8, x, y, z, volume, min_distance, max_distance, loop, out_handle, host_epoch);
 }
@@ -2267,7 +2296,7 @@ NM_API nm_status_t NM_CALL nm_audio_set_channel_3d(
     float   min_distance,
     float   max_distance) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().audio.set_channel_3d_attributes(channel_handle, x, y, z, min_distance, max_distance);
 }
 
@@ -2276,7 +2305,7 @@ NM_API nm_status_t NM_CALL nm_audio_set_listener_3d(
     float fwd_x, float fwd_y, float fwd_z,
     float up_x,  float up_y,  float up_z) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().audio.set_listener_3d_attributes(
         pos_x, pos_y, pos_z, fwd_x, fwd_y, fwd_z, up_x, up_y, up_z);
 }
@@ -2624,12 +2653,14 @@ NM_API nm_status_t NM_CALL nm_net_register_packet_observer(
     nm_packet_observer_callback_t cb,
     void*                         user_data,
     uint64_t*                     out_token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase6.net_register_packet_observer(flags_mask, cb, user_data, out_token);
 }
 
 NM_API nm_status_t NM_CALL nm_net_unregister_packet_observer(uint64_t token) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().phase6.net_unregister_packet_observer(token);
 }
 
@@ -2657,7 +2688,8 @@ NM_API void NM_CALL nm_dispatch_packet_observed(
     uint32_t       ruleset_id,
     const uint8_t* payload,
     uint32_t       payload_len) {
-    if (!state().initialized) return;
+    ActiveWork work;
+    if (!work.admitted()) return;
     state().phase6.dispatch_packet_observed(direction, opcode, ruleset_id, payload, payload_len);
 }
 
@@ -2770,7 +2802,7 @@ NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* runtimeconfig_path_utf8,
     const char* host_assembly_path_utf8) {
     ActiveWork work;
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().clr.bootstrap_async_or_sync(
         hostfxr_path_utf8, runtimeconfig_path_utf8, host_assembly_path_utf8, &kAbiTable);
 }
@@ -2923,11 +2955,9 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     }
 
     uint64_t startup_epoch = 0;
-    const nm_status_t init_st = initialize_for_build(
-        detected_build,
-        base,
-        image_size,
-        exe_sha256.empty() ? nullptr : exe_sha256.c_str(), &startup_epoch);
+    const HostInitialization next{detected_build, base, image_size,
+                                  exe_sha256.empty() ? nullptr : exe_sha256.c_str(), &startup_epoch};
+    const nm_status_t init_st = transition_host(&next);
     if (init_st != NM_OK) {
         logger_logf("ERROR", "nm_initialize_for_build failed (%d)", static_cast<int>(init_st));
         return 0;
@@ -3069,7 +3099,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     // A delayed timer belongs to the startup that scheduled it, even if another
     // host has since opened admission. Cover the trigger as well as the worker handoff.
     ActiveWork work;
-    if (state().initialized && state().startup.epoch == startup_epoch &&
+    if (work.admitted() && state().startup.epoch == startup_epoch &&
         !g_auto_clr_triggered.load(std::memory_order_acquire)) {
         trigger_auto_coreclr_bootstrap("startup-timer-fallback");
     }

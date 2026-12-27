@@ -2684,7 +2684,8 @@ nm_status_t HookEngine::install_raw_locked(
     uint64_t          target_key,
     void*             detour_fn,
     void**            out_trampoline,
-    nm_hook_handle_t* out_handle) {
+    nm_hook_handle_t* out_handle,
+    ContinuationLifetime lifetime) {
     constexpr size_t kNextStubSize = 4096;
     void* next_stub = alloc_exec_page(kNextStubSize);
     const nm_hook_handle_t handle = next_handle_;
@@ -2718,6 +2719,10 @@ nm_status_t HookEngine::install_raw_locked(
         return NM_ERR_ALLOC_FAILED;
     }
 
+    if (lifetime == ContinuationLifetime::UntilUnload) {
+        chain->raw_detours.back().retain_until_unload = true;
+        chain->retain_until_unload = true;
+    }
     *out_handle = handle;
     return NM_OK;
 }
@@ -2743,12 +2748,7 @@ nm_status_t HookEngine::install_inline(
         if (!chain) {
             return st;
         }
-        st = install_raw_locked(chain, NM_HOOK_INLINE_DETOUR, target_address, detour_fn, out_trampoline, out_handle);
-        if (st == NM_OK && lifetime == ContinuationLifetime::UntilUnload) {
-            chain->raw_detours.back().retain_until_unload = true;
-            chain->retain_until_unload = true;
-        }
-        return st;
+        return install_raw_locked(chain, NM_HOOK_INLINE_DETOUR, target_address, detour_fn, out_trampoline, out_handle, lifetime);
     } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }
@@ -2759,7 +2759,8 @@ nm_status_t HookEngine::install_vtable(
     uint32_t          slot_index,
     void*             detour_fn,
     void**            out_original_fn,
-    nm_hook_handle_t* out_handle) noexcept {
+    nm_hook_handle_t* out_handle,
+    ContinuationLifetime lifetime) noexcept {
     if (vtable_address == nullptr || detour_fn == nullptr || out_handle == nullptr) {
         return NM_ERR_INVALID_ARG;
     }
@@ -2777,7 +2778,7 @@ nm_status_t HookEngine::install_vtable(
         if (!chain) {
             return st;
         }
-        return install_raw_locked(chain, NM_HOOK_VTABLE_SLOT, target_key, detour_fn, out_original_fn, out_handle);
+        return install_raw_locked(chain, NM_HOOK_VTABLE_SLOT, target_key, detour_fn, out_original_fn, out_handle, lifetime);
     } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }
