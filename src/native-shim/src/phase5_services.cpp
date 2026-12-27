@@ -2102,16 +2102,33 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
     }
     const std::wstring eff_w = utf8_to_wide_p5(normalized.c_str());
     if (eff_w.empty()) return NM_ERR_INVALID_ARG;
+    const bool in_overlay = (nm_has_file_overlay(normalized.c_str(), nullptr) == NM_OK);
 
     struct PreloadCtx {
+        nm_build_id_t  bid;
         uint64_t       base;
         const wchar_t* ptr;
         uint64_t       len;
+        bool           in_overlay;
         uint64_t       res_handle = 0u;
-    } ctx{image_base_, eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), 0u};
+    } ctx{build_id_, image_base_, eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), in_overlay, 0u};
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<PreloadCtx*>(raw);
+        if (!c->in_overlay) {
+            const uint64_t fn_fs_holder = sym_addr_p5(c->bid, c->base, "files.filesystem_holder_get");
+            const uint64_t fn_fs_exists = sym_addr_p5(c->bid, c->base, "files.exists_query");
+            if (fn_fs_holder == 0u || fn_fs_exists == 0u) return -3;
+            using HolderGetFn = void*(NM_CALL*)();
+            void* holder = reinterpret_cast<HolderGetFn>(static_cast<uintptr_t>(fn_fs_holder))();
+            void* fs = nullptr;
+            if (!holder || !read_mem_p5(holder, 0x08u, fs) || !fs) return -1;
+            WStringViewP5 wsv{c->ptr, c->len};
+            using FsExistsFn = uint8_t(NM_CALL*)(void*, const WStringViewP5*);
+            if (reinterpret_cast<FsExistsFn>(static_cast<uintptr_t>(fn_fs_exists))(fs, &wsv) == 0u) {
+                return -2;
+            }
+        }
         using GetMgrFn = void*(NM_CALL*)();
         using GetOrLoadFn = void*(NM_CALL*)(void*, WStringViewP5*, WStringViewP5*);
         void* mgr = reinterpret_cast<GetMgrFn>(static_cast<uintptr_t>(c->base + kRvaEffectResMgrGet))();
@@ -2128,6 +2145,7 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
     if (st != NM_OK) return st;
+    if (rc == -3) return NM_ERR_SYMBOL_NOT_FOUND;
     if (rc == -1) return NM_ERR_NOT_INITIALIZED;
     if (rc == -2 || ctx.res_handle == 0u) return NM_ERR_NOT_FOUND;
 
