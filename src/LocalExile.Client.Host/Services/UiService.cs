@@ -32,8 +32,8 @@ public sealed class UiControlRegistry : IUiControlRegistry
         Registration Registration, nint Handle, UiControlNode HostNode, ICustomUiControl Behavior);
 
     // A factory can unregister and re-register the very same delegate while it runs.
-    private sealed class Registration(Func<ICustomUiControl> factory)
-        : CallbackRegistration<Func<ICustomUiControl>>(factory)
+    private sealed class Registration(Func<ICustomUiControl?> factory)
+        : CallbackRegistration<Func<ICustomUiControl?>>(factory)
     {
         public bool IsAttached { get; set; }
         public Dictionary<nint, object> PendingCreations { get; } = [];
@@ -68,7 +68,10 @@ public sealed class UiControlRegistry : IUiControlRegistry
         Register(controlTypeName, static () => new TControl());
 
     /// <inheritdoc/>
-    public IDisposable Register(string controlTypeName, Func<ICustomUiControl> factory)
+    public IDisposable Register(string controlTypeName, Func<ICustomUiControl> factory) =>
+        RegisterFactory(controlTypeName, factory);
+
+    internal IDisposable RegisterFactory(string controlTypeName, Func<ICustomUiControl?> factory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(controlTypeName);
         ArgumentNullException.ThrowIfNull(factory);
