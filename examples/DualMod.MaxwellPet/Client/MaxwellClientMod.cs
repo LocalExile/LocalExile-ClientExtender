@@ -55,7 +55,7 @@ public sealed class MaxwellClientMod : IClientMod
     private MaxwellStateSync? _lastState;
     private int? _activeAudioHandle;
     private bool _syncingAudio;
-    private bool _nestedStopRequested;
+    private int _nestedStops;
     private int _resumeChecksLeft;
     private long _lastResumeCheckFrame = -1;
     private float? _audioRetrySeconds;
@@ -228,7 +228,7 @@ public sealed class MaxwellClientMod : IClientMod
             _lastState = prev with { IsSummoned = false, PetEntityId = 0, MusicPlaying = false };
 
         SyncLoopingAudio();
-        RefreshTelemetryLabel();
+        RefreshPanel(forceShowWindow: false);
     });
 
     private void OnFrame(float deltaSeconds)
@@ -408,24 +408,16 @@ public sealed class MaxwellClientMod : IClientMod
 
         _lastState = state;
         SyncLoopingAudio();
-        if (_unloading || _lastState is null) return;
-        if (!forceShowWindow && !ReferenceEquals(_lastState, state))
-        {
-            // A nested update already rendered its state.
-            RefreshTelemetryLabel();
-            return;
-        }
+        RefreshPanel(forceShowWindow);
+    }
 
-        // An explicit open still needs the latest values, even when the
-        // nested update arrived before there was a window to render.
-        state = _lastState;
+    private void RefreshPanel(bool forceShowWindow)
+    {
+        if (_unloading) return;
+        if (forceShowWindow) EnsureWindowLoaded();
 
-        if (forceShowWindow || _window is { IsOpen: true })
-        {
-            EnsureWindowLoaded();
-        }
-
-        if (_window is not { IsOpen: true } window)
+        // Audio callbacks can deliver another sync or disconnect before returning.
+        if (_window is not { IsOpen: true } window || _lastState is not { } state)
             return;
 
         if (forceShowWindow)
@@ -481,11 +473,11 @@ public sealed class MaxwellClientMod : IClientMod
             if (_syncingAudio)
             {
                 // A second callback may re-enable playback before the write returns.
-                _nestedStopRequested |= DesiredMusicVolume == 0f;
+                if (DesiredMusicVolume == 0f) _nestedStops++;
                 return;
             }
             if (_context is not { } context) return;
-            _nestedStopRequested = false;
+            _nestedStops = 0;
             _syncingAudio = true;
             try { ReconcileLoopingAudio(context, verifyResume); }
             finally { _syncingAudio = false; }
@@ -512,12 +504,15 @@ public sealed class MaxwellClientMod : IClientMod
 
             if (_activeAudioHandle is int handle)
             {
-                // A newly returned handle can still be inside another play's
-                // callback. Check it after publication if we change its gain.
-                bool confirm = recovering && !startedHere;
-                if (volume > 0f && (!confirm || CanKeepLoop(audio, handle)))
+                // A previous gain retry may have lost the loop. Recheck retained
+                // handles on state sync, even outside the resume window. A new
+                // handle may still be inside another play's publication callback.
+                int stopsBeforeQuery = _nestedStops;
+                if (volume > 0f && (startedHere || CanKeepLoop(audio, handle)))
                 {
-                    if (volume != DesiredMusicVolume) continue;
+                    // A mute and resume can invalidate even a positive query
+                    // without changing the final requested volume.
+                    if (stopsBeforeQuery != _nestedStops || volume != DesiredMusicVolume) continue;
                     if (verifyResume && pass == 0)
                     {
                         _resumeChecksLeft = resumeChecks - 1;
@@ -533,10 +528,11 @@ public sealed class MaxwellClientMod : IClientMod
 
                     // A gain callback may have recycled the handle or requested
                     // another gain. Keep checking ownership until the last write.
-                    recovering |= _nestedStopRequested;
-                    if (!recovering || startedHere || CanKeepLoop(audio, handle))
+                    recovering |= _nestedStops != 0;
+                    stopsBeforeQuery = _nestedStops;
+                    if (startedHere || CanKeepLoop(audio, handle))
                     {
-                        if (volume != DesiredMusicVolume) continue;
+                        if (stopsBeforeQuery != _nestedStops || volume != DesiredMusicVolume) continue;
                         if (recovering || startedHere) _resumeChecksLeft = ResumeCheckFrames;
                         break;
                     }
@@ -549,12 +545,12 @@ public sealed class MaxwellClientMod : IClientMod
 
             if (volume == 0f) break;
 
-            _nestedStopRequested = false;
+            _nestedStops = 0;
             if (!TryStartLoop(context, volume, recovering)) return;
             if (volume == DesiredMusicVolume)
             {
                 // A mute and resume during play can end even a same-gain loop.
-                if (_nestedStopRequested) _resumeChecksLeft = 1;
+                if (_nestedStops != 0) _resumeChecksLeft = 1;
                 break;
             }
             startedHere = true;
@@ -566,9 +562,10 @@ public sealed class MaxwellClientMod : IClientMod
     private bool TryStartLoop(IClientContext context, float volume, bool recovering)
     {
         var request = _lastState;
+        bool ShouldRetry() => recovering || _nestedStops != 0 || !ReferenceEquals(request, _lastState);
         int handle;
         try { handle = context.Game.Audio.PlaySoundFile(MaxwellProtocol.MusicOggPath, volume, loop: true); }
-        catch (Exception ex) when (recovering || !ReferenceEquals(request, _lastState))
+        catch (Exception ex) when (ShouldRetry())
         {
             context.Logger.Warn($"Could not start Maxwell audio. {ex.Message}");
             handle = 0;
@@ -577,8 +574,7 @@ public sealed class MaxwellClientMod : IClientMod
         if (handle <= 0)
         {
             // Preserve a replacement or a new request received while starting.
-            bool retry = recovering || !ReferenceEquals(request, _lastState);
-            _audioRetrySeconds = retry && DesiredMusicVolume > 0f ? AudioRetrySeconds : null;
+            _audioRetrySeconds = ShouldRetry() && DesiredMusicVolume > 0f ? AudioRetrySeconds : null;
             return false;
         }
 
@@ -592,9 +588,14 @@ public sealed class MaxwellClientMod : IClientMod
     private bool CanKeepLoop(IAudioService audio, int handle)
     {
         try { return IsOwnedLoopPlaying(audio, handle); }
-        // The follow-up check on a newly started loop is optional on old SDKs.
-        // A failed or nested stop requires positive confirmation before reuse.
-        catch (MissingMethodException) { return !_audioRetrySeconds.HasValue && !_nestedStopRequested; }
+        catch (MissingMethodException)
+        {
+            // Legacy playback status can detect an ended start, but cannot
+            // establish ownership after a failed or nested stop.
+            if (_audioRetrySeconds.HasValue || _nestedStops != 0) return false;
+            try { return audio.IsChannelPlaying(handle); }
+            catch (Exception) { return false; }
+        }
         catch (Exception) { return false; }
     }
 
