@@ -1309,6 +1309,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     private int _pendingWorkCount;
     private readonly ConcurrentDictionary<nint, GCHandle> _pendingWorkHandles = new();
     private readonly ConcurrentDictionary<(CallbackKind Kind, ulong Token), GCHandle> _pinnedCallbacks = new();
+    private readonly ConcurrentDictionary<string, ulong> _pendingGealUnregister = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<(CallbackKind Kind, nint Control), UiEventSlot> _uiEventSlots = new();
     private readonly ConcurrentDictionary<string, int> _localStats = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<uint, WorldObjectInfo> _clientObjects = new();
@@ -5673,8 +5674,14 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             return NoopDisposable.Instance;
         }
 
+        string trimmedName = name.Trim();
+        if (_pendingGealUnregister.TryRemove(trimmedName, out ulong pending))
+        {
+            EnsureOk(UnregisterGealBuiltin(trimmedName, pending), $"GealUnregisterBuiltin({trimmedName})");
+        }
+
         GCHandle gcHandle = GCHandle.Alloc(new GealBuiltinWrapper(this, hasReturnValue, handler));
-        byte[] nameUtf8 = ToNullTerminatedUtf8(name.Trim());
+        byte[] nameUtf8 = ToNullTerminatedUtf8(trimmedName);
         ulong nativeHandle = 0;
         NmStatus status;
         fixed (byte* pName = nameUtf8)
@@ -5695,21 +5702,31 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             EnsureOk(status, $"GealRegisterBuiltin({name})");
         }
 
-        var key = (CallbackKind.GealBuiltin, nativeHandle);
-        _pinnedCallbacks[key] = gcHandle;
+        _pinnedCallbacks[(CallbackKind.GealBuiltin, nativeHandle)] = gcHandle;
         ulong capturedHandle = nativeHandle;
-        return new ActionDisposable(() =>
-        {
-            if (_table->GealUnregisterBuiltin is not null)
-            {
-                _table->GealUnregisterBuiltin(capturedHandle);
-            }
+        return new ActionDisposable(() => UnregisterGealBuiltin(trimmedName, capturedHandle));
+    }
 
-            if (_pinnedCallbacks.TryRemove(key, out GCHandle h) && h.IsAllocated)
-            {
-                h.Free();
-            }
-        });
+    private NmStatus UnregisterGealBuiltin(string name, ulong handle)
+    {
+        var key = (CallbackKind.GealBuiltin, handle);
+        if (!_pinnedCallbacks.TryRemove(key, out GCHandle pin)) return NmStatus.Ok;
+
+        // Detach the mod immediately. Until the backend confirms removal the
+        // callback still needs a valid slot, but it must return ErrNotFound.
+        pin.Target = null;
+        NmStatus status = _table->GealUnregisterBuiltin is null
+            ? NmStatus.ErrNotSupportedOnPlatform
+            : _table->GealUnregisterBuiltin(handle);
+        if (status is NmStatus.Ok or NmStatus.ErrNotFound)
+        {
+            pin.Free();
+            return NmStatus.Ok;
+        }
+
+        _pinnedCallbacks[key] = pin;
+        _pendingGealUnregister[name] = handle;
+        return status;
     }
 
     /// <inheritdoc/>
