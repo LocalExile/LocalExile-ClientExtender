@@ -1637,11 +1637,13 @@ public sealed class AudioService : IAudioService
         public long Generation;
         public long BridgeToken;
         public bool HasPending;
+        public bool RepairPending;
         public bool Applying;
         public bool Stopped;
     }
 
     private const int Max2dVolumeRepairRetries = 3;
+    private const int MaxWritesPerVolumeDrain = 8;
 
     // A scope carries no reference to the mod or its load context. Ownership follows
     // each playback generation, including while a stop is in flight.
@@ -2621,6 +2623,19 @@ public sealed class AudioService : IAudioService
         return sync;
     }
 
+    // The channel already holds the newest base gain, including changes during the write.
+    private void DeferVolumeWriteLocked(int handle)
+    {
+        if (_spatialChannels.TryGetValue(handle, out var spatial))
+        {
+            _spatialChannels[handle] = spatial with { LastAppliedVolume = float.NaN };
+        }
+        else if (_activeChannels.TryGetValue(handle, out var active))
+        {
+            _activeChannels[handle] = active with { VolumeDirty = true, VolumeRetriesLeft = Max2dVolumeRepairRetries };
+        }
+    }
+
     private void FinishVolumeDrainLocked(int handle, ChannelVolumeSync sync)
     {
         sync.Applying = false;
@@ -2648,14 +2663,15 @@ public sealed class AudioService : IAudioService
     /// <see langword="true"/> (guarded by <c>!sync.Stopped &amp;&amp; ReferenceEquals(cur, sync)</c> so recycled handles are never overwritten).
     /// On failure or exception, <c>LastAppliedVolume</c> is invalidated to <see cref="float.NaN"/> so the next tick
     /// retries, the first exception is captured via <see cref="ExceptionDispatchInfo"/> (later exceptions
-    /// during the same drain are discarded), draining continues for any concurrently queued update, and
-    /// <c>firstError</c> is rethrown on the draining thread.
+    /// during the same drain are discarded), and <c>firstError</c> is rethrown on the draining thread.
+    /// A callback can keep queuing new gains. After a bounded number of writes the next
+    /// frame applies the latest requested gain using the existing repair path.
     /// </remarks>
     private void DrainChannelVolume(int channelHandle, ChannelVolumeSync sync)
     {
         AudioService service = this;
         ExceptionDispatchInfo? firstError = null;
-        while (true)
+        for (int writes = 0; ; writes++)
         {
             float vol;
             lock (_gate)
@@ -2664,18 +2680,20 @@ public sealed class AudioService : IAudioService
                 if (sync.Stopped ||
                     !service._volumeSync.TryGetValue(channelHandle, out cur) ||
                     !ReferenceEquals(cur, sync) ||
-                    !sync.HasPending)
+                    !sync.HasPending || writes >= MaxWritesPerVolumeDrain)
                 {
-                    FinishVolumeDrainLocked(channelHandle, sync);
                     if (!sync.Stopped && ReferenceEquals(cur, sync))
                     {
+                        if (sync.HasPending) service.DeferVolumeWriteLocked(channelHandle);
                         service._volumeSync.Remove(channelHandle);
                     }
+                    FinishVolumeDrainLocked(channelHandle, sync);
                     break;
                 }
 
                 vol = sync.DesiredVolume;
                 sync.HasPending = false;
+                sync.RepairPending = false;
             }
 
             float applied = float.NaN;
@@ -2728,6 +2746,13 @@ public sealed class AudioService : IAudioService
 
         _volumeSync.TryGetValue(channelHandle, out ChannelVolumeSync? cur);
         bool isCurrentSync = !sync.Stopped && ReferenceEquals(cur, sync);
+        // A successful write also satisfies an identical request made by its callback.
+        // A late tokenless write may have overwritten it and still needs a repair.
+        if (isCurrentSync && !sync.RepairPending && appliedOrNaN == sync.DesiredVolume)
+        {
+            sync.HasPending = false;
+        }
+
         if (_spatialChannels.TryGetValue(channelHandle, out SpatialChannelState? current))
         {
             if (isCurrentSync && current.Generation == sync.Generation)
@@ -2742,7 +2767,7 @@ public sealed class AudioService : IAudioService
                 _spatialChannels[channelHandle] = current with { LastAppliedVolume = float.NaN };
                 if (cur is not null && !ReferenceEquals(cur, sync) && cur.Applying)
                 {
-                    cur.HasPending = true;
+                    cur.HasPending = cur.RepairPending = true;
                     return null;
                 }
                 if (float.IsFinite(repairVol))
@@ -2780,7 +2805,7 @@ public sealed class AudioService : IAudioService
                 _activeChannels[channelHandle] = active2d with { VolumeDirty = true, VolumeRetriesLeft = Max2dVolumeRepairRetries };
                 if (cur is not null && !ReferenceEquals(cur, sync) && cur.Applying)
                 {
-                    cur.HasPending = true;
+                    cur.HasPending = cur.RepairPending = true;
                     return null;
                 }
                 if (float.IsFinite(active2d.DesiredVolume))
