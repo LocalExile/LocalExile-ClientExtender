@@ -1328,7 +1328,7 @@ public class UiControlNode : IUiControl
         }
     }
 
-    internal void InitializeCustomRecursive()
+    internal void InitializeCustomRecursive(UiControlRegistry registry)
     {
         OrderedDictionary<UiControlNode, ICustomUiControl>? controls = null;
         CollectManagedBehaviors(ref controls);
@@ -1336,22 +1336,28 @@ public class UiControlNode : IUiControl
 
         foreach (UiControlNode node in controls.Keys)
         {
-            node.EnsureManagedInitialized();
+            try { node.EnsureManagedInitialized(registry); }
+            catch { /* Leave the failed control inactive and initialize its siblings. */ }
         }
     }
 
-    internal bool EnsureManagedInitialized()
+    private bool IsManagedAttached(UiControlRegistry registry) =>
+        OwningWindow is { IsAttached: true } && registry.CanDispatch(this) &&
+        (CustomRegistry is null || CustomRegistry == registry || CustomRegistry.CanDispatch(this));
+
+    internal bool CanDispatchManaged(UiControlRegistry registry) =>
+        _managedInitialization == ManagedInitialization.Complete && IsManagedAttached(registry);
+
+    internal void EnsureManagedInitialized(UiControlRegistry registry)
     {
         if (_managedInitialization == ManagedInitialization.Pending &&
-            OwningWindow is { IsOpen: true } && DispatchableBehavior is { } behavior)
+            _customBehavior is { } behavior && IsManagedAttached(registry))
         {
             // A nested frame or a failed initializer must not tick a partially initialized control.
             _managedInitialization = ManagedInitialization.Started;
             behavior.OnInitialize(this);
             _managedInitialization = ManagedInitialization.Complete;
         }
-
-        return _managedInitialization == ManagedInitialization.Complete;
     }
 
     internal void DestroyCustomRecursive()
@@ -1884,6 +1890,27 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
 
     internal bool IsEmbeddedChildWindow { get; }
 
+    // Removing an embedded window or its host frame leaves the window open and
+    // its children's owner unchanged. Follow the current chain before each callback.
+    internal bool IsAttached
+    {
+        get
+        {
+            UiControlNode? node = this;
+            for (int depth = 0; node is not null && depth < 256; depth++, node = node.Parent)
+            {
+                if (node.IsDestroyed) return false;
+                if (node is UiWindowNode window)
+                {
+                    if (!window.IsOpen) return false;
+                    if (!window.IsEmbeddedChildWindow) return true;
+                }
+                if (node.Parent is null) return node.IsNativeStockControl;
+            }
+            return false;
+        }
+    }
+
     /// <summary>
     /// Runs before <see cref="UiControlNode.Destroy"/> touches native controls on this window or any of its children,
     /// which is also how Close, dynamic child Destroy, LIFO mod unload, and a replace by id end for windows under the HUD
@@ -1988,7 +2015,7 @@ public sealed class UiService : IUiService
     private readonly Dictionary<string, UiWindowNode> _windows = new(StringComparer.OrdinalIgnoreCase);
     // Windows created with CreateWindowInto under the InGameUI, with that InGameUI: the game frees them with it.
     private readonly Dictionary<UiWindowNode, nint> _inGameUiWindows = [];
-    // Windows mounted with CreateWindowInto and no id: not in _windows, tracked only so the ctl /ui route can reach them.
+    // Unnamed embedded windows need their own roots for frame callbacks, drawing and the ctl /ui route.
     // Strong on purpose: often nothing else roots a mounted panel (wrappers are not cached). Freed on Close/Destroy/unload.
     private readonly List<UiWindowNode> _unnamedEmbeddedWindows = [];
     private readonly HashSet<string> _compactSocketsOwners = new(StringComparer.OrdinalIgnoreCase);
@@ -2193,7 +2220,7 @@ public sealed class UiService : IUiService
             FinalizeReplacedWindow(replaced, resolvedId);
         }
 
-        window.InitializeCustomRecursive();
+        window.InitializeCustomRecursive(_controlRegistry);
         return window;
     }
 
@@ -2274,7 +2301,7 @@ public sealed class UiService : IUiService
             FinalizeReplacedWindow(replaced, resolvedId);
         }
 
-        window.InitializeCustomRecursive();
+        window.InitializeCustomRecursive(_controlRegistry);
         return window;
     }
 
@@ -2985,8 +3012,13 @@ public sealed class UiService : IUiService
             {
                 foreach (UiWindowNode win in _windows.Values)
                 {
-                    if (win.IsOpen) win.CollectManagedBehaviors(ref controls);
+                    if (win.IsAttached) win.CollectManagedBehaviors(ref controls);
                 }
+            }
+
+            foreach (UiWindowNode win in _unnamedEmbeddedWindows)
+            {
+                if (win.IsOpen && IsAttachedRoot(win)) win.CollectManagedBehaviors(ref controls);
             }
         }
 
@@ -2997,9 +3029,8 @@ public sealed class UiService : IUiService
                 try
                 {
                     // A node detached during initialization may have since been mounted again.
-                    if (node.EnsureManagedInitialized() && node.OwningWindow is { IsOpen: true } &&
-                        _controlRegistry.CanDispatch(node))
-                        behavior.OnFrame(deltaSeconds);
+                    node.EnsureManagedInitialized(_controlRegistry);
+                    if (node.CanDispatchManaged(_controlRegistry)) behavior.OnFrame(deltaSeconds);
                 }
                 catch { /* Continue with the other managed controls and parser instances. */ }
             }
@@ -3248,7 +3279,7 @@ public sealed class UiService : IUiService
             BindChildrenRecursive(window, window.NativeControlHandle, window);
         }
 
-        window.InitializeCustomRecursive();
+        window.InitializeCustomRecursive(_controlRegistry);
     }
 
     private void CloseInternal(UiWindowNode window)
