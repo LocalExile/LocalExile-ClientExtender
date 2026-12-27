@@ -295,16 +295,18 @@ public sealed unsafe partial class NativeShimBridge
         float maxDistance,
         bool loop)
     {
-        if (string.IsNullOrWhiteSpace(virtualOrDiskPath) || _table->AudioPlayOgg3d is null)
+        if (Volatile.Read(ref _disposed) || string.IsNullOrWhiteSpace(virtualOrDiskPath) ||
+            !float.IsFinite(volume) || _table->AudioPlayOgg3d is null)
         {
             return 0;
         }
 
         byte[] pathUtf8 = ToNullTerminatedUtf8(virtualOrDiskPath.Trim());
         int handle = 0;
+        float clamped = Math.Clamp(volume, 0f, 1f);
         fixed (byte* pPath = pathUtf8)
         {
-            if (_table->AudioPlayOgg3d(pPath, x, y, z, volume, minDistance, maxDistance, loop ? 1 : 0, &handle) == NmStatus.Ok)
+            if (_table->AudioPlayOgg3d(pPath, x, y, z, clamped, minDistance, maxDistance, loop ? 1 : 0, &handle) == NmStatus.Ok && handle > 0)
             {
                 return handle;
             }
@@ -315,7 +317,7 @@ public sealed unsafe partial class NativeShimBridge
 
     /// <inheritdoc/>
     public bool SetAudioChannel3d(int channelHandle, float x, float y, float z, float minDistance, float maxDistance) =>
-        channelHandle > 0 && _table->AudioSetChannel3d is not null &&
+        !Volatile.Read(ref _disposed) && channelHandle > 0 && _table->AudioSetChannel3d is not null &&
         _table->AudioSetChannel3d(channelHandle, x, y, z, minDistance, maxDistance) == NmStatus.Ok;
 
     /// <inheritdoc/>
@@ -323,7 +325,7 @@ public sealed unsafe partial class NativeShimBridge
         float posX, float posY, float posZ,
         float fwdX, float fwdY, float fwdZ,
         float upX, float upY, float upZ) =>
-        _table->AudioSetListener3d is not null &&
+        !Volatile.Read(ref _disposed) && _table->AudioSetListener3d is not null &&
         _table->AudioSetListener3d(posX, posY, posZ, fwdX, fwdY, fwdZ, upX, upY, upZ) == NmStatus.Ok;
 
     // ── Inventory, Stash & Deep Item Inspection (slots 179..184, 201..203) ─────────────────────

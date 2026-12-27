@@ -166,6 +166,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private string? _clipboardText;
     private int _gameThreadId;
     private ulong _nextHookHandle = 1;
+    private readonly Dictionary<int, long> _audioChannelTokens = [];
+    private long _nextAudioChannelToken = 1;
     private int _nextAudioChannel = 1;
     private uint _nextClientObjectId = 0x8000_0001u;
     private long _nextNativeUiHandle = 0x1000;
@@ -1427,9 +1429,14 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         PlayAudio(pathOrEvent, isFmodEvent, volume, loop: false);
 
     /// <inheritdoc/>
-    public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop)
+    public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop) =>
+        PlayAudioWithToken(pathOrEvent, isFmodEvent, volume, loop, out _);
+
+    /// <inheritdoc/>
+    public int PlayAudioWithToken(string pathOrEvent, bool isFmodEvent, float volume, bool loop, out long channelToken)
     {
-        if (FailPlayAudio)
+        channelToken = 0;
+        if (Volatile.Read(ref _disposed) || FailPlayAudio)
         {
             return 0;
         }
@@ -1437,37 +1444,134 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         lock (_gate)
         {
             int handle = _nextAudioChannel++;
+            long token = _nextAudioChannelToken++;
             _audioChannels[handle] = (pathOrEvent, isFmodEvent, volume, loop, true);
+            _audioChannelTokens[handle] = token;
+            _simAudio3d.Remove(handle);
+            channelToken = token;
             return handle;
         }
     }
 
     /// <inheritdoc/>
-    public void SetAudioVolume(int channelHandle, float volume)
+    public void SetAudioVolume(int channelHandle, float volume) =>
+        _ = TrySetAudioVolume(channelHandle, volume);
+
+    /// <inheritdoc/>
+    public bool TrySetAudioVolume(int channelHandle, float volume) =>
+        TrySetAudioVolume(channelHandle, volume, 0);
+
+    /// <inheritdoc/>
+    public bool TrySetAudioVolume(int channelHandle, float volume, long expectedToken)
     {
+        if (Volatile.Read(ref _disposed) || channelHandle <= 0)
+        {
+            return false;
+        }
+
         float clamped = Services.AudioService.ClampVolume(volume);
         OnBeforeSetAudioVolume?.Invoke(channelHandle, clamped);
+        if (OnTrySetAudioVolume is { } hook && !hook(channelHandle, clamped))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
-            if (_audioChannels.TryGetValue(channelHandle, out var entry))
+            if (_disposed || !_audioChannels.TryGetValue(channelHandle, out var entry) || !entry.Active ||
+                (expectedToken != 0 && _audioChannelTokens.GetValueOrDefault(channelHandle) != expectedToken))
             {
-                if (_simAudio3d.TryGetValue(channelHandle, out var s3d))
+                return false;
+            }
+
+            if (_simAudio3d.TryGetValue(channelHandle, out var s3d))
+            {
+                _simAudio3d[channelHandle] = s3d with { BaseVolume = clamped };
+                float effVol = ComputeSimulated3dAttenuationLocked(clamped, s3d.X, s3d.Y, s3d.Z, s3d.MinDist, s3d.MaxDist);
+                _audioChannels[channelHandle] = entry with { Volume = effVol };
+            }
+            else
+            {
+                _audioChannels[channelHandle] = entry with { Volume = clamped };
+            }
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SupportsAudioPlayingQuery => !Volatile.Read(ref _disposed);
+
+    /// <inheritdoc/>
+    public bool TryQueryAudioPlaying(int channelHandle, out bool isPlaying)
+    {
+        isPlaying = false;
+        if (Volatile.Read(ref _disposed))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            isPlaying = _audioChannels.TryGetValue(channelHandle, out var entry) && entry.Active;
+            return true;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool TryStopAudio(int channelHandle) => TryStopAudio(channelHandle, 0);
+
+    /// <inheritdoc/>
+    public bool TryStopAudio(int channelHandle, long expectedToken)
+    {
+        if (Volatile.Read(ref _disposed))
+        {
+            return false;
+        }
+
+        // Capture the current instance token BEFORE invoking OnBeforeStopAudio so even a repeated
+        // unowned stop (expectedToken == 0) cannot deactivate a handle recycled during the hook.
+        long tokenToStop = expectedToken;
+        if (tokenToStop == 0)
+        {
+            lock (_gate)
+            {
+                if (!_audioChannelTokens.TryGetValue(channelHandle, out tokenToStop))
                 {
-                    _simAudio3d[channelHandle] = s3d with { BaseVolume = clamped };
-                    float effVol = ComputeSimulated3dAttenuationLocked(clamped, s3d.X, s3d.Y, s3d.Z, s3d.MinDist, s3d.MaxDist);
-                    _audioChannels[channelHandle] = entry with { Volume = effVol };
-                }
-                else
-                {
-                    _audioChannels[channelHandle] = entry with { Volume = clamped };
+                    return true;
                 }
             }
         }
+
+        OnBeforeStopAudio?.Invoke(channelHandle);
+        lock (_gate)
+        {
+            if (tokenToStop != 0 &&
+                _audioChannelTokens.TryGetValue(channelHandle, out long currentToken) &&
+                currentToken != tokenToStop)
+            {
+                return true;
+            }
+
+            if (_audioChannels.TryGetValue(channelHandle, out var entry))
+            {
+                _audioChannels[channelHandle] = entry with { Active = false };
+            }
+
+            _simAudio3d.Remove(channelHandle);
+        }
+
+        return true;
     }
 
     /// <inheritdoc/>
     public bool IsAudioPlaying(int channelHandle)
     {
+        if (Volatile.Read(ref _disposed))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             return _audioChannels.TryGetValue(channelHandle, out var entry) && entry.Active;
@@ -1499,18 +1603,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public void StopAudio(int channelHandle)
-    {
-        lock (_gate)
-        {
-            if (_audioChannels.TryGetValue(channelHandle, out var entry))
-            {
-                _audioChannels[channelHandle] = entry with { Active = false };
-            }
-
-            _simAudio3d.Remove(channelHandle);
-        }
-    }
+    public void StopAudio(int channelHandle) => _ = TryStopAudio(channelHandle, 0);
 
     /// <inheritdoc/>
     public nint GetNativeUiRoot() => !EnableSimulatedNativeUi ? nint.Zero : SimulatedActiveUiRoot != nint.Zero ? SimulatedActiveUiRoot : _simulatedUiRootHandle;

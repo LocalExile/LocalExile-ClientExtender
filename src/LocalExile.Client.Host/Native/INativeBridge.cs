@@ -219,14 +219,89 @@ public interface INativeBridge : IDisposable
     int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop) =>
         PlayAudio(pathOrEvent, isFmodEvent, volume);
 
+    /// <summary>
+    /// Plays an audio event or <c>.ogg</c> file and atomically returns its channel handle and instance token.
+    /// Recycling bridges must issue increasing, nonzero tokens atomically with playback.
+    /// </summary>
+    int PlayAudioWithToken(string pathOrEvent, bool isFmodEvent, float volume, bool loop, out long channelToken)
+    {
+        int handle = PlayAudio(pathOrEvent, isFmodEvent, volume, loop);
+        channelToken = 0;
+        return handle;
+    }
+
     /// <summary>Updates linear volume (0.0 to 1.0) on an active audio channel.</summary>
     void SetAudioVolume(int channelHandle, float volume) { }
+
+    /// <summary>
+    /// Updates linear volume (0.0 to 1.0) on an active audio channel and returns whether the update was applied.
+    /// The default implementation provides best-effort compatibility for legacy bridges that only implement
+    /// <see cref="SetAudioVolume"/>.
+    /// </summary>
+    bool TrySetAudioVolume(int channelHandle, float volume)
+    {
+        SetAudioVolume(channelHandle, volume);
+        return true;
+    }
+
+    /// <summary>Applies volume only to the indicated playback instance on a recycling bridge.</summary>
+    bool TrySetAudioVolume(int channelHandle, float volume, long expectedToken) =>
+        expectedToken == 0 && TrySetAudioVolume(channelHandle, volume);
 
     /// <summary>Returns <c>true</c> if the audio channel is currently playing.</summary>
     bool IsAudioPlaying(int channelHandle) => false;
 
+    /// <summary>
+    /// Returns <c>true</c> when this bridge supports reliable playback-status queries via
+    /// <see cref="IsAudioPlaying"/> and <see cref="TryQueryAudioPlaying"/>. Legacy bridges that
+    /// do not implement the query default to <see langword="false"/> so callers do not treat
+    /// unsupported queries as channel completion.
+    /// </summary>
+    bool SupportsAudioPlayingQuery => false;
+
+    /// <summary>
+    /// Queries whether an audio channel is currently playing, distinguishing confirmed completion
+    /// (<c>return true, isPlaying == false</c>) from unsupported or failed queries (<c>return false</c>).
+    /// </summary>
+    bool TryQueryAudioPlaying(int channelHandle, out bool isPlaying)
+    {
+        if (!SupportsAudioPlayingQuery)
+        {
+            isPlaying = false;
+            return false;
+        }
+
+        isPlaying = IsAudioPlaying(channelHandle);
+        return true;
+    }
+
     /// <summary>Stops an audio channel.</summary>
     void StopAudio(int channelHandle);
+
+    /// <summary>
+    /// Stops an audio channel and returns whether the stop completed cleanly.
+    /// Default implementation forwards to <see cref="StopAudio"/> and assumes success for legacy bridges.
+    /// </summary>
+    bool TryStopAudio(int channelHandle)
+    {
+        StopAudio(channelHandle);
+        return true;
+    }
+
+    /// <summary>
+    /// Stops an audio channel only if it still matches <paramref name="expectedToken"/> (when non-zero).
+    /// Default implementation fails closed for nonzero tokens unless a bridge implements atomic
+    /// conditional stopping (preserving binary compatibility with legacy bridges).
+    /// </summary>
+    bool TryStopAudio(int channelHandle, long expectedToken)
+    {
+        if (expectedToken != 0)
+        {
+            return false;
+        }
+
+        return TryStopAudio(channelHandle);
+    }
 
     /// <summary>Returns the live native 3.29 UI root control pointer, or <c>0</c> if unavailable.</summary>
     nint GetNativeUiRoot() => nint.Zero;
@@ -852,8 +927,22 @@ public interface INativeBridge : IDisposable
     /// <summary>Plays a 3D world-positioned <c>.ogg</c> sound via native FMOD spatializer (SDK 1.6.0+).</summary>
     int PlayAudio3d(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop) => 0;
 
+    /// <summary>
+    /// Plays a native-3D spatial audio file and atomically returns its channel handle and instance token.
+    /// Recycling bridges must issue increasing, nonzero tokens atomically with playback.
+    /// </summary>
+    int PlayAudio3dWithToken(string virtualOrDiskPath, float x, float y, float z, float volume, float minDistance, float maxDistance, bool loop, out long channelToken)
+    {
+        int handle = PlayAudio3d(virtualOrDiskPath, x, y, z, volume, minDistance, maxDistance, loop);
+        channelToken = 0;
+        return handle;
+    }
+
     /// <summary>Updates the 3D world position and attenuation range of an active audio channel (SDK 1.6.0+).</summary>
     bool SetAudioChannel3d(int channelHandle, float x, float y, float z, float minDistance, float maxDistance) => false;
+
+    bool SetAudioChannel3dWithToken(int channelHandle, long expectedToken, float x, float y, float z, float minDistance, float maxDistance) =>
+        expectedToken == 0 && SetAudioChannel3d(channelHandle, x, y, z, minDistance, maxDistance);
 
     /// <summary>Updates the FMOD 3D listener position and orthogonal forward/up vectors (SDK 1.6.0+).</summary>
     bool SetAudioListener3d(float posX, float posY, float posZ, float fwdX, float fwdY, float fwdZ, float upX, float upY, float upZ) => false;
@@ -1240,7 +1329,8 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     private bool _filterNativeHooked;
     private bool _tooltipNativeHooked;
     private bool _affinityNativeHooked;
-    private int _nextAudioChannel = 1;
+    private long _audioSetVolumeFailures;
+    private long _lastAudioSetVolumeLogTickMs = -5000;
     private uint _nextClientObjectId = 0x8000_0001u;
     private ulong _managedFileOverlayToken;
     private bool _disposed;
@@ -2507,60 +2597,113 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume, bool loop)
     {
+        if (Volatile.Read(ref _disposed))
+        {
+            return 0;
+        }
+
         byte[] utf8 = ToNullTerminatedUtf8(pathOrEvent);
         fixed (byte* pPath = utf8)
         {
             int handle = 0;
             if (isFmodEvent && _table->AudioPlayEvent is not null)
             {
-                if (_table->AudioPlayEvent(pPath, volume, &handle) == NmStatus.Ok && handle > 0)
+                if (_table->AudioPlayEvent(pPath, Services.AudioService.ClampVolume(volume), &handle) == NmStatus.Ok && handle > 0)
                 {
                     return handle;
                 }
             }
             else if (!isFmodEvent && _table->AudioPlayOgg is not null)
             {
-                if (_table->AudioPlayOgg(pPath, volume, loop ? 1 : 0, &handle) == NmStatus.Ok && handle > 0)
+                if (_table->AudioPlayOgg(pPath, Services.AudioService.ClampVolume(volume), loop ? 1 : 0, &handle) == NmStatus.Ok && handle > 0)
                 {
                     return handle;
                 }
             }
         }
 
-        return Interlocked.Increment(ref _nextAudioChannel);
+        // Return 0 on failure so callers never receive a synthetic ID that collides with real native handles.
+        return 0;
     }
 
     /// <inheritdoc/>
-    public void SetAudioVolume(int channelHandle, float volume)
+    public void SetAudioVolume(int channelHandle, float volume) =>
+        _ = TrySetAudioVolume(channelHandle, volume);
+
+    /// <inheritdoc/>
+    public bool TrySetAudioVolume(int channelHandle, float volume)
     {
-        if (_table->AudioSetVolume is not null && channelHandle > 0)
+        if (Volatile.Read(ref _disposed) || _table->AudioSetVolume is null || channelHandle <= 0)
         {
-            _table->AudioSetVolume(channelHandle, Math.Clamp(volume, 0f, 1f));
+            return false;
         }
-    }
 
-    /// <inheritdoc/>
-    public bool IsAudioPlaying(int channelHandle)
-    {
-        if (_table->AudioIsPlaying is not null && channelHandle > 0)
+        float clamped = Services.AudioService.ClampVolume(volume);
+        NmStatus status = _table->AudioSetVolume(channelHandle, clamped);
+        if (status != NmStatus.Ok)
         {
-            int playing = 0;
-            if (_table->AudioIsPlaying(channelHandle, &playing) == NmStatus.Ok)
+            long fails = Interlocked.Increment(ref _audioSetVolumeFailures);
+            long nowMs = Environment.TickCount64;
+            long lastMs = Volatile.Read(ref _lastAudioSetVolumeLogTickMs);
+            if (nowMs - lastMs >= 5000 &&
+                Interlocked.CompareExchange(ref _lastAudioSetVolumeLogTickMs, nowMs, lastMs) == lastMs)
             {
-                return playing != 0;
+                Console.Error.WriteLine($"Native AudioSetVolume failed for channel {channelHandle} ({status}, failures={fails}).");
             }
+
+            return false;
         }
 
-        return false;
+        return true;
     }
 
     /// <inheritdoc/>
-    public void StopAudio(int channelHandle)
+    public bool IsAudioPlaying(int channelHandle) =>
+        TryQueryAudioPlaying(channelHandle, out bool playing) && playing;
+
+    /// <inheritdoc/>
+    public bool TryQueryAudioPlaying(int channelHandle, out bool isPlaying)
     {
-        if (_table->AudioStop is not null && channelHandle > 0)
+        isPlaying = false;
+        if (Volatile.Read(ref _disposed) || _table->AudioIsPlaying is null || channelHandle <= 0)
         {
-            _table->AudioStop(channelHandle);
+            return false;
         }
+
+        int playing = 0;
+        if (_table->AudioIsPlaying(channelHandle, &playing) != NmStatus.Ok)
+        {
+            return false;
+        }
+
+        isPlaying = playing != 0;
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool SupportsAudioPlayingQuery =>
+        !Volatile.Read(ref _disposed) && _table->AudioIsPlaying is not null;
+
+    /// <inheritdoc/>
+    public void StopAudio(int channelHandle) =>
+        _ = TryStopAudio(channelHandle);
+
+    /// <inheritdoc/>
+    public bool TryStopAudio(int channelHandle)
+    {
+        if (Volatile.Read(ref _disposed) || channelHandle <= 0 || _table->AudioStop is null)
+        {
+            return false;
+        }
+
+        NmStatus status = _table->AudioStop(channelHandle);
+        if (status != NmStatus.Ok)
+        {
+            Console.Error.WriteLine($"Native AudioStop failed for channel {channelHandle} ({status}).");
+            return false;
+        }
+
+        return true;
     }
 
     /// <inheritdoc/>
