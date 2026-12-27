@@ -50,7 +50,8 @@ public sealed class MaxwellClientMod : IClientMod
     private IUiWindow? _window;
     private MaxwellStateSync? _lastState;
     private int? _activeAudioHandle;
-    private float? _stopRetrySeconds;
+    private bool _startingLoop;
+    private float? _audioRetrySeconds;
     private float _currentYawDegrees;
     private float _hoverPhaseRadians;
     private float _currentFloatOffset;
@@ -230,12 +231,12 @@ public sealed class MaxwellClientMod : IClientMod
 
         _frameCount++;
         var state = _lastState;
-        if (_stopRetrySeconds is float remaining && state is not null)
+        if (_audioRetrySeconds is float remaining && state is not null)
         {
             if (remaining <= deltaSeconds)
                 SyncLoopingAudio(state);
             else
-                _stopRetrySeconds = remaining - deltaSeconds;
+                _audioRetrySeconds = remaining - deltaSeconds;
         }
 
         if (state is { IsSummoned: true })
@@ -388,6 +389,7 @@ public sealed class MaxwellClientMod : IClientMod
 
         _lastState = state;
         SyncLoopingAudio(state);
+        if (!ReferenceEquals(_lastState, state)) return;
 
         if (forceShowWindow || _window is { IsOpen: true })
         {
@@ -427,7 +429,7 @@ public sealed class MaxwellClientMod : IClientMod
         var state = _lastState;
         float spin = state?.SpinSpeedDegPerSec ?? MaxwellProtocol.DefaultSpinSpeedDegPerSec;
         float height = state is { IsSummoned: true } ? _currentFloatOffset : state?.FloatHeight ?? MaxwellProtocol.DefaultFloatHeight;
-        string music = _stopRetrySeconds.HasValue ? "Stopping"
+        string music = _audioRetrySeconds.HasValue ? (_activeAudioHandle.HasValue ? "Stopping" : "Restarting")
             : _activeAudioHandle.HasValue
                 ? string.Create(CultureInfo.InvariantCulture, $"Looping ({(int)MathF.Round((state?.MusicVolume ?? MaxwellProtocol.DefaultMusicVolume) * 100f)}%)")
                 : state is { MusicMuted: true } ? "Muted" : "Stopped";
@@ -452,44 +454,70 @@ public sealed class MaxwellClientMod : IClientMod
 
         lock (_audioGate)
         {
+            // A playback callback can deliver another state before we have a handle.
+            if (_startingLoop) return;
             var audio = context.Game.Audio;
-            if (_stopRetrySeconds.HasValue && _activeAudioHandle is int pending)
+            bool recovering = _audioRetrySeconds.HasValue;
+            if (_activeAudioHandle is int existingHandle)
             {
-                // A failed release can leave a stopped or recycled handle. If we
-                // cannot confirm our loop is playing, finish scoped cleanup first.
-                bool playing;
-                try { playing = IsOwnedLoopPlaying(audio, pending); }
-                catch (Exception) { playing = false; }
-                if (!playing)
+                // A failed stop can leave a recycled handle. The volume write can
+                // itself reenter playback, so confirm ownership on both sides.
+                bool resume = !recovering || ConfirmLoopPlayback(audio, existingHandle);
+                if (resume && ReferenceEquals(_lastState, state))
                 {
-                    StopMusicIfPlaying();
-                    if (_activeAudioHandle.HasValue) return;
+                    // Reapply on each state sync to recover exhausted frame retries.
+                    try { audio.SetChannelVolume(existingHandle, state.MusicVolume); }
+                    catch (Exception ex)
+                    {
+                        context.Logger.Warn($"Could not set Maxwell audio channel {existingHandle} volume. {ex.Message}");
+                    }
+
+                    if (!recovering) return;
+                    resume = ConfirmLoopPlayback(audio, existingHandle);
                 }
+
+                // A callback may have muted or disconnected us during recovery.
+                if (!ReferenceEquals(_lastState, state)) return;
+                if (resume)
+                {
+                    _audioRetrySeconds = null;
+                    return;
+                }
+
+                StopMusicIfPlaying();
+                if (_activeAudioHandle.HasValue || !ReferenceEquals(_lastState, state)) return;
             }
 
-            _stopRetrySeconds = null;
-            if (_activeAudioHandle is int existingHandle && existingHandle > 0)
+            // An unrelated play can prevent ownership confirmation. Keep the retry
+            // scheduled until the replacement starts or a newer state cancels it.
+            if (recovering) _audioRetrySeconds = 1f;
+            _startingLoop = true;
+            int handle;
+            try { handle = audio.PlaySoundFile(MaxwellProtocol.MusicOggPath, state.MusicVolume, loop: true); }
+            catch (Exception ex) when (recovering)
             {
-                // The setter cannot confirm delivery. Reapply on each state sync so
-                // a later message can recover after the host exhausts its frame retries.
-                try { audio.SetChannelVolume(existingHandle, state.MusicVolume); }
-                catch (Exception ex)
-                {
-                    context.Logger.Warn($"Could not set Maxwell audio channel {existingHandle} volume. {ex.Message}");
-                }
-
+                context.Logger.Warn($"Could not restart Maxwell audio. {ex.Message}");
                 return;
             }
+            finally { _startingLoop = false; }
 
-            int handle = audio.PlaySoundFile(MaxwellProtocol.MusicOggPath, state.MusicVolume, loop: true);
             if (handle > 0)
             {
+                _audioRetrySeconds = null;
                 _activeAudioHandle = handle;
                 if (_window is { IsOpen: true } window)
                     window.SetProperty("maxwell_audio_path", MaxwellProtocol.MusicOggPath);
                 context.Logger.Info($"Started looping Maxwell audio '{MaxwellProtocol.MusicOggPath}' (handle={handle}, volume={state.MusicVolume:0.00}).");
+                if (_lastState is { } latest && !ReferenceEquals(latest, state))
+                    SyncLoopingAudio(latest);
             }
         }
+    }
+
+    private static bool ConfirmLoopPlayback(IAudioService audio, int handle)
+    {
+        try { return IsOwnedLoopPlaying(audio, handle); }
+        catch (Exception) { return false; }
     }
 
     // Older SDK assemblies lack this member. Resolve it inside the caller's
@@ -503,7 +531,10 @@ public sealed class MaxwellClientMod : IClientMod
         lock (_audioGate)
         {
             if (_activeAudioHandle is not int handle || _context is not { } context)
+            {
+                _audioRetrySeconds = null;
                 return;
+            }
 
             var audio = context.Game.Audio;
             try
@@ -513,17 +544,17 @@ public sealed class MaxwellClientMod : IClientMod
             catch (Exception ex)
             {
                 // Keep the handle until cleanup succeeds or we resume playback.
-                if (!_stopRetrySeconds.HasValue)
+                if (!_audioRetrySeconds.HasValue)
                     context.Logger.Warn($"Could not stop Maxwell audio channel {handle}. Will retry. {ex.Message}");
 
-                _stopRetrySeconds = 1f;
+                _audioRetrySeconds = 1f;
                 try { audio.SetChannelVolume(handle, 0f); }
                 catch (Exception) { /* Still retry the stop if silencing also failed. */ }
                 return;
             }
 
             _activeAudioHandle = null;
-            _stopRetrySeconds = null;
+            _audioRetrySeconds = null;
             if (_window is { IsOpen: true } window)
                 window.SetProperty("maxwell_audio_path", string.Empty);
             context.Logger.Info($"Stopped Maxwell audio channel {handle}.");
