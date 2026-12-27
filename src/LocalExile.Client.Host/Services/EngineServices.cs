@@ -3428,7 +3428,7 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
 
     private readonly HashSet<EffectHandle> _activeEffects = [];
     private readonly Lock _effectsGate = new();
-    private bool _areaHooked;
+    private volatile bool _areaHooked;
 
     private void EnsureAreaCleanupHooked()
     {

@@ -40,6 +40,7 @@ namespace {
 
 #if defined(_WIN32)
 void arm_shader_diag_hook(uint64_t image_base, HookEngine& hooks, std::vector<nm_hook_handle_t>& handles);
+void reset_shader_diag_hook() noexcept;
 #endif
 
 // Encodes UTF-8 string into PoE 3.29 C->S 0x0015 chat wire format (spikes/agent.js#L234-L239).
@@ -1948,6 +1949,7 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     hooks_ = nullptr;
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;
+    (void)set_shader_diag_callback(nullptr, nullptr);
 
 #if defined(_WIN32)
     g_live_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
@@ -1963,6 +1965,7 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     g_stat_logged_misses.store(0, std::memory_order_relaxed);
     // Retained filesystem, UI and channel originals remain available to late callers.
     g_register_handler_group.store(nullptr, std::memory_order_release);
+    reset_shader_diag_hook();
     g_last_registered_pump.store(nullptr, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_pumps_mutex);
@@ -3863,6 +3866,14 @@ bool matches_shader_diag_wide(const wchar_t* msg, size_t len) noexcept {
     return false;
 }
 
+struct ShaderDiagGuard {
+    bool& flag;
+    explicit ShaderDiagGuard(bool& f) noexcept : flag(f) { flag = true; }
+    ~ShaderDiagGuard() noexcept { flag = false; }
+    ShaderDiagGuard(const ShaderDiagGuard&) = delete;
+    ShaderDiagGuard& operator=(const ShaderDiagGuard&) = delete;
+};
+
 void NM_CALL detour_log_write_message(
     uint32_t    category_hash,
     uint64_t    timestamp,
@@ -3873,22 +3884,31 @@ void NM_CALL detour_log_write_message(
     const void* msvc_wstring) {
     LogWriteMessageFn orig = g_orig_log_write_message.load();
     if (!g_in_shader_diag_detour && g_has_shader_diag_cb.load(std::memory_order_acquire) && msvc_wstring) {
-        g_in_shader_diag_detour = true;
-        if (is_ptr_readable(msvc_wstring, sizeof(MsvcWStringDiagView))) {
-            const auto* ws = static_cast<const MsvcWStringDiagView*>(msvc_wstring);
+        ShaderDiagGuard guard(g_in_shader_diag_detour);
+        struct ReadDiagCtx {
+            uint32_t    category_hash;
+            uint32_t    level;
+            const void* msvc_wstring;
+        } ctx{category_hash, level, msvc_wstring};
+        auto read_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<ReadDiagCtx*>(raw);
+            if (!ptr_readable_cached(c->msvc_wstring, sizeof(MsvcWStringDiagView))) return 0;
+            const auto* ws = static_cast<const MsvcWStringDiagView*>(c->msvc_wstring);
             const wchar_t* data = (ws->cap >= 8u) ? ws->ptr : ws->buf;
             const size_t len = static_cast<size_t>(ws->size);
-            if (data && len > 0u && len <= 16384u && is_ptr_readable(data, len * sizeof(wchar_t)) &&
-                matches_shader_diag_wide(data, len)) {
-                const int needed = WideCharToMultiByte(CP_UTF8, 0, data, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
-                if (needed > 0) {
-                    std::string utf8(static_cast<size_t>(needed), '\0');
-                    WideCharToMultiByte(CP_UTF8, 0, data, static_cast<int>(len), utf8.data(), needed, nullptr, nullptr);
-                    LiveEngineHooks::dispatch_shader_diag_message(category_hash, level, utf8.c_str());
-                }
-            }
-        }
-        g_in_shader_diag_detour = false;
+            if (!data || len == 0u || len > 16384u) return 0;
+            if (!ptr_readable_cached(data, len * sizeof(wchar_t))) return 0;
+            if (!matches_shader_diag_wide(data, len)) return 0;
+            const int needed = WideCharToMultiByte(CP_UTF8, 0, data, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
+            if (needed <= 0) return 0;
+            std::string utf8(static_cast<size_t>(needed), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, data, static_cast<int>(len), utf8.data(), needed, nullptr, nullptr);
+            LiveEngineHooks::dispatch_shader_diag_message(c->category_hash, c->level, utf8.c_str());
+            return 1;
+        };
+        int64_t rc = 0;
+        nm_exception_info_t ex{};
+        (void)invoke_guarded(read_fn, &ctx, &rc, &ex);
     }
     if (orig) {
         orig(category_hash, timestamp, thread_id, level, flag0, arg5, msvc_wstring);
@@ -3897,11 +3917,12 @@ void NM_CALL detour_log_write_message(
 
 void arm_shader_diag_hook(uint64_t image_base, HookEngine& hooks, std::vector<nm_hook_handle_t>& handles) {
     const uint64_t target = image_base + kRvaLogWriteMessage;
-    if (!is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(target)), 16)) {
+    if (!ptr_readable_cached(reinterpret_cast<const void*>(static_cast<uintptr_t>(target)), 16)) {
         logger_logf("INFO", "[FX] Log::WriteMessage hook skipped (unreadable @ +0x%llx)",
                     static_cast<unsigned long long>(kRvaLogWriteMessage));
         return;
     }
+    // Note: expected_bytes_hex intentionally nullptr until verified prologue bytes are captured on live 3.29.3d.
     nm_hook_handle_t h = NM_HOOK_INVALID;
     const nm_status_t st = hooks.install_inline(
         target,
@@ -3915,6 +3936,10 @@ void arm_shader_diag_hook(uint64_t image_base, HookEngine& hooks, std::vector<nm
     } else {
         logger_logf("INFO", "[FX] Log::WriteMessage shader/graph error capture hook skipped (status=%d)", static_cast<int>(st));
     }
+}
+
+void reset_shader_diag_hook() noexcept {
+    g_orig_log_write_message.reset();
 }
 #endif
 

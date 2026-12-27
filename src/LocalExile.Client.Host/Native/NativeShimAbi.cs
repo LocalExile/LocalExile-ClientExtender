@@ -4,11 +4,11 @@ using LocalExile.Client.Sdk.Addresses;
 namespace LocalExile.Client.Host.Native;
 
 /// <summary>
-/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.10.0).
+/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.11.0).
 /// </summary>
 public static class NativeShimConstants
 {
-    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (10 &lt;&lt; 8) | 0</c>.</summary>
+    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (11 &lt;&lt; 8) | 0</c>.</summary>
     public const uint AbiVersion = 0x00000B00u;
 
     /// <summary>Largest decompressed (and compressed) size <c>nm_files_oodle_decompress</c> accepts (<c>NM_OODLE_MAX_DECOMPRESSED_BYTES</c>).</summary>

@@ -98,15 +98,23 @@ public sealed class LiveEffectsRuntimeTests
         Assert.Equal(0f, defaultActor.AnimationPlaybackSpeed);
         Assert.Equal(0f, defaultActor.AnimationNormalizedProgress);
 
-        var timedActor = new ActorStateInfo(1, 10, 9, 0x02, 0, 100, 1, 0, 0, 0, 0, 0, 1, 0,
-            AnimationElapsedTime: 0.5f,
-            AnimationDuration: 2.0f,
-            AnimationPlaybackSpeed: 1.25f,
-            AnimationNormalizedProgress: 0.25f);
+        var timedActor = new ActorStateInfo(1, 10, 9, 0x02, 0, 100, 1, 0, 0, 0, 0, 0, 1, 0)
+        {
+            AnimationElapsedTime = 0.5f,
+            AnimationDuration = 2.0f,
+            AnimationPlaybackSpeed = 1.25f,
+            AnimationNormalizedProgress = 0.25f,
+        };
         Assert.Equal(0.5f, timedActor.AnimationElapsedTime);
         Assert.Equal(2.0f, timedActor.AnimationDuration);
         Assert.Equal(1.25f, timedActor.AnimationPlaybackSpeed);
         Assert.Equal(0.25f, timedActor.AnimationNormalizedProgress);
+
+        // Preserve SDK 1.9.0 binary ABI: primary constructor and Deconstruct must stay 14-parameter.
+        var ctors = typeof(ActorStateInfo).GetConstructors();
+        Assert.Contains(ctors, c => c.GetParameters().Length == 14);
+        var deconstructs = typeof(ActorStateInfo).GetMethods().Where(m => m.Name == "Deconstruct").ToArray();
+        Assert.Contains(deconstructs, m => m.GetParameters().Length == 14);
     }
 
     [Fact]

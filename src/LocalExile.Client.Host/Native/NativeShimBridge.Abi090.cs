@@ -1409,11 +1409,13 @@ public sealed unsafe partial class NativeShimBridge
             TargetGridY: s.CurrentTargetGridY,
             QueuedSkillId: s.QueuedSkillId,
             SkillCount: checked((int)s.SkillCount),
-            DeployedCount: checked((int)s.DeployedCount),
-            AnimationElapsedTime: s.AnimationElapsedTime,
-            AnimationDuration: s.AnimationDuration,
-            AnimationPlaybackSpeed: s.AnimationPlaybackSpeed,
-            AnimationNormalizedProgress: s.AnimationNormalizedProgress);
+            DeployedCount: checked((int)s.DeployedCount))
+        {
+            AnimationElapsedTime = s.AnimationElapsedTime,
+            AnimationDuration = s.AnimationDuration,
+            AnimationPlaybackSpeed = s.AnimationPlaybackSpeed,
+            AnimationNormalizedProgress = s.AnimationNormalizedProgress,
+        };
     }
 
     /// <inheritdoc/>

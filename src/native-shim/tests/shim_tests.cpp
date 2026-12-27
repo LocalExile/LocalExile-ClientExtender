@@ -14468,9 +14468,11 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     CHECK(cap.count == 0);
     LiveEngineHooks::dispatch_shader_diag_message(0x13cb2f72u, 1u, "Failed to create effect graph node \"MyMod_Node\"");
     CHECK(cap.count == 1 && cap.last_cat == 0x13cb2f72u && cap.last_lvl == 1u);
-    CHECK(hooks.set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+    hooks.reset(nullptr);
+    LiveEngineHooks::dispatch_shader_diag_message(0x13cb2f72u, 1u, "Failed to create effect graph node \"AfterReset\"");
+    CHECK(cap.count == 1);
 
-    // 5. Argument validation on ABI 0.11.0 C exports (synthetic build)
+    // 5. Argument validation & build-ID gating on ABI 0.11.0 C exports
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
     nm_effect_handle_t out_h = 123u;
     CHECK(nm_world_play_effect_ex(nullptr, nullptr, &out_h) == NM_ERR_INVALID_ARG);
@@ -14485,6 +14487,13 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     CHECK(nm_world_preload_effect("Metadata/Effects/Test.txt") == NM_ERR_INVALID_ARG);
     float bx = 0.0f, by = 0.0f, bz = 0.0f;
     CHECK(nm_world_get_bone_world_position(0u, "", &bx, &by, &bz) == NM_ERR_INVALID_ARG);
+    CHECK(nm_world_get_bone_world_position(0u, "head", &bx, &by, &bz) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_shutdown() == NM_OK);
+
+    // Non-3.29.3d build must never jump into hardcoded 3.29.3d RVAs.
+    CHECK(nm_initialize_for_build(NM_BUILD_3_29_3C_328126, 0x140000000ull, 0x10000u, nullptr) == NM_OK);
+    CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.ao", &bad_p, &out_h) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_world_preload_effect("Metadata/Effects/Test.ao") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(nm_world_get_bone_world_position(0u, "head", &bx, &by, &bz) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(nm_shutdown() == NM_OK);
 

@@ -1387,7 +1387,6 @@ constexpr uint64_t kRvaPositionedSetWorldXY        = 0x1e34540ull;
 constexpr uint64_t kRvaEffectResMgrGet             = 0x21d6540ull;
 constexpr uint64_t kRvaEffectResMgrGetOrLoad       = 0xd264c0ull;
 constexpr uint64_t kRvaGetAnimated                 = 0x013e1b0ull;
-constexpr uint64_t kRvaGetAnimatedRender           = 0x013e2f0ull;
 constexpr uint64_t kRvaGetClientAnimController     = 0x0cbd5f0ull;
 constexpr uint64_t kRvaSkeletonFindBoneByHash      = 0x291b360ull;
 constexpr uint64_t kRvaSkeletonGetBoneCount        = 0x133ac10ull;
@@ -1401,10 +1400,17 @@ constexpr size_t   kOffResHandleRefCount           = 0x3cu;
 constexpr float    kGridToWorldP5                  = 250.0f / 23.0f;
 
 struct EffectHandleSlot {
-    uint32_t generation = 1u;
+    uint32_t generation      = 1u;
+    uint64_t entity_ptr      = 0u;
+    uint32_t entity_id       = 0u;
+    float    base_bounds[3]  = {0.0f, 0.0f, 0.0f};
+    bool     has_base_bounds = false;
+    bool     active          = false;
+};
+
+struct EffectEntityRef {
     uint64_t entity_ptr = 0u;
     uint32_t entity_id  = 0u;
-    bool     active     = false;
 };
 
 std::mutex                    g_live_fx_mutex;
@@ -1415,7 +1421,10 @@ inline nm_effect_handle_t make_fx_handle(uint32_t slot, uint32_t gen) noexcept {
     return (static_cast<uint64_t>(gen) << 32) | static_cast<uint64_t>(slot);
 }
 
-nm_effect_handle_t alloc_fx_handle(uint64_t entity_ptr, uint32_t entity_id) {
+nm_effect_handle_t alloc_fx_handle(
+    uint64_t     entity_ptr,
+    uint32_t     entity_id,
+    const float* base_bounds = nullptr) {
     std::lock_guard<std::mutex> lock(g_live_fx_mutex);
     if (g_live_fx_slots.empty()) {
         g_live_fx_slots.emplace_back(); // reserve slot 0
@@ -1426,6 +1435,13 @@ nm_effect_handle_t alloc_fx_handle(uint64_t entity_ptr, uint32_t entity_id) {
             s.active = true;
             s.entity_ptr = entity_ptr;
             s.entity_id = entity_id;
+            if (base_bounds) {
+                std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
+                s.has_base_bounds = true;
+            } else {
+                std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
+                s.has_base_bounds = false;
+            }
             return make_fx_handle(static_cast<uint32_t>(i), s.generation);
         }
     }
@@ -1434,12 +1450,21 @@ nm_effect_handle_t alloc_fx_handle(uint64_t entity_ptr, uint32_t entity_id) {
     s.generation = 1u;
     s.entity_ptr = entity_ptr;
     s.entity_id = entity_id;
+    if (base_bounds) {
+        std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
+        s.has_base_bounds = true;
+    }
     s.active = true;
     g_live_fx_slots.push_back(s);
     return make_fx_handle(idx, s.generation);
 }
 
-bool lookup_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint32_t* out_entity_id) {
+bool lookup_fx_handle(
+    nm_effect_handle_t handle,
+    uint64_t*          out_entity_ptr,
+    uint32_t*          out_entity_id,
+    float*             out_base_bounds = nullptr,
+    bool*              out_has_base_bounds = nullptr) {
     if (handle == 0u) return false;
     const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
     const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
@@ -1450,8 +1475,27 @@ bool lookup_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint3
     if (!s.active || s.generation != gen) return false;
     if (out_entity_ptr) *out_entity_ptr = s.entity_ptr;
     if (out_entity_id) *out_entity_id = s.entity_id;
+    if (out_base_bounds && s.has_base_bounds) {
+        std::memcpy(out_base_bounds, s.base_bounds, sizeof(s.base_bounds));
+    }
+    if (out_has_base_bounds) *out_has_base_bounds = s.has_base_bounds;
     return true;
 }
+
+#if defined(_WIN32)
+void store_fx_base_bounds(nm_effect_handle_t handle, const float bounds[3]) {
+    if (handle == 0u || !bounds) return;
+    const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+    const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
+    if (idx == 0u) return;
+    std::lock_guard<std::mutex> lock(g_live_fx_mutex);
+    if (idx >= g_live_fx_slots.size()) return;
+    auto& s = g_live_fx_slots[idx];
+    if (!s.active || s.generation != gen || s.has_base_bounds) return;
+    std::memcpy(s.base_bounds, bounds, sizeof(s.base_bounds));
+    s.has_base_bounds = true;
+}
+#endif
 
 bool release_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint32_t* out_entity_id) {
     if (handle == 0u) return false;
@@ -1467,13 +1511,33 @@ bool release_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint
     s.active = false;
     s.entity_ptr = 0u;
     s.entity_id = 0u;
+    std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
+    s.has_base_bounds = false;
     s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
     return true;
 }
 
 #if defined(_WIN32)
-void destroy_effect_entity_unguarded(uint64_t base, uint64_t entity_ptr) {
-    if (base == 0u || entity_ptr == 0u) return;
+bool is_live_effect_entity_unguarded(
+    nm_build_id_t bid,
+    uint64_t      base,
+    uint64_t      entity_ptr,
+    uint32_t      entity_id) {
+    if (bid != NM_BUILD_3_29_3D_328228 || base == 0u || entity_ptr == 0u || entity_id == 0u) {
+        return false;
+    }
+    void* world = resolve_client_world_unguarded(bid, base);
+    if (!world) return false;
+    void* live = resolve_entity_unguarded(bid, world, entity_id);
+    return live != nullptr && static_cast<uint64_t>(reinterpret_cast<uintptr_t>(live)) == entity_ptr;
+}
+
+void destroy_effect_entity_unguarded(
+    nm_build_id_t bid,
+    uint64_t      base,
+    uint64_t      entity_ptr,
+    uint32_t      entity_id) {
+    if (!is_live_effect_entity_unguarded(bid, base, entity_ptr, entity_id)) return;
     auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(entity_ptr));
     if (!ptr_readable_p5(ent, 0x90u)) return;
     uint32_t flags = 0u;
@@ -1487,7 +1551,7 @@ void destroy_effect_entity_unguarded(uint64_t base, uint64_t entity_ptr) {
 void release_res_handle_ref(uint64_t handle_ptr) {
     if (handle_ptr == 0u) return;
     auto* h = reinterpret_cast<volatile LONG*>(static_cast<uintptr_t>(handle_ptr + kOffResHandleRefCount));
-    if (!ptr_readable_p5(const_cast<const LONG*>(h), sizeof(LONG))) return;
+    if (!ptr_writable(const_cast<const LONG*>(h), sizeof(LONG))) return;
     InterlockedDecrement(h);
 }
 #endif
@@ -1553,17 +1617,21 @@ size_t Phase5Services::active_effect_handle_count_for_tests() const {
 }
 
 void Phase5Services::clear_effect_handles() {
-    std::vector<uint64_t> to_destroy;
+    std::vector<EffectEntityRef> to_destroy;
     std::vector<uint64_t> to_release_res;
     {
         std::lock_guard<std::mutex> lock(g_live_fx_mutex);
         for (size_t i = 1u; i < g_live_fx_slots.size(); ++i) {
             auto& s = g_live_fx_slots[i];
             if (s.active) {
-                if (s.entity_ptr != 0u) to_destroy.push_back(s.entity_ptr);
+                if (s.entity_ptr != 0u && s.entity_id != 0u) {
+                    to_destroy.push_back(EffectEntityRef{s.entity_ptr, s.entity_id});
+                }
                 s.active = false;
                 s.entity_ptr = 0u;
                 s.entity_id = 0u;
+                std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
+                s.has_base_bounds = false;
                 s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
             }
         }
@@ -1571,25 +1639,34 @@ void Phase5Services::clear_effect_handles() {
     }
 
 #if defined(_WIN32)
-    if (build_id_ != NM_BUILD_SYNTHETIC && build_id_ != NM_BUILD_UNKNOWN && image_base_ != 0u) {
-        struct CleanupCtx {
-            uint64_t               base;
-            std::vector<uint64_t>* ents;
-            std::vector<uint64_t>* res;
-        } ctx{image_base_, &to_destroy, &to_release_res};
-        auto cleanup_fn = [](void* raw) -> int64_t {
-            auto* c = static_cast<CleanupCtx*>(raw);
-            for (uint64_t ent : *c->ents) {
-                destroy_effect_entity_unguarded(c->base, ent);
-            }
-            for (uint64_t rh : *c->res) {
-                release_res_handle_ref(rh);
-            }
+    if (build_id_ == NM_BUILD_3_29_3D_328228 && image_base_ != 0u) {
+        struct DestroyOneCtx {
+            nm_build_id_t bid;
+            uint64_t      base;
+            uint64_t      ent_ptr;
+            uint32_t      ent_id;
+        };
+        auto destroy_one_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<DestroyOneCtx*>(raw);
+            destroy_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id);
             return 0;
         };
-        int64_t rc = 0;
-        nm_exception_info_t ex{};
-        (void)invoke_guarded(cleanup_fn, &ctx, &rc, &ex);
+        for (const EffectEntityRef& ref : to_destroy) {
+            DestroyOneCtx ctx{build_id_, image_base_, ref.entity_ptr, ref.entity_id};
+            int64_t rc = 0;
+            nm_exception_info_t ex{};
+            (void)invoke_guarded(destroy_one_fn, &ctx, &rc, &ex);
+        }
+
+        auto release_one_fn = [](void* raw) -> int64_t {
+            release_res_handle_ref(*static_cast<const uint64_t*>(raw));
+            return 0;
+        };
+        for (uint64_t rh : to_release_res) {
+            int64_t rc = 0;
+            nm_exception_info_t ex{};
+            (void)invoke_guarded(release_one_fn, &rh, &rc, &ex);
+        }
     }
 #else
     (void)to_destroy;
@@ -1623,7 +1700,7 @@ nm_status_t Phase5Services::world_play_effect_ex(
     }
 
 #if defined(_WIN32)
-    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
+    if (build_id_ != NM_BUILD_3_29_3D_328228 || image_base_ == 0u) {
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
 
@@ -1662,11 +1739,14 @@ nm_status_t Phase5Services::world_play_effect_ex(
         bool           in_overlay;
         uint64_t       spawned_ptr = 0u;
         uint32_t       spawned_id = 0u;
+        float          base_bounds[3] = {0.0f, 0.0f, 0.0f};
+        bool           has_base_bounds = false;
         nm_status_t    status = NM_ERR_GAME_EXCEPTION;
     } ctx{
         build_id_, image_base_, use_world_point, placement->entity_id,
         target_wx, target_wy, target_wz, placement->rotation_rad, eff_scale,
-        eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), in_overlay, 0u, 0u, NM_ERR_GAME_EXCEPTION,
+        eff_w.c_str(), static_cast<uint64_t>(eff_w.size()), in_overlay, 0u, 0u,
+        {0.0f, 0.0f, 0.0f}, false, NM_ERR_GAME_EXCEPTION,
     };
 
     auto run_fn = [](void* raw) -> int64_t {
@@ -1773,19 +1853,22 @@ nm_status_t Phase5Services::world_play_effect_ex(
                         using SetXYFn = void(NM_CALL*)(void*, const float*);
                         reinterpret_cast<SetXYFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, xy);
                         const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
-                        std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->wz, sizeof(float));
+                        if (ptr_writable(static_cast<uint8_t*>(pos) + wz_off, sizeof(float))) {
+                            std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->wz, sizeof(float));
+                        }
                     }
                     if (c->rot != 0.0f) {
                         using SetRotFn = void(NM_CALL*)(void*, float);
                         reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetRotation))(pos, c->rot);
                     }
-                    if (c->scale != 1.0f) {
-                        void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", spawned);
-                        const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0xA8u);
-                        if (render && ptr_readable_p5(render, bounds_off + 3u * sizeof(float))) {
-                            float b[3]{};
-                            std::memcpy(b, static_cast<uint8_t*>(render) + bounds_off, sizeof(b));
-                            for (float& v : b) v *= c->scale;
+                    void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", spawned);
+                    const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0x12Cu);
+                    if (render && ptr_readable_p5(static_cast<uint8_t*>(render) + bounds_off, 3u * sizeof(float))) {
+                        std::memcpy(c->base_bounds, static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds));
+                        c->has_base_bounds = true;
+                        if (c->scale != 1.0f &&
+                            ptr_writable(static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
+                            float b[3]{c->base_bounds[0] * c->scale, c->base_bounds[1] * c->scale, c->base_bounds[2] * c->scale};
                             std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
                         }
                     }
@@ -1810,7 +1893,7 @@ nm_status_t Phase5Services::world_play_effect_ex(
     if (ctx.status != NM_OK) return ctx.status;
     if (ctx.spawned_ptr == 0u) return NM_ERR_NOT_FOUND;
 
-    *out_handle = alloc_fx_handle(ctx.spawned_ptr, ctx.spawned_id);
+    *out_handle = alloc_fx_handle(ctx.spawned_ptr, ctx.spawned_id, ctx.has_base_bounds ? ctx.base_bounds : nullptr);
     return NM_OK;
 #else
     (void)kRvaSpawnEffectEntity;
@@ -1830,12 +1913,15 @@ nm_status_t Phase5Services::world_effect_set_transform(
         return NM_ERR_INVALID_ARG;
     }
     uint64_t entity_ptr = 0u;
-    if (!lookup_fx_handle(handle, &entity_ptr, nullptr)) {
+    uint32_t entity_id = 0u;
+    float base_bounds[3]{0.0f, 0.0f, 0.0f};
+    bool has_base_bounds = false;
+    if (!lookup_fx_handle(handle, &entity_ptr, &entity_id, base_bounds, &has_base_bounds)) {
         return NM_ERR_NOT_FOUND;
     }
 
 #if defined(_WIN32)
-    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
+    if (build_id_ != NM_BUILD_3_29_3D_328228 || image_base_ == 0u) {
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
     const float eff_scale = (scale > 0.0f) ? scale : 1.0f;
@@ -1843,12 +1929,22 @@ nm_status_t Phase5Services::world_effect_set_transform(
         nm_build_id_t bid;
         uint64_t      base;
         uint64_t      ent_ptr;
+        uint32_t      ent_id;
         float         x, y, z, rot, scale;
+        float         base_bounds[3];
+        bool          has_base_bounds;
+        bool          captured_base_bounds;
         nm_status_t   status = NM_ERR_NOT_FOUND;
-    } ctx{build_id_, image_base_, entity_ptr, x, y, z, rotation_rad, eff_scale, NM_ERR_NOT_FOUND};
+    } ctx{
+        build_id_, image_base_, entity_ptr, entity_id, x, y, z, rotation_rad, eff_scale,
+        {base_bounds[0], base_bounds[1], base_bounds[2]}, has_base_bounds, false, NM_ERR_NOT_FOUND,
+    };
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<TransformCtx*>(raw);
+        if (!is_live_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id)) {
+            return -1;
+        }
         auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(c->ent_ptr));
         if (!ptr_readable_p5(ent, 0xA0u)) return -1;
         void* pos = nullptr;
@@ -1861,17 +1957,22 @@ nm_status_t Phase5Services::world_effect_set_transform(
         using SetRotFn = void(NM_CALL*)(void*, float);
         reinterpret_cast<SetXYFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetWorldXY))(pos, xy);
         const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
-        std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->z, sizeof(float));
+        if (ptr_writable(static_cast<uint8_t*>(pos) + wz_off, sizeof(float))) {
+            std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->z, sizeof(float));
+        }
         reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetRotation))(pos, c->rot);
 
-        // Scale on Render bounds is defensively guarded; live runtime probe should verify GPU particle propagation.
-        if (c->scale != 1.0f) {
-            void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", ent);
-            const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0xA8u);
-            if (render && ptr_readable_p5(render, bounds_off + 3u * sizeof(float))) {
-                float b[3]{};
-                std::memcpy(b, static_cast<uint8_t*>(render) + bounds_off, sizeof(b));
-                for (float& v : b) v *= c->scale;
+        // Apply absolute scale relative to captured baseline bounds so repeated calls do not compound.
+        void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", ent);
+        const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0x12Cu);
+        if (render && ptr_readable_p5(static_cast<uint8_t*>(render) + bounds_off, 3u * sizeof(float))) {
+            if (!c->has_base_bounds) {
+                std::memcpy(c->base_bounds, static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds));
+                c->has_base_bounds = true;
+                c->captured_base_bounds = true;
+            }
+            if (ptr_writable(static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
+                float b[3]{c->base_bounds[0] * c->scale, c->base_bounds[1] * c->scale, c->base_bounds[2] * c->scale};
                 std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
             }
         }
@@ -1882,6 +1983,13 @@ nm_status_t Phase5Services::world_effect_set_transform(
     int64_t rc = 0;
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st == NM_OK && rc == -1) {
+        (void)release_fx_handle(handle, nullptr, nullptr);
+        return NM_ERR_NOT_FOUND;
+    }
+    if (st == NM_OK && ctx.captured_base_bounds) {
+        store_fx_base_bounds(handle, ctx.base_bounds);
+    }
     return (st == NM_OK) ? ctx.status : st;
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
@@ -1902,7 +2010,7 @@ nm_status_t Phase5Services::world_effect_set_param(
     if (!lookup_fx_handle(handle, nullptr, nullptr)) {
         return NM_ERR_NOT_FOUND;
     }
-    // Live .fxgraph custom_parameter material CB pointer chain requires runtime probe (see effect-handle-re.md §2.4).
+    // Live .fxgraph custom_parameter material CB pointer chain requires a runtime probe.
     // Fail cleanly with NM_ERR_NOT_SUPPORTED_ON_PLATFORM so callers can detect unavailability without crashing.
     logger_logf("DEBUG", "[FX] SetParameter('%s', %.3f, %.3f, %.3f, %.3f) deferred: material CB chain pending runtime probe",
                 name_utf8, x, y, z, w);
@@ -1914,28 +2022,31 @@ nm_status_t Phase5Services::world_effect_stop(
     uint8_t            let_particles_finish) {
     if (handle == 0u) return NM_ERR_INVALID_ARG;
     uint64_t entity_ptr = 0u;
-    if (!release_fx_handle(handle, &entity_ptr, nullptr)) {
+    uint32_t entity_id = 0u;
+    if (!release_fx_handle(handle, &entity_ptr, &entity_id)) {
         return NM_ERR_NOT_FOUND;
     }
 
 #if defined(_WIN32)
-    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
-        return NM_OK; // Handle cleanly untracked in synthetic/test mode
+    if (build_id_ != NM_BUILD_3_29_3D_328228 || image_base_ == 0u) {
+        return NM_OK; // Handle cleanly untracked on non-3.29.3d / synthetic builds
     }
     if (let_particles_finish != 0u) {
-        // Soft-stop emitter drain flag needs a runtime probe (see effect-handle-re.md §2.3);
+        // Soft-stop emitter drain flag needs a runtime probe;
         // untrack the handle safely so it does not double-destroy on cleanup.
         logger_logf("DEBUG", "[FX] Stop(handle=0x%llx, letParticlesFinish=1): untracked (soft-drain pending runtime probe)",
                     static_cast<unsigned long long>(handle));
         return NM_OK;
     }
     struct StopCtx {
-        uint64_t base;
-        uint64_t ent_ptr;
-    } ctx{image_base_, entity_ptr};
+        nm_build_id_t bid;
+        uint64_t      base;
+        uint64_t      ent_ptr;
+        uint32_t      ent_id;
+    } ctx{build_id_, image_base_, entity_ptr, entity_id};
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<StopCtx*>(raw);
-        destroy_effect_entity_unguarded(c->base, c->ent_ptr);
+        destroy_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id);
         return 0;
     };
     int64_t rc = 0;
@@ -1956,7 +2067,7 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
     }
 
 #if defined(_WIN32)
-    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
+    if (build_id_ != NM_BUILD_3_29_3D_328228 || image_base_ == 0u) {
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
     const std::wstring eff_w = utf8_to_wide_p5(normalized.c_str());
@@ -2012,7 +2123,7 @@ nm_status_t Phase5Services::world_get_bone_world_position(
     *out_z = 0.0f;
 
 #if defined(_WIN32)
-    if (build_id_ == NM_BUILD_SYNTHETIC || build_id_ == NM_BUILD_UNKNOWN || image_base_ == 0u) {
+    if (build_id_ != NM_BUILD_3_29_3D_328228 || image_base_ == 0u) {
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
     const uint32_t bone_hash = hash_bone_name_murmur2(bone_name_utf8, std::strlen(bone_name_utf8));
@@ -2035,7 +2146,6 @@ nm_status_t Phase5Services::world_get_bone_world_position(
         using GetCompFn = void*(NM_CALL*)(void*);
         auto get_animated = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(c->base + kRvaGetAnimated));
         auto get_client_anim = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(c->base + kRvaGetClientAnimController));
-        auto get_anim_render = reinterpret_cast<GetCompFn>(static_cast<uintptr_t>(c->base + kRvaGetAnimatedRender));
 
         void* anim_ent = ent;
         void* animated = get_animated(ent);
@@ -2045,7 +2155,6 @@ nm_status_t Phase5Services::world_get_bone_world_position(
         }
         void* ctrl = get_client_anim(anim_ent);
         if (!ctrl && anim_ent != ent) {
-            anim_ent = ent;
             ctrl = get_client_anim(ent);
         }
         if (!ctrl || !ptr_readable_p5(ctrl, kOffClientAnimCtrlSkeleton + sizeof(void*))) {
@@ -2056,14 +2165,6 @@ nm_status_t Phase5Services::world_get_bone_world_position(
         if (!read_mem_p5(ctrl, kOffClientAnimCtrlSkeleton, skeleton) || !skeleton) {
             c->status = NM_ERR_NOT_FOUND;
             return -4;
-        }
-        void* render = get_anim_render(anim_ent);
-        if (!render && anim_ent != ent) {
-            render = get_anim_render(ent);
-        }
-        if (!render) {
-            c->status = NM_ERR_NOT_FOUND;
-            return -5;
         }
 
         using FindBoneFn = int32_t(NM_CALL*)(void*, uint32_t);
@@ -2081,7 +2182,7 @@ nm_status_t Phase5Services::world_get_bone_world_position(
             return -7;
         }
 
-        float out_vec[3]{0.0f, 0.0f, 0.0f};
+        alignas(16) float out_vec[4]{0.0f, 0.0f, 0.0f, 0.0f};
         reinterpret_cast<BoneWorldPosFn>(static_cast<uintptr_t>(c->base + kRvaGetBoneWorldPosition))(ctrl, out_vec, static_cast<uint32_t>(bone_idx));
         if (!std::isfinite(out_vec[0]) || !std::isfinite(out_vec[1]) || !std::isfinite(out_vec[2])) {
             c->status = NM_ERR_NOT_FOUND;

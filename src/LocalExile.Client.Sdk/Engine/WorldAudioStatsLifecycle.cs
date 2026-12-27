@@ -564,7 +564,7 @@ public sealed record EntityLifePoolsSnapshot(
     bool CorpseUsable,
     bool PreventCorpseSinking);
 
-/// <summary>Opaque generation-tagged handle to a live spawned effect entity (SDK 1.10.0+).</summary>
+/// <summary>Opaque generation-tagged handle to a live spawned effect entity (SDK 1.9.0+).</summary>
 public readonly record struct EffectHandle(ulong Value)
 {
     /// <summary>Invalid sentinel handle.</summary>
@@ -574,7 +574,7 @@ public readonly record struct EffectHandle(ulong Value)
     public bool IsValid => Value != 0;
 }
 
-/// <summary>Placement descriptor for <see cref="IWorldService.PlayEffect(string, EffectPlacement)"/> (SDK 1.10.0+).</summary>
+/// <summary>Placement descriptor for <see cref="IWorldService.PlayEffect(string, EffectPlacement)"/> (SDK 1.9.0+).</summary>
 public readonly record struct EffectPlacement(
     WorldPosition3D? WorldPosition = null,
     uint? EntityId = null,

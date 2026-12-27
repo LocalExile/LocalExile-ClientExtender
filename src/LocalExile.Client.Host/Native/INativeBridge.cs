@@ -4462,6 +4462,8 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     }
 
     private static Action<uint, uint, string>? s_shaderDiagCallback;
+    private Action<uint, uint, string>? _instanceShaderDiagCallback;
+    private bool _shaderDiagHooked;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnNativeShaderDiagCallback(uint categoryHash, uint level, byte* messageUtf8, void* userData)
@@ -4481,7 +4483,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     public EffectHandle PlayEffect(string effectPath, EffectPlacement placement)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(effectPath);
-        if (_table->WorldPlayEffectEx is null)
+        if (Volatile.Read(ref _disposed) || _table->WorldPlayEffectEx is null)
         {
             return EffectHandle.Invalid;
         }
@@ -4514,7 +4516,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public bool SetEffectTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
     {
-        if (!effect.IsValid || _table->WorldEffectSetTransform is null)
+        if (Volatile.Read(ref _disposed) || !effect.IsValid || _table->WorldEffectSetTransform is null)
         {
             return false;
         }
@@ -4525,7 +4527,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public bool SetEffectParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
     {
-        if (!effect.IsValid || string.IsNullOrWhiteSpace(name) || _table->WorldEffectSetParam is null)
+        if (Volatile.Read(ref _disposed) || !effect.IsValid || string.IsNullOrWhiteSpace(name) || _table->WorldEffectSetParam is null)
         {
             return false;
         }
@@ -4540,7 +4542,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public void StopEffect(EffectHandle effect, bool letParticlesFinish = true)
     {
-        if (!effect.IsValid || _table->WorldEffectStop is null)
+        if (Volatile.Read(ref _disposed) || !effect.IsValid || _table->WorldEffectStop is null)
         {
             return;
         }
@@ -4551,7 +4553,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public bool PreloadEffect(string effectPath)
     {
-        if (string.IsNullOrWhiteSpace(effectPath) || _table->WorldPreloadEffect is null)
+        if (Volatile.Read(ref _disposed) || string.IsNullOrWhiteSpace(effectPath) || _table->WorldPreloadEffect is null)
         {
             return false;
         }
@@ -4566,20 +4568,43 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public void SetShaderDiagCallback(Action<uint, uint, string>? callback)
     {
-        Volatile.Write(ref s_shaderDiagCallback, callback);
-        if (_table->SetShaderDiagCallback is null)
+        if (Volatile.Read(ref _disposed))
         {
             return;
         }
 
-        _ = _table->SetShaderDiagCallback(callback is null ? null : &OnNativeShaderDiagCallback, null);
+        lock (_phase1Gate)
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
+
+            Action<uint, uint, string>? prev = _instanceShaderDiagCallback;
+            _instanceShaderDiagCallback = callback;
+            if (callback is not null)
+            {
+                Volatile.Write(ref s_shaderDiagCallback, callback);
+                _shaderDiagHooked = true;
+            }
+            else if (prev is not null)
+            {
+                Interlocked.CompareExchange(ref s_shaderDiagCallback, null, prev);
+                _shaderDiagHooked = false;
+            }
+
+            if (_table->SetShaderDiagCallback is not null)
+            {
+                _ = _table->SetShaderDiagCallback(callback is null ? null : &OnNativeShaderDiagCallback, null);
+            }
+        }
     }
 
     /// <inheritdoc/>
     public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
     {
         position = default;
-        if (string.IsNullOrWhiteSpace(boneName) || _table->WorldGetBoneWorldPosition is null)
+        if (Volatile.Read(ref _disposed) || string.IsNullOrWhiteSpace(boneName) || _table->WorldGetBoneWorldPosition is null)
         {
             return false;
         }
@@ -6357,6 +6382,20 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             {
                 _table->AffinitySetRouterCallback(null, null);
                 _affinityNativeHooked = false;
+            }
+
+            if (_shaderDiagHooked || _instanceShaderDiagCallback is not null)
+            {
+                if (_instanceShaderDiagCallback is not null)
+                {
+                    Interlocked.CompareExchange(ref s_shaderDiagCallback, null, _instanceShaderDiagCallback);
+                    _instanceShaderDiagCallback = null;
+                }
+                if (_shaderDiagHooked && _table->SetShaderDiagCallback is not null)
+                {
+                    _ = _table->SetShaderDiagCallback(null, null);
+                }
+                _shaderDiagHooked = false;
             }
 
             DisposeAbi090Locked();
