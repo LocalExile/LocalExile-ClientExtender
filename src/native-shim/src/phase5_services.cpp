@@ -120,7 +120,7 @@ std::wstring utf8_to_wide_p5(const char* s) {
     return w;
 }
 
-void* acquire_effect_ot_handle_unguarded(nm_build_id_t bid, uint64_t base) {
+void* acquire_effect_ot_handle_unguarded(nm_build_id_t bid, uint64_t base, bool permanent = false) {
     const uint64_t fn_rm_inst = sym_addr_p5(bid, base, "world.resource_mgr_instance");
     const uint64_t fn_rm_get  = sym_addr_p5(bid, base, "world.resource_mgr_get_ot");
     if (fn_rm_inst == 0u || fn_rm_get == 0u) return nullptr;
@@ -128,15 +128,54 @@ void* acquire_effect_ot_handle_unguarded(nm_build_id_t bid, uint64_t base) {
     using RmGetOtFn = void*(NM_CALL*)(void*, const WStringViewP5*, const WStringViewP5*);
     void* rm = reinterpret_cast<RmInstFn>(static_cast<uintptr_t>(fn_rm_inst))();
     if (!rm) return nullptr;
-    // Matches EffectTask::ctor (0x208ef6b..0x208f29e): client uses Metadata/Effects/Effect.
-    static constexpr wchar_t kEffectOt[] = L"Metadata/Effects/Effect";
-    WStringViewP5 wsv{kEffectOt, (sizeof(kEffectOt) / sizeof(wchar_t)) - 1u};
-    void* ot_handle = reinterpret_cast<RmGetOtFn>(static_cast<uintptr_t>(fn_rm_get))(rm, &wsv, &wsv);
+    // Matches EffectTask::ctor (0x208e210): "normal" -> Metadata/Effects/Effect,
+    // "permanent" -> Metadata/Effects/PermanentEffect.
+    static constexpr wchar_t kEffectOt[]          = L"Metadata/Effects/Effect";
+    static constexpr wchar_t kPermanentEffectOt[] = L"Metadata/Effects/PermanentEffect";
+    void* ot_handle = nullptr;
+    if (permanent) {
+        WStringViewP5 wsv_perm{kPermanentEffectOt, (sizeof(kPermanentEffectOt) / sizeof(wchar_t)) - 1u};
+        ot_handle = reinterpret_cast<RmGetOtFn>(static_cast<uintptr_t>(fn_rm_get))(rm, &wsv_perm, &wsv_perm);
+    }
+    if (!ot_handle) {
+        WStringViewP5 wsv{kEffectOt, (sizeof(kEffectOt) / sizeof(wchar_t)) - 1u};
+        ot_handle = reinterpret_cast<RmGetOtFn>(static_cast<uintptr_t>(fn_rm_get))(rm, &wsv, &wsv);
+    }
     if (!ot_handle) return nullptr;
     auto* rc_ptr = reinterpret_cast<volatile LONG*>(static_cast<uint8_t*>(ot_handle) + 0x3cu);
     if (!ptr_writable(const_cast<const LONG*>(rc_ptr), sizeof(LONG))) return nullptr;
     InterlockedIncrement(rc_ptr);
     return ot_handle;
+}
+
+// Initialize EffectTask payload (offset +0x08..+0xA8) to match EffectTask::ctor (0x208e210) defaults:
+// literal GealLocation/GealFloat fields (dirty=1, expr=-1), scale, rotation, anim_id=-1 (default), speed=1.0f.
+void init_effect_task_payload_defaults(uint8_t* payload, float scale, float rotation_rad) noexcept {
+    struct GealFloatRaw {
+        uint8_t dirty;
+        uint8_t pad[3];
+        int32_t expr;
+        float   value;
+    };
+    static_assert(sizeof(GealFloatRaw) == 12u, "GealFloatRaw must be 12 bytes");
+
+    payload[0x04u] = 1u;
+    const int32_t no_expr = -1;
+    std::memcpy(payload + 0x08u, &no_expr, sizeof(no_expr));
+
+    const GealFloatRaw zero_f{1u, {}, -1, 0.0f};
+    const GealFloatRaw scale_f{1u, {}, -1, (scale > 0.0f) ? scale : 1.0f};
+    const GealFloatRaw rot_f{1u, {}, -1, rotation_rad};
+    const GealFloatRaw speed_f{1u, {}, -1, 1.0f};
+    const int32_t default_anim_id = -1;
+
+    std::memcpy(payload + 0x14u, &zero_f, sizeof(zero_f));
+    std::memcpy(payload + 0x20u, &zero_f, sizeof(zero_f));
+    std::memcpy(payload + 0x68u, &scale_f, sizeof(scale_f));
+    std::memcpy(payload + 0x74u, &zero_f, sizeof(zero_f));
+    std::memcpy(payload + 0x80u, &rot_f, sizeof(rot_f));
+    std::memcpy(payload + 0x8Cu, &default_anim_id, sizeof(default_anim_id));
+    std::memcpy(payload + 0x90u, &speed_f, sizeof(speed_f));
 }
 
 void* resolve_client_world_unguarded(nm_build_id_t bid, uint64_t base) {
@@ -984,6 +1023,7 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
             alignas(16) EffectTaskRaw task{};
             std::memset(&task, 0, sizeof(task));
             task.vtable = vt_addr;
+            init_effect_task_payload_defaults(task.payload, 1.0f, 0.0f);
             std::memcpy(task.payload + 0x60u, &effect_ot, sizeof(effect_ot)); // task + 0x68
             auto* path_ws = reinterpret_cast<MsvcWStringRaw*>(task.payload + 0x40u); // task + 0x48
             path_ws->cap = 7u;
@@ -1441,6 +1481,8 @@ constexpr uint64_t kRvaGetBoneWorldPosition        = 0x2920490ull;
 constexpr size_t   kOffEntityFlags                 = 0x8cu;
 constexpr uint32_t kEntityFlagPendingDelete        = 0x01u;
 constexpr uint32_t kEntityFlagCannotBeDelete       = 0x10u;
+constexpr size_t   kOffPositionedScaleFlags        = 0x1e6u;
+constexpr size_t   kOffPositionedScale             = 0x2b0u;
 constexpr size_t   kOffEntityMgrDeferredBegin      = 0xe8u;
 constexpr size_t   kOffEntityMgrDeferredEnd        = 0xf0u;
 constexpr size_t   kMaxDeferredEntitiesScan        = 4096u;
@@ -1463,22 +1505,17 @@ bool is_live_effect_entity_unguarded(
     nm_build_id_t bid,
     uint64_t      base,
     uint64_t      entity_ptr,
-    uint32_t      entity_id,
-    const char**  out_reason = nullptr) {
-    auto fail = [&](const char* r) {
-        if (out_reason) *out_reason = r;
-        return false;
-    };
+    uint32_t      entity_id) {
     if (bid != NM_BUILD_3_29_3D_328228 || base == 0u || entity_ptr == 0u || entity_id == 0u) {
-        return fail("invalid_arg");
+        return false;
     }
     void* world = resolve_client_world_unguarded(bid, base);
-    if (!world) return fail("world_null");
+    if (!world) return false;
 
     void* live = resolve_entity_unguarded(bid, world, entity_id);
     if (live != nullptr) {
         if (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(live)) != entity_ptr) {
-            return fail("ptr_mismatch");
+            return false;
         }
     } else {
         // When EntityManager+0x104 == 0, world.create_client_object (0x1ec49e7) pushes new
@@ -1489,7 +1526,7 @@ bool is_live_effect_entity_unguarded(
         if (!read_mem_p5(em, kOffEntityMgrDeferredBegin, begin) ||
             !read_mem_p5(em, kOffEntityMgrDeferredEnd, end) ||
             begin == 0u || end <= begin) {
-            return fail("not_in_maps");
+            return false;
         }
         const size_t byte_len = static_cast<size_t>(end - begin);
         const size_t count = (byte_len / sizeof(void*)) < kMaxDeferredEntitiesScan
@@ -1509,18 +1546,17 @@ bool is_live_effect_entity_unguarded(
                 break;
             }
         }
-        if (!found) return fail("not_in_maps_or_deferred");
+        if (!found) return false;
     }
 
     auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(entity_ptr));
     uint32_t flags = 0u;
     if (!read_mem_p5(ent, kOffEntityFlags, flags)) {
-        return fail("flags_unreadable");
+        return false;
     }
     if ((flags & kEntityFlagPendingDelete) != 0u) {
-        return fail("pending_delete");
+        return false;
     }
-    if (out_reason) *out_reason = "ok";
     return true;
 }
 
@@ -1921,9 +1957,10 @@ nm_status_t Phase5Services::world_play_effect_ex(
         }
 
         // EffectTask::RunBody forwards task+0x68 (tag=2) to SpawnEffectEntity -> GetObjectTypeFromVariant.
-        // Leaving it null causes SpawnEffectEntity to fail with "invalid object handle" and return null.
+        // Use Metadata/Effects/PermanentEffect for handle-tracked effects so they remain live until Stop()
+        // or area leave instead of auto-expiring on short/non-looping animations.
         // refcount is incremented here and released symmetrically by EffectTask::vtbl[4] (0x20f2390).
-        void* effect_ot = acquire_effect_ot_handle_unguarded(c->bid, c->base);
+        void* effect_ot = acquire_effect_ot_handle_unguarded(c->bid, c->base, /*permanent=*/true);
         if (!effect_ot) {
             c->status = NM_ERR_NOT_FOUND;
             return -4;
@@ -1937,6 +1974,7 @@ nm_status_t Phase5Services::world_play_effect_ex(
         alignas(16) EffectTaskRaw task{};
         std::memset(&task, 0, sizeof(task));
         task.vtable = vt_addr;
+        init_effect_task_payload_defaults(task.payload, c->scale, c->rot);
         std::memcpy(task.payload + 0x60u, &effect_ot, sizeof(effect_ot)); // task + 0x68
 
         if (c->use_world_point) {
@@ -2033,11 +2071,6 @@ nm_status_t Phase5Services::world_play_effect_ex(
     if (ctx.spawned_ptr == 0u) return NM_ERR_NOT_FOUND;
 
     *out_handle = alloc_fx_handle(ctx.spawned_ptr, ctx.spawned_id, ctx.has_base_bounds ? ctx.base_bounds : nullptr);
-    logger_logf("INFO", "[FX] Spawned handle=0x%llx ptr=0x%llx id=0x%x path='%s'",
-                static_cast<unsigned long long>(*out_handle),
-                static_cast<unsigned long long>(ctx.spawned_ptr),
-                ctx.spawned_id,
-                normalized.c_str());
     return NM_OK;
 #else
     (void)kRvaSpawnEffectEntity;
@@ -2078,16 +2111,15 @@ nm_status_t Phase5Services::world_effect_set_transform(
         float         base_bounds[3];
         bool          has_base_bounds;
         bool          captured_base_bounds;
-        const char*   live_reason;
         nm_status_t   status = NM_ERR_NOT_FOUND;
     } ctx{
         build_id_, image_base_, entity_ptr, entity_id, x, y, z, rotation_rad, eff_scale,
-        {base_bounds[0], base_bounds[1], base_bounds[2]}, has_base_bounds, false, "unknown", NM_ERR_NOT_FOUND,
+        {base_bounds[0], base_bounds[1], base_bounds[2]}, has_base_bounds, false, NM_ERR_NOT_FOUND,
     };
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<TransformCtx*>(raw);
-        if (!is_live_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id, &c->live_reason)) {
+        if (!is_live_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id)) {
             return -1;
         }
         auto* ent = reinterpret_cast<void*>(static_cast<uintptr_t>(c->ent_ptr));
@@ -2108,6 +2140,12 @@ nm_status_t Phase5Services::world_effect_set_transform(
         const size_t wz_off = off_or_p5(c->bid, "components.positioned.world_z", 0x2B4u);
         if (ptr_writable(static_cast<uint8_t*>(pos) + wz_off, sizeof(float))) {
             std::memcpy(static_cast<uint8_t*>(pos) + wz_off, &c->z, sizeof(float));
+        }
+        uint8_t scale_flags = 0u;
+        if (read_mem_p5(pos, kOffPositionedScaleFlags, scale_flags) &&
+            (scale_flags & 0x04u) == 0u &&
+            ptr_writable(static_cast<uint8_t*>(pos) + kOffPositionedScale, sizeof(float))) {
+            std::memcpy(static_cast<uint8_t*>(pos) + kOffPositionedScale, &c->scale, sizeof(float));
         }
         reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(c->base + kRvaPositionedSetRotation))(pos, c->rot);
 
@@ -2133,11 +2171,6 @@ nm_status_t Phase5Services::world_effect_set_transform(
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
     if (st == NM_OK && rc == -1) {
-        logger_logf("INFO", "[FX] SetTransform rejected handle=0x%llx ptr=0x%llx id=0x%x reason=%s",
-                    static_cast<unsigned long long>(handle),
-                    static_cast<unsigned long long>(entity_ptr),
-                    entity_id,
-                    ctx.live_reason ? ctx.live_reason : "unknown");
         (void)release_fx_handle(handle, nullptr, nullptr);
         return NM_ERR_NOT_FOUND;
     }
