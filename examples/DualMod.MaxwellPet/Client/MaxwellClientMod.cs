@@ -472,8 +472,18 @@ public sealed class MaxwellClientMod : IClientMod
             {
                 if (MathF.Abs(_activeAudioVolume - state.MusicVolume) > 0.005f)
                 {
-                    audio.SetChannelVolume(existingHandle, state.MusicVolume);
-                    _activeAudioVolume = state.MusicVolume;
+                    try
+                    {
+                        audio.SetChannelVolume(existingHandle, state.MusicVolume);
+                        _activeAudioVolume = state.MusicVolume;
+                    }
+                    catch (Exception ex)
+                    {
+                        // The host retries the gain on subsequent frames. Let the panel
+                        // reflect the new state and allow a later sync to reapply it.
+                        _activeAudioVolume = -1f;
+                        context.Logger.Warn($"Could not set Maxwell audio channel {existingHandle} volume. {ex.Message}");
+                    }
                 }
 
                 return;
