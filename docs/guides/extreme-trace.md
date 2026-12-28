@@ -1,0 +1,93 @@
+# Extreme Trace Flight Recorder
+
+**Extreme Trace** is an opt-in, low-overhead native flight recorder built into `LocalExile.ClientHost.dll`. It captures frame timings, hook events, and privacy-filtered UI input into lock-free per-producer SPSC rings and writes newline-delimited JSON (`.ndjson`) either continuously to disk or in **ShadowPlay RAM ring mode** with `F9` manual dumps and automatic crash dumps.
+
+---
+
+## Opt-In Configuration
+
+Extreme Trace is **disabled by default**. When `LECE_TRACE` is unset or empty, no trace state, SPSC rings, RAM ring, or writer thread are allocated, and hot paths execute a single relaxed atomic load.
+
+| Environment Variable | Default | Description |
+|---|---|---|
+| `LECE_TRACE` | *(unset)* | Comma- or space-separated channel list: `input`, `frame`, `hooks`, `ui`, `net`, or `all` (`1`). |
+| `LECE_TRACE_OUT` | `<trace_dir>/lece-trace-<pid>.ndjson` | Explicit output `.ndjson` path. In ring mode without `LECE_TRACE_OUT`, dumps write to `<trace_dir>/lece-trace-dump-YYYYMMDD-HHMMSS.ndjson`. |
+| `LECE_TRACE_RING_SEC` | `0` | `0` streams directly to disk. `1..3600` enables ShadowPlay RAM ring mode retaining the last `N` seconds in memory (capped at `64 MiB`). |
+| `LECE_TRACE_MOVE_PX` | `8` | Manhattan-distance pixel threshold for coalescing `mouse_move` events (`0..1024`). Pending cursor position is always flushed immediately before mouse button events. |
+| `LECE_TRACE_DUMP_VK` | `0x78` (`VK_F9`) | Virtual-key code (decimal or `0x` hex) for manual ShadowPlay ring dumps. `0` disables the hotkey. |
+
+`<trace_dir>` resolves to the parent directory of `LECE_LOG_PATH` / `NATIVEMODS_LOG_PATH` if set, or the directory containing `LocalExile.ClientHost.dll`.
+
+### Quick Examples
+
+```powershell
+# ShadowPlay mode: keep the last 60 seconds in RAM (<= 64 MiB), press F9 to dump
+$env:LECE_TRACE = "all"
+$env:LECE_TRACE_RING_SEC = "60"
+
+# Continuous file streaming for frame + hook diagnostics
+$env:LECE_TRACE = "frame,hooks"
+$env:LECE_TRACE_OUT = "C:\temp\poe-trace.ndjson"
+```
+
+---
+
+## Memory Footprint & Architecture
+
+- **Disabled (`LECE_TRACE` unset):** `0 B` allocated; no background thread.
+- **Enabled:**
+  - 3 fixed-capacity wait-free SPSC producer rings (`UiInput`, `RenderPresent`, `SimHooks`), `16,384` `TraceSlot` entries each, merged in QPC timestamp order by a single background writer thread.
+  - **ShadowPlay RAM ring (`LECE_TRACE_RING_SEC > 0`):** bounded to **`64 MiB`** (`ring_max_bytes = 64 * 1024 * 1024`) and age-evicted by `LECE_TRACE_RING_SEC`.
+- **Hot-path safety:** emitters perform zero heap allocations, zero mutexes, and zero disk I/O.
+
+---
+
+## `F9` Manual Dump & Local Chat Confirmation
+
+In ShadowPlay ring mode (`LECE_TRACE_RING_SEC > 0`), pressing **`F9`** (or `LECE_TRACE_DUMP_VK`, provided it does not collide with the overlay toggle or snapshot keys):
+
+1. Sets a non-blocking dump flag consumed by the writer thread.
+2. Writes the `meta` header and all buffered RAM ring events to `LECE_TRACE_OUT` or `<trace_dir>/lece-trace-dump-YYYYMMDD-HHMMSS.ndjson`.
+3. Queues a local chat confirmation printed on the game UI thread via `nm_chat_add_local`:
+   `Trace dumped: <filename> (<N> events)` (or `Trace dump failed: cannot open <filename>`).
+
+---
+
+## Crash-Safe Auto-Dump
+
+`exception_wall.cpp` registers a top-level `SetUnhandledExceptionFilter` handler (`TraceUnhandledExceptionFilter`) that runs **only** when a genuine fatal Win32 exception (NTSTATUS Error severity, excluding C++/CoreCLR/debugger/informational exceptions) escapes all VEH, SEH, `DetourCtx`, and managed handlers:
+
+- Runs **at most once per process** (`crash_dumped` atomic exchange).
+- Performs **zero heap allocations** and uses **non-blocking `try_lock` / `atomic_flag`** so it cannot deadlock if the writer thread was interrupted while holding a lock.
+- Writes `meta`, buffered RAM ring lines, any pending SPSC producer slots, and a trailing `{"type":"crash","code":"0x...","addr":"0x..."}` record to:
+  - `<LECE_TRACE_OUT>.crash.ndjson` when `LECE_TRACE_OUT` is set, or
+  - `<trace_dir>/lece_trace_crash_<pid>.ndjson` otherwise.
+
+---
+
+## Input Privacy
+
+The `input` channel is hardened to prevent leaking typed text or passwords:
+
+- `WM_CHAR` (and related character/IME messages) are **never recorded**.
+- `WM_KEYDOWN` / `WM_KEYUP` / `WM_SYSKEYDOWN` / `WM_SYSKEYUP` use a strict allowlist of non-printable hotkeys, navigation keys, and modifiers (`F1`–`F24`, `Esc`, `Tab`, `Enter`, `Insert`, `Delete`, `Home`, `End`, `PgUp`/`PgDn`, arrows, `PrintScreen`, `Pause`, lock keys, `Shift`/`Ctrl`/`Alt`/`Win`/`Apps`).
+- Letters (`A`–`Z`), digits (`0`–`9`), `Space`, `Backspace`, numpad keys, OEM punctuation, and `VK_PACKET` are dropped before entering the SPSC ring.
+
+---
+
+## Trace Format (`.ndjson`) & Viewing
+
+Output files are **UTF-8 NDJSON** (one JSON object per line, sorted by monotonic `qpc` ticks):
+
+- **`meta` (first line):** `v`, `pid`, `qpc_start`, `qpc_freq`, `utc`, `tz_offset_min`, `channels`, `mode` (`"file"` or `"ring"`), `ring_sec`, `dump_vk`.
+- **`frame`:** `qpc`, `t_ms`, `sf` (sim frame), `pf` (present frame), `src` (`"sim"` or `"present"`), `api` (`"dx12"` / `"vulkan"` for present), `dt_ms`, `hitch` (`dt_ms >= 50.0`), `dropped`. Emitted every 60 frames (heartbeat) or on hitches.
+- **`input`:** `qpc`, `t_ms`, `sf`, `pf`, `tid`, `ev` (`mouse_move`, `mouse_down`, `mouse_up`, `mouse_wheel`, `mouse_hwheel`, `key_down`, `key_up`, `focus_lost`, `focus_gained`), plus event-specific fields (`x`, `y`, `btn`, `delta`, `vk`, `scan`, `rep`, `overlay_want`).
+- **`hook`:** `qpc`, `t_ms`, `sf`, `pf`, `tid`, `cat`, `id`, `result`, `detail` (emitted via `LECE_TRACE_EVENT`).
+- **`crash` (auto-dump trailer):** `code`, `addr`.
+
+Because every line is valid JSON, traces can be inspected directly with `jq`, Python, or PowerShell:
+
+```bash
+# List hitches and crash markers
+jq 'select(.type == "crash" or (.type == "frame" and .hitch == true))' lece_trace_crash_*.ndjson
+```

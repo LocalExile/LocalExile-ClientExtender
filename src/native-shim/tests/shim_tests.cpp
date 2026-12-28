@@ -9,6 +9,7 @@
 #include "passive_tree_patch.hpp"
 #include <map>
 #include "exception_wall.hpp"
+#include "extreme_trace.hpp"
 #include "readable_cache.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
@@ -14809,6 +14810,292 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     return 0;
 }
 
+int test_extreme_trace() {
+    using namespace nativemods::trace;
+    namespace fs = std::filesystem;
+
+    // 1. Disabled mode & channel parsing.
+    CHECK(parse_channels("") == 0u);
+    CHECK(parse_channels(nullptr) == 0u);
+    CHECK(parse_channels("input,frame,hooks") == (kChInput | kChFrame | kChHooks));
+    CHECK(parse_channels("all") == kChAll);
+    CHECK(parse_channels("ui, net") == (kChUi | kChNet));
+    CHECK(!enabled(kChInput));
+    CHECK(dump_vk() == 0u);
+    CHECK(output_path().empty());
+    CHECK(total_dropped() == 0u);
+    CHECK(current_present_frame() == 0u);
+
+    // 2. SPSC ring wrap-around, overflow, and dropped counter.
+    {
+        SpscRing<uint64_t, 8> ring; // usable capacity = 7
+        for (uint64_t i = 0; i < 7; ++i) {
+            CHECK(ring.try_push(i));
+        }
+        CHECK(ring.dropped() == 0u);
+        CHECK(!ring.try_push(99));
+        CHECK(!ring.try_push(100));
+        CHECK(ring.dropped() == 2u);
+
+        uint64_t v = 0;
+        for (uint64_t i = 0; i < 4; ++i) {
+            CHECK(ring.try_pop(v));
+            CHECK(v == i);
+        }
+        // Wrap around.
+        for (uint64_t i = 10; i < 14; ++i) {
+            CHECK(ring.try_push(i));
+        }
+        CHECK(ring.dropped() == 2u);
+        std::vector<uint64_t> got;
+        while (ring.try_pop(v)) got.push_back(v);
+        const std::vector<uint64_t> expected = {4, 5, 6, 10, 11, 12, 13};
+        CHECK(got == expected);
+        CHECK(ring.empty());
+    }
+
+    // 3. Cursor delta filter + flush immediately before button event.
+    {
+        CursorDeltaFilter f;
+        f.reset(8);
+        CHECK(f.on_move(100, 100));   // first move always emits
+        CHECK(!f.on_move(103, 102));  // manhattan = 5 < 8
+        CHECK(!f.on_move(104, 103));  // manhattan = 7 < 8
+        CHECK(f.on_move(104, 104));   // manhattan = 8 >= 8
+        CHECK(!f.on_move(106, 105));  // manhattan = 3 < 8
+        int32_t fx = 0, fy = 0;
+        CHECK(f.flush_before_button(106, 105, fx, fy));
+        CHECK(fx == 106 && fy == 105);
+        CHECK(!f.flush_before_button(106, 105, fx, fy)); // already emitted
+    }
+
+    // 4. JSON escaping & NDJSON slot schema.
+    {
+        const std::string esc = json_escape("a\"b\\c\nd\te\x01");
+        CHECK(esc == "a\\\"b\\\\c\\nd\\te\\u0001");
+
+        TraceSlot hs{};
+        hs.qpc = 1050;
+        hs.sim_frame = 3;
+        hs.present_frame = 2;
+        hs.tid = 42;
+        hs.kind = SlotKind::HookEvent;
+        std::strncpy(hs.data.hook.cat, "overlay", sizeof(hs.data.hook.cat) - 1);
+        std::strncpy(hs.data.hook.id, "read_range", sizeof(hs.data.hook.id) - 1);
+        std::strncpy(hs.data.hook.result, "ok", sizeof(hs.data.hook.result) - 1);
+        std::strncpy(hs.data.hook.detail, "mods/\"foo\".json", sizeof(hs.data.hook.detail) - 1);
+        const std::string line = format_slot_ndjson(hs, 1000, 1000000);
+        CHECK(line.find("\"type\":\"hook\"") != std::string::npos);
+        CHECK(line.find("\"qpc\":1050") != std::string::npos);
+        CHECK(line.find("\"detail\":\"mods/\\\"foo\\\".json\"") != std::string::npos);
+        CHECK(!line.empty() && line.back() == '\n');
+    }
+
+    // 5. End-to-end file mode: 3-ring QPC merge-sort ordering + clean shutdown flush.
+    {
+        const fs::path tmp_path = fs::temp_directory_path() / "lece_extreme_trace_test.ndjson";
+        std::error_code ec;
+        fs::remove(tmp_path, ec);
+
+        Config cfg{};
+        cfg.mask = kChInput | kChFrame | kChHooks;
+        cfg.out_path = tmp_path.string();
+        cfg.move_threshold_px = 8;
+        init_with_config(cfg);
+        CHECK(enabled(kChInput));
+        CHECK(enabled(kChFrame));
+        CHECK(enabled(kChHooks));
+
+        // Emit across all 3 producer rings.
+        record_sim_frame(1, 16.7);
+        record_present_frame(1); // dx12
+        record_wndproc(0x0200u, 0, static_cast<intptr_t>((100 << 16) | 100), false, false, false);
+        record_wndproc(0x0200u, 0, static_cast<intptr_t>((102 << 16) | 102), false, false, false);
+        record_wndproc(0x0201u, 0, static_cast<intptr_t>((102 << 16) | 102), false, false, false);
+        LECE_TRACE_EVENT("overlay", "test.hook", "ok", "hello \"world\"");
+
+        shutdown();
+        CHECK(!enabled(kChInput));
+
+        std::ifstream ifs(tmp_path);
+        CHECK(ifs.good());
+        std::vector<std::string> lines;
+        std::string ln;
+        while (std::getline(ifs, ln)) {
+            if (!ln.empty()) lines.push_back(ln);
+        }
+        fs::remove(tmp_path, ec);
+
+        CHECK(lines.size() >= 6);
+        CHECK(lines[0].find("\"type\":\"meta\"") != std::string::npos);
+
+        uint64_t prev_qpc = 0;
+        bool saw_sim = false, saw_present = false, saw_move = false, saw_down = false, saw_hook = false;
+        for (size_t i = 1; i < lines.size(); ++i) {
+            const auto pos = lines[i].find("\"qpc\":");
+            CHECK(pos != std::string::npos);
+            const uint64_t qpc = std::strtoull(lines[i].c_str() + pos + 6, nullptr, 10);
+            CHECK(qpc >= prev_qpc);
+            prev_qpc = qpc;
+            if (lines[i].find("\"src\":\"sim\"") != std::string::npos) saw_sim = true;
+            if (lines[i].find("\"src\":\"present\"") != std::string::npos) saw_present = true;
+            if (lines[i].find("\"ev\":\"mouse_move\"") != std::string::npos) saw_move = true;
+            if (lines[i].find("\"ev\":\"mouse_down\"") != std::string::npos) saw_down = true;
+            if (lines[i].find("\"type\":\"hook\"") != std::string::npos &&
+                lines[i].find("hello \\\"world\\\"") != std::string::npos) saw_hook = true;
+        }
+        CHECK(saw_sim && saw_present && saw_move && saw_down && saw_hook);
+    }
+
+    // 6. Input/password privacy: WM_CHAR and printable keystrokes must never be recorded,
+    //    while non-sensitive hotkeys (F9, Insert, Escape) are preserved.
+    {
+        CHECK(!is_non_sensitive_key_vk('A'));
+        CHECK(!is_non_sensitive_key_vk('Z'));
+        CHECK(!is_non_sensitive_key_vk('0'));
+        CHECK(!is_non_sensitive_key_vk('9'));
+        CHECK(!is_non_sensitive_key_vk(0x20u)); // VK_SPACE
+        CHECK(!is_non_sensitive_key_vk(0x08u)); // VK_BACK
+        CHECK(!is_non_sensitive_key_vk(0x65u)); // VK_NUMPAD5
+        CHECK(!is_non_sensitive_key_vk(0xBAu)); // VK_OEM_1
+        CHECK(!is_non_sensitive_key_vk(0xE7u)); // VK_PACKET
+        CHECK(is_non_sensitive_key_vk(0x78u));  // VK_F9
+        CHECK(is_non_sensitive_key_vk(0x2Du));  // VK_INSERT
+        CHECK(is_non_sensitive_key_vk(0x1Bu));  // VK_ESCAPE
+
+        const fs::path priv_path = fs::temp_directory_path() / "lece_extreme_trace_privacy.ndjson";
+        std::error_code ec;
+        fs::remove(priv_path, ec);
+
+        Config cfg{};
+        cfg.mask = kChInput;
+        cfg.out_path = priv_path.string();
+        init_with_config(cfg);
+
+        // Simulate typing a password: WM_KEYDOWN + WM_CHAR + WM_KEYUP for printable chars.
+        constexpr uint32_t kWmKeyDown = 0x0100u;
+        constexpr uint32_t kWmKeyUp   = 0x0101u;
+        constexpr uint32_t kWmChar    = 0x0102u;
+        for (char c : std::string("P@ssw0rd!")) {
+            record_wndproc(kWmChar, static_cast<uintptr_t>(static_cast<unsigned char>(c)),
+                           0, false, false, false);
+        }
+        for (uint32_t vk : {uint32_t{'P'}, uint32_t{'A'}, uint32_t{'5'}, 0x20u, 0x08u, 0x65u, 0xBAu}) {
+            record_wndproc(kWmKeyDown, vk, static_cast<intptr_t>(0x001E0001), false, false, false);
+            record_wndproc(kWmKeyUp, vk, static_cast<intptr_t>(0x001E0001), false, false, false);
+        }
+        // Emit non-sensitive hotkeys that should be recorded.
+        record_wndproc(kWmKeyDown, 0x78u, static_cast<intptr_t>(0x00430001), false, false, false); // F9
+        record_wndproc(kWmKeyDown, 0x1Bu, static_cast<intptr_t>(0x00010001), false, false, false); // Esc
+
+        shutdown();
+
+        std::ifstream ifs(priv_path);
+        CHECK(ifs.good());
+        std::string all((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        fs::remove(priv_path, ec);
+
+        CHECK(all.find("\"ev\":\"char\"") == std::string::npos);
+        CHECK(all.find("\"vk\":80,") == std::string::npos);  // 'P'
+        CHECK(all.find("\"vk\":65,") == std::string::npos);  // 'A'
+        CHECK(all.find("\"vk\":53,") == std::string::npos);  // '5'
+        CHECK(all.find("\"vk\":32,") == std::string::npos);  // Space
+        CHECK(all.find("\"vk\":8,") == std::string::npos);   // Backspace
+        CHECK(all.find("\"vk\":101,") == std::string::npos); // Numpad5
+        CHECK(all.find("\"vk\":186,") == std::string::npos); // OEM_1
+        CHECK(all.find("\"vk\":120,") != std::string::npos); // F9
+        CHECK(all.find("\"vk\":27,") != std::string::npos);  // Esc
+    }
+
+    // 7. ShadowPlay ring mode dump test + local chat confirmation queue.
+    {
+        const fs::path dump_path = fs::temp_directory_path() / "lece_extreme_trace_ring_dump.ndjson";
+        std::error_code ec;
+        fs::remove(dump_path, ec);
+
+        Config cfg{};
+        cfg.mask = kChHooks;
+        cfg.out_path = dump_path.string();
+        cfg.ring_sec = 60;
+        cfg.dump_vk = kDefaultDumpVk;
+        init_with_config(cfg);
+        CHECK(dump_vk() == 0x78u); // VK_F9
+        LECE_TRACE_EVENT("shadow", "ring.event", "ok", "buffered");
+        request_dump();
+        shutdown();
+
+        std::string chat_msg;
+        CHECK(has_pending_chat());
+        CHECK(take_pending_chat(chat_msg));
+        CHECK(chat_msg == "Trace dumped: lece_extreme_trace_ring_dump.ndjson (1 events)");
+        CHECK(!has_pending_chat());
+        CHECK(!take_pending_chat(chat_msg));
+
+        std::ifstream ifs(dump_path);
+        CHECK(ifs.good());
+        std::string all((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        fs::remove(dump_path, ec);
+        CHECK(all.find("\"mode\":\"ring\"") != std::string::npos);
+        CHECK(all.find("\"id\":\"ring.event\"") != std::string::npos);
+    }
+
+    // 8. Fatal exception code filter & synchronous crash auto-dump (idempotent).
+    {
+        CHECK(!is_fatal_exception_code(0xE06D7363u)); // MSVC C++
+        CHECK(!is_fatal_exception_code(0xE0434352u)); // CoreCLR
+        CHECK(!is_fatal_exception_code(0xE0434F4Du)); // Legacy CLR
+        CHECK(!is_fatal_exception_code(0x20474343u)); // MinGW GCC C++
+        CHECK(!is_fatal_exception_code(0x406D1388u)); // SetThreadName
+        CHECK(!is_fatal_exception_code(0x80000001u)); // GuardPage
+        CHECK(!is_fatal_exception_code(0x80000003u)); // Breakpoint
+        CHECK(!is_fatal_exception_code(0x80000004u)); // SingleStep
+        CHECK(!is_fatal_exception_code(0x40010006u)); // DBG_PRINTEXCEPTION_C
+        CHECK(!is_fatal_exception_code(0x4001000Au)); // DBG_PRINTEXCEPTION_WIDE_C
+        CHECK(is_fatal_exception_code(0xC0000005u));  // ACCESS_VIOLATION
+        CHECK(is_fatal_exception_code(0xC000001Du));  // ILLEGAL_INSTRUCTION
+        CHECK(is_fatal_exception_code(0xC00000FDu));  // STACK_OVERFLOW
+
+        const fs::path base_path = fs::temp_directory_path() / "lece_extreme_trace_crash_test.ndjson";
+        const fs::path crash_path = base_path.string() + ".crash.ndjson";
+        std::error_code ec;
+        fs::remove(base_path, ec);
+        fs::remove(crash_path, ec);
+
+        Config cfg{};
+        cfg.mask = kChHooks;
+        cfg.out_path = base_path.string();
+        cfg.ring_sec = 60;
+        init_with_config(cfg);
+
+        LECE_TRACE_EVENT("crash", "pre.crash", "ok", "ring_buffered");
+        // Give the background writer a moment to drain into ram_ring (works even if not yet drained).
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        LECE_TRACE_EVENT("crash", "spsc.pending", "ok", "slot_buffered");
+
+        emergency_dump_on_crash(0xC0000005u, static_cast<uintptr_t>(0x12345678ULL));
+        // Second call must be a complete no-op (at most once per process).
+        emergency_dump_on_crash(0xDEADBEEFu, static_cast<uintptr_t>(0xCAFEBABEULL));
+
+        shutdown();
+
+        std::ifstream ifs(crash_path);
+        CHECK(ifs.good());
+        std::string all((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        fs::remove(base_path, ec);
+        fs::remove(crash_path, ec);
+
+        CHECK(all.find("\"type\":\"meta\"") != std::string::npos);
+        CHECK(all.find("\"id\":\"pre.crash\"") != std::string::npos);
+        CHECK(all.find("\"id\":\"spsc.pending\"") != std::string::npos);
+        CHECK(all.find("{\"type\":\"crash\",\"code\":\"0xC0000005\",\"addr\":\"0x12345678\"}") !=
+              std::string::npos);
+        CHECK(all.find("0xDEADBEEF") == std::string::npos);
+    }
+
+    ++g_tests_passed;
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--audio-lifecycle") == 0) return test_audio_lifecycle();
 #if defined(_WIN32)
@@ -14912,6 +15199,7 @@ int main(int argc, char** argv) {
     if (test_atlas_central_widgets_registry_and_abi() != 0) return 1;
     if (test_audio_lifecycle() != 0) return 1;
     if (test_abi_0110_live_effects_bones_and_shader_diag() != 0) return 1;
+    if (test_extreme_trace() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

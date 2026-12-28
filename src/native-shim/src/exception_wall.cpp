@@ -1,4 +1,5 @@
 #include "exception_wall.hpp"
+#include "extreme_trace.hpp"
 #include "shim_logger.hpp"
 
 #include <atomic>
@@ -572,6 +573,38 @@ nm_status_t invoke_mingw_veh_wall(
 }
 #endif
 
+#if defined(_WIN32)
+std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> g_prev_unhandled_filter{nullptr};
+std::atomic<bool> g_unhandled_filter_installed{false};
+
+LONG WINAPI TraceUnhandledExceptionFilter(PEXCEPTION_POINTERS ep) {
+    if (ep && ep->ExceptionRecord) {
+        const uint32_t code = static_cast<uint32_t>(ep->ExceptionRecord->ExceptionCode);
+        if (::nativemods::trace::is_fatal_exception_code(code)) {
+            const uintptr_t addr = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
+            ::nativemods::trace::emergency_dump_on_crash(code, addr);
+        }
+    }
+    const LPTOP_LEVEL_EXCEPTION_FILTER prev =
+        g_prev_unhandled_filter.load(std::memory_order_acquire);
+    if (prev && prev != &TraceUnhandledExceptionFilter) {
+        return prev(ep);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void install_unhandled_filter_once() noexcept {
+    bool expected = false;
+    if (!g_unhandled_filter_installed.compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+    const LPTOP_LEVEL_EXCEPTION_FILTER prev =
+        SetUnhandledExceptionFilter(&TraceUnhandledExceptionFilter);
+    g_prev_unhandled_filter.store(prev, std::memory_order_release);
+}
+#endif
+
 } // namespace
 
 #if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
@@ -584,6 +617,9 @@ extern "C" EXCEPTION_DISPOSITION nm_win64_veh_call_unwind(PEXCEPTION_RECORD rec,
 #endif
 
 void ensure_exception_wall_installed() noexcept {
+#if defined(_WIN32)
+    install_unhandled_filter_once();
+#endif
 #if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
     install_veh_once();
 #endif

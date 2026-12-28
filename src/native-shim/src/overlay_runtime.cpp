@@ -1,5 +1,6 @@
 #include "overlay_runtime.hpp"
 
+#include "extreme_trace.hpp"
 #include "overlay_dx12.hpp"
 #include "overlay_vulkan.hpp"
 #include "shim_logger.hpp"
@@ -352,6 +353,34 @@ LRESULT CALLBACK overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     std::uintptr_t vf_wparam = wparam;
     const bool vf_swallow = virtual_focus_filter_message(hwnd, msg, &vf_wparam);
     wparam = static_cast<WPARAM>(vf_wparam);
+
+    // Extreme Trace input capture sits ABOVE !rt.is_enabled() and !active early returns.
+    if (::nativemods::trace::enabled(::nativemods::trace::kChInput)) {
+        ::nativemods::trace::record_wndproc(
+            static_cast<uint32_t>(msg),
+            static_cast<uintptr_t>(wparam),
+            static_cast<intptr_t>(lparam),
+            rt.is_input_active(),
+            rt.want_mouse(),
+            rt.want_keyboard());
+    }
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+        const auto vk = static_cast<uint32_t>(wparam & 0xFFFFu);
+        const bool repeat = (lparam & (1LL << 30)) != 0;
+        const uint32_t dump_vk = ::nativemods::trace::dump_vk();
+        if (!repeat && dump_vk != 0 && vk == dump_vk &&
+            vk != rt.toggle_vk() && vk != rt.snapshot_vk()) {
+            ::nativemods::trace::request_dump();
+        }
+    }
+
+    // Drain any pending trace status message onto local chat on the game UI thread.
+    if (::nativemods::trace::has_pending_chat()) {
+        std::string trace_msg;
+        if (::nativemods::trace::take_pending_chat(trace_msg)) {
+            (void)nm_chat_add_local("LECE", trace_msg.c_str(), 0xFF66D966u);
+        }
+    }
 
     if (!rt.is_enabled()) {
         return vf_swallow ? 0 : CallWindowProcW(orig, hwnd, msg, wparam, lparam);

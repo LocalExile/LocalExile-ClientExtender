@@ -6,6 +6,7 @@
 #include "atlas_widgets_patch.hpp"
 #include "coreclr_bootstrap.hpp"
 #include "exception_wall.hpp"
+#include "extreme_trace.hpp"
 #include "frame_queue.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
@@ -472,16 +473,19 @@ extern "C" void* NM_CALL on_live_game_frame_tick() {
     bool expected_idle = false;
     if (s_frame_work_busy.compare_exchange_strong(expected_idle, true, std::memory_order_acq_rel)) {
         float dt = 1.0f / 60.0f;
+        double trace_dt_ms = static_cast<double>(dt) * 1000.0;
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         if (g_qpc_freq.QuadPart > 0 && g_last_frame_qpc.QuadPart > 0) {
             const double sec = static_cast<double>(now.QuadPart - g_last_frame_qpc.QuadPart) /
                                static_cast<double>(g_qpc_freq.QuadPart);
+            trace_dt_ms = sec * 1000.0;
             if (sec >= 0.0001 && sec <= 0.25) {
                 dt = static_cast<float>(sec);
             }
         }
         g_last_frame_qpc = now;
+        ::nativemods::trace::record_sim_frame(frame_num, trace_dt_ms);
 
         (void)nm_drain_main_thread_queue(dt, 64);
         state().audio.tick_update();
@@ -649,6 +653,7 @@ static nm_status_t transition_host(const HostInitialization* next) {
 
     if (!teardown_locked(s, actions_drained)) return NM_ERR_ALLOC_FAILED;
     if (!next) {
+        ::nativemods::trace::shutdown();
         s.build_id = NM_BUILD_UNKNOWN;
         s.flags = NM_HOST_FLAG_NONE;
         s.image_base = 0;
@@ -2913,6 +2918,7 @@ namespace {
 DWORD WINAPI DeferredInitThread(LPVOID) {
     const std::string dll_dir = wide_to_utf8(g_dll_dir_w);
     logger_init(dll_dir);
+    ::nativemods::trace::init(dll_dir);
     ensure_exception_wall_installed();
     QueryPerformanceFrequency(&g_qpc_freq);
 

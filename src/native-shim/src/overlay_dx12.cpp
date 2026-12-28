@@ -1,5 +1,6 @@
 #include "overlay_dx12.hpp"
 
+#include "extreme_trace.hpp"
 #include "hook_engine.hpp"
 #include "overlay_runtime.hpp"
 #include "shim_logger.hpp"
@@ -1045,6 +1046,9 @@ struct PresentReentryGuard {
 HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* sc, UINT sync, UINT flags) {
     InflightGuard inflight;
     PresentReentryGuard guard;
+    if (guard.entered) {
+        ::nativemods::trace::record_present_frame(1);
+    }
     if (guard.entered && !g_dx12_stopping.load(std::memory_order_acquire)) {
         render_on_present(sc, flags);
     }
@@ -1061,6 +1065,9 @@ HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* sc, UINT sync, UINT flags
 HRESULT STDMETHODCALLTYPE hook_present1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
     InflightGuard inflight;
     PresentReentryGuard guard;
+    if (guard.entered) {
+        ::nativemods::trace::record_present_frame(1);
+    }
     if (guard.entered && !g_dx12_stopping.load(std::memory_order_acquire)) {
         render_on_present(sc, flags);
     }
