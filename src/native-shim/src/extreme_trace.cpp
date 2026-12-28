@@ -380,6 +380,9 @@ struct TraceState {
 
 #if defined(_WIN32)
     HANDLE file_handle = INVALID_HANDLE_VALUE;
+    // Extra module refcount held while st.writer runs so FreeLibrary cannot unmap
+    // LocalExile.ClientHost.dll before shutdown(false) joins st.writer.
+    HMODULE writer_module = nullptr;
 #else
     FILE* file_ptr = nullptr;
 #endif
@@ -686,10 +689,16 @@ TraceState& state() {
 #endif
 }
 
+#if defined(_WIN32)
+void writer_thread_entry(TraceState* st) {
+    st->writer_loop();
+}
+#endif
+
 struct EmitterGuard {
     TraceState& st;
     explicit EmitterGuard(TraceState& s) noexcept : st(s) {
-        st.active_emitters.fetch_add(1u, std::memory_order_acq_rel);
+        st.active_emitters.fetch_add(1u, std::memory_order_seq_cst);
     }
     ~EmitterGuard() noexcept {
         st.active_emitters.fetch_sub(1u, std::memory_order_release);
@@ -1083,7 +1092,39 @@ void init_with_config(const Config& cfg) {
     st.initialized.store(true, std::memory_order_release);
     g_trace_initialized.store(true, std::memory_order_release);
     g_trace_mask.store(cfg.mask, std::memory_order_release);
+#if defined(_WIN32)
+    // Pin our own DLL refcount while st.writer runs so FreeLibrary cannot unmap
+    // LocalExile.ClientHost.dll before shutdown(false) joins st.writer.
+    // When statically linked into an EXE (e.g. nativemods_shim_tests.exe),
+    // mod == GetModuleHandleW(nullptr); release that ref immediately.
+    HMODULE writer_mod = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                           reinterpret_cast<LPCWSTR>(&writer_thread_entry),
+                           &writer_mod) &&
+        writer_mod != nullptr) {
+        if (writer_mod == GetModuleHandleW(nullptr)) {
+            FreeLibrary(writer_mod);
+            writer_mod = nullptr;
+        }
+    }
+    try {
+        st.writer = std::thread(writer_thread_entry, &st);
+    } catch (...) {
+        if (writer_mod != nullptr) {
+            FreeLibrary(writer_mod);
+        }
+        g_trace_mask.store(0, std::memory_order_release);
+        g_trace_initialized.store(false, std::memory_order_release);
+        st.initialized.store(false, std::memory_order_seq_cst);
+        if (st.ring_sec == 0) {
+            (void)st.close_output_file();
+        }
+        throw;
+    }
+    st.writer_module = writer_mod;
+#else
     st.writer = std::thread([&st]() { st.writer_loop(); });
+#endif
 
     logger_logf("INFO",
                 "[TRACE] Enabled mask=0x%X mode=%s out='%s' move_px=%d ring_sec=%u dump_vk=0x%X",
@@ -1141,7 +1182,7 @@ void detach_for_process_exit() noexcept {
     if (!g_trace_initialized.load(std::memory_order_acquire)) return;
     auto& st = state();
     g_trace_mask.store(0, std::memory_order_release);
-    st.initialized.store(false, std::memory_order_release);
+    st.initialized.store(false, std::memory_order_seq_cst);
     g_trace_initialized.store(false, std::memory_order_release);
     st.stop_requested.store(true, std::memory_order_release);
 }
@@ -1152,9 +1193,11 @@ void shutdown(bool in_loader_lock) {
     auto& st = state();
     if (in_loader_lock) {
         // Under Windows LdrpLoaderLock (DllMain DLL_PROCESS_DETACH), joining st.writer
-        // deadlocks on LdrShutdownThread. Signal stop and detach instead.
+        // deadlocks on LdrShutdownThread. For FreeLibrary (reserved == nullptr),
+        // st.writer_module keeps the DLL refcount > 0 until shutdown(false) joins st.writer,
+        // so this branch is only reached if shutdown(false) was bypassed; signal stop and detach.
         g_trace_mask.store(0, std::memory_order_release);
-        st.initialized.store(false, std::memory_order_release);
+        st.initialized.store(false, std::memory_order_seq_cst);
         g_trace_initialized.store(false, std::memory_order_release);
         st.stop_requested.store(true, std::memory_order_release);
         if (st.lifecycle_mutex.try_lock()) {
@@ -1166,22 +1209,38 @@ void shutdown(bool in_loader_lock) {
         return;
     }
 
-    std::lock_guard<std::mutex> lock(st.lifecycle_mutex);
-    if (!st.initialized.load(std::memory_order_acquire)) return;
+#if defined(_WIN32)
+    HMODULE writer_mod = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(st.lifecycle_mutex);
+        if (!st.initialized.load(std::memory_order_acquire)) return;
 
-    // Clear visibility flags FIRST so no new emitters enter before we drain & stop.
-    g_trace_mask.store(0, std::memory_order_release);
-    st.initialized.store(false, std::memory_order_release);
-    g_trace_initialized.store(false, std::memory_order_release);
+        // Clear visibility flags FIRST with seq_cst Dekker handshake against EmitterGuard
+        // so no emitter can observe initialized==true while we observe active_emitters==0.
+        g_trace_mask.store(0, std::memory_order_release);
+        st.initialized.store(false, std::memory_order_seq_cst);
+        g_trace_initialized.store(false, std::memory_order_release);
 
-    while (st.active_emitters.load(std::memory_order_acquire) != 0u) {
-        std::this_thread::yield();
+        while (st.active_emitters.load(std::memory_order_seq_cst) != 0u) {
+            std::this_thread::yield();
+        }
+
+        st.stop_requested.store(true, std::memory_order_release);
+        if (st.writer.joinable()) {
+            st.writer.join();
+        }
+#if defined(_WIN32)
+        writer_mod = st.writer_module;
+        st.writer_module = nullptr;
+#endif
     }
-
-    st.stop_requested.store(true, std::memory_order_release);
-    if (st.writer.joinable()) {
-        st.writer.join();
+#if defined(_WIN32)
+    // Release DLL reference outside lifecycle_mutex after st.writer has exited.
+    if (writer_mod != nullptr) {
+        FreeLibrary(writer_mod);
     }
+#endif
 }
 
 void request_dump() noexcept {
@@ -1598,7 +1657,7 @@ void record_sim_frame(uint64_t sim_frame, double dt_ms) noexcept {
     if (!g_trace_initialized.load(std::memory_order_acquire)) return;
     auto& st = state();
     EmitterGuard guard(st);
-    if (!st.initialized.load(std::memory_order_acquire)) return;
+    if (!st.initialized.load(std::memory_order_seq_cst)) return;
     st.sim_frame.store(sim_frame, std::memory_order_relaxed);
     if (!enabled(kChFrame)) return;
 
@@ -1630,7 +1689,7 @@ void record_present_frame(uint8_t api) noexcept {
     if (!g_trace_initialized.load(std::memory_order_acquire)) return;
     auto& st = state();
     EmitterGuard guard(st);
-    if (!st.initialized.load(std::memory_order_acquire)) return;
+    if (!st.initialized.load(std::memory_order_seq_cst)) return;
     const uint64_t pf = st.present_frame.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!enabled(kChFrame)) return;
 
@@ -1665,7 +1724,7 @@ void record_wndproc(uint32_t msg, uintptr_t wparam, intptr_t lparam,
     if (!enabled(kChInput)) return;
     auto& st = state();
     EmitterGuard guard(st);
-    if (!st.initialized.load(std::memory_order_acquire)) return;
+    if (!st.initialized.load(std::memory_order_seq_cst)) return;
 
     // Win32 WM_* message constants (defined inline so Linux host tests can exercise this path).
     constexpr uint32_t kWmSetFocus       = 0x0007u;
@@ -1806,7 +1865,7 @@ void record_event(uint32_t ch_bit, const char* cat, const char* id,
     if (!enabled(ch_bit)) return;
     auto& st = state();
     EmitterGuard guard(st);
-    if (!st.initialized.load(std::memory_order_acquire)) return;
+    if (!st.initialized.load(std::memory_order_seq_cst)) return;
     TraceSlot slot{};
     slot.qpc = qpc_now();
     slot.sim_frame = st.sim_frame.load(std::memory_order_relaxed);

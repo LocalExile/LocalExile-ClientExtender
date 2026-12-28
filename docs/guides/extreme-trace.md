@@ -1,12 +1,12 @@
 # Extreme Trace Flight Recorder
 
-**Extreme Trace** is an opt-in, low-overhead native flight recorder built into `LocalExile.ClientHost.dll`. It captures frame timings, hook events, and privacy-filtered UI input into lock-free per-producer SPSC rings and writes newline-delimited JSON (`.ndjson`) either continuously to disk or in **ShadowPlay RAM ring mode** with `F9` manual dumps and automatic crash dumps.
+**Extreme Trace** is an opt-in, low-overhead native flight recorder built into `LocalExile.ClientHost.dll`. It captures frame timings, hook events, and privacy-filtered UI input into lock-free per-producer SPSC rings plus a lock-free MPSC `event_ring` and writes newline-delimited JSON (`.ndjson`) either continuously to disk or in **ShadowPlay RAM ring mode** with `F9` manual dumps and automatic crash dumps.
 
 ---
 
 ## Opt-In Configuration
 
-Extreme Trace is **disabled by default**. When `LECE_TRACE` is unset or empty, no trace state, SPSC rings, RAM ring, or writer thread are allocated, and hot paths execute a single relaxed atomic load.
+Extreme Trace is **disabled by default**. When `LECE_TRACE` is unset or empty, no trace state, lock-free rings, RAM ring, or writer thread are allocated, and hot paths execute a single relaxed atomic load.
 
 | Environment Variable | Default | Description |
 |---|---|---|
@@ -36,7 +36,7 @@ $env:LECE_TRACE_OUT = "C:\temp\poe-trace.ndjson"
 
 - **Disabled (`LECE_TRACE` unset):** `0 B` allocated; no background thread.
 - **Enabled:**
-  - 3 fixed-capacity wait-free SPSC producer rings (`UiInput`, `RenderPresent`, `SimHooks`), `16,384` `TraceSlot` entries each, merged in QPC timestamp order by a single background writer thread.
+  - 3 fixed-capacity wait-free SPSC producer rings (`UiInput`, `RenderPresent`, `SimHooks`) plus 1 lock-free bounded MPSC `event_ring` for arbitrary hook threads (`LECE_TRACE_EVENT` / `record_event`), `16,384` `TraceSlot` entries each, merged in QPC timestamp order by a single background writer thread.
   - **ShadowPlay RAM ring (`LECE_TRACE_RING_SEC > 0`):** bounded to **`64 MiB`** (`ring_max_bytes = 64 * 1024 * 1024`) and age-evicted by `LECE_TRACE_RING_SEC`.
 - **Hot-path safety:** emitters perform zero heap allocations, zero mutexes, and zero disk I/O.
 
@@ -49,7 +49,7 @@ In ShadowPlay ring mode (`LECE_TRACE_RING_SEC > 0`), pressing **`F9`** (or `LECE
 1. Sets a non-blocking dump flag consumed by the writer thread.
 2. Writes the `meta` header and all buffered RAM ring events to `LECE_TRACE_OUT` or `<trace_dir>/lece-trace-dump-YYYYMMDD-HHMMSS.ndjson`.
 3. Queues a local chat confirmation printed on the game UI thread via `nm_chat_add_local`:
-   `Trace dumped: <filename> (<N> events)` (or `Trace dump failed: cannot open <filename>`).
+   `Trace dumped: <filename> (<N> events)` (or `Trace dump failed: cannot open <filename>` / `Trace dump failed: write error on <filename>`).
 
 ---
 
@@ -58,8 +58,9 @@ In ShadowPlay ring mode (`LECE_TRACE_RING_SEC > 0`), pressing **`F9`** (or `LECE
 `exception_wall.cpp` registers a top-level `SetUnhandledExceptionFilter` handler (`TraceUnhandledExceptionFilter`) that runs **only** when a genuine fatal Win32 exception (NTSTATUS Error severity, excluding C++/CoreCLR/debugger/informational exceptions) escapes all VEH, SEH, `DetourCtx`, and managed handlers:
 
 - Runs **at most once per process** (`crash_dumped` atomic exchange).
-- Performs **zero heap allocations** and uses **non-blocking `try_lock` / `atomic_flag`** so it cannot deadlock if the writer thread was interrupted while holding a lock.
-- Writes `meta`, buffered RAM ring lines, any pending SPSC producer slots, and a trailing `{"type":"crash","code":"0x...","addr":"0x..."}` record to:
+- Performs **zero heap allocations** and uses owner-tracked spinlocks (`OwnerSpinLock::try_lock_crash_safe`) so it cannot deadlock or hit self-reentrancy UB if the faulting or writer thread held a lock.
+- On `EXCEPTION_STACK_OVERFLOW` (`0xC00000FD`), takes a minimal stack-safe static crash record path and skips ring draining to stay within the remaining guard page.
+- Writes `meta`, buffered RAM ring lines, any pending SPSC/MPSC ring slots, and a trailing `{"type":"crash","code":"0x...","addr":"0x..."}` record to:
   - `<LECE_TRACE_OUT>.crash.ndjson` when `LECE_TRACE_OUT` is set, or
   - `<trace_dir>/lece_trace_crash_<pid>.ndjson` otherwise.
 

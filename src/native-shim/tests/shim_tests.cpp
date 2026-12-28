@@ -15329,12 +15329,35 @@ int test_extreme_trace() {
         fs::remove(sentinel, ec);
     }
 #else
-    // 16. Win32 unhandled exception filter uninstall restores previous filter.
+    // 16. Win32 unhandled exception filter uninstall restores previous filter,
+    // preserves chained third-party filters, and preserves explicit nullptr clears.
     {
+        auto sentinel_a = +[](PEXCEPTION_POINTERS) -> LONG { return EXCEPTION_CONTINUE_SEARCH; };
+        auto sentinel_b = +[](PEXCEPTION_POINTERS) -> LONG { return EXCEPTION_CONTINUE_SEARCH; };
+
+        // Start from a clean uninstalled state and save the original process filter.
+        nativemods::uninstall_unhandled_filter();
+        const LPTOP_LEVEL_EXCEPTION_FILTER orig = SetUnhandledExceptionFilter(sentinel_a);
+
+        // Case A: normal install + uninstall restores previous sentinel filter.
         nativemods::ensure_exception_wall_installed();
         nativemods::uninstall_unhandled_filter();
-        // Calling uninstall twice must be idempotent and safe.
+        CHECK(SetUnhandledExceptionFilter(nullptr) == sentinel_a);
+        // Calling uninstall twice must be idempotent and leave nullptr intact.
         nativemods::uninstall_unhandled_filter();
+        CHECK(SetUnhandledExceptionFilter(sentinel_a) == nullptr);
+
+        // Case B: chained third-party filter installed after us is preserved on uninstall.
+        nativemods::ensure_exception_wall_installed();
+        SetUnhandledExceptionFilter(sentinel_b);
+        nativemods::uninstall_unhandled_filter();
+        CHECK(SetUnhandledExceptionFilter(sentinel_a) == sentinel_b);
+
+        // Case C: explicit nullptr clear after us is preserved (must not resurrect sentinel_a).
+        nativemods::ensure_exception_wall_installed();
+        SetUnhandledExceptionFilter(nullptr);
+        nativemods::uninstall_unhandled_filter();
+        CHECK(SetUnhandledExceptionFilter(orig) == nullptr);
     }
 #endif
 

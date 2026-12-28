@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <type_traits>
 
 #if defined(_WIN32)
@@ -574,8 +575,11 @@ nm_status_t invoke_mingw_veh_wall(
 #endif
 
 #if defined(_WIN32)
+// Serializes install_unhandled_filter_once() and uninstall_unhandled_filter() outside the crash path.
+// TraceUnhandledExceptionFilter never locks this mutex; it only reads g_prev_unhandled_filter atomically.
+std::mutex g_unhandled_filter_mutex;
 std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> g_prev_unhandled_filter{nullptr};
-std::atomic<bool> g_unhandled_filter_installed{false};
+bool g_unhandled_filter_installed = false;
 
 LONG WINAPI TraceUnhandledExceptionFilter(PEXCEPTION_POINTERS ep) {
     if (ep && ep->ExceptionRecord) {
@@ -594,14 +598,14 @@ LONG WINAPI TraceUnhandledExceptionFilter(PEXCEPTION_POINTERS ep) {
 }
 
 void install_unhandled_filter_once() noexcept {
-    bool expected = false;
-    if (!g_unhandled_filter_installed.compare_exchange_strong(
-            expected, true, std::memory_order_acq_rel)) {
+    std::lock_guard<std::mutex> lock(g_unhandled_filter_mutex);
+    if (g_unhandled_filter_installed) {
         return;
     }
     const LPTOP_LEVEL_EXCEPTION_FILTER prev =
         SetUnhandledExceptionFilter(&TraceUnhandledExceptionFilter);
     g_prev_unhandled_filter.store(prev, std::memory_order_release);
+    g_unhandled_filter_installed = true;
 }
 #endif
 
@@ -627,13 +631,17 @@ void ensure_exception_wall_installed() noexcept {
 
 void uninstall_unhandled_filter() noexcept {
 #if defined(_WIN32)
-    if (!g_unhandled_filter_installed.exchange(false, std::memory_order_acq_rel)) {
+    std::lock_guard<std::mutex> lock(g_unhandled_filter_mutex);
+    if (!g_unhandled_filter_installed) {
         return;
     }
+    g_unhandled_filter_installed = false;
     const LPTOP_LEVEL_EXCEPTION_FILTER prev =
         g_prev_unhandled_filter.exchange(nullptr, std::memory_order_acq_rel);
     const LPTOP_LEVEL_EXCEPTION_FILTER cur = SetUnhandledExceptionFilter(prev);
-    if (cur && cur != &TraceUnhandledExceptionFilter) {
+    if (cur != &TraceUnhandledExceptionFilter) {
+        // Another module replaced or explicitly cleared (nullptr) the filter after us;
+        // restore their value instead of overwriting it with stale prev.
         SetUnhandledExceptionFilter(cur);
     }
 #endif
