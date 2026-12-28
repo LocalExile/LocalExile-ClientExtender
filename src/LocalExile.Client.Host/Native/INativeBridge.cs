@@ -4626,11 +4626,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             else
             {
                 Volatile.Write(ref _instanceShaderDiagCallback, null);
-                if (_shaderDiagHooked && _table->SetShaderDiagCallback is not null)
+                if ((_shaderDiagHooked || _shaderDiagDrainTimedOut) && _table->SetShaderDiagCallback is not null)
                 {
+                    _shaderDiagHooked = false;
                     if (_table->SetShaderDiagCallback(null, null) == NmStatus.Ok)
                     {
-                        _shaderDiagHooked = false;
                         _shaderDiagDrainTimedOut = false;
                     }
                     else
@@ -6429,11 +6429,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
             bool canFreeSelfHandle = !_shaderDiagDrainTimedOut;
             Volatile.Write(ref _instanceShaderDiagCallback, null);
-            if (_shaderDiagHooked && _table->SetShaderDiagCallback is not null)
+            if ((_shaderDiagHooked || _shaderDiagDrainTimedOut) && _table->SetShaderDiagCallback is not null)
             {
+                _shaderDiagHooked = false;
                 if (_table->SetShaderDiagCallback(null, null) == NmStatus.Ok)
                 {
-                    _shaderDiagHooked = false;
                     _shaderDiagDrainTimedOut = false;
                     canFreeSelfHandle = true;
                 }

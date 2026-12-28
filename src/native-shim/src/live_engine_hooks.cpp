@@ -4147,8 +4147,8 @@ nm_status_t LiveEngineHooks::set_shader_diag_callback(
         g_shader_diag_ud = cb ? user_data : nullptr;
         g_has_shader_diag_cb.store(cb != nullptr, std::memory_order_release);
     }
-    if (!cb && !g_in_shader_diag_cb) {
-        if (!drain_shader_diag_callbacks(500u)) {
+    if (!cb) {
+        if (g_in_shader_diag_cb || !drain_shader_diag_callbacks(500u)) {
             return NM_ERR_QUEUE_FULL;
         }
     }

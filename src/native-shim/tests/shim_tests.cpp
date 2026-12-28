@@ -14630,6 +14630,25 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     worker.join();
     releaser.join();
 
+    // Re-entrant unregister from inside callback clears hook but returns NM_ERR_QUEUE_FULL.
+    struct ReentrantCtx {
+        LiveEngineHooks* hooks = nullptr;
+        nm_status_t      unreg_status = NM_OK;
+        bool             has_cb_after_unreg = true;
+    } rctx{&hooks, NM_OK, true};
+    auto reentrant_cb = +[](uint32_t, uint32_t, const char*, void* ud) {
+        auto* ctx = static_cast<ReentrantCtx*>(ud);
+        ctx->unreg_status = ctx->hooks->set_shader_diag_callback(nullptr, nullptr);
+        ctx->has_cb_after_unreg = LiveEngineHooks::has_shader_diag_callback_for_tests();
+    };
+    CHECK(hooks.set_shader_diag_callback(reentrant_cb, &rctx) == NM_OK);
+    LiveEngineHooks::dispatch_shader_diag_message(
+        0x13cb2f72u, 2u, "[SHADER] Compilation error: reentrant unregister test");
+    CHECK(rctx.unreg_status == NM_ERR_QUEUE_FULL);
+    CHECK(!rctx.has_cb_after_unreg);
+    CHECK(!LiveEngineHooks::has_shader_diag_callback_for_tests());
+    CHECK(hooks.set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+
     // Throwing callback must not escape dispatch or leak inflight counter.
     auto throw_cb = +[](uint32_t, uint32_t, const char*, void*) {
         throw std::runtime_error("boom");
@@ -14648,6 +14667,7 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     // Non-finite base_bounds must not be persisted on FX handle slots.
     {
         nativemods::Phase5Services p5;
+        static_assert(noexcept(p5.clear_effect_handles()));
         const float nan_bounds[3] = {
             std::numeric_limits<float>::quiet_NaN(), 1.0f, 1.0f
         };
@@ -14660,6 +14680,27 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
         has_bounds = true;
         CHECK(p5.lookup_effect_handle_for_tests(nh, nullptr, nullptr, &has_bounds));
         CHECK(!has_bounds);
+
+        // Multi-batch zero-allocation clear_effect_handles (> 64 handles + preloaded handles).
+        std::vector<nm_effect_handle_t> batch_handles;
+        for (uint32_t i = 0u; i < 150u; ++i) {
+            const nm_effect_handle_t bh =
+                p5.register_effect_handle_for_tests(0x2000ull + i * 0x10ull, 100u + i);
+            CHECK(bh != 0u);
+            batch_handles.push_back(bh);
+        }
+        CHECK(p5.track_preloaded_effect_handle_for_tests(0xCAFE0001ull));
+        CHECK(p5.track_preloaded_effect_handle_for_tests(0xCAFE0002ull));
+        CHECK(p5.active_effect_handle_count_for_tests() == 151u);
+        CHECK(p5.preloaded_effect_handle_count_for_tests() == 2u);
+        p5.clear_effect_handles();
+        CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+        CHECK(!p5.has_active_effect_handles());
+        CHECK(p5.preloaded_effect_handle_count_for_tests() == 0u);
+        CHECK(!p5.lookup_effect_handle_for_tests(nh));
+        for (nm_effect_handle_t bh : batch_handles) {
+            CHECK(!p5.lookup_effect_handle_for_tests(bh));
+        }
     }
 
     // 4b. Verify all newly registered 3.29.3d symbols resolve via address_table.

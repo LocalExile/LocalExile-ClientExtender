@@ -1,5 +1,8 @@
 using System.Numerics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using LocalExile.Client.AssetPipeline.Mesh;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Loading;
@@ -291,5 +294,110 @@ public sealed class LiveEffectsRuntimeTests
         Assert.False(host.World.PreloadEffect("Metadata/Effects/AfterHostDispose.ao"));
         Assert.False(bridge.IsEffectPreloaded("Metadata/Effects/AfterHostDispose.ao"));
         Assert.False(host.World.TryGetBoneWorldPosition(1, "head", out _));
+    }
+
+    private static unsafe delegate* unmanaged[Cdecl]<uint, uint, byte*, void*, void> s_shaderDiagNativeCb;
+    private static unsafe void* s_shaderDiagNativeUd;
+    private static int s_shaderDiagRegisterCalls;
+    private static int s_shaderDiagUnregisterCalls;
+    private static NmStatus s_shaderDiagUnregisterStatus;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockSetShaderDiagCallback(
+        delegate* unmanaged[Cdecl]<uint, uint, byte*, void*, void> cb,
+        void* userData)
+    {
+        if (cb is not null)
+        {
+            s_shaderDiagRegisterCalls++;
+            s_shaderDiagNativeCb = cb;
+            s_shaderDiagNativeUd = userData;
+            return NmStatus.Ok;
+        }
+
+        s_shaderDiagUnregisterCalls++;
+        s_shaderDiagNativeCb = null;
+        s_shaderDiagNativeUd = null;
+        return s_shaderDiagUnregisterStatus;
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridge_ShaderDiagDrainTimeout_AllowsReregister_AndRetriesOnDispose()
+    {
+        s_shaderDiagNativeCb = null;
+        s_shaderDiagNativeUd = null;
+        s_shaderDiagRegisterCalls = 0;
+        s_shaderDiagUnregisterCalls = 0;
+        s_shaderDiagUnregisterStatus = NmStatus.ErrQueueFull;
+
+        NmAbiTable table = new()
+        {
+            AbiVersion = NativeShimConstants.AbiVersion,
+            StructSize = (uint)sizeof(NmAbiTable),
+            SetShaderDiagCallback = &MockSetShaderDiagCallback,
+        };
+
+        FieldInfo selfHandleField = typeof(NativeShimBridge).GetField(
+            "_selfCallbackHandle", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        // 1. Drain timeout on SetShaderDiagCallback(null) clears _shaderDiagHooked so re-register works,
+        //    and Dispose retries drain and frees _selfCallbackHandle once drain succeeds.
+        using (var bridge = new NativeShimBridge((nint)(&table)))
+        {
+            var received = new List<string>();
+            bridge.SetShaderDiagCallback((_, _, msg) => received.Add("A:" + msg));
+            Assert.Equal(1, s_shaderDiagRegisterCalls);
+            Assert.True(s_shaderDiagNativeCb is not null);
+
+            // Native clears callback pointer before returning QueueFull.
+            bridge.SetShaderDiagCallback(null);
+            Assert.Equal(1, s_shaderDiagUnregisterCalls);
+            Assert.True(s_shaderDiagNativeCb is null);
+
+            // Re-registration must invoke native SetShaderDiagCallback again.
+            bridge.SetShaderDiagCallback((_, _, msg) => received.Add("B:" + msg));
+            Assert.Equal(2, s_shaderDiagRegisterCalls);
+            Assert.True(s_shaderDiagNativeCb is not null);
+
+            byte[] msgUtf8 = Encoding.UTF8.GetBytes("[SHADER] Compilation error: test\0");
+            fixed (byte* pMsg = msgUtf8)
+            {
+                s_shaderDiagNativeCb(1u, 2u, pMsg, s_shaderDiagNativeUd);
+            }
+            Assert.Single(received);
+            Assert.Equal("B:[SHADER] Compilation error: test", received[0]);
+
+            // Unhook again with QueueFull, then let Dispose retry drain and succeed.
+            bridge.SetShaderDiagCallback(null);
+            Assert.Equal(2, s_shaderDiagUnregisterCalls);
+
+            s_shaderDiagUnregisterStatus = NmStatus.Ok;
+            bridge.Dispose();
+            Assert.Equal(3, s_shaderDiagUnregisterCalls);
+            var h = (GCHandle)selfHandleField.GetValue(bridge)!;
+            Assert.False(h.IsAllocated);
+        }
+
+        // 2. If Dispose retry also returns QueueFull (e.g. re-entrant unregister), _selfCallbackHandle stays alive.
+        s_shaderDiagUnregisterStatus = NmStatus.ErrQueueFull;
+        var bridge2 = new NativeShimBridge((nint)(&table));
+        try
+        {
+            bridge2.SetShaderDiagCallback((_, _, _) => { });
+            bridge2.SetShaderDiagCallback(null);
+            int callsBeforeDispose = s_shaderDiagUnregisterCalls;
+            bridge2.Dispose();
+            Assert.Equal(callsBeforeDispose + 1, s_shaderDiagUnregisterCalls);
+            var h2 = (GCHandle)selfHandleField.GetValue(bridge2)!;
+            Assert.True(h2.IsAllocated);
+        }
+        finally
+        {
+            var h2 = (GCHandle)selfHandleField.GetValue(bridge2)!;
+            if (h2.IsAllocated)
+            {
+                h2.Free();
+            }
+        }
     }
 }

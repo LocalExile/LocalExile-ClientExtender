@@ -1913,49 +1913,77 @@ size_t Phase5Services::preloaded_effect_handle_count_for_tests() const {
     return preloaded_effect_handles_.size();
 }
 
-void Phase5Services::clear_effect_handles() {
-    std::vector<EffectEntityRef> to_destroy;
+void Phase5Services::clear_effect_handles() noexcept {
+    constexpr size_t kDestroyBatchCap = 64u;
     std::vector<uint64_t> to_release_res;
-    {
-        std::lock_guard<std::mutex> lock(live_fx_mutex_);
-        for (size_t i = 1u; i < live_fx_slots_.size(); ++i) {
-            auto& s = live_fx_slots_[i];
-            if (s.active) {
-                if (s.entity_ptr != 0u && s.entity_id != 0u) {
-                    to_destroy.push_back(EffectEntityRef{s.entity_ptr, s.entity_id});
-                }
+    bool swapped_preloaded = false;
+    size_t scan_index = 1u;
+
+    for (;;) {
+        EffectEntityRef batch[kDestroyBatchCap];
+        size_t batch_count = 0u;
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(live_fx_mutex_);
+            if (!swapped_preloaded) {
+                to_release_res.swap(preloaded_effect_handles_);
+                swapped_preloaded = true;
+            }
+            const size_t slot_count = live_fx_slots_.size();
+            while (scan_index < slot_count) {
+                auto& s = live_fx_slots_[scan_index++];
+                if (!s.active) continue;
+                const uint64_t ent_ptr = s.entity_ptr;
+                const uint32_t ent_id = s.entity_id;
                 s.active = false;
                 s.entity_ptr = 0u;
                 s.entity_id = 0u;
                 std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
                 s.has_base_bounds = false;
                 s.generation = (s.generation == 0xFFFFFFFFu) ? 1u : (s.generation + 1u);
+                active_fx_handle_count_.fetch_sub(1u, std::memory_order_release);
+                if (ent_ptr != 0u && ent_id != 0u) {
+                    batch[batch_count++] = EffectEntityRef{ent_ptr, ent_id};
+                    if (batch_count == kDestroyBatchCap) {
+                        break;
+                    }
+                }
+            }
+            done = (scan_index >= slot_count);
+        }
+
+#if defined(_WIN32)
+        if (batch_count > 0u && build_id_ == NM_BUILD_3_29_3D_328228 && image_base_ != 0u) {
+            struct DestroyOneCtx {
+                nm_build_id_t bid;
+                uint64_t      base;
+                uint64_t      ent_ptr;
+                uint32_t      ent_id;
+            };
+            auto destroy_one_fn = [](void* raw) -> int64_t {
+                auto* c = static_cast<DestroyOneCtx*>(raw);
+                destroy_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id);
+                return 0;
+            };
+            for (size_t i = 0u; i < batch_count; ++i) {
+                DestroyOneCtx ctx{build_id_, image_base_, batch[i].entity_ptr, batch[i].entity_id};
+                int64_t rc = 0;
+                nm_exception_info_t ex{};
+                (void)invoke_guarded(destroy_one_fn, &ctx, &rc, &ex);
             }
         }
-        active_fx_handle_count_.store(0u, std::memory_order_release);
-        to_release_res.swap(preloaded_effect_handles_);
+#else
+        (void)batch;
+        (void)batch_count;
+#endif
+
+        if (done) {
+            break;
+        }
     }
 
 #if defined(_WIN32)
-    if (build_id_ == NM_BUILD_3_29_3D_328228 && image_base_ != 0u) {
-        struct DestroyOneCtx {
-            nm_build_id_t bid;
-            uint64_t      base;
-            uint64_t      ent_ptr;
-            uint32_t      ent_id;
-        };
-        auto destroy_one_fn = [](void* raw) -> int64_t {
-            auto* c = static_cast<DestroyOneCtx*>(raw);
-            destroy_effect_entity_unguarded(c->bid, c->base, c->ent_ptr, c->ent_id);
-            return 0;
-        };
-        for (const EffectEntityRef& ref : to_destroy) {
-            DestroyOneCtx ctx{build_id_, image_base_, ref.entity_ptr, ref.entity_id};
-            int64_t rc = 0;
-            nm_exception_info_t ex{};
-            (void)invoke_guarded(destroy_one_fn, &ctx, &rc, &ex);
-        }
-
+    if (!to_release_res.empty() && build_id_ == NM_BUILD_3_29_3D_328228 && image_base_ != 0u) {
         auto release_one_fn = [](void* raw) -> int64_t {
             release_res_handle_ref(*static_cast<const uint64_t*>(raw));
             return 0;
@@ -1967,7 +1995,6 @@ void Phase5Services::clear_effect_handles() {
         }
     }
 #else
-    (void)to_destroy;
     (void)to_release_res;
 #endif
 }

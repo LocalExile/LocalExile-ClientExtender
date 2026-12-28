@@ -110,7 +110,7 @@ public:
     bool               has_active_effect_handles() const noexcept;
     bool               track_preloaded_effect_handle_for_tests(uint64_t handle_ptr);
     size_t             preloaded_effect_handle_count_for_tests() const;
-    void               clear_effect_handles();
+    void               clear_effect_handles() noexcept;
     void               invalidate_effect_handles_for_entity(uint64_t entity_ptr);
     void               invalidate_all_effect_handles_no_destroy();
 
