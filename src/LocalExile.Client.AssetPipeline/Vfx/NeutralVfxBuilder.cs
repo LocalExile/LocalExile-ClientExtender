@@ -182,6 +182,7 @@ public sealed record NeutralVfxSpec
         PropertyNameCaseInsensitive = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
+        AllowDuplicateProperties = false,
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
@@ -512,7 +513,7 @@ public static class NeutralVfxBuilder
                     defaultMatPath ??= $"{root}/{baseName}_r.mat";
                     if (!files.ContainsKey(defaultMatPath))
                     {
-                        string matText = BuildMaterialText(graphPath, flipbook: null);
+                        string matText = BuildMaterialText(graphPath, flipbook: null, spec.Volumetric, spec.Vat);
                         files[defaultMatPath] = ClientTextEncoding.EncodeUtf16LeNoBomCrlf(matText);
                     }
 
@@ -575,7 +576,7 @@ public static class NeutralVfxBuilder
                 || virtualPath.StartsWith('/')
                 || virtualPath.StartsWith('\\')
                 || virtualPath.Contains(':')
-                || virtualPath.Any(char.IsControl))
+                || ContainsForbiddenControlOrLineSeparator(virtualPath))
             {
                 throw new InvalidDataException($"Unsafe output virtual path '{virtualPath}'.");
             }
@@ -587,7 +588,7 @@ public static class NeutralVfxBuilder
 
             string normalized = virtualPath.Replace('\\', '/');
             string[] segments = normalized.Split('/');
-            if (segments.Any(s => s.Length == 0 || s is "." or ".."))
+            if (segments.Any(IsUnsafePathSegment))
             {
                 throw new InvalidDataException($"Unsafe output virtual path '{virtualPath}'.");
             }
@@ -726,7 +727,7 @@ public static class NeutralVfxBuilder
     private static bool IsWin32ReservedDeviceName(string segment)
     {
         int dot = segment.IndexOf('.');
-        string stem = dot >= 0 ? segment[..dot] : segment;
+        string stem = (dot >= 0 ? segment[..dot] : segment).TrimEnd(' ', '.');
         return stem.Equals("CON", StringComparison.OrdinalIgnoreCase)
             || stem.Equals("PRN", StringComparison.OrdinalIgnoreCase)
             || stem.Equals("AUX", StringComparison.OrdinalIgnoreCase)
@@ -736,6 +737,13 @@ public static class NeutralVfxBuilder
                     || stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase))
                 && stem[3] is >= '1' and <= '9');
     }
+
+    private static bool IsUnsafePathSegment(string segment) =>
+        segment.Length == 0
+        || segment is "." or ".."
+        || segment.EndsWith('.')
+        || segment.EndsWith(' ')
+        || IsWin32ReservedDeviceName(segment);
 
     private static bool ContainsForbiddenControlOrLineSeparator(string value)
     {
@@ -795,8 +803,7 @@ public static class NeutralVfxBuilder
         }
 
         string[] segments = normalized.Split('/');
-        if (segments.Any(s =>
-                s.Length == 0 || s is "." or ".." || s.EndsWith('.') || IsWin32ReservedDeviceName(s)))
+        if (segments.Any(IsUnsafePathSegment))
         {
             throw new ArgumentException($"{fieldName} '{value}' contains invalid or reserved path segments.");
         }
@@ -827,8 +834,7 @@ public static class NeutralVfxBuilder
 
         string normalized = value.Replace('\\', '/');
         string[] segments = normalized.Split('/');
-        if (segments.Any(s =>
-                s.Length == 0 || s is "." or ".." || s.EndsWith('.') || IsWin32ReservedDeviceName(s)))
+        if (segments.Any(IsUnsafePathSegment))
         {
             throw new ArgumentException($"{fieldName} '{value}' contains invalid or traversal path segments.");
         }

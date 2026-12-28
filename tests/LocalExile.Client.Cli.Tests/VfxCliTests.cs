@@ -279,6 +279,20 @@ public sealed class VfxCliTests
             Assert.Equal(NativeModsCliApp.ExitFailure, code1);
             Assert.Contains("Error:", err1.ToString());
 
+            string dupKeySpec = Path.Combine(tempRoot, "dup_keys.json");
+            File.WriteAllText(dupKeySpec, """
+                {
+                  "name": "safe",
+                  "name": "other",
+                  "namespaceRoot": "Metadata/Effects/Mods/m",
+                  "emitters": [ { "name": "e1" } ]
+                }
+                """);
+            using var errDup = new StringWriter();
+            int codeDup = NativeModsCliApp.Run(["build-vfx", dupKeySpec, "--out", outDir], TextWriter.Null, errDup);
+            Assert.Equal(NativeModsCliApp.ExitFailure, codeDup);
+            Assert.Contains("Error:", errDup.ToString());
+
             string hugeSpec = Path.Combine(tempRoot, "huge.vfx.json");
             using (FileStream fs = File.Create(hugeSpec))
             {

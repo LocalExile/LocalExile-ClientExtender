@@ -1703,17 +1703,29 @@ public sealed class LiveEffectsAssetTests
         try
         {
             string outDir = Path.Combine(tempRoot, "out");
-            foreach (string rooted in new[] { "/abs/evil.pet", "\\abs\\evil.pet", "//server/share/evil.pet" })
+            string[] unsafePaths =
+            [
+                "/abs/evil.pet",
+                "\\abs\\evil.pet",
+                "//server/share/evil.pet",
+                "sub/CON.pet",
+                "sub/CON .pet",
+                "sub /a.pet",
+                "sub./a.pet",
+                "sub/a\u2028.pet",
+            ];
+            foreach (string unsafePath in unsafePaths)
             {
-                var rootedResult = new NeutralVfxBuildResult(
-                    new Dictionary<string, byte[]> { [rooted] = [1, 2, 3] },
-                    rooted,
+                var unsafeResult = new NeutralVfxBuildResult(
+                    new Dictionary<string, byte[]> { [unsafePath] = [1, 2, 3] },
+                    unsafePath,
                     null,
                     null,
                     okVal,
                     null,
                     null);
-                Assert.Throws<InvalidDataException>(() => NeutralVfxBuilder.WriteToDirectory(rootedResult, outDir));
+                Assert.Throws<InvalidDataException>(() =>
+                    NeutralVfxBuilder.WriteToDirectory(unsafeResult, outDir));
             }
 
             var partialResult = new NeutralVfxBuildResult(
@@ -1832,6 +1844,8 @@ public sealed class LiveEffectsAssetTests
             "art/tex.dds:stream",
             "Art//tex.dds",
             " Art/tex.dds ",
+            "Art/CON .dds",
+            "Art/foo. /bar.dds",
         ];
         foreach (string badPath in badTexPaths)
         {
@@ -1854,19 +1868,26 @@ public sealed class LiveEffectsAssetTests
         Assert.Contains("volumetric_density \"Art/Textures/smoke.dds\"", matText);
 
         // Safe name & namespace root hardening: leading slash, U+2028/U+2029, Win32 reserved, trailing dot.
-        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        foreach (string badNs in new[]
         {
-            Name = "ok",
-            NamespaceRoot = "/Metadata/Effects/Mods/my-mod",
-            Emitters = [new NeutralEmitterSpec { Name = "main" }],
-        }));
-        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+            "/Metadata/Effects/Mods/my-mod",
+            @"\Metadata\Effects\Mods\my-mod",
+            "Metadata/CON /beam",
+            "Metadata/foo /beam",
+            "Metadata/foo. /beam",
+        })
         {
-            Name = "ok",
-            NamespaceRoot = @"\Metadata\Effects\Mods\my-mod",
-            Emitters = [new NeutralEmitterSpec { Name = "main" }],
-        }));
-        foreach (string badName in new[] { "CON", "nul.txt", "COM1", "LPT9", "bad.", "bad\u2028name", "bad\u2029name" })
+            Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+            {
+                Name = "ok",
+                NamespaceRoot = badNs,
+                Emitters = [new NeutralEmitterSpec { Name = "main" }],
+            }));
+        }
+
+        string[] badNames =
+            ["CON", "CON .foo", "nul.txt", "COM1", "LPT9", "bad.", "bad\u2028name", "bad\u2029name"];
+        foreach (string badName in badNames)
         {
             Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
             {
@@ -1955,6 +1976,89 @@ public sealed class LiveEffectsAssetTests
         {
             Directory.Delete(tempRoot, recursive: true);
         }
+    }
+
+    [Fact]
+    public void NeutralVfxSpecParseRejectsDuplicateJsonProperties()
+    {
+        string[] duplicatePayloads =
+        [
+            """
+            {
+              "name": "safe",
+              "name": "other",
+              "namespaceRoot": "Metadata/Effects/Mods/m",
+              "emitters": [ { "name": "e1" } ]
+            }
+            """,
+            """
+            {
+              "name": "vol",
+              "namespaceRoot": "Metadata/Effects/Mods/m",
+              "volumetric": { "mass": 1.0, "mass": 99.0 }
+            }
+            """,
+            """
+            {
+              "name": "vat",
+              "namespaceRoot": "Metadata/Effects/Mods/m",
+              "vat": { "modId": "my-mod", "positionTexturePath": "Art/p.dds", "fps": 30.0, "fps": 60.0 }
+            }
+            """,
+            """
+            {
+              "name": "graph",
+              "namespaceRoot": "Metadata/Effects/Mods/m",
+              "emitters": [ { "name": "e1" } ],
+              "graph": { "customParameters": { "p": [1.0], "p": [2.0] } }
+            }
+            """,
+        ];
+
+        foreach (string json in duplicatePayloads)
+        {
+            Assert.Throws<JsonException>(() => NeutralVfxSpec.Parse(json));
+        }
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderTrailFallbackMaterialIncludesVolumetricAndVatWithMultipleEmitters()
+    {
+        var spec = new NeutralVfxSpec
+        {
+            Name = "multi_beam",
+            NamespaceRoot = "Metadata/Effects/Mods/my-boss/beam",
+            Emitters =
+            [
+                new NeutralEmitterSpec { Name = "core" },
+                new NeutralEmitterSpec { Name = "sparks" },
+            ],
+            Trails =
+            [
+                new NeutralTrailSpec { Name = "ribbon", Width = 12.0, Lifetime = 0.4, Segments = 16 },
+            ],
+            Volumetric = new NeutralVolumetricSpec
+            {
+                Mass = 3.25,
+                DensityTexturePath = "Art/Textures/Mods/my-boss/smoke.dds",
+            },
+            Vat = new NeutralVatSpec
+            {
+                ModId = "my-boss",
+                PositionTexturePath = "Art/Textures/Mods/my-boss/pos.dds",
+                FrameCount = 48,
+                Fps = 30.0,
+            },
+        };
+
+        NeutralVfxBuildResult built = NeutralVfxBuilder.Build(spec);
+        string trailMatPath = "metadata/effects/mods/my-boss/beam/multi_beam_r.mat";
+        Assert.True(built.Files.TryGetValue(trailMatPath, out byte[]? matBytes));
+        string matText = ClientTextEncoding.DecodeText(matBytes);
+        Assert.Contains("volumetric_mass 3.25", matText);
+        Assert.Contains("volumetric_density \"Art/Textures/Mods/my-boss/smoke.dds\"", matText);
+        Assert.Contains("vat_position \"Art/Textures/Mods/my-boss/pos.dds\"", matText);
+        Assert.Contains("vat_frame_count 48", matText);
     }
 
     private static bool TryCreateDirectoryLink(string linkPath, string targetDir)

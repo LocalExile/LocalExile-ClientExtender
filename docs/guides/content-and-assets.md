@@ -1083,22 +1083,10 @@ nativemods validate-vfx ./client --stock-nodes "$EXTRACTED_DIR/shaders/renderer/
 - `build-vfx` rejects path traversal in `name` / `namespaceRoot`, validates generated assets strictly, writes files safely under `--out`, prints a per-file byte summary, and returns non-zero on any error. When `--stock-nodes` is passed, any `graph.customNodeType` (such as `my_boss_BeamTint` in the sample above) must be declared in a `.ffx` snippet under `--stock-nodes`.
 - `validate-vfx` runs `VfxAssetParser` (`.pet`, `.trl`, `.epk`) and `FxGraphParser` (`.fxgraph`) with strict UTF-16LE BOM checks (and optional `--stock-nodes` fragment-name verification, also discovering `.ffx` fragments inside the target directory so generated `_vat.ffx` bundles validate cleanly), printing per-file diagnostics and returning non-zero on any failure.
 
-### Runtime Effect Control, Animation Progress & 255-Bone Skeletons (ABI 0.11.0 / PR #114)
+### Skeleton `.ast` v7 Bone Limit & Upcoming Phase 2 Runtime APIs
 
-Live Effects Phase 2 (`ABI 0.11.0` / PR #114 on `3.29.3d`) adds runtime effect handles, animation timing telemetry, shader error forwarding, and an expanded `.ast` bone cap:
-
-- **`IWorldService` handle-based effect control:**
-  - `EffectHandle PlayEffect(string path, EffectPlacement placement)` spawns a live effect at a world point (`EffectPlacement.AtWorldPoint`) or entity/bone (`EffectPlacement.AtEntity`) and returns a generation-checked `EffectHandle` (`nm_world_play_effect_ex`). Active handles are cleaned up automatically on area change and mod unload.
-  - `bool SetTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)` updates world position, yaw rotation, and scale (`nm_world_effect_set_transform`).
-  - `bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)` updates a named `custom_parameter` on a live effect handle (`nm_world_effect_set_param`; returns `false` when unavailable).
-  - `void Stop(EffectHandle effect, bool letParticlesFinish = true)` stops a live effect handle (`nm_world_effect_stop`; stale or invalid handles are ignored).
-  - `bool PreloadEffect(string path)` preloads an effect asset (`.ao`/`.epk`) through the client resource cache (`nm_world_preload_effect`) to avoid first-use shader compilation stutter.
-  - `WorldPosition3D? GetBoneWorldPosition(uint entityId, string boneName)` and `bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)` resolve the world position of a named bone on an entity (`nm_world_get_bone_world_position`).
-  - Backing value types: `EffectHandle` (`readonly record struct EffectHandle(ulong Value)` with `Invalid` and `IsValid`) and `EffectPlacement` (`WorldPosition`, `EntityId`, `BoneName`, `Offset`, `RotationRadians`, `Scale`, plus `AtWorldPoint(...)` and `AtEntity(...)` factories).
-- **`ActorStateInfo` animation progress:**
-  - `AnimationElapsedTime` (`AnimationController+0x1a4`), `AnimationDuration` (`end_t - start_t`), `AnimationPlaybackSpeed` (`AnimationController+0x1b0`), and `AnimationNormalizedProgress` (`elapsed / duration`, `0` when unavailable).
-- **Shader & `.fxgraph` compile-error forwarding:** hooks `Log::WriteMessage` via `nm_set_shader_diag_callback` on `3.29.3d` and routes shader/graph compile diagnostics into host logs with file and node context.
-- **255-bone `.ast` v7 limit:** `PoeAstWriter` and `GlbToAstConverter` support up to **255 bones** in `.ast` v7 (raised from 254).
+- **254-bone `.ast` v7 limit:** `PoeAstWriter` and `GlbToAstConverter` currently enforce up to **254 bones** in `.ast` v7 skeletons.
+- **Live Effects Phase 2 (`ABI 0.11.0`, PR #114):** Runtime handle-based effect control (`IWorldService`), animation progress telemetry (`ActorStateInfo`), and shader/graph compile-error forwarding ship separately in PR #114.
 
 ## Related API Reference
 
