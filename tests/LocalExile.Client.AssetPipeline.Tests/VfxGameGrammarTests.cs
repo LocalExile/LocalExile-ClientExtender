@@ -11,7 +11,9 @@ public sealed class VfxGameGrammarTests
     private static byte[] Utf16(string text) => [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(text)];
 
     private const string Emitter = "{\r\n\tPointEmitter\r\n\t\"Art/Particles/spark.mat\"\r\n\tlifetime 1.5\r\n}\r\n";
-    private const string GpuJson = "{\n  \"gpu_emitters\": [\n    { \"name\": \"a\", \"update_material\": \"Art/Particles/update.mat\", \"render_passes\": [ { \"render_material\": \"Art/Particles/render.mat\" } ] },\n  ]\n}";
+    private const string GpuJson =
+        "{\n  \"gpu_emitters\": [\n    { \"name\": \"a\", \"update_material\": \"Art/Particles/update.mat\", " +
+        "\"render_passes\": [ { \"render_material\": \"Art/Particles/render.mat\" } ] },\n  ]\n}";
 
     [Fact]
     public void PetWithVersionLineIsValidAndKeepsTheVersion()

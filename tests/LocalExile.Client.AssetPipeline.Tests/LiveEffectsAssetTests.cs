@@ -150,14 +150,26 @@ public sealed class LiveEffectsAssetTests
             ShaderNodeMerger.Merge(
                 "shaders/renderer/nodes/effects.ffx",
                 stockBytes,
-                [new ShaderNodeSnippet("StockTint", "shaders/renderer/nodes/effects.ffx", "override.ffx", overrideStock)]));
+                [
+                    new ShaderNodeSnippet(
+                        "StockTint",
+                        "shaders/renderer/nodes/effects.ffx",
+                        "override.ffx",
+                        overrideStock),
+                ]));
         Assert.Contains("StockTint", ex1.Message);
 
         InvalidDataException ex2 = Assert.Throws<InvalidDataException>(() =>
             ShaderNodeMerger.Merge(
                 "shaders/renderer/nodes/effects.ffx",
                 stockBytes,
-                [new ShaderNodeSnippet("my-mod", "shaders/renderer/nodes/effects.ffx", "delete.ffx", "DELETE StockTint")]));
+                [
+                    new ShaderNodeSnippet(
+                        "my-mod",
+                        "shaders/renderer/nodes/effects.ffx",
+                        "delete.ffx",
+                        "DELETE StockTint"),
+                ]));
         Assert.Contains("only 'DECLARATIONS <Name>' and 'FRAGMENT <Name>' blocks are allowed", ex2.Message);
     }
 
@@ -256,8 +268,10 @@ public sealed class LiveEffectsAssetTests
                     null,
                     [1050, 20],
                     [
-                        new FxGraphParameter(JsonSerializer.SerializeToElement("Metadata/Effects/Mods/my-boss/tex.dds")),
-                        new FxGraphParameter(JsonSerializer.SerializeToElement("Metadata/Effects/Mods/my-boss/sub.mat")),
+                        new FxGraphParameter(
+                            JsonSerializer.SerializeToElement("Metadata/Effects/Mods/my-boss/tex.dds")),
+                        new FxGraphParameter(
+                            JsonSerializer.SerializeToElement("Metadata/Effects/Mods/my-boss/sub.mat")),
                     ]),
                 new FxGraphNode("AlbedoColor", 0, "PreLighting", [1300, 20]),
             ],
@@ -963,5 +977,143 @@ public sealed class LiveEffectsAssetTests
         byte[] loneSurrogate = [0xFF, 0xFE, 0x00, 0xD8];
         var strictOpts = new FxGraphValidationOptions(RequireStrictEncoding: true);
         Assert.False(FxGraphParser.Validate(loneSurrogate, strictOpts).IsValid);
+    }
+
+    [Fact]
+    public void ShaderNodeMergerRejectsHeaderInjectionBeforeOpenBracesAndCommentDelimiterFusion()
+    {
+        // Reject unprefixed/stock header injected between prefixed header and '{{'
+        const string injectedHeader = """
+            FRAGMENT my_mod_a
+            FRAGMENT StockTint
+            {{
+                out_color = float3(0, 0, 0);
+            }}
+            """;
+        Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.ParseBlocks(injectedHeader, "hostile.ffx", strictBlocksOnly: true));
+
+        const string sameLineInjected = """
+            FRAGMENT my_mod_a
+            FRAGMENT StockTint {{
+                out_color = float3(0, 0, 0);
+            }}
+            """;
+        Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.ParseBlocks(sameLineInjected, "hostile2.ffx", strictBlocksOnly: true));
+
+        // Blank lines and comments between header and '{{' remain valid
+        const string validWithComment = """
+            FRAGMENT my_mod_a
+            /* allowed comment before open */
+            // another comment
+            {{
+                out_color = in_color;
+            }}
+            """;
+        IReadOnlyList<ShaderNodeBlock> validBlocks =
+            ShaderNodeMerger.ParseBlocks(validWithComment, "ok.ffx", strictBlocksOnly: true);
+        Assert.Single(validBlocks);
+
+        // Block comments must not fuse '}' + '}' or '{' + '{' into delimiters
+        const string fusedClose = """
+            FRAGMENT my_mod_a
+            {{
+                out_color = in_color;
+            }/*c*/}
+            """;
+        Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.ParseBlocks(fusedClose, "fused_close.ffx", strictBlocksOnly: true));
+
+        const string fusedOpen = """
+            FRAGMENT my_mod_a
+            {/*c*/{
+                out_color = in_color;
+            }}
+            """;
+        Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.ParseBlocks(fusedOpen, "fused_open.ffx", strictBlocksOnly: true));
+    }
+
+    [Fact]
+    public void ParsersRejectUnpairedJsonSurrogatesAndDuplicateGpuEmitterKeys()
+    {
+        const string badFxGraphSurrogate = """
+            {"version":3,"shader_group":["\uD800"],"nodes":[],"links":[]}
+            """;
+        FxGraphValidationResult fxRes = FxGraphParser.Validate(
+            ClientTextEncoding.EncodeUtf16LeBomCrlf(badFxGraphSurrogate));
+        Assert.False(fxRes.IsValid);
+        Assert.NotEmpty(fxRes.Errors);
+
+        const string badPetSurrogate = """
+            {
+              "gpu_emitters": [ { "update_material": "\uD800" } ]
+            }
+            """;
+        byte[] rawSurrogatePet = ClientTextEncoding.EncodeUtf16LeBomCrlf($"version 5\n0\n{badPetSurrogate}\n");
+        VfxValidationResult petSurrogateRes = VfxAssetParser.ValidatePet(rawSurrogatePet);
+        Assert.False(petSurrogateRes.IsValid);
+        Assert.Contains(petSurrogateRes.Errors, e => e.Contains("gpu_emitters invalid"));
+
+        const string dupGpuKey = """
+            {
+              "gpu_emitters": [ { "update_material": "a.mat", "update_material": "b.mat" } ]
+            }
+            """;
+        Assert.Throws<InvalidDataException>(() => VfxAssetParser.ParseGpuEmitters(dupGpuKey));
+        byte[] rawDupPet = ClientTextEncoding.EncodeUtf16LeBomCrlf($"version 5\n0\n{dupGpuKey}\n");
+        VfxValidationResult dupRes = VfxAssetParser.ValidatePet(rawDupPet);
+        Assert.False(dupRes.IsValid);
+        Assert.Contains(dupRes.Errors, e => e.Contains("Duplicate JSON property"));
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderValidatesFlipbookFieldsAndShaderGroupEntries()
+    {
+        NeutralVfxSpec missingFlipbookTex = NeutralVfxSpec.Parse("""
+            {
+              "name": "fb",
+              "namespaceRoot": "Metadata/Effects/Mods/MyBoss",
+              "emitters": [ { "name": "e1", "flipbook": { "rows": 4, "columns": 4 } } ]
+            }
+            """);
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(missingFlipbookTex));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "fb_zero",
+            NamespaceRoot = "Metadata/Effects/Mods/MyBoss",
+            Emitters =
+            [
+                new NeutralEmitterSpec
+                {
+                    Name = "e1",
+                    Flipbook = new NeutralFlipbookSpec("Art/tex.dds", Rows: 0, Columns: 4),
+                },
+            ],
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "fb_col_zero",
+            NamespaceRoot = "Metadata/Effects/Mods/MyBoss",
+            Emitters =
+            [
+                new NeutralEmitterSpec
+                {
+                    Name = "e1",
+                    Flipbook = new NeutralFlipbookSpec("Art/tex.dds", Rows: 4, Columns: 0),
+                },
+            ],
+        }));
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "blank_sg",
+            NamespaceRoot = "Metadata/Effects/Mods/MyBoss",
+            Emitters = [new NeutralEmitterSpec { Name = "e1" }],
+            Graph = new NeutralGraphSpec { ShaderGroup = ["Material", "   "] },
+        }));
     }
 }

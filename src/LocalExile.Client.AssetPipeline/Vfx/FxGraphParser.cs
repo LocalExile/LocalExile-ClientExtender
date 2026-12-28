@@ -45,7 +45,9 @@ public sealed record FxGraphDocument(
     IReadOnlyDictionary<string, JsonElement>? CustomParameters = null,
     IReadOnlyDictionary<string, JsonElement>? ExtraRootFields = null);
 
-/// <summary>Validation options for <see cref="FxGraphParser.Validate"/> and <see cref="FxGraphParser.ValidateDocument"/>.</summary>
+/// <summary>
+/// Validation options for <see cref="FxGraphParser.Validate"/> and <see cref="FxGraphParser.ValidateDocument"/>.
+/// </summary>
 public sealed record FxGraphValidationOptions(
     IReadOnlySet<string>? KnownNodeTypes = null,
     Func<string, bool>? MaterialExists = null,
@@ -126,7 +128,8 @@ public static class FxGraphParser
         bool hasUtf16Bom = bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE;
         if (requireStrictEncoding && !hasUtf16Bom)
         {
-            throw new InvalidDataException(".fxgraph must be UTF-16LE with BOM (0xFF 0xFE) per PoE 3.29 text encoding rules.");
+            throw new InvalidDataException(
+                ".fxgraph must be UTF-16LE with BOM (0xFF 0xFE) per PoE 3.29 text encoding rules.");
         }
 
         if (hasUtf16Bom && (bytes.Length & 1) != 0)
@@ -221,7 +224,8 @@ public static class FxGraphParser
             {
                 if (item.ValueKind != JsonValueKind.String)
                 {
-                    throw new InvalidDataException($".fxgraph 'shader_group' entries must be strings (got {item.ValueKind}).");
+                    throw new InvalidDataException(
+                        $".fxgraph 'shader_group' entries must be strings (got {item.ValueKind}).");
                 }
 
                 shaderGroup.Add(item.GetString() ?? string.Empty);
@@ -373,12 +377,19 @@ public static class FxGraphParser
             }
             else
             {
-                warnings.Add(".fxgraph does not have a UTF-16LE BOM (0xFF 0xFE); PoE 3.29 stock graphs use UTF-16LE BOM.");
+                warnings.Add(
+                    ".fxgraph does not have a UTF-16LE BOM (0xFF 0xFE); PoE 3.29 stock graphs use UTF-16LE BOM.");
             }
         }
         else if ((bytes.Length & 1) != 0)
         {
-            return new FxGraphValidationResult(false, [$".fxgraph UTF-16LE file has odd byte length ({bytes.Length})."], warnings, [], [], []);
+            return new FxGraphValidationResult(
+                false,
+                [$".fxgraph UTF-16LE file has odd byte length ({bytes.Length})."],
+                warnings,
+                [],
+                [],
+                []);
         }
 
         FxGraphDocument doc;
@@ -386,7 +397,8 @@ public static class FxGraphParser
         {
             doc = ParseText(DecodeFxGraphBytes(bytes, hasUtf16Bom, options.RequireStrictEncoding));
         }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or FormatException or OverflowException)
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or FormatException
+            or OverflowException or InvalidOperationException)
         {
             errors.Add($"Invalid .fxgraph JSON: {ex.Message}");
             return new FxGraphValidationResult(false, errors, warnings, [], [], []);
@@ -403,7 +415,9 @@ public static class FxGraphParser
     /// <see cref="FxGraphValidationOptions.KnownNodeTypes"/> is supplied), broken links (missing node IDs
     /// or negative socket indices), and referenced <c>.mat</c> / <c>.dds</c> / <c>.png</c> paths.
     /// </summary>
-    public static FxGraphValidationResult ValidateDocument(FxGraphDocument doc, FxGraphValidationOptions? options = null)
+    public static FxGraphValidationResult ValidateDocument(
+        FxGraphDocument doc,
+        FxGraphValidationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(doc);
         options ??= new FxGraphValidationOptions();
@@ -466,7 +480,9 @@ public static class FxGraphParser
                 && !options.KnownNodeTypes.Contains(node.Type)
                 && !BuiltInIntrinsicNodeTypes.Contains(node.Type))
             {
-                errors.Add($".fxgraph node '{node.Type}' (nodes[{i}]) is unknown (not in known stock fragments or mod shaderNodes).");
+                errors.Add(
+                    $".fxgraph node '{node.Type}' (nodes[{i}]) is unknown " +
+                    "(not in known stock fragments or mod shaderNodes).");
             }
 
             if (node.Parameters is not null)
@@ -551,7 +567,8 @@ public static class FxGraphParser
 
         if (endpoint.Socket is < 0)
         {
-            errors.Add($".fxgraph links[{linkIndex}].{side} ('{endpoint.Type}') has negative socket index {endpoint.Socket}.");
+            errors.Add(
+                $".fxgraph links[{linkIndex}].{side} ('{endpoint.Type}') has negative socket index {endpoint.Socket}.");
         }
 
         if (endpoint.ExtraFields is not null
@@ -579,7 +596,8 @@ public static class FxGraphParser
         {
             string stagePart = endpoint.Stage is null ? string.Empty : $" (stage '{endpoint.Stage}')";
             errors.Add(
-                $".fxgraph links[{linkIndex}].{side} references missing node '{endpoint.Type}' index {endpoint.Index}{stagePart}.");
+                $".fxgraph links[{linkIndex}].{side} references missing node " +
+                $"'{endpoint.Type}' index {endpoint.Index}{stagePart}.");
         }
     }
 
@@ -655,7 +673,8 @@ public static class FxGraphParser
             {
                 if (n.ValueKind != JsonValueKind.Number || !n.TryGetDouble(out double coord) || !double.IsFinite(coord))
                 {
-                    throw new InvalidDataException($".fxgraph nodes[{idx}].ui_position entries must be finite numbers.");
+                    throw new InvalidDataException(
+                        $".fxgraph nodes[{idx}].ui_position entries must be finite numbers.");
                 }
 
                 uiPosition.Add(coord);

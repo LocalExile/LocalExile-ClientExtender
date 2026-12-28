@@ -19,7 +19,9 @@ public sealed record ShaderNodeBlock(
     string RawText,
     int StartLine);
 
-/// <summary>One mod's <c>.ffx</c> snippet contribution targeting a stock <c>shaders/renderer/nodes/*.ffx</c> file.</summary>
+/// <summary>
+/// One mod's <c>.ffx</c> snippet contribution targeting a stock <c>shaders/renderer/nodes/*.ffx</c> file.
+/// </summary>
 public sealed record ShaderNodeSnippet(
     string ModId,
     string TargetPath,
@@ -46,8 +48,13 @@ public static partial class ShaderNodeMerger
     /// <summary>Normalized virtual directory prefix for stock shader node files.</summary>
     public const string NodesDirectoryPrefix = "shaders/renderer/nodes/";
 
-    [GeneratedRegex(@"^(?<kind>FRAGMENT|DECLARATIONS)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(
+        @"^(?<kind>FRAGMENT|DECLARATIONS)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*$",
+        RegexOptions.CultureInvariant)]
     private static partial Regex BlockHeaderRegex();
+
+    [GeneratedRegex(@"^\s*(?:FRAGMENT|DECLARATIONS)\b", RegexOptions.CultureInvariant)]
+    private static partial Regex LeadingBlockHeaderRegex();
 
     [GeneratedRegex(@"[^A-Za-z0-9]+", RegexOptions.CultureInvariant)]
     private static partial Regex NonAlphanumericRegex();
@@ -99,7 +106,9 @@ public static partial class ShaderNodeMerger
         string normalized = NonAlphanumericRegex().Replace(modId.Trim(), "_").Trim('_');
         if (normalized.Length == 0)
         {
-            throw new ArgumentException($"Mod ID '{modId}' cannot be normalized into a valid shader node prefix.", nameof(modId));
+            throw new ArgumentException(
+                $"Mod ID '{modId}' cannot be normalized into a valid shader node prefix.",
+                nameof(modId));
         }
 
         if (char.IsAsciiDigit(normalized[0]))
@@ -161,7 +170,8 @@ public static partial class ShaderNodeMerger
                 if (strictBlocksOnly)
                 {
                     throw new InvalidDataException(
-                        $"Shader node snippet '{sourceName}' line {i + 1}: only 'DECLARATIONS <Name>' and 'FRAGMENT <Name>' blocks are allowed (found '{trimmed}').");
+                        $"Shader node snippet '{sourceName}' line {i + 1}: only 'DECLARATIONS <Name>' " +
+                        $"and 'FRAGMENT <Name>' blocks are allowed (found '{trimmed}').");
                 }
 
                 i++;
@@ -183,14 +193,28 @@ public static partial class ShaderNodeMerger
             while (i < lines.Length)
             {
                 string bodyLine = StripComments(lines[i], ref inBlockComment);
-                if (ScanBracePairs(bodyLine, ref foundOpen, ref depth, out int closeEndIdx))
+                bool wasOpen = foundOpen;
+                if (ScanBracePairs(
+                        bodyLine,
+                        ref foundOpen,
+                        ref depth,
+                        out int closeEndIdx,
+                        out string? textBeforeOpen))
                 {
+                    if (!wasOpen && textBeforeOpen is not null && LeadingBlockHeaderRegex().IsMatch(textBeforeOpen))
+                    {
+                        throw new InvalidDataException(
+                            $"Shader node file '{sourceName}' line {i + 1}: unexpected block header " +
+                            $"'{textBeforeOpen.Trim()}' before opening '{{{{' for {kind} '{name}'.");
+                    }
+
                     foundClose = true;
                     string trailing = bodyLine[closeEndIdx..].Trim();
                     if (trailing.Length > 0)
                     {
                         throw new InvalidDataException(
-                            $"Shader node file '{sourceName}' line {i + 1}: unexpected trailing text '{trailing}' after closing '}}}}' for {kind} '{name}'.");
+                            $"Shader node file '{sourceName}' line {i + 1}: unexpected trailing text " +
+                            $"'{trailing}' after closing '}}}}' for {kind} '{name}'.");
                     }
 
                     if (inBlockComment)
@@ -205,19 +229,32 @@ public static partial class ShaderNodeMerger
                     break;
                 }
 
+                if (!wasOpen)
+                {
+                    string prefixToCheck = foundOpen ? (textBeforeOpen ?? string.Empty) : bodyLine;
+                    if (LeadingBlockHeaderRegex().IsMatch(prefixToCheck))
+                    {
+                        throw new InvalidDataException(
+                            $"Shader node file '{sourceName}' line {i + 1}: unexpected block header " +
+                            $"'{prefixToCheck.Trim()}' before opening '{{{{' for {kind} '{name}'.");
+                    }
+                }
+
                 i++;
             }
 
             if (!foundOpen)
             {
                 throw new InvalidDataException(
-                    $"Shader node file '{sourceName}' line {startIndex + 1}: {kind} '{name}' is missing opening '{{{{'.");
+                    $"Shader node file '{sourceName}' line {startIndex + 1}: " +
+                    $"{kind} '{name}' is missing opening '{{{{'.");
             }
 
             if (!foundClose)
             {
                 throw new InvalidDataException(
-                    $"Shader node file '{sourceName}' line {startIndex + 1}: {kind} '{name}' is missing closing '}}}}'.");
+                    $"Shader node file '{sourceName}' line {startIndex + 1}: " +
+                    $"{kind} '{name}' is missing closing '}}}}'.");
             }
 
             string blockText = string.Join('\n', lines, startIndex, endIndex - startIndex + 1);
@@ -296,7 +333,8 @@ public static partial class ShaderNodeMerger
         if (!IsValidTargetNodePath(targetPath))
         {
             throw new InvalidDataException(
-                $"Invalid shaderNodes target path '{targetPath}': must be a safe relative path under '{NodesDirectoryPrefix}*.ffx'.");
+                $"Invalid shaderNodes target path '{targetPath}': " +
+                $"must be a safe relative path under '{NodesDirectoryPrefix}*.ffx'.");
         }
 
         string normalizedTarget = NormalizeTargetPath(targetPath);
@@ -373,7 +411,8 @@ public static partial class ShaderNodeMerger
             if (blocks.Count == 0)
             {
                 throw new InvalidDataException(
-                    $"Shader node snippet '{snippet.SourcePath}' in mod '{snippet.ModId}' targeting '{normalizedTarget}' contains no DECLARATIONS or FRAGMENT blocks.");
+                    $"Shader node snippet '{snippet.SourcePath}' in mod '{snippet.ModId}' " +
+                    $"targeting '{normalizedTarget}' contains no DECLARATIONS or FRAGMENT blocks.");
             }
 
             foreach (ShaderNodeBlock block in blocks)
@@ -410,8 +449,11 @@ public static partial class ShaderNodeMerger
                         bool isStock = existingOwner.StartsWith("stock:", StringComparison.Ordinal);
                         throw new InvalidDataException(
                             isStock
-                                ? $"Mod '{snippet.ModId}' snippet '{snippet.SourcePath}' cannot modify or duplicate stock FRAGMENT '{block.Name}' in '{normalizedTarget}'."
-                                : $"Duplicate FRAGMENT '{block.Name}' in '{normalizedTarget}': already declared by '{existingOwner}' and duplicated by mod '{snippet.ModId}' ('{snippet.SourcePath}').");
+                                ? $"Mod '{snippet.ModId}' snippet '{snippet.SourcePath}' cannot modify or " +
+                                  $"duplicate stock FRAGMENT '{block.Name}' in '{normalizedTarget}'."
+                                : $"Duplicate FRAGMENT '{block.Name}' in '{normalizedTarget}': already declared " +
+                                  $"by '{existingOwner}' and duplicated by mod '{snippet.ModId}' " +
+                                  $"('{snippet.SourcePath}').");
                     }
 
                     fragmentOwners[block.Name] = $"{snippet.ModId} ({snippet.SourcePath})";
@@ -424,8 +466,11 @@ public static partial class ShaderNodeMerger
                         bool isStock = existingOwner.StartsWith("stock:", StringComparison.Ordinal);
                         throw new InvalidDataException(
                             isStock
-                                ? $"Mod '{snippet.ModId}' snippet '{snippet.SourcePath}' cannot modify or duplicate stock DECLARATIONS '{block.Name}' in '{normalizedTarget}'."
-                                : $"Duplicate DECLARATIONS '{block.Name}' in '{normalizedTarget}': already declared by '{existingOwner}' and duplicated by mod '{snippet.ModId}' ('{snippet.SourcePath}').");
+                                ? $"Mod '{snippet.ModId}' snippet '{snippet.SourcePath}' cannot modify or " +
+                                  $"duplicate stock DECLARATIONS '{block.Name}' in '{normalizedTarget}'."
+                                : $"Duplicate DECLARATIONS '{block.Name}' in '{normalizedTarget}': already " +
+                                  $"declared by '{existingOwner}' and duplicated by mod '{snippet.ModId}' " +
+                                  $"('{snippet.SourcePath}').");
                     }
 
                     declarationOwners[block.Name] = $"{snippet.ModId} ({snippet.SourcePath})";
@@ -459,9 +504,15 @@ public static partial class ShaderNodeMerger
             sha256);
     }
 
-    private static bool ScanBracePairs(string line, ref bool foundOpen, ref int depth, out int closeEndIdx)
+    private static bool ScanBracePairs(
+        string line,
+        ref bool foundOpen,
+        ref int depth,
+        out int closeEndIdx,
+        out string? textBeforeOpen)
     {
         closeEndIdx = -1;
+        textBeforeOpen = null;
         bool inDoubleQuote = false;
         bool inSingleQuote = false;
         for (int i = 0; i < line.Length; i++)
@@ -511,6 +562,7 @@ public static partial class ShaderNodeMerger
             {
                 if (i + 1 < line.Length && c == '{' && line[i + 1] == '{')
                 {
+                    textBeforeOpen = line[..i];
                     foundOpen = true;
                     depth = 0;
                     i++;
@@ -551,6 +603,7 @@ public static partial class ShaderNodeMerger
                 if (i + 1 < line.Length && c == '*' && line[i + 1] == '/')
                 {
                     inBlockComment = false;
+                    sb.Append(' ');
                     i++;
                 }
 

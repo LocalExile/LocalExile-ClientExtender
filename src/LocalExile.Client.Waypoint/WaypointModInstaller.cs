@@ -324,6 +324,37 @@ public sealed class WaypointModInstaller
             {
                 validation = new ValidationReport([.. validation.Diagnostics, new(DiagnosticSeverity.Error, "ANI001", ex.Message)]);
             }
+
+            try
+            {
+                var otherInstalled = ledger.Mods
+                    .Where(m => !m.Id.Equals(manifest.Id, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                var shaderNodes = CollectInstalledModShaderNodes(
+                    options.InstalledPatchRoot ?? localExileRoot,
+                    otherInstalled);
+                string payload = Path.Combine(
+                    packageDir,
+                    DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient));
+                shaderNodes.AddRange(DualModPackageValidator.LoadShaderNodes(payload, manifest));
+                if (shaderNodes.Count > 0)
+                {
+                    foreach (CrossModConflict sc in DualModPackageValidator.DetectShaderNodeConflicts(shaderNodes))
+                    {
+                        if (!conflicts.Any(c => c.Code == sc.Code
+                            && c.Kind == sc.Kind
+                            && c.Resource.Equals(sc.Resource, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            conflicts.Add(sc);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                validation = new ValidationReport(
+                    [.. validation.Diagnostics, new(DiagnosticSeverity.Error, "SHD001", ex.Message)]);
+            }
         }
 
         var allDatPatches = new List<DatPatchDocument>();
@@ -1057,13 +1088,15 @@ public sealed class WaypointModInstaller
         string? bundleFileName = null;
         if (Directory.Exists(sourcePayloadDir))
         {
-            if (options.DeployLooseOverlays || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.AnimationPatches.Count > 0 || nc.ShaderNodes is { Count: > 0 })
+            if (options.DeployLooseOverlays || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0
+                || nc.AnimationPatches.Count > 0 || nc.ShaderNodes is { Count: > 0 })
             {
                 string filesDest = Path.Combine(clientStaging, "files");
                 Directory.CreateDirectory(filesDest);
                 var declaredPatchFiles = new HashSet<string>(
                     nc.DatPatches.Concat(nc.TextPatches)
-                        .Concat((nc.ShaderNodes ?? new Dictionary<string, IReadOnlyList<string>>()).Values.SelectMany(v => v ?? []))
+                        .Concat((nc.ShaderNodes ?? new Dictionary<string, IReadOnlyList<string>>())
+                            .Values.SelectMany(v => v ?? []))
                         .Select(DualModPackageValidator.NormalizeVirtualPath),
                     StringComparer.OrdinalIgnoreCase);
 
@@ -1424,7 +1457,16 @@ public sealed class WaypointModInstaller
 
         if (shaderNodes.Count > 0)
         {
-            foreach (var group in shaderNodes.GroupBy(s => ShaderNodeMerger.NormalizeTargetPath(s.TargetPath), StringComparer.OrdinalIgnoreCase))
+            IReadOnlyList<CrossModConflict> shaderConflicts =
+                DualModPackageValidator.DetectShaderNodeConflicts(shaderNodes);
+            if (shaderConflicts.Count > 0)
+            {
+                throw new InvalidDataException(string.Join("; ", shaderConflicts.Select(c => c.Message)));
+            }
+
+            foreach (var group in shaderNodes.GroupBy(
+                s => ShaderNodeMerger.NormalizeTargetPath(s.TargetPath),
+                StringComparer.OrdinalIgnoreCase))
             {
                 if (!ShaderNodeMerger.IsValidTargetNodePath(group.Key))
                 {
@@ -1588,7 +1630,8 @@ public sealed class WaypointModInstaller
         var snippets = new List<ShaderNodeSnippet>();
         foreach (InstalledDualModRecord installed in installedMods.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
         {
-            IReadOnlyDictionary<string, IReadOnlyList<string>>? shaderNodes = installed.Manifest.NativeClient?.ShaderNodes;
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? shaderNodes =
+                installed.Manifest.NativeClient?.ShaderNodes;
             if (shaderNodes is not { Count: > 0 })
             {
                 continue;
@@ -1599,11 +1642,13 @@ public sealed class WaypointModInstaller
                 : Path.Combine(GetClientModsRoot(localExileRoot), installed.Id);
             string filesDir = Path.Combine(clientModDir, "files");
 
-            foreach (var (targetPath, snippetPaths) in shaderNodes.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            var orderedShaderNodes = shaderNodes.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase);
+            foreach (var (targetPath, snippetPaths) in orderedShaderNodes)
             {
                 if (!ShaderNodeMerger.IsValidTargetNodePath(targetPath))
                 {
-                    throw new InvalidDataException($"Mod '{installed.Id}' declares invalid shaderNodes target '{targetPath}'.");
+                    throw new InvalidDataException(
+                        $"Mod '{installed.Id}' declares invalid shaderNodes target '{targetPath}'.");
                 }
 
                 string normalizedTarget = ShaderNodeMerger.NormalizeTargetPath(targetPath);
@@ -1611,13 +1656,17 @@ public sealed class WaypointModInstaller
                 {
                     if (!DualModPackageValidator.IsSafeRelativeVirtualPath(rawRel))
                     {
-                        throw new InvalidDataException($"Mod '{installed.Id}' declares unsafe shaderNodes snippet path '{rawRel}'.");
+                        throw new InvalidDataException(
+                            $"Mod '{installed.Id}' declares unsafe shaderNodes snippet path '{rawRel}'.");
                     }
 
                     string normalized = DualModPackageValidator.NormalizeVirtualPath(rawRel);
                     string exactPath = Path.Combine(filesDir, Path.Combine(normalized.Split('/')));
                     string lowerPath = Path.Combine(filesDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
-                    string content = ReadInstalledPatch(exactPath, lowerPath, p => ClientTextEncoding.DecodeText(File.ReadAllBytes(p)));
+                    string content = ReadInstalledPatch(
+                        exactPath,
+                        lowerPath,
+                        p => ClientTextEncoding.DecodeText(File.ReadAllBytes(p)));
                     snippets.Add(new ShaderNodeSnippet(installed.Id, normalizedTarget, normalized, content));
                 }
             }
@@ -1715,6 +1764,14 @@ public sealed class WaypointModInstaller
             return File.ReadAllBytes(lowerPath);
         }
 
+        using (var looseSource = new DirectoryDat64Source(stockClientDir))
+        {
+            if (looseSource.FindLooseAsset(normalized) is { } loosePath)
+            {
+                return File.ReadAllBytes(loosePath);
+            }
+        }
+
         string ggpkPath = Path.Combine(stockClientDir, "Content.ggpk");
         if (File.Exists(ggpkPath))
         {
@@ -1762,6 +1819,7 @@ public sealed class WaypointModInstaller
             (File.Exists(Path.Combine(defaultClientDir, "Content.ggpk")) ||
              File.Exists(Path.Combine(defaultClientDir, "Bundles2", "_.index.bin")) ||
              LeceCacheBridge.HasLooseRigs(defaultClientDir) ||
+             LeceCacheBridge.HasLooseShaderNodes(defaultClientDir) ||
              Directory.Exists(Path.Combine(defaultClientDir, "Data")) ||
              File.Exists(Path.Combine(defaultClientDir, "Metadata", "UI", "UISettings.xml")) ||
              File.Exists(Path.Combine(defaultClientDir, "metadata", "ui", "uisettings.xml"))))

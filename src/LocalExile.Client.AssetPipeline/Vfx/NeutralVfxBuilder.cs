@@ -12,7 +12,9 @@ public sealed record NeutralCurvePoint(
     [property: JsonPropertyName("value")] double Value,
     [property: JsonPropertyName("mode")] string Mode = "Linear");
 
-/// <summary>Optional flipbook motion-vector settings exported from an external DCC/engine (e.g. Unreal Niagara).</summary>
+/// <summary>
+/// Optional flipbook motion-vector settings exported from an external DCC/engine (e.g. Unreal Niagara).
+/// </summary>
 public sealed record NeutralFlipbookSpec(
     [property: JsonPropertyName("texturePath")] string TexturePath,
     [property: JsonPropertyName("rows")] int Rows = 4,
@@ -276,6 +278,11 @@ public static class NeutralVfxBuilder
                 }
             }
 
+            if (em.Flipbook is not null)
+            {
+                ValidateFlipbook(em.Flipbook);
+            }
+
             string updateMat = string.IsNullOrWhiteSpace(em.UpdateMaterial)
                 ? DefaultStockUpdateMaterial
                 : em.UpdateMaterial;
@@ -414,13 +421,18 @@ public static class NeutralVfxBuilder
             trailValidation);
     }
 
-    /// <summary>Writes all generated assets from <paramref name="result"/> into <paramref name="outputRootDirectory"/>.</summary>
+    /// <summary>
+    /// Writes all generated assets from <paramref name="result"/> into <paramref name="outputRootDirectory"/>.
+    /// </summary>
     public static void WriteToDirectory(NeutralVfxBuildResult result, string outputRootDirectory)
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputRootDirectory);
-        string rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputRootDirectory)) + Path.DirectorySeparatorChar;
-        StringComparison pathComp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputRootDirectory))
+            + Path.DirectorySeparatorChar;
+        StringComparison pathComp = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
 
         foreach (var (virtualPath, bytes) in result.Files)
         {
@@ -439,7 +451,8 @@ public static class NeutralVfxBuilder
             string fullPath = Path.GetFullPath(Path.Combine(outputRootDirectory, Path.Combine(segments)));
             if (!fullPath.StartsWith(rootFull, pathComp))
             {
-                throw new InvalidDataException($"Output path '{virtualPath}' escapes destination directory '{outputRootDirectory}'.");
+                throw new InvalidDataException(
+                    $"Output path '{virtualPath}' escapes destination directory '{outputRootDirectory}'.");
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
@@ -489,11 +502,31 @@ public static class NeutralVfxBuilder
         }
     }
 
-    private static void ValidateMaterialLiteral(string value, string fieldName)
+    private static void ValidateMaterialLiteral(string? value, string fieldName)
     {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException($"{fieldName} must be non-empty.");
+        }
+
         if (value.Contains('"') || value.Contains('\r') || value.Contains('\n') || value.Any(char.IsControl))
         {
             throw new ArgumentException($"{fieldName} '{value}' cannot contain quotes or control/newline characters.");
+        }
+    }
+
+    private static void ValidateFlipbook(NeutralFlipbookSpec flipbook)
+    {
+        ValidateMaterialLiteral(flipbook.TexturePath, "Flipbook.TexturePath");
+        if (flipbook.Rows <= 0 || flipbook.Columns <= 0)
+        {
+            throw new ArgumentException(
+                $"Flipbook rows ({flipbook.Rows}) and columns ({flipbook.Columns}) must be positive.");
+        }
+
+        if (flipbook.MotionVectors && !string.IsNullOrWhiteSpace(flipbook.MotionVectorTexturePath))
+        {
+            ValidateMaterialLiteral(flipbook.MotionVectorTexturePath, "Flipbook.MotionVectorTexturePath");
         }
     }
 
@@ -559,9 +592,28 @@ public static class NeutralVfxBuilder
             }
         }
 
+        IReadOnlyList<string> shaderGroup;
+        if (graph.ShaderGroup is { Count: > 0 })
+        {
+            foreach (string entry in graph.ShaderGroup)
+            {
+                if (string.IsNullOrWhiteSpace(entry))
+                {
+                    throw new ArgumentException(
+                        "NeutralGraphSpec.ShaderGroup cannot contain null or blank entries.");
+                }
+            }
+
+            shaderGroup = graph.ShaderGroup;
+        }
+        else
+        {
+            shaderGroup = ["Material"];
+        }
+
         return new FxGraphDocument(
             Version: 3,
-            ShaderGroup: graph.ShaderGroup is { Count: > 0 } ? graph.ShaderGroup : ["Material"],
+            ShaderGroup: shaderGroup,
             Nodes: nodes,
             Links: links,
             CustomParameters: customParams);
@@ -579,11 +631,10 @@ public static class NeutralVfxBuilder
 
         if (flipbook is not null)
         {
-            ValidateMaterialLiteral(flipbook.TexturePath, "Flipbook.TexturePath");
+            ValidateFlipbook(flipbook);
             sb.Append("texture \"").Append(flipbook.TexturePath).Append("\"\n");
             if (flipbook.MotionVectors && !string.IsNullOrWhiteSpace(flipbook.MotionVectorTexturePath))
             {
-                ValidateMaterialLiteral(flipbook.MotionVectorTexturePath, "Flipbook.MotionVectorTexturePath");
                 sb.Append("motion_vectors \"").Append(flipbook.MotionVectorTexturePath).Append("\"\n");
             }
         }

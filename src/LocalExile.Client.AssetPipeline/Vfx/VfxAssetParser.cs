@@ -94,7 +94,10 @@ public sealed record PetDocument(
     /// none. The writer checks that it is a JSON object with at least one member.</summary>
     public string? GpuJson { get; init; }
 
-    /// <summary>Parses <see cref="GpuJson"/> into a typed <see cref="GpuEmittersDocument"/>, or returns <see langword="null"/> when absent.</summary>
+    /// <summary>
+    /// Parses <see cref="GpuJson"/> into a typed <see cref="GpuEmittersDocument"/>,
+    /// or returns <see langword="null"/> when absent.
+    /// </summary>
     public GpuEmittersDocument? ParseGpuEmitters() =>
         GpuJson is null ? null : VfxAssetParser.ParseGpuEmitters(GpuJson);
 }
@@ -361,7 +364,10 @@ public static class VfxAssetParser
             errors.Add(ex.Message);
         }
 
-        return new VfxValidationResult(errors.Count == 0, "pet", errors, warnings, materials) { ReferencedFiles = files };
+        return new VfxValidationResult(errors.Count == 0, "pet", errors, warnings, materials)
+        {
+            ReferencedFiles = files,
+        };
     }
 
     /// <summary>Serializes a <see cref="PetDocument"/> as strict PoE 3.29 UTF-16LE BOM + CRLF bytes.</summary>
@@ -420,7 +426,9 @@ public static class VfxAssetParser
         return WriteUtf16LeWithBom(sb.ToString());
     }
 
-    /// <summary>Parses a <c>{"gpu_emitters": [...]}</c> JSON block (PoE 3.29 <c>.pet</c> v4 and v5) into typed records.</summary>
+    /// <summary>
+    /// Parses a <c>{"gpu_emitters": [...]}</c> JSON block (PoE 3.29 <c>.pet</c> v4 and v5) into typed records.
+    /// </summary>
     public static GpuEmittersDocument ParseGpuEmitters(string gpuJson)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gpuJson);
@@ -431,7 +439,10 @@ public static class VfxAssetParser
             throw new InvalidDataException("gpu_emitters JSON root must be an object.");
         }
 
-        if (!root.TryGetProperty("gpu_emitters", out JsonElement emittersEl) || emittersEl.ValueKind != JsonValueKind.Array)
+        RejectDuplicatePropertyNames(root, ".pet gpu_emitters");
+
+        if (!root.TryGetProperty("gpu_emitters", out JsonElement emittersEl)
+            || emittersEl.ValueKind != JsonValueKind.Array)
         {
             throw new InvalidDataException("gpu_emitters JSON must contain a 'gpu_emitters' array.");
         }
@@ -450,7 +461,8 @@ public static class VfxAssetParser
             {
                 if (passesEl.ValueKind != JsonValueKind.Array)
                 {
-                    throw new InvalidDataException($".pet gpu_emitters[{emitters.Count}].render_passes must be an array.");
+                    throw new InvalidDataException(
+                        $".pet gpu_emitters[{emitters.Count}].render_passes must be an array.");
                 }
 
                 int passIdx = 0;
@@ -458,13 +470,15 @@ public static class VfxAssetParser
                 {
                     if (passEl.ValueKind != JsonValueKind.Object)
                     {
-                        throw new InvalidDataException($".pet gpu_emitters[{emitters.Count}].render_passes[{passIdx}] must be an object.");
+                        throw new InvalidDataException(
+                            $".pet gpu_emitters[{emitters.Count}].render_passes[{passIdx}] must be an object.");
                     }
 
                     Dictionary<string, JsonElement>? passExtras = null;
                     foreach (JsonProperty p in passEl.EnumerateObject())
                     {
-                        if (p.Name is "render_material" or "face_lock" or "overwrite_mesh" or "optional" or "vertex_groups")
+                        if (p.Name is "render_material" or "face_lock" or "overwrite_mesh"
+                            or "optional" or "vertex_groups")
                         {
                             continue;
                         }
@@ -517,7 +531,8 @@ public static class VfxAssetParser
                 {
                     if (ptsEl.ValueKind != JsonValueKind.Array)
                     {
-                        throw new InvalidDataException($".pet gpu_emitters[{emitters.Count}].particles_per_second.points must be an array.");
+                        throw new InvalidDataException(
+                            $".pet gpu_emitters[{emitters.Count}].particles_per_second.points must be an array.");
                     }
 
                     int ptIdx = 0;
@@ -525,7 +540,9 @@ public static class VfxAssetParser
                     {
                         if (pt.ValueKind != JsonValueKind.Object)
                         {
-                            throw new InvalidDataException($".pet gpu_emitters[{emitters.Count}].particles_per_second.points[{ptIdx}] must be an object.");
+                            throw new InvalidDataException(
+                                $".pet gpu_emitters[{emitters.Count}].particles_per_second.points[{ptIdx}] " +
+                                "must be an object.");
                         }
 
                         pts.Add(new GpuCurvePoint(
@@ -716,6 +733,39 @@ public static class VfxAssetParser
         return Encoding.UTF8.GetString(stream.ToArray()).ReplaceLineEndings("\n");
     }
 
+    private static void RejectDuplicatePropertyNames(JsonElement element, string path)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (JsonProperty prop in element.EnumerateObject())
+                {
+                    if (!seen.Add(prop.Name))
+                    {
+                        throw new InvalidDataException($"Duplicate JSON property '{prop.Name}' in {path}.");
+                    }
+
+                    RejectDuplicatePropertyNames(prop.Value, $"{path}.{prop.Name}");
+                }
+
+                break;
+            }
+            case JsonValueKind.Array:
+            {
+                int idx = 0;
+                foreach (JsonElement item in element.EnumerateArray())
+                {
+                    RejectDuplicatePropertyNames(item, $"{path}[{idx}]");
+                    idx++;
+                }
+
+                break;
+            }
+        }
+    }
+
     private static void ValidateGpuEmittersJson(
         string gpuJson,
         List<string> errors,
@@ -728,7 +778,8 @@ public static class VfxAssetParser
         {
             parsed = ParseGpuEmitters(gpuJson);
         }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or FormatException or OverflowException)
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or FormatException
+            or OverflowException or InvalidOperationException)
         {
             errors.Add($".pet gpu_emitters invalid: {ex.Message}");
             return;
@@ -751,19 +802,25 @@ public static class VfxAssetParser
             if (!double.IsFinite(em.EmitterDurationMin) || !double.IsFinite(em.EmitterDurationMax)
                 || em.EmitterDurationMin < 0 || em.EmitterDurationMax < em.EmitterDurationMin)
             {
-                errors.Add($".pet gpu_emitters[{i}] has invalid emitter duration range [{em.EmitterDurationMin}, {em.EmitterDurationMax}].");
+                errors.Add(
+                    $".pet gpu_emitters[{i}] has invalid emitter duration range " +
+                    $"[{em.EmitterDurationMin}, {em.EmitterDurationMax}].");
             }
 
             if (!double.IsFinite(em.ParticleDurationMin) || !double.IsFinite(em.ParticleDurationMax)
                 || em.ParticleDurationMin < 0 || em.ParticleDurationMax < em.ParticleDurationMin)
             {
-                errors.Add($".pet gpu_emitters[{i}] has invalid particle duration range [{em.ParticleDurationMin}, {em.ParticleDurationMax}].");
+                errors.Add(
+                    $".pet gpu_emitters[{i}] has invalid particle duration range " +
+                    $"[{em.ParticleDurationMin}, {em.ParticleDurationMax}].");
             }
 
             if (em.ParticlesCountMin is < 0 || em.ParticlesCountMax is < 0
                 || (em.ParticlesCountMin is { } pMin && em.ParticlesCountMax is { } pMax && pMax < pMin))
             {
-                errors.Add($".pet gpu_emitters[{i}] has invalid particles_count range [{em.ParticlesCountMin}, {em.ParticlesCountMax}].");
+                errors.Add(
+                    $".pet gpu_emitters[{i}] has invalid particles_count range " +
+                    $"[{em.ParticlesCountMin}, {em.ParticlesCountMax}].");
             }
 
             if (em.GroupSize < 0)

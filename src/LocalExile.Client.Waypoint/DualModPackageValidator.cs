@@ -357,10 +357,13 @@ public static class DualModPackageValidator
                 }
             }
         }
-        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0 || nc.TextPatches.Count > 0 || nc.UiFonts is { Count: > 0 } || nc.AnimationPatches is { Count: > 0 } || nc.ShaderNodes is { Count: > 0 })
+        else if (nc.Overlays.Count > 0 || nc.Replaces.Count > 0 || nc.DatPatches.Count > 0
+            || nc.TextPatches.Count > 0 || nc.UiFonts is { Count: > 0 }
+            || nc.AnimationPatches is { Count: > 0 } || nc.ShaderNodes is { Count: > 0 })
         {
             diagnostics.Add(new(DiagnosticSeverity.Error, "PAY002",
-                $"Manifest declares overlays/replaces/datPatches/textPatches/uiFonts/animationPatches/shaderNodes but payload directory '{payloadDirRel}/' does not exist."));
+                "Manifest declares overlays/replaces/datPatches/textPatches/uiFonts/animationPatches/shaderNodes " +
+                $"but payload directory '{payloadDirRel}/' does not exist."));
         }
 
         var declaredReplaces = new HashSet<string>(
@@ -392,7 +395,8 @@ public static class DualModPackageValidator
                     diagnostics.Add(new(
                         DiagnosticSeverity.Error,
                         "SHD001",
-                        $"Invalid nativeClient.shaderNodes target path '{targetPath}': must be a safe relative path under '{ShaderNodeMerger.NodesDirectoryPrefix}*.ffx'.",
+                        $"Invalid nativeClient.shaderNodes target path '{targetPath}': " +
+                        $"must be a safe relative path under '{ShaderNodeMerger.NodesDirectoryPrefix}*.ffx'.",
                         targetPath));
                     continue;
                 }
@@ -433,7 +437,8 @@ public static class DualModPackageValidator
                         diagnostics.Add(new(
                             DiagnosticSeverity.Error,
                             "SHD002",
-                            $"Declared shaderNodes snippet '{snippetPath}' for target '{normalizedTarget}' was not found under '{payloadDirRel}/'.",
+                            $"Declared shaderNodes snippet '{snippetPath}' for target '{normalizedTarget}' " +
+                            $"was not found under '{payloadDirRel}/'.",
                             snippetPath));
                         continue;
                     }
@@ -441,7 +446,10 @@ public static class DualModPackageValidator
                     try
                     {
                         string content = ClientTextEncoding.DecodeText(File.ReadAllBytes(fullSnippetPath));
-                        IReadOnlyList<ShaderNodeBlock> blocks = ShaderNodeMerger.ParseBlocks(content, snippetPath, strictBlocksOnly: true);
+                        IReadOnlyList<ShaderNodeBlock> blocks = ShaderNodeMerger.ParseBlocks(
+                            content,
+                            snippetPath,
+                            strictBlocksOnly: true);
                         if (blocks.Count == 0)
                         {
                             diagnostics.Add(new(
@@ -460,7 +468,8 @@ public static class DualModPackageValidator
                                 diagnostics.Add(new(
                                     DiagnosticSeverity.Error,
                                     "SHD005",
-                                    $"Duplicate {block.Kind} '{block.Name}' for target '{normalizedTarget}' in mod '{manifest.Id}' snippet '{snippetPath}'.",
+                                    $"Duplicate {block.Kind} '{block.Name}' for target '{normalizedTarget}' " +
+                                    $"in mod '{manifest.Id}' snippet '{snippetPath}'.",
                                     snippetPath));
                                 continue;
                             }
@@ -470,7 +479,8 @@ public static class DualModPackageValidator
                                 diagnostics.Add(new(
                                     DiagnosticSeverity.Error,
                                     "SHD004",
-                                    $"{block.Kind} '{block.Name}' in '{snippetPath}' (target '{normalizedTarget}') must start with prefix '{ShaderNodeMerger.NormalizeModIdPrefix(manifest.Id)}_'.",
+                                    $"{block.Kind} '{block.Name}' in '{snippetPath}' (target '{normalizedTarget}') " +
+                                    $"must start with prefix '{ShaderNodeMerger.NormalizeModIdPrefix(manifest.Id)}_'.",
                                     snippetPath));
                             }
 
@@ -480,7 +490,8 @@ public static class DualModPackageValidator
                             }
                         }
                     }
-                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+                    catch (Exception ex) when (ex is IOException or InvalidDataException
+                        or UnauthorizedAccessException or ArgumentException)
                     {
                         diagnostics.Add(new(
                             DiagnosticSeverity.Error,
@@ -516,7 +527,8 @@ public static class DualModPackageValidator
             bool isDeclaredTextPatch = declaredTextPatches.Contains(virtualPath);
             bool isDeclaredShaderNode = declaredShaderNodeSnippets.Contains(virtualPath);
 
-            if (!isNamespaced && !isDeclaredReplace && !isDeclaredDatPatch && !isDeclaredTextPatch && !isDeclaredShaderNode && !declaredAnimations.Contains(virtualPath))
+            if (!isNamespaced && !isDeclaredReplace && !isDeclaredDatPatch && !isDeclaredTextPatch
+                && !isDeclaredShaderNode && !declaredAnimations.Contains(virtualPath))
             {
                 diagnostics.Add(new(
                     DiagnosticSeverity.Error,
@@ -799,7 +811,13 @@ public static class DualModPackageValidator
 
             if (virtualPath.EndsWith(".fxgraph", StringComparison.OrdinalIgnoreCase))
             {
-                ValidateFxGraphPayloadFile(virtualPath, fullPath, manifest.Id, lowerAssetSet, addedModFragmentNames, diagnostics);
+                ValidateFxGraphPayloadFile(
+                    virtualPath,
+                    fullPath,
+                    manifest.Id,
+                    lowerAssetSet,
+                    addedModFragmentNames,
+                    diagnostics);
                 continue;
             }
 
@@ -1065,7 +1083,7 @@ public static class DualModPackageValidator
     /// <summary>
     /// Detects cross-mod <c>shaderNodes</c> collisions across snippet payloads: colliding normalized
     /// mod-ID prefixes, cross-mod prefix squatting, and duplicate <c>FRAGMENT</c>/<c>DECLARATIONS</c> names
-    /// targeting the same stock <c>.ffx</c> file.
+    /// globally across all <c>shaders/renderer/nodes/*.ffx</c> files.
     /// </summary>
     public static IReadOnlyList<CrossModConflict> DetectShaderNodeConflicts(IEnumerable<ShaderNodeSnippet> snippets)
     {
@@ -1100,7 +1118,7 @@ public static class DualModPackageValidator
             }
         }
 
-        var blockOwners = new Dictionary<(string Target, ShaderNodeBlockKind Kind, string Name), string>();
+        var blockOwners = new Dictionary<(ShaderNodeBlockKind Kind, string Name), (string ModId, string Target)>();
         foreach (ShaderNodeSnippet snippet in list)
         {
             if (string.IsNullOrWhiteSpace(snippet.ModId)
@@ -1148,26 +1166,75 @@ public static class DualModPackageValidator
                     }
                 }
 
-                var key = (normTarget.ToLowerInvariant(), block.Kind, block.Name.ToLowerInvariant());
-                if (blockOwners.TryGetValue(key, out string? existingOwner))
+                var key = (block.Kind, block.Name.ToLowerInvariant());
+                if (blockOwners.TryGetValue(key, out var existingOwner))
                 {
+                    string message = existingOwner.Target.Equals(normTarget, StringComparison.OrdinalIgnoreCase)
+                        ? $"Duplicate {block.Kind} '{block.Name}' in '{normTarget}': " +
+                          $"declared by both '{existingOwner.ModId}' and '{snippet.ModId}'."
+                        : $"Duplicate {block.Kind} '{block.Name}' across shader node files " +
+                          $"('{existingOwner.Target}' in '{existingOwner.ModId}' and " +
+                          $"'{normTarget}' in '{snippet.ModId}').";
                     conflicts.Add(new(
                         "CNF016",
                         "ShaderNodeBlock",
                         $"{normTarget}:{block.Kind}:{block.Name}",
-                        existingOwner,
+                        existingOwner.ModId,
                         snippet.ModId,
-                        $"Duplicate {block.Kind} '{block.Name}' in '{normTarget}': " +
-                        $"declared by both '{existingOwner}' and '{snippet.ModId}'."));
+                        message));
                 }
                 else
                 {
-                    blockOwners[key] = snippet.ModId;
+                    blockOwners[key] = (snippet.ModId, normTarget);
                 }
             }
         }
 
         return conflicts;
+    }
+
+    internal static List<ShaderNodeSnippet> LoadShaderNodes(string payloadDir, DualModManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? shaderNodes = manifest.NativeClient?.ShaderNodes;
+        if (shaderNodes is not { Count: > 0 } || !IsPhysicalPath(payloadDir) || !Directory.Exists(payloadDir))
+        {
+            return [];
+        }
+
+        var snippets = new List<ShaderNodeSnippet>();
+        foreach (var (targetPath, snippetPaths) in shaderNodes.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!ShaderNodeMerger.IsValidTargetNodePath(targetPath))
+            {
+                continue;
+            }
+
+            string normTarget = ShaderNodeMerger.NormalizeTargetPath(targetPath);
+            foreach (string rawRel in snippetPaths ?? [])
+            {
+                if (!IsSafeRelativeVirtualPath(rawRel))
+                {
+                    continue;
+                }
+
+                string normalized = NormalizeVirtualPath(rawRel);
+                string exactPath = Path.Combine(payloadDir, Path.Combine(normalized.Split('/')));
+                string lowerPath = Path.Combine(payloadDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
+                string? filePath = File.Exists(exactPath)
+                    ? exactPath
+                    : File.Exists(lowerPath) ? lowerPath : null;
+                if (filePath is null)
+                {
+                    continue;
+                }
+
+                string content = ClientTextEncoding.DecodeText(File.ReadAllBytes(filePath));
+                snippets.Add(new ShaderNodeSnippet(manifest.Id, normTarget, normalized, content));
+            }
+        }
+
+        return snippets;
     }
 
     /// <summary>
@@ -1878,13 +1945,21 @@ public static class DualModPackageValidator
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            diagnostics.Add(new(DiagnosticSeverity.Error, "FXG001", $"Cannot read .fxgraph file '{virtualPath}': {ex.Message}", virtualPath));
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "FXG001",
+                $"Cannot read .fxgraph file '{virtualPath}': {ex.Message}",
+                virtualPath));
             return;
         }
 
         foreach (string error in result.Errors)
         {
-            diagnostics.Add(new(DiagnosticSeverity.Error, "FXG001", $"Shader graph '{virtualPath}': {error}", virtualPath));
+            diagnostics.Add(new(
+                DiagnosticSeverity.Error,
+                "FXG001",
+                $"Shader graph '{virtualPath}': {error}",
+                virtualPath));
         }
 
         foreach (string nodeType in result.UsedNodeTypes)
@@ -1895,14 +1970,19 @@ public static class DualModPackageValidator
                 diagnostics.Add(new(
                     DiagnosticSeverity.Error,
                     "FXG001",
-                    $"Shader graph '{virtualPath}': node '{nodeType}' uses this mod's prefix but is not declared in shaderNodes.",
+                    $"Shader graph '{virtualPath}': node '{nodeType}' uses this mod's prefix " +
+                    "but is not declared in shaderNodes.",
                     virtualPath));
             }
         }
 
         foreach (string warning in result.Warnings)
         {
-            diagnostics.Add(new(DiagnosticSeverity.Warning, "FXG002", $"Shader graph '{virtualPath}': {warning}", virtualPath));
+            diagnostics.Add(new(
+                DiagnosticSeverity.Warning,
+                "FXG002",
+                $"Shader graph '{virtualPath}': {warning}",
+                virtualPath));
         }
     }
 

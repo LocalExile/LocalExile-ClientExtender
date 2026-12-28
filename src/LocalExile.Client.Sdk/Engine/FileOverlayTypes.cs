@@ -42,7 +42,8 @@ public static class ClientTextEncoding
 
     private static readonly HashSet<string> Utf16ClientExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".ui", ".ot", ".otc", ".it", ".itc", ".ao", ".aoc", ".act", ".epk", ".ddt", ".pet", ".trl", ".ffx", ".fxgraph", ".txt", ".xml",
+        ".ui", ".ot", ".otc", ".it", ".itc", ".ao", ".aoc", ".act",
+        ".epk", ".ddt", ".pet", ".trl", ".ffx", ".fxgraph", ".txt", ".xml",
     };
 
     private static readonly HashSet<string> Utf16NoBomClientExtensions = new(StringComparer.OrdinalIgnoreCase)

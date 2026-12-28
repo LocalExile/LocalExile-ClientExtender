@@ -251,7 +251,8 @@ public static class TextAssetPatcher
 
     private static readonly HashSet<string> BomExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".ui", ".ot", ".otc", ".it", ".itc", ".ao", ".aoc", ".act", ".epk", ".ddt", ".pet", ".trl", ".ffx", ".fxgraph", ".txt", ".xml",
+        ".ui", ".ot", ".otc", ".it", ".itc", ".ao", ".aoc", ".act",
+        ".epk", ".ddt", ".pet", ".trl", ".ffx", ".fxgraph", ".txt", ".xml",
     };
 
     private static readonly HashSet<string> NoBomExtensions = new(StringComparer.OrdinalIgnoreCase)
