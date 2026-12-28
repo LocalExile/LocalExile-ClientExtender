@@ -2925,9 +2925,22 @@ NM_API void NM_CALL LocalExileClientHost_ImportAnchor(void) {
 namespace {
 
 DWORD WINAPI DeferredInitThread(LPVOID) {
+    if (g_in_dll_detach.load(std::memory_order_acquire)) {
+        return 0;
+    }
     const std::string dll_dir = wide_to_utf8(g_dll_dir_w);
     logger_init(dll_dir);
-    ::nativemods::trace::init(dll_dir);
+    if (g_in_dll_detach.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    try {
+        ::nativemods::trace::init(dll_dir);
+    } catch (...) {
+        logger_logf("WARN", "[TRACE] Unexpected exception during init; trace disabled");
+    }
+    if (g_in_dll_detach.load(std::memory_order_acquire)) {
+        return 0;
+    }
     ensure_exception_wall_installed();
     QueryPerformanceFrequency(&g_qpc_freq);
 

@@ -1359,7 +1359,9 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
     }
     if (!fn) fn = reinterpret_cast<PFN_vkQueuePresentKHR>(g_vk.real_queue_present.load(std::memory_order_acquire));
     if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
-    ::nativemods::trace::record_present_frame(2);
+    if (!dx12_is_active()) {
+        ::nativemods::trace::record_present_frame(2);
+    }
     if (!g_vk_logged_present.exchange(true, std::memory_order_acq_rel)) {
         logger_logf("INFO", "[OVERLAY] Vulkan vkQueuePresentKHR first hit (queue=0x%llX, scCount=%u)",
                     static_cast<unsigned long long>(handle_key(queue)),

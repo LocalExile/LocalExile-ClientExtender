@@ -15068,9 +15068,9 @@ int test_extreme_trace() {
         init_with_config(cfg);
 
         LECE_TRACE_EVENT("crash", "pre.crash", "ok", "ring_buffered");
-        // Give the background writer a moment to drain into ram_ring (works even if not yet drained).
+        // Give the background writer a moment to drain into ram_ring.
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
-        LECE_TRACE_EVENT("crash", "spsc.pending", "ok", "slot_buffered");
+        LECE_TRACE_EVENT("crash", "mpsc.pending", "ok", "slot_buffered");
 
         emergency_dump_on_crash(0xC0000005u, static_cast<uintptr_t>(0x12345678ULL));
         // Second call must be a complete no-op (at most once per process).
@@ -15086,7 +15086,7 @@ int test_extreme_trace() {
 
         CHECK(all.find("\"type\":\"meta\"") != std::string::npos);
         CHECK(all.find("\"id\":\"pre.crash\"") != std::string::npos);
-        CHECK(all.find("\"id\":\"spsc.pending\"") != std::string::npos);
+        CHECK(all.find("\"id\":\"mpsc.pending\"") != std::string::npos);
         CHECK(all.find("{\"type\":\"crash\",\"code\":\"0xC0000005\",\"addr\":\"0x12345678\"}") !=
               std::string::npos);
         CHECK(all.find("0xDEADBEEF") == std::string::npos);
@@ -15139,7 +15139,7 @@ int test_extreme_trace() {
             }
         }
         fs::remove(mpsc_path, ec);
-        CHECK(hook_lines + dropped >= static_cast<size_t>(kThreads * kPerThread));
+        CHECK(hook_lines + dropped == static_cast<size_t>(kThreads * kPerThread));
         CHECK(hook_lines > 0);
     }
 
@@ -15177,9 +15177,10 @@ int test_extreme_trace() {
         init_with_config(cfg);
 
         // Burst >16384 events to force at least one drop in the MPSC ring.
-        for (int i = 0; i < 40000 && total_dropped() == 0; ++i) {
+        for (int i = 0; i < 200000 && total_dropped() == 0; ++i) {
             record_event(kChHooks, "flood", "drop", "ok", "x");
         }
+        CHECK(total_dropped() > 0u);
         // Let writer drain burst before checking sim frame throttling.
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
 
@@ -15224,30 +15225,137 @@ int test_extreme_trace() {
         CHECK(good.ring_sec == 120u);
         CHECK(good.dump_vk == 0x79u);
 
-        const Config zero_vk = parse_env_config("all", "", "0", "0", "0", "");
+        const Config zero_vk = parse_env_config("all", "", "0", "0", "0", "", "64");
         CHECK(zero_vk.move_threshold_px == 0);
         CHECK(zero_vk.ring_sec == 0u);
         CHECK(zero_vk.dump_vk == 0u);
+        CHECK(zero_vk.stream_max_bytes == 64ULL * 1024ULL * 1024ULL);
+
+        // Leading-zero decimal VK must parse as decimal (no octal footgun), invalid max_mb keeps 256 MiB.
+        const Config dec_vk = parse_env_config("all", "", "", "", "078", "", "0");
+        CHECK(dec_vk.dump_vk == 78u);
+        CHECK(dec_vk.stream_max_bytes == 256ULL * 1024ULL * 1024ULL);
     }
 
     // 13. Oversized crash_path (>511 chars) must be rejected without creating a truncated file.
     {
-        const fs::path tmp_dir = fs::temp_directory_path();
-        std::string long_name(550, 'x');
-        const fs::path long_base = tmp_dir / long_name;
-        const std::string truncated_prefix = (long_base.string() + ".crash.ndjson").substr(0, 511);
-        std::error_code ec;
-        fs::remove(truncated_prefix, ec);
+        fs::path test_root = fs::temp_directory_path() / "lece_trace_long_test";
+#if defined(_WIN32)
+        // Use extended-length \\?\ prefix + Win32 directory APIs so paths >MAX_PATH work reliably
+        // on Windows/MinGW without hitting MAX_PATH or libstdc++ fs::remove_all \\?\ quirks.
+        std::wstring root_w = fs::absolute(test_root).make_preferred().wstring();
+        if (root_w.rfind(L"\\\\?\\", 0) != 0) {
+            root_w = L"\\\\?\\" + root_w;
+        }
+        std::vector<std::wstring> created_dirs;
+        struct ScopeCleanup {
+            std::vector<std::wstring>* dirs;
+            std::wstring maybe_file;
+            std::wstring base_file;
+            ~ScopeCleanup() {
+                if (!maybe_file.empty()) {
+                    DeleteFileW(maybe_file.c_str());
+                }
+                if (!base_file.empty()) {
+                    DeleteFileW(base_file.c_str());
+                }
+                for (auto it = dirs->rbegin(); it != dirs->rend(); ++it) {
+                    RemoveDirectoryW(it->c_str());
+                }
+            }
+        } cleanup{&created_dirs, {}, {}};
+
+        auto ensure_dir_w = [&](const std::wstring& dir_w) -> bool {
+            if (CreateDirectoryW(dir_w.c_str(), nullptr)) {
+                created_dirs.push_back(dir_w);
+                return true;
+            }
+            if (GetLastError() == ERROR_ALREADY_EXISTS) {
+                created_dirs.push_back(dir_w);
+                return true;
+            }
+            return false;
+        };
+
+        // Build a real parent directory (~475-504 chars) so the 511-char truncated prefix lands on
+        // a valid filename inside an existing directory (would open if the 511-byte guard were gone).
+        CHECK(ensure_dir_w(root_w));
+        std::wstring parent_w = root_w;
+        while (parent_w.size() < 475u) {
+            parent_w += L"\\lece_trace_dir_seg_0123456789";
+            CHECK(ensure_dir_w(parent_w));
+        }
+
+        const fs::path long_base =
+            fs::path(parent_w) / "trace_0123456789abcdef0123456789abcdef.ndjson";
+        const std::string crash_target = long_base.string() + ".crash.ndjson";
+        CHECK(crash_target.size() > 511u);
+        const std::string truncated_prefix = crash_target.substr(0, 511);
+        const std::wstring truncated_prefix_w = fs::path(truncated_prefix).wstring();
+        cleanup.maybe_file = truncated_prefix_w;
+        cleanup.base_file = long_base.wstring();
+        DeleteFileW(truncated_prefix_w.c_str());
+        DeleteFileW(cleanup.base_file.c_str());
 
         Config cfg{};
         cfg.mask = kChHooks;
         cfg.out_path = long_base.string();
         cfg.ring_sec = 30;
         init_with_config(cfg);
+        CHECK(enabled(kChHooks));
+        // Overlong crash_path clears has_crash_path, so emergency_dump_on_crash returns early
+        // before clearing g_trace_mask or opening the truncated path.
         emergency_dump_on_crash(0xC0000005u, static_cast<uintptr_t>(0x1000ULL));
+        CHECK(enabled(kChHooks));
         shutdown();
 
-        CHECK(!fs::exists(truncated_prefix, ec));
+        // ERROR_FILE_NOT_FOUND (not ERROR_PATH_NOT_FOUND) confirms parent_w exists and file does not.
+        CHECK(GetFileAttributesW(truncated_prefix_w.c_str()) == INVALID_FILE_ATTRIBUTES);
+        CHECK(GetLastError() == ERROR_FILE_NOT_FOUND);
+#else
+        struct ScopeCleanup {
+            fs::path root;
+            ~ScopeCleanup() {
+                std::error_code cleanup_ec;
+                fs::remove_all(root, cleanup_ec);
+            }
+        } cleanup{test_root};
+
+        std::error_code ec;
+        fs::remove_all(test_root, ec);
+        ec.clear();
+
+        // Build a real parent directory (~475-504 chars) so the 511-char truncated prefix lands on
+        // a valid filename inside an existing directory (would open if the 511-byte guard were gone).
+        fs::path parent_dir = test_root;
+        while (parent_dir.string().size() < 475u) {
+            parent_dir /= "lece_trace_dir_seg_0123456789";
+        }
+        fs::create_directories(parent_dir, ec);
+        CHECK(!ec);
+
+        const fs::path long_base = parent_dir / "trace_0123456789abcdef0123456789abcdef.ndjson";
+        const std::string crash_target = long_base.string() + ".crash.ndjson";
+        CHECK(crash_target.size() > 511u);
+        const std::string truncated_prefix = crash_target.substr(0, 511);
+
+        Config cfg{};
+        cfg.mask = kChHooks;
+        cfg.out_path = long_base.string();
+        cfg.ring_sec = 30;
+        init_with_config(cfg);
+        CHECK(enabled(kChHooks));
+        // Overlong crash_path clears has_crash_path, so emergency_dump_on_crash returns early
+        // before clearing g_trace_mask or opening the truncated path.
+        emergency_dump_on_crash(0xC0000005u, static_cast<uintptr_t>(0x1000ULL));
+        CHECK(enabled(kChHooks));
+        shutdown();
+
+        std::error_code exists_ec;
+        CHECK(!fs::exists(truncated_prefix, exists_ec) && !exists_ec);
+        exists_ec.clear();
+        CHECK(!fs::exists(crash_target, exists_ec) && !exists_ec);
+#endif
     }
 
     // 14. Write-error detection: failing target must queue "Trace dump failed", not "Trace dumped".
@@ -15255,7 +15363,7 @@ int test_extreme_trace() {
         Config cfg{};
         cfg.mask = kChHooks;
 #if !defined(_WIN32)
-        // /dev/full opens cleanly but fails on write/fflush with ENOSPC.
+        // /dev/full is a character device, rejected by open_file_no_follow (!S_ISREG).
         cfg.out_path = "/dev/full";
 #else
         // Passing an existing directory path fails open_output_file.
@@ -15330,10 +15438,20 @@ int test_extreme_trace() {
     }
 #else
     // 16. Win32 unhandled exception filter uninstall restores previous filter,
-    // preserves chained third-party filters, and preserves explicit nullptr clears.
+    // preserves chained third-party filters (and their chain back to prev),
+    // and preserves explicit nullptr clears.
     {
-        auto sentinel_a = +[](PEXCEPTION_POINTERS) -> LONG { return EXCEPTION_CONTINUE_SEARCH; };
-        auto sentinel_b = +[](PEXCEPTION_POINTERS) -> LONG { return EXCEPTION_CONTINUE_SEARCH; };
+        static bool s_sentinel_a_called = false;
+        static LPTOP_LEVEL_EXCEPTION_FILTER s_b_prev = nullptr;
+        s_sentinel_a_called = false;
+        s_b_prev = nullptr;
+        auto sentinel_a = +[](PEXCEPTION_POINTERS) -> LONG {
+            s_sentinel_a_called = true;
+            return EXCEPTION_CONTINUE_SEARCH;
+        };
+        auto sentinel_b = +[](PEXCEPTION_POINTERS ep) -> LONG {
+            return s_b_prev ? s_b_prev(ep) : EXCEPTION_CONTINUE_SEARCH;
+        };
 
         // Start from a clean uninstalled state and save the original process filter.
         nativemods::uninstall_unhandled_filter();
@@ -15347,11 +15465,23 @@ int test_extreme_trace() {
         nativemods::uninstall_unhandled_filter();
         CHECK(SetUnhandledExceptionFilter(sentinel_a) == nullptr);
 
-        // Case B: chained third-party filter installed after us is preserved on uninstall.
+        // Case B: chained third-party filter installed after us is preserved on uninstall,
+        // re-calling ensure_exception_wall_installed() does not re-install or cycle,
+        // AND sentinel_b -> TraceUnhandledExceptionFilter -> sentinel_a chains cleanly.
         nativemods::ensure_exception_wall_installed();
-        SetUnhandledExceptionFilter(sentinel_b);
+        const LPTOP_LEVEL_EXCEPTION_FILTER b_prev = SetUnhandledExceptionFilter(sentinel_b);
+        CHECK(b_prev != nullptr && b_prev != sentinel_a);
+        s_b_prev = b_prev;
         nativemods::uninstall_unhandled_filter();
+        nativemods::ensure_exception_wall_installed();
         CHECK(SetUnhandledExceptionFilter(sentinel_a) == sentinel_b);
+        EXCEPTION_RECORD rec{};
+        rec.ExceptionCode = 0x40010006u; // non-fatal DBG_PRINTEXCEPTION_C
+        EXCEPTION_POINTERS ep{&rec, nullptr};
+        s_sentinel_a_called = false;
+        (void)sentinel_b(&ep);
+        CHECK(s_sentinel_a_called);
+        s_b_prev = nullptr;
 
         // Case C: explicit nullptr clear after us is preserved (must not resurrect sentinel_a).
         nativemods::ensure_exception_wall_installed();
@@ -15366,6 +15496,133 @@ int test_extreme_trace() {
         nativemods::reset_unhandled_filter_detach_for_tests();
     }
 #endif
+
+    // 17. Hard-link rejection: target with nlink > 1 must not be truncated or overwritten.
+    {
+        const fs::path sentinel = fs::temp_directory_path() / "lece_trace_hardlink_sentinel.txt";
+        const fs::path link_path = fs::temp_directory_path() / "lece_trace_hardlink.ndjson";
+        std::error_code ec;
+        fs::remove(link_path, ec);
+        fs::remove(sentinel, ec);
+        {
+            std::ofstream ofs(sentinel);
+            ofs << "HARDLINK_DO_NOT_TRUNCATE";
+        }
+        fs::create_hard_link(sentinel, link_path, ec);
+        CHECK(!ec);
+
+        Config cfg{};
+        cfg.mask = kChHooks;
+        cfg.out_path = link_path.string();
+        init_with_config(cfg);
+        CHECK(!enabled(kChHooks));
+        shutdown();
+
+        std::ifstream ifs(sentinel);
+        std::string content;
+        std::getline(ifs, content);
+        CHECK(content == "HARDLINK_DO_NOT_TRUNCATE");
+        fs::remove(link_path, ec);
+        fs::remove(sentinel, ec);
+    }
+
+    // 18. Streaming max-size cap: file mode stops cleanly at stream_max_bytes and clears mask.
+    {
+        const fs::path cap_path = fs::temp_directory_path() / "lece_trace_stream_cap.ndjson";
+        std::error_code ec;
+        fs::remove(cap_path, ec);
+
+        Config cfg{};
+        cfg.mask = kChHooks;
+        cfg.out_path = cap_path.string();
+        cfg.stream_max_bytes = 512ULL;
+        init_with_config(cfg);
+        for (int i = 0; i < 64; ++i) {
+            LECE_TRACE_EVENT("cap", "stream.limit", "ok", "0123456789abcdef0123456789abcdef");
+        }
+        for (int i = 0; i < 100 && enabled(kChHooks); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(!enabled(kChHooks));
+        shutdown();
+
+        const auto sz = fs::file_size(cap_path, ec);
+        CHECK(!ec);
+        CHECK(sz > 0u && sz <= 512u);
+        fs::remove(cap_path, ec);
+    }
+
+    // 19. UTF-8 boundary-safe truncation and invalid-byte \ufffd escaping.
+    {
+        // Valid multi-byte UTF-8 preserved; invalid sequences replaced with \ufffd.
+        CHECK(json_escape("caf\xC3\xA9 \xE2\x9C\x93 \xF0\x9F\x98\x80") ==
+              "caf\xC3\xA9 \xE2\x9C\x93 \xF0\x9F\x98\x80");
+        CHECK(json_escape("\x80") == "\\ufffd");
+        CHECK(json_escape("\xC3") == "\\ufffd");
+        CHECK(json_escape("\xE2\x9C") == "\\ufffd\\ufffd");
+        CHECK(json_escape("\xF0\x9F\x98") == "\\ufffd\\ufffd\\ufffd");
+        CHECK(json_escape("\xC0\xAF") == "\\ufffd\\ufffd");
+        CHECK(json_escape("\xED\xA0\x80") == "\\ufffd\\ufffd\\ufffd");
+
+        // Truncating a valid 98-byte UTF-8 detail string (94 ASCII + 4-byte emoji) at detail[95]
+        // must drop the incomplete trailing emoji instead of emitting split bytes or \ufffd.
+        const fs::path utf8_path = fs::temp_directory_path() / "lece_trace_utf8.ndjson";
+        std::error_code ec;
+        fs::remove(utf8_path, ec);
+        Config cfg{};
+        cfg.mask = kChHooks;
+        cfg.out_path = utf8_path.string();
+        init_with_config(cfg);
+        const std::string detail_split = std::string(94, 'a') + "\xF0\x9F\x98\x80";
+        record_event(kChHooks, "utf8", "trunc", "ok", detail_split.c_str());
+        shutdown();
+
+        std::ifstream ifs(utf8_path);
+        CHECK(ifs.good());
+        std::string all((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        fs::remove(utf8_path, ec);
+        CHECK(all.find("\\ufffd") == std::string::npos);
+        CHECK(all.find("\"detail\":\"" + std::string(94, 'a') + "\"") != std::string::npos);
+    }
+
+    // 20. Calling init_with_config() with mask == 0 while active stops writer cleanly.
+    {
+        const fs::path p1 = fs::temp_directory_path() / "lece_trace_reinit_1.ndjson";
+        const fs::path p2 = fs::temp_directory_path() / "lece_trace_reinit_2.ndjson";
+        std::error_code ec;
+        fs::remove(p1, ec);
+        fs::remove(p2, ec);
+
+        Config cfg1{};
+        cfg1.mask = kChHooks;
+        cfg1.out_path = p1.string();
+        init_with_config(cfg1);
+        CHECK(enabled(kChHooks));
+        LECE_TRACE_EVENT("reinit", "first", "ok", "one");
+
+        Config off{};
+        off.mask = 0;
+        init_with_config(off);
+        CHECK(!enabled(kChHooks));
+
+        // Re-enabling after mask == 0 must succeed (proving writer was stopped and initialized cleared).
+        Config cfg2{};
+        cfg2.mask = kChHooks;
+        cfg2.out_path = p2.string();
+        init_with_config(cfg2);
+        CHECK(enabled(kChHooks));
+        LECE_TRACE_EVENT("reinit", "second", "ok", "two");
+        shutdown();
+
+        std::ifstream ifs1(p1);
+        std::string s1((std::istreambuf_iterator<char>(ifs1)), std::istreambuf_iterator<char>());
+        std::ifstream ifs2(p2);
+        std::string s2((std::istreambuf_iterator<char>(ifs2)), std::istreambuf_iterator<char>());
+        CHECK(s1.find("\"id\":\"first\"") != std::string::npos);
+        CHECK(s2.find("\"id\":\"second\"") != std::string::npos);
+        fs::remove(p1, ec);
+        fs::remove(p2, ec);
+    }
 
     ++g_tests_passed;
     return 0;

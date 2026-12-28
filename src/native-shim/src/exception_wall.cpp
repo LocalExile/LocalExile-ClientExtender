@@ -657,14 +657,23 @@ void uninstall_unhandled_filter(bool detaching) noexcept {
     if (!g_unhandled_filter_installed) {
         return;
     }
-    g_unhandled_filter_installed = false;
     const LPTOP_LEVEL_EXCEPTION_FILTER prev =
-        g_prev_unhandled_filter.exchange(nullptr, std::memory_order_acq_rel);
+        g_prev_unhandled_filter.load(std::memory_order_acquire);
     const LPTOP_LEVEL_EXCEPTION_FILTER cur = SetUnhandledExceptionFilter(prev);
-    if (cur != &TraceUnhandledExceptionFilter) {
+    if (cur == &TraceUnhandledExceptionFilter) {
+        g_prev_unhandled_filter.store(nullptr, std::memory_order_release);
+        g_unhandled_filter_installed = false;
+    } else {
         // Another module replaced or explicitly cleared (nullptr) the filter after us;
-        // restore their value instead of overwriting it with stale prev.
+        // restore their value and keep g_prev_unhandled_filter intact so cur's chain
+        // through TraceUnhandledExceptionFilter back to prev remains unbroken.
+        // When not detaching, keep g_unhandled_filter_installed = true so a later
+        // ensure_exception_wall_installed() does not re-install on top of cur and
+        // form a Trace -> cur -> Trace recursion cycle.
         SetUnhandledExceptionFilter(cur);
+        if (detaching) {
+            g_unhandled_filter_installed = false;
+        }
     }
 #else
     (void)detaching;

@@ -6,15 +6,16 @@
 
 ## Opt-In Configuration
 
-Extreme Trace is **disabled by default**. When `LECE_TRACE` is unset or empty, no trace state, lock-free rings, RAM ring, or writer thread are allocated, and hot paths execute a single relaxed atomic load.
+Extreme Trace is **disabled by default**. When `LECE_TRACE` is unset or empty, no trace state, lock-free rings, RAM ring, or writer thread are allocated, and hot paths execute a fast atomic guard (`acquire` in `record_sim_frame` / `record_present_frame`, `relaxed` in `overlay_wndproc` / `LECE_TRACE_EVENT`).
 
 | Environment Variable | Default | Description |
 |---|---|---|
 | `LECE_TRACE` | *(unset)* | Comma- or space-separated channel list: `input`, `frame`, `hooks`, `ui`, `net`, or `all` (`1`). |
 | `LECE_TRACE_OUT` | `<trace_dir>/lece-trace-<pid>.ndjson` | Explicit output `.ndjson` path. In ring mode without `LECE_TRACE_OUT`, dumps write to `<trace_dir>/lece-trace-dump-YYYYMMDD-HHMMSS.ndjson`. |
 | `LECE_TRACE_RING_SEC` | `0` | `0` streams directly to disk. `1..3600` enables ShadowPlay RAM ring mode retaining the last `N` seconds in memory (capped at `64 MiB`). |
+| `LECE_TRACE_MAX_MB` | `256` | Maximum output file size in MiB for continuous file streaming mode (`1..16384`). Streaming stops cleanly if the cap is reached or a write error occurs. |
 | `LECE_TRACE_MOVE_PX` | `8` | Manhattan-distance pixel threshold for coalescing `mouse_move` events (`0..1024`). Pending cursor position is always flushed immediately before mouse button events. |
-| `LECE_TRACE_DUMP_VK` | `0x78` (`VK_F9`) | Virtual-key code (decimal or `0x` hex) for manual ShadowPlay ring dumps. `0` disables the hotkey. |
+| `LECE_TRACE_DUMP_VK` | `0x78` (`VK_F9`) | Virtual-key code (decimal or `0x` hex; no octal prefix) for manual ShadowPlay ring dumps. `0` disables the hotkey. |
 
 `<trace_dir>` resolves to the parent directory of `LECE_LOG_PATH` / `NATIVEMODS_LOG_PATH` if set, or the directory containing `LocalExile.ClientHost.dll`.
 
@@ -78,12 +79,12 @@ The `input` channel is hardened to prevent leaking typed text or passwords:
 
 ## Trace Format (`.ndjson`) & Viewing
 
-Output files are **UTF-8 NDJSON** (one JSON object per line, sorted by monotonic `qpc` ticks):
+Output files are **UTF-8 NDJSON** (one JSON object per line; invalid input bytes are replaced with `\ufffd`, and long fields truncate on UTF-8 code-point boundaries). Normal file streams and `F9` dumps are sorted by monotonic `qpc` ticks; crash auto-dumps append buffered RAM ring lines followed by per-ring pending slots without cross-ring sorting to stay zero-allocation:
 
-- **`meta` (first line):** `v`, `pid`, `qpc_start`, `qpc_freq`, `utc`, `tz_offset_min`, `channels`, `mode` (`"file"` or `"ring"`), `ring_sec`, `dump_vk`.
-- **`frame`:** `qpc`, `t_ms`, `sf` (sim frame), `pf` (present frame), `src` (`"sim"` or `"present"`), `api` (`"dx12"` / `"vulkan"` for present), `dt_ms`, `hitch` (`dt_ms >= 50.0`), `dropped`. Emitted every 60 frames (heartbeat) or on hitches.
+- **`meta` (first line):** `type` (`"meta"`), `v`, `pid`, `qpc`, `qpc_start`, `qpc_freq`, `utc`, `tz_offset_min`, `channels`, `mode` (`"file"` or `"ring"`), `ring_sec`, `dump_vk`.
+- **`frame`:** `qpc`, `t_ms`, `sf` (sim frame), `pf` (present frame), `src` (`"sim"` or `"present"`), `api` (`"dx12"` / `"vulkan"` for present), `dt_ms`, `hitch` (`dt_ms >= 50.0`), `dropped`. Emitted on frame `1`, every 60 frames (heartbeat), on hitches, or when `dropped` increases (sim frame).
 - **`input`:** `qpc`, `t_ms`, `sf`, `pf`, `tid`, `ev` (`mouse_move`, `mouse_down`, `mouse_up`, `mouse_wheel`, `mouse_hwheel`, `key_down`, `key_up`, `focus_lost`, `focus_gained`), plus event-specific fields (`x`, `y`, `btn`, `delta`, `vk`, `scan`, `rep`, `overlay_want`).
-- **`hook`:** `qpc`, `t_ms`, `sf`, `pf`, `tid`, `cat`, `id`, `result`, `detail` (emitted via `LECE_TRACE_EVENT`).
+- **`hook`:** `qpc`, `t_ms`, `sf`, `pf`, `tid`, `cat`, `id`, `result`, `detail` (emitted via `LECE_TRACE_EVENT`, available for native instrumentation; no production callers yet).
 - **`crash` (auto-dump trailer):** `code`, `addr`.
 
 Because every line is valid JSON, traces can be inspected directly with `jq`, Python, or PowerShell:

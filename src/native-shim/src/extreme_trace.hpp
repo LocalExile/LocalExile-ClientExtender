@@ -130,7 +130,7 @@ private:
     alignas(64) std::atomic<size_t> head_{0};
     alignas(64) std::atomic<size_t> tail_{0};
     alignas(64) std::atomic<uint64_t> dropped_{0};
-    T buf_[Capacity]{};
+    alignas(64) T buf_[Capacity]{};
 };
 
 // Fixed-capacity lock-free bounded MPSC ring (Vyukov per-slot sequence protocol).
@@ -193,7 +193,7 @@ public:
     }
 
 private:
-    struct Cell {
+    struct alignas(64) Cell {
         std::atomic<size_t> seq{0};
         T data{};
     };
@@ -201,7 +201,7 @@ private:
     alignas(64) std::atomic<size_t> enqueue_pos_{0};
     alignas(64) std::atomic<size_t> dequeue_pos_{0};
     alignas(64) std::atomic<uint64_t> dropped_{0};
-    Cell cells_[Capacity]{};
+    alignas(64) Cell cells_[Capacity]{};
 };
 
 // Cursor delta filter state (UI thread only, lock-free, zero allocation).
@@ -251,6 +251,7 @@ struct Config {
     int32_t move_threshold_px = 8;
     uint32_t ring_sec = 0; // >0 enables ShadowPlay RAM ring mode
     size_t ring_max_bytes = 64u * 1024u * 1024u;
+    uint64_t stream_max_bytes = 256ULL * 1024ULL * 1024ULL;
     uint32_t dump_vk = kDefaultDumpVk;
 };
 
@@ -260,7 +261,8 @@ uint32_t parse_channels(const char* spec) noexcept;
 // Parse env strings strictly (rejects trailing garbage, negatives, and out-of-range values).
 Config parse_env_config(const char* spec, const char* out_path, const char* move_px,
                         const char* ring_sec, const char* dump_vk,
-                        const std::string& default_dir_utf8);
+                        const std::string& default_dir_utf8,
+                        const char* max_mb = nullptr);
 
 // Privacy filter: returns true only for non-sensitive hotkey/navigation/modifier VKs.
 // Printable text keys, digits, space, backspace, numpad, OEM punctuation, and WM_CHAR are excluded.

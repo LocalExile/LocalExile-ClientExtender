@@ -26,6 +26,7 @@
 #else
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -45,8 +46,40 @@ constexpr size_t kRingCapacity = 16384u; // power of 2
 constexpr size_t kStageReserve = 256u * 1024u;
 constexpr uint64_t kHitchThresholdUs = 50000u; // 50 ms
 constexpr uint32_t kHeartbeatInterval = 60u;
+constexpr uint64_t kDefaultStreamMaxBytes = 256ULL * 1024ULL * 1024ULL;
 
-// Inline string copy guaranteed NUL-terminated.
+// Returns valid UTF-8 sequence length (2..4) for a non-ASCII byte at p, or 0 if invalid.
+// Safe on NUL-terminated strings because 0x00 fails continuation-byte checks before advancing.
+size_t utf8_valid_seq_len(const unsigned char* p) noexcept {
+    const unsigned char b0 = p[0];
+    if (b0 >= 0xC2u && b0 <= 0xDFu) {
+        return ((p[1] & 0xC0u) == 0x80u) ? 2u : 0u;
+    }
+    if (b0 == 0xE0u) {
+        return (p[1] >= 0xA0u && p[1] <= 0xBFu && (p[2] & 0xC0u) == 0x80u) ? 3u : 0u;
+    }
+    if ((b0 >= 0xE1u && b0 <= 0xECu) || (b0 >= 0xEEu && b0 <= 0xEFu)) {
+        return ((p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) ? 3u : 0u;
+    }
+    if (b0 == 0xEDu) {
+        return (p[1] >= 0x80u && p[1] <= 0x9Fu && (p[2] & 0xC0u) == 0x80u) ? 3u : 0u;
+    }
+    if (b0 == 0xF0u) {
+        return (p[1] >= 0x90u && p[1] <= 0xBFu &&
+                (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) ? 4u : 0u;
+    }
+    if (b0 >= 0xF1u && b0 <= 0xF3u) {
+        return ((p[1] & 0xC0u) == 0x80u &&
+                (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) ? 4u : 0u;
+    }
+    if (b0 == 0xF4u) {
+        return (p[1] >= 0x80u && p[1] <= 0x8Fu &&
+                (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) ? 4u : 0u;
+    }
+    return 0u;
+}
+
+// Inline string copy guaranteed NUL-terminated and UTF-8 boundary-safe on truncation.
 template <size_t N>
 void copy_cstr(char (&dst)[N], const char* src) noexcept {
     if (!src) {
@@ -57,6 +90,24 @@ void copy_cstr(char (&dst)[N], const char* src) noexcept {
     while (i + 1 < N && src[i] != '\0') {
         dst[i] = src[i];
         ++i;
+    }
+    if (src[i] != '\0' && i > 0) {
+        // Avoid splitting a trailing multi-byte UTF-8 code point at the N-1 clamp.
+        size_t k = i;
+        while (k > 0 && (static_cast<unsigned char>(dst[k - 1]) & 0xC0u) == 0x80u) {
+            --k;
+        }
+        const size_t cont_count = i - k;
+        if (k > 0) {
+            const unsigned char lead = static_cast<unsigned char>(dst[k - 1]);
+            size_t expected = 1u;
+            if ((lead & 0xE0u) == 0xC0u) expected = 2u;
+            else if ((lead & 0xF0u) == 0xE0u) expected = 3u;
+            else if ((lead & 0xF8u) == 0xF0u) expected = 4u;
+            if (expected > 1u && (1u + cont_count) < expected) {
+                i = k - 1u;
+            }
+        }
     }
     dst[i] = '\0';
 }
@@ -82,6 +133,29 @@ double sanitize_finite(double v) noexcept {
     return std::isfinite(v) ? v : 0.0;
 }
 
+struct FixedMillis3 {
+    const char* sign;
+    long long whole;
+    long long frac;
+};
+
+// Locale-independent 3-decimal fixed-point split for JSON numbers (avoids LC_NUMERIC commas).
+FixedMillis3 to_fixed_millis3(double v) noexcept {
+    if (!std::isfinite(v)) {
+        return {"", 0, 0};
+    }
+    constexpr double kMaxMs = 9.0e15; // well below INT64_MAX / 1000 (~9.22e15)
+    if (v > kMaxMs) v = kMaxMs;
+    if (v < -kMaxMs) v = -kMaxMs;
+    const bool neg = v < 0.0;
+    const double abs_scaled = std::floor(std::fabs(v) * 1000.0 + 0.5);
+    const long long total_us = static_cast<long long>(abs_scaled);
+    if (total_us == 0) {
+        return {"", 0, 0};
+    }
+    return {neg ? "-" : "", total_us / 1000LL, total_us % 1000LL};
+}
+
 // Lock-free owner-tracked spinlock. Unlike std::mutex::try_lock(),
 // try_lock_crash_safe() detects self-reentrancy cleanly without UB.
 class OwnerSpinLock {
@@ -96,14 +170,25 @@ public:
         }
     }
 
-    bool try_lock_crash_safe() noexcept {
+    bool try_lock_crash_safe(uint32_t max_spins = 1024u) noexcept {
         const uint64_t tid = current_tid_u64();
-        if (owner_.load(std::memory_order_acquire) == tid) {
-            return false;
+        for (uint32_t i = 0; i <= max_spins; ++i) {
+            const uint64_t cur = owner_.load(std::memory_order_acquire);
+            if (cur == tid) {
+                return false;
+            }
+            if (cur == 0) {
+                uint64_t expected = 0;
+                if (owner_.compare_exchange_strong(
+                        expected, tid, std::memory_order_acquire, std::memory_order_relaxed)) {
+                    return true;
+                }
+            }
+            if (i < max_spins) {
+                std::this_thread::yield();
+            }
         }
-        uint64_t expected = 0;
-        return owner_.compare_exchange_strong(
-            expected, tid, std::memory_order_acquire, std::memory_order_relaxed);
+        return false;
     }
 
     void unlock() noexcept {
@@ -125,25 +210,43 @@ private:
     OwnerSpinLock& lock_;
 };
 
+class TrySpinLockGuard {
+public:
+    TrySpinLockGuard(OwnerSpinLock& lock, uint32_t max_spins) noexcept
+        : lock_(lock), locked_(lock.try_lock_crash_safe(max_spins)) {}
+    ~TrySpinLockGuard() noexcept {
+        if (locked_) lock_.unlock();
+    }
+    bool owns_lock() const noexcept { return locked_; }
+    TrySpinLockGuard(const TrySpinLockGuard&) = delete;
+    TrySpinLockGuard& operator=(const TrySpinLockGuard&) = delete;
+
+private:
+    OwnerSpinLock& lock_;
+    bool locked_ = false;
+};
+
 #if defined(_WIN32)
 HANDLE open_file_no_reparse_w(const wchar_t* wpath) noexcept {
     if (!wpath || wpath[0] == L'\0') return INVALID_HANDLE_VALUE;
-    const DWORD attrs = GetFileAttributesW(wpath);
-    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        return INVALID_HANDLE_VALUE;
-    }
     HANDLE h = CreateFileW(
         wpath,
         GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_SHARE_READ,
         nullptr,
         OPEN_ALWAYS,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+    if (GetFileType(h) != FILE_TYPE_DISK) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
     BY_HANDLE_FILE_INFORMATION info{};
+    const DWORD forbidden = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY;
     if (!GetFileInformationByHandle(h, &info) ||
-        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        (info.dwFileAttributes & forbidden) != 0 ||
+        info.nNumberOfLinks > 1u) {
         CloseHandle(h);
         return INVALID_HANDLE_VALUE;
     }
@@ -156,11 +259,22 @@ HANDLE open_file_no_reparse_w(const wchar_t* wpath) noexcept {
 #else
 int open_file_no_follow(const char* path) noexcept {
     if (!path || path[0] == '\0') return -1;
-    int flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW;
+    int flags = O_WRONLY | O_CREAT | O_NOFOLLOW;
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
 #endif
-    return ::open(path, flags, 0644);
+    const int fd = ::open(path, flags, 0600);
+    if (fd < 0) return -1;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink > 1u) {
+        ::close(fd);
+        return -1;
+    }
+    if (::ftruncate(fd, 0) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
 }
 #endif
 
@@ -363,6 +477,9 @@ struct TraceState {
     uint32_t mask = 0;
     uint32_t ring_sec = 0;
     size_t ring_max_bytes = 64u * 1024u * 1024u;
+    uint64_t stream_max_bytes = kDefaultStreamMaxBytes;
+    uint64_t stream_bytes_written = 0;
+    bool stream_stopped = false;
     std::string meta_line;
 
     CursorDeltaFilter cursor_filter;
@@ -534,18 +651,22 @@ struct TraceState {
         meta_line.assign(buf);
     }
 
-    void push_ram_ring(uint64_t qpc, std::string&& line) {
+    void push_ram_ring_batch(std::vector<RingLine>& lines) {
+        if (lines.empty()) return;
         SpinLockGuard lock(ram_ring_lock);
-        ram_ring_bytes += line.size();
-        ram_ring.push_back(RingLine{qpc, std::move(line)});
         const uint64_t max_age_ticks = static_cast<uint64_t>(ring_sec) * freq;
-        while (!ram_ring.empty()) {
-            const bool too_old = (max_age_ticks > 0 && qpc > ram_ring.front().qpc &&
-                                  (qpc - ram_ring.front().qpc) > max_age_ticks);
-            const bool too_big = (ram_ring_bytes > ring_max_bytes && ram_ring.size() > 1);
-            if (!too_old && !too_big) break;
-            ram_ring_bytes -= ram_ring.front().line.size();
-            ram_ring.pop_front();
+        for (auto& item : lines) {
+            const uint64_t qpc = item.qpc;
+            ram_ring_bytes += item.line.size();
+            ram_ring.push_back(std::move(item));
+            while (!ram_ring.empty()) {
+                const bool too_old = (max_age_ticks > 0 && qpc > ram_ring.front().qpc &&
+                                      (qpc - ram_ring.front().qpc) > max_age_ticks);
+                const bool too_big = (ram_ring_bytes > ring_max_bytes && ram_ring.size() > 1);
+                if (!too_old && !too_big) break;
+                ram_ring_bytes -= ram_ring.front().line.size();
+                ram_ring.pop_front();
+            }
         }
     }
 
@@ -554,6 +675,19 @@ struct TraceState {
         const size_t sep = target.find_last_of("\\/");
         const std::string base = (sep == std::string::npos) ? target : target.substr(sep + 1);
         char chat_buf[320] = {};
+
+        // Snapshot under ram_ring_lock and release BEFORE blocking disk I/O so crash dumps
+        // and push_ram_ring_batch() are never stalled by file open/write/flush.
+        std::vector<std::string> snapshot;
+        {
+            SpinLockGuard lock(ram_ring_lock);
+            snapshot.reserve(ram_ring.size());
+            for (const auto& entry : ram_ring) {
+                snapshot.push_back(entry.line);
+            }
+        }
+        const size_t count = snapshot.size();
+
         if (!open_output_file(target)) {
             logger_logf("WARN", "[TRACE] ShadowPlay dump failed to open '%s'",
                         target.c_str());
@@ -566,20 +700,15 @@ struct TraceState {
         bool ok = write_raw(meta_line.data(), meta_line.size());
         std::string stage;
         stage.reserve(kStageReserve);
-        size_t count = 0;
-        {
-            SpinLockGuard lock(ram_ring_lock);
-            count = ram_ring.size();
-            for (const auto& entry : ram_ring) {
-                if (!ok) break;
-                stage.append(entry.line);
-                if (stage.size() >= kStageReserve) {
-                    if (!write_raw(stage.data(), stage.size())) {
-                        ok = false;
-                        break;
-                    }
-                    stage.clear();
+        for (const auto& line : snapshot) {
+            if (!ok) break;
+            stage.append(line);
+            if (stage.size() >= kStageReserve) {
+                if (!write_raw(stage.data(), stage.size())) {
+                    ok = false;
+                    break;
                 }
+                stage.clear();
             }
         }
         if (ok && !stage.empty()) {
@@ -603,9 +732,31 @@ struct TraceState {
         }
     }
 
+    void stop_streaming(const char* reason) noexcept {
+        if (stream_stopped) return;
+        stream_stopped = true;
+        g_trace_mask.store(0, std::memory_order_release);
+        stop_requested.store(true, std::memory_order_release);
+        (void)close_output_file();
+        try {
+            logger_logf("WARN", "[TRACE] Streaming stopped (%s) after %llu bytes on '%s'",
+                        reason,
+                        static_cast<unsigned long long>(stream_bytes_written),
+                        out_path.c_str());
+        } catch (...) {
+        }
+    }
+
     void drain_once(std::vector<TraceSlot>& batch, std::string& stage) {
         batch.clear();
-        if (!drain_lock.try_lock_crash_safe()) {
+        if (ring_sec == 0 && stream_stopped) {
+            return;
+        }
+        // Hold drain_lock across pop + sort + push/write so emergency_dump_on_crash()
+        // never observes an orphaned in-flight batch between pop and commit.
+        // Lock order is strictly drain_lock -> ram_ring_lock (never reversed).
+        TrySpinLockGuard drain_guard(drain_lock, 0u);
+        if (!drain_guard.owns_lock()) {
             return;
         }
         for (size_t i = 0; i < static_cast<size_t>(Producer::Count); ++i) {
@@ -621,7 +772,6 @@ struct TraceState {
                 batch.push_back(slot);
             }
         }
-        drain_lock.unlock();
         if (batch.empty()) return;
 
         // QPC merge-sort across all SPSC + MPSC producer rings.
@@ -630,48 +780,77 @@ struct TraceState {
         });
 
         if (ring_sec > 0) {
+            std::vector<RingLine> formatted;
+            formatted.reserve(batch.size());
             for (const auto& slot : batch) {
-                push_ram_ring(slot.qpc, format_slot_ndjson(slot, qpc_start, freq));
+                formatted.push_back(RingLine{slot.qpc, format_slot_ndjson(slot, qpc_start, freq)});
             }
+            push_ram_ring_batch(formatted);
         } else {
             stage.clear();
             for (const auto& slot : batch) {
-                stage.append(format_slot_ndjson(slot, qpc_start, freq));
+                const std::string line = format_slot_ndjson(slot, qpc_start, freq);
+                if (stream_bytes_written + stage.size() + line.size() > stream_max_bytes) {
+                    if (!stage.empty()) {
+                        if (write_raw(stage.data(), stage.size())) {
+                            stream_bytes_written += stage.size();
+                        }
+                        stage.clear();
+                    }
+                    stop_streaming("max file size reached");
+                    return;
+                }
+                stage.append(line);
                 if (stage.size() >= kStageReserve) {
-                    (void)write_raw(stage.data(), stage.size());
+                    if (!write_raw(stage.data(), stage.size())) {
+                        stage.clear();
+                        stop_streaming("write error");
+                        return;
+                    }
+                    stream_bytes_written += stage.size();
                     stage.clear();
                 }
             }
             if (!stage.empty()) {
-                (void)write_raw(stage.data(), stage.size());
+                if (!write_raw(stage.data(), stage.size())) {
+                    stage.clear();
+                    stop_streaming("write error");
+                    return;
+                }
+                stream_bytes_written += stage.size();
+                stage.clear();
             }
         }
     }
 
-    void writer_loop() {
-        std::vector<TraceSlot> batch;
-        batch.reserve(1024);
-        std::string stage;
-        stage.reserve(kStageReserve);
+    void writer_loop() noexcept {
+        try {
+            std::vector<TraceSlot> batch;
+            batch.reserve(1024);
+            std::string stage;
+            stage.reserve(kStageReserve);
 
-        while (!stop_requested.load(std::memory_order_acquire)) {
+            while (!stop_requested.load(std::memory_order_acquire)) {
+                drain_once(batch, stage);
+                if (dump_requested.exchange(false, std::memory_order_acq_rel) && ring_sec > 0) {
+                    dump_ram_ring_to_file();
+                }
+                if (batch.empty()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+            }
+
+            // Final drain on orderly shutdown.
             drain_once(batch, stage);
-            if (dump_requested.exchange(false, std::memory_order_acq_rel) && ring_sec > 0) {
-                dump_ram_ring_to_file();
+            if (ring_sec > 0) {
+                if (dump_requested.exchange(false, std::memory_order_acq_rel) || !out_path.empty()) {
+                    dump_ram_ring_to_file();
+                }
+            } else {
+                (void)close_output_file();
             }
-            if (batch.empty()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            }
-        }
-
-        // Final drain on orderly shutdown.
-        drain_once(batch, stage);
-        if (ring_sec > 0) {
-            if (dump_requested.exchange(false, std::memory_order_acq_rel) || !out_path.empty()) {
-                dump_ram_ring_to_file();
-            }
-        } else {
-            (void)close_output_file();
+        } catch (...) {
+            stop_streaming("writer exception");
         }
     }
 };
@@ -847,60 +1026,77 @@ std::string json_escape(const char* s) {
     if (!s) return {};
     std::string out;
     out.reserve(std::strlen(s) + 8);
-    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p != '\0'; ++p) {
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(s);
+    while (*p != '\0') {
         const unsigned char c = *p;
-        switch (c) {
-            case '\"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20u) {
-                    char hex[8] = {};
-                    std::snprintf(hex, sizeof(hex), "\\u%04x", static_cast<unsigned>(c));
-                    out += hex;
-                } else {
-                    out.push_back(static_cast<char>(c));
-                }
-                break;
+        if (c < 0x80u) {
+            switch (c) {
+                case '\"': out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\b': out += "\\b"; break;
+                case '\f': out += "\\f"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default:
+                    if (c < 0x20u) {
+                        char hex[8] = {};
+                        std::snprintf(hex, sizeof(hex), "\\u%04x", static_cast<unsigned>(c));
+                        out += hex;
+                    } else {
+                        out.push_back(static_cast<char>(c));
+                    }
+                    break;
+            }
+            ++p;
+        } else {
+            const size_t seq = utf8_valid_seq_len(p);
+            if (seq > 0u) {
+                out.append(reinterpret_cast<const char*>(p), seq);
+                p += seq;
+            } else {
+                out += "\\ufffd";
+                ++p;
+            }
         }
     }
     return out;
 }
 
 std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64_t freq) {
-    const double t_ms = sanitize_finite(qpc_delta_ms(slot.qpc, qpc_start, freq));
+    const FixedMillis3 t_ms = to_fixed_millis3(qpc_delta_ms(slot.qpc, qpc_start, freq));
     char buf[768] = {};
     switch (slot.kind) {
-        case SlotKind::SimFrame:
+        case SlotKind::SimFrame: {
+            const FixedMillis3 dt_ms = to_fixed_millis3(slot.data.frame.dt_ms);
             std::snprintf(
                 buf, sizeof(buf),
-                "{\"type\":\"frame\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
-                "\"src\":\"sim\",\"dt_ms\":%.3f,\"hitch\":%s,\"dropped\":%llu}\n",
-                static_cast<unsigned long long>(slot.qpc), t_ms,
+                "{\"type\":\"frame\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
+                "\"src\":\"sim\",\"dt_ms\":%s%lld.%03lld,\"hitch\":%s,\"dropped\":%llu}\n",
+                static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
-                sanitize_finite(slot.data.frame.dt_ms),
+                dt_ms.sign, dt_ms.whole, dt_ms.frac,
                 slot.data.frame.hitch ? "true" : "false",
                 static_cast<unsigned long long>(total_dropped()));
             return std::string(buf);
+        }
 
-        case SlotKind::PresentFrame:
+        case SlotKind::PresentFrame: {
+            const FixedMillis3 dt_ms = to_fixed_millis3(slot.data.frame.dt_ms);
             std::snprintf(
                 buf, sizeof(buf),
-                "{\"type\":\"frame\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
-                "\"src\":\"present\",\"api\":\"%s\",\"dt_ms\":%.3f,\"hitch\":%s,\"dropped\":%llu}\n",
-                static_cast<unsigned long long>(slot.qpc), t_ms,
+                "{\"type\":\"frame\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
+                "\"src\":\"present\",\"api\":\"%s\",\"dt_ms\":%s%lld.%03lld,\"hitch\":%s,\"dropped\":%llu}\n",
+                static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
                 slot.data.frame.api == 1 ? "dx12" : (slot.data.frame.api == 2 ? "vulkan" : "unknown"),
-                sanitize_finite(slot.data.frame.dt_ms),
+                dt_ms.sign, dt_ms.whole, dt_ms.frac,
                 slot.data.frame.hitch ? "true" : "false",
                 static_cast<unsigned long long>(total_dropped()));
             return std::string(buf);
+        }
 
         case SlotKind::Input: {
             const auto ev = static_cast<InputEv>(slot.data.input.ev);
@@ -911,9 +1107,9 @@ std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64
             if (ev == InputEv::MouseMove) {
                 std::snprintf(
                     buf, sizeof(buf),
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\",\"x\":%d,\"y\":%d,\"overlay_want\":%s}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev),
@@ -922,9 +1118,9 @@ std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64
             } else if (ev == InputEv::MouseDown || ev == InputEv::MouseUp) {
                 std::snprintf(
                     buf, sizeof(buf),
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\",\"x\":%d,\"y\":%d,\"btn\":\"%s\",\"overlay_want\":%s}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev),
@@ -934,9 +1130,9 @@ std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64
             } else if (ev == InputEv::MouseWheel || ev == InputEv::MouseHWheel) {
                 std::snprintf(
                     buf, sizeof(buf),
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\",\"delta\":%d,\"overlay_want\":%s}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev),
@@ -945,9 +1141,9 @@ std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64
             } else if (ev == InputEv::KeyDown || ev == InputEv::KeyUp) {
                 std::snprintf(
                     buf, sizeof(buf),
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\",\"vk\":%u,\"scan\":%u,\"rep\":%s,\"overlay_want\":%s}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev),
@@ -957,9 +1153,9 @@ std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64
             } else {
                 std::snprintf(
                     buf, sizeof(buf),
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\"}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev));
@@ -976,9 +1172,9 @@ std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64
             out.reserve(160 + cat.size() + id.size() + res.size() + det.size());
             std::snprintf(
                 buf, sizeof(buf),
-                "{\"type\":\"hook\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                "{\"type\":\"hook\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                 "\"tid\":%u,\"cat\":\"",
-                static_cast<unsigned long long>(slot.qpc), t_ms,
+                static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
                 slot.tid);
@@ -1001,6 +1197,7 @@ std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64
 
 void init_with_config(const Config& cfg) {
     if (cfg.mask == 0) {
+        shutdown(false);
         g_trace_mask.store(0, std::memory_order_relaxed);
         return;
     }
@@ -1016,6 +1213,9 @@ void init_with_config(const Config& cfg) {
     st.utc_start = get_utc_iso_and_tz(st.tz_offset_min);
     st.ring_sec = cfg.ring_sec;
     st.ring_max_bytes = cfg.ring_max_bytes > 0 ? cfg.ring_max_bytes : (64u * 1024u * 1024u);
+    st.stream_max_bytes = cfg.stream_max_bytes > 0 ? cfg.stream_max_bytes : kDefaultStreamMaxBytes;
+    st.stream_bytes_written = 0;
+    st.stream_stopped = false;
     st.dump_vk.store(cfg.dump_vk, std::memory_order_relaxed);
     st.cursor_filter.reset(cfg.move_threshold_px);
     st.sim_frame.store(0, std::memory_order_relaxed);
@@ -1084,6 +1284,7 @@ void init_with_config(const Config& cfg) {
             g_trace_mask.store(0, std::memory_order_relaxed);
             return;
         }
+        st.stream_bytes_written = st.meta_line.size();
     }
 
 #if defined(_WIN32)
@@ -1122,19 +1323,29 @@ void init_with_config(const Config& cfg) {
 #endif
 
     // Spawn writer BEFORE publishing initialized/mask so no emitter can observe
-    // initialized==true if std::thread construction throws.
+    // initialized==true if std::thread construction throws. Fail closed without rethrowing.
     try {
 #if defined(_WIN32)
         st.writer = std::thread(writer_thread_entry, &st);
 #else
         st.writer = std::thread([&st]() { st.writer_loop(); });
 #endif
+    } catch (const std::exception& ex) {
+        if (st.ring_sec == 0) {
+            (void)st.close_output_file();
+        }
+        st.has_crash_path.store(false, std::memory_order_release);
+        g_trace_mask.store(0, std::memory_order_relaxed);
+        logger_logf("WARN", "[TRACE] Failed to start writer thread (%s); trace disabled", ex.what());
+        return;
     } catch (...) {
         if (st.ring_sec == 0) {
             (void)st.close_output_file();
         }
+        st.has_crash_path.store(false, std::memory_order_release);
         g_trace_mask.store(0, std::memory_order_relaxed);
-        throw;
+        logger_logf("WARN", "[TRACE] Failed to start writer thread (unknown error); trace disabled");
+        return;
     }
 
     st.initialized.store(true, std::memory_order_seq_cst);
@@ -1153,7 +1364,8 @@ void init_with_config(const Config& cfg) {
 
 Config parse_env_config(const char* spec, const char* out_path, const char* move_px,
                         const char* ring_sec, const char* dump_vk_str,
-                        const std::string& default_dir_utf8) {
+                        const std::string& default_dir_utf8,
+                        const char* max_mb_str) {
     Config cfg{};
     cfg.mask = parse_channels(spec);
     cfg.default_dir = default_dir_utf8;
@@ -1172,8 +1384,17 @@ Config parse_env_config(const char* spec, const char* out_path, const char* move
     }
 
     unsigned long parsed_vk = 0;
-    if (parse_strict_ulong(dump_vk_str, 0, 0, 0xFFul, parsed_vk)) {
-        cfg.dump_vk = static_cast<uint32_t>(parsed_vk);
+    if (dump_vk_str && dump_vk_str[0] != '\0') {
+        const bool is_hex = (dump_vk_str[0] == '0' &&
+                             (dump_vk_str[1] == 'x' || dump_vk_str[1] == 'X'));
+        if (parse_strict_ulong(dump_vk_str, is_hex ? 16 : 10, 0, 0xFFul, parsed_vk)) {
+            cfg.dump_vk = static_cast<uint32_t>(parsed_vk);
+        }
+    }
+
+    long parsed_max_mb = 0;
+    if (parse_strict_long(max_mb_str, 1, 16384, parsed_max_mb)) {
+        cfg.stream_max_bytes = static_cast<uint64_t>(parsed_max_mb) * 1024ULL * 1024ULL;
     }
     return cfg;
 }
@@ -1186,10 +1407,12 @@ void init(const std::string& default_dir_utf8) {
     const std::string move_px = env_str("LECE_TRACE_MOVE_PX");
     const std::string ring_sec = env_str("LECE_TRACE_RING_SEC");
     const std::string dump_vk_str = env_str("LECE_TRACE_DUMP_VK");
+    const std::string max_mb_str = env_str("LECE_TRACE_MAX_MB");
 
     const Config cfg = parse_env_config(
         spec.c_str(), out_path.c_str(), move_px.c_str(),
-        ring_sec.c_str(), dump_vk_str.c_str(), default_dir_utf8);
+        ring_sec.c_str(), dump_vk_str.c_str(), default_dir_utf8,
+        max_mb_str.c_str());
     init_with_config(cfg);
 }
 
@@ -1291,35 +1514,53 @@ size_t json_escape_buf(const char* src, char* dst, size_t dst_cap) noexcept {
         return 0;
     }
     size_t pos = 0;
-    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(src); *p != '\0'; ++p) {
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(src);
+    while (*p != '\0') {
         const unsigned char c = *p;
-        const char* esc = nullptr;
-        switch (c) {
-            case '\"': esc = "\\\""; break;
-            case '\\': esc = "\\\\"; break;
-            case '\b': esc = "\\b"; break;
-            case '\f': esc = "\\f"; break;
-            case '\n': esc = "\\n"; break;
-            case '\r': esc = "\\r"; break;
-            case '\t': esc = "\\t"; break;
-            default: break;
-        }
-        if (esc) {
-            if (pos + 2 >= dst_cap) break;
-            dst[pos++] = esc[0];
-            dst[pos++] = esc[1];
-        } else if (c < 0x20u) {
-            if (pos + 6 >= dst_cap) break;
-            static constexpr char kHex[] = "0123456789abcdef";
-            dst[pos++] = '\\';
-            dst[pos++] = 'u';
-            dst[pos++] = '0';
-            dst[pos++] = '0';
-            dst[pos++] = kHex[(c >> 4) & 0xFu];
-            dst[pos++] = kHex[c & 0xFu];
+        if (c < 0x80u) {
+            const char* esc = nullptr;
+            switch (c) {
+                case '\"': esc = "\\\""; break;
+                case '\\': esc = "\\\\"; break;
+                case '\b': esc = "\\b"; break;
+                case '\f': esc = "\\f"; break;
+                case '\n': esc = "\\n"; break;
+                case '\r': esc = "\\r"; break;
+                case '\t': esc = "\\t"; break;
+                default: break;
+            }
+            if (esc) {
+                if (pos + 2 >= dst_cap) break;
+                dst[pos++] = esc[0];
+                dst[pos++] = esc[1];
+            } else if (c < 0x20u) {
+                if (pos + 6 >= dst_cap) break;
+                static constexpr char kHex[] = "0123456789abcdef";
+                dst[pos++] = '\\';
+                dst[pos++] = 'u';
+                dst[pos++] = '0';
+                dst[pos++] = '0';
+                dst[pos++] = kHex[(c >> 4) & 0xFu];
+                dst[pos++] = kHex[c & 0xFu];
+            } else {
+                if (pos + 1 >= dst_cap) break;
+                dst[pos++] = static_cast<char>(c);
+            }
+            ++p;
         } else {
-            if (pos + 1 >= dst_cap) break;
-            dst[pos++] = static_cast<char>(c);
+            const size_t seq = utf8_valid_seq_len(p);
+            if (seq > 0u) {
+                if (pos + seq >= dst_cap) break;
+                for (size_t i = 0; i < seq; ++i) {
+                    dst[pos++] = static_cast<char>(p[i]);
+                }
+                p += seq;
+            } else {
+                if (pos + 6 >= dst_cap) break;
+                std::memcpy(dst + pos, "\\ufffd", 6);
+                pos += 6;
+                ++p;
+            }
         }
     }
     dst[pos] = '\0';
@@ -1329,34 +1570,38 @@ size_t json_escape_buf(const char* src, char* dst, size_t dst_cap) noexcept {
 size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_t freq,
                               char* buf, size_t buf_cap) noexcept {
     if (!buf || buf_cap == 0) return 0;
-    const double t_ms = sanitize_finite(qpc_delta_ms(slot.qpc, qpc_start, freq));
+    const FixedMillis3 t_ms = to_fixed_millis3(qpc_delta_ms(slot.qpc, qpc_start, freq));
     int n = 0;
     switch (slot.kind) {
-        case SlotKind::SimFrame:
+        case SlotKind::SimFrame: {
+            const FixedMillis3 dt_ms = to_fixed_millis3(slot.data.frame.dt_ms);
             n = std::snprintf(
                 buf, buf_cap,
-                "{\"type\":\"frame\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
-                "\"src\":\"sim\",\"dt_ms\":%.3f,\"hitch\":%s,\"dropped\":%llu}\n",
-                static_cast<unsigned long long>(slot.qpc), t_ms,
+                "{\"type\":\"frame\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
+                "\"src\":\"sim\",\"dt_ms\":%s%lld.%03lld,\"hitch\":%s,\"dropped\":%llu}\n",
+                static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
-                sanitize_finite(slot.data.frame.dt_ms),
+                dt_ms.sign, dt_ms.whole, dt_ms.frac,
                 slot.data.frame.hitch ? "true" : "false",
                 static_cast<unsigned long long>(total_dropped()));
             break;
-        case SlotKind::PresentFrame:
+        }
+        case SlotKind::PresentFrame: {
+            const FixedMillis3 dt_ms = to_fixed_millis3(slot.data.frame.dt_ms);
             n = std::snprintf(
                 buf, buf_cap,
-                "{\"type\":\"frame\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
-                "\"src\":\"present\",\"api\":\"%s\",\"dt_ms\":%.3f,\"hitch\":%s,\"dropped\":%llu}\n",
-                static_cast<unsigned long long>(slot.qpc), t_ms,
+                "{\"type\":\"frame\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
+                "\"src\":\"present\",\"api\":\"%s\",\"dt_ms\":%s%lld.%03lld,\"hitch\":%s,\"dropped\":%llu}\n",
+                static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
                 slot.data.frame.api == 1 ? "dx12" : (slot.data.frame.api == 2 ? "vulkan" : "unknown"),
-                sanitize_finite(slot.data.frame.dt_ms),
+                dt_ms.sign, dt_ms.whole, dt_ms.frac,
                 slot.data.frame.hitch ? "true" : "false",
                 static_cast<unsigned long long>(total_dropped()));
             break;
+        }
         case SlotKind::Input: {
             const auto ev = static_cast<InputEv>(slot.data.input.ev);
             const bool repeat = (slot.data.input.flags & 0x01u) != 0u;
@@ -1366,9 +1611,9 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
             if (ev == InputEv::MouseMove) {
                 n = std::snprintf(
                     buf, buf_cap,
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\",\"x\":%d,\"y\":%d,\"overlay_want\":%s}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev),
@@ -1377,9 +1622,9 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
             } else if (ev == InputEv::MouseDown || ev == InputEv::MouseUp) {
                 n = std::snprintf(
                     buf, buf_cap,
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\",\"x\":%d,\"y\":%d,\"btn\":\"%s\",\"overlay_want\":%s}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev),
@@ -1389,9 +1634,9 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
             } else if (ev == InputEv::MouseWheel || ev == InputEv::MouseHWheel) {
                 n = std::snprintf(
                     buf, buf_cap,
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\",\"delta\":%d,\"overlay_want\":%s}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev),
@@ -1400,9 +1645,9 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
             } else if (ev == InputEv::KeyDown || ev == InputEv::KeyUp) {
                 n = std::snprintf(
                     buf, buf_cap,
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\",\"vk\":%u,\"scan\":%u,\"rep\":%s,\"overlay_want\":%s}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev),
@@ -1412,9 +1657,9 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
             } else {
                 n = std::snprintf(
                     buf, buf_cap,
-                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                    "{\"type\":\"input\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                     "\"tid\":%u,\"ev\":\"%s\"}\n",
-                    static_cast<unsigned long long>(slot.qpc), t_ms,
+                    static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                     static_cast<unsigned long long>(slot.sim_frame),
                     static_cast<unsigned long long>(slot.present_frame),
                     slot.tid, input_ev_name(slot.data.input.ev));
@@ -1422,20 +1667,21 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
             break;
         }
         case SlotKind::HookEvent: {
-            // Static buffers keep crash-path stack usage minimal (guarded by one-shot crash_dumped).
-            static char cat[64];
-            static char id[128];
-            static char res[64];
-            static char det[256];
+            // Static buffers sized for 6x worst-case \u00xx/\ufffd expansion;
+            // keeps crash-path stack usage minimal (guarded by one-shot crash_dumped).
+            static char cat[24 * 6];
+            static char id[48 * 6];
+            static char res[24 * 6];
+            static char det[96 * 6];
             json_escape_buf(slot.data.hook.cat, cat, sizeof(cat));
             json_escape_buf(slot.data.hook.id, id, sizeof(id));
             json_escape_buf(slot.data.hook.result, res, sizeof(res));
             json_escape_buf(slot.data.hook.detail, det, sizeof(det));
             n = std::snprintf(
                 buf, buf_cap,
-                "{\"type\":\"hook\",\"qpc\":%llu,\"t_ms\":%.3f,\"sf\":%llu,\"pf\":%llu,"
+                "{\"type\":\"hook\",\"qpc\":%llu,\"t_ms\":%s%lld.%03lld,\"sf\":%llu,\"pf\":%llu,"
                 "\"tid\":%u,\"cat\":\"%s\",\"id\":\"%s\",\"result\":\"%s\",\"detail\":\"%s\"}\n",
-                static_cast<unsigned long long>(slot.qpc), t_ms,
+                static_cast<unsigned long long>(slot.qpc), t_ms.sign, t_ms.whole, t_ms.frac,
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
                 slot.tid, cat, id, res, det);
@@ -1569,39 +1815,44 @@ void emergency_dump_on_crash(uint32_t exception_code, uintptr_t exception_addr) 
         return;
     }
 
-    // 2. Buffered ShadowPlay RAM ring lines (owner-tracked spinlock; safe on self-reentry).
-    if (st.ram_ring_lock.try_lock_crash_safe()) {
-        for (const auto& entry : st.ram_ring) {
-            (void)write_crash_bytes(h, entry.line.data(), entry.line.size());
-        }
-        st.ram_ring_lock.unlock();
-    }
+    // Acquire drain_lock before ram_ring_lock so lock order is strictly
+    // drain_lock -> ram_ring_lock and no in-flight drain_once() batch is dropped.
+    {
+        TrySpinLockGuard drain_guard(st.drain_lock, 1024u);
 
-    // 3. Pending SPSC + MPSC ring slots (static formatting buffer keeps stack small).
-    if (st.drain_lock.try_lock_crash_safe()) {
-        static char s_crash_line_buf[1024];
-        for (size_t i = 0; i < static_cast<size_t>(Producer::Count); ++i) {
-            if (!st.rings[i]) continue;
-            TraceSlot slot{};
-            while (st.rings[i]->try_pop(slot)) {
-                const size_t n = format_slot_ndjson_buf(
-                    slot, st.qpc_start, st.freq, s_crash_line_buf, sizeof(s_crash_line_buf));
-                if (n > 0) {
-                    (void)write_crash_bytes(h, s_crash_line_buf, n);
+        // 2. Buffered ShadowPlay RAM ring lines (owner-tracked spinlock; safe on self-reentry).
+        if (st.ram_ring_lock.try_lock_crash_safe()) {
+            for (const auto& entry : st.ram_ring) {
+                (void)write_crash_bytes(h, entry.line.data(), entry.line.size());
+            }
+            st.ram_ring_lock.unlock();
+        }
+
+        // 3. Pending SPSC + MPSC ring slots (static formatting buffer keeps stack small).
+        if (drain_guard.owns_lock()) {
+            static char s_crash_line_buf[2048];
+            for (size_t i = 0; i < static_cast<size_t>(Producer::Count); ++i) {
+                if (!st.rings[i]) continue;
+                TraceSlot slot{};
+                while (st.rings[i]->try_pop(slot)) {
+                    const size_t n = format_slot_ndjson_buf(
+                        slot, st.qpc_start, st.freq, s_crash_line_buf, sizeof(s_crash_line_buf));
+                    if (n > 0) {
+                        (void)write_crash_bytes(h, s_crash_line_buf, n);
+                    }
+                }
+            }
+            if (st.event_ring) {
+                TraceSlot slot{};
+                while (st.event_ring->try_pop(slot)) {
+                    const size_t n = format_slot_ndjson_buf(
+                        slot, st.qpc_start, st.freq, s_crash_line_buf, sizeof(s_crash_line_buf));
+                    if (n > 0) {
+                        (void)write_crash_bytes(h, s_crash_line_buf, n);
+                    }
                 }
             }
         }
-        if (st.event_ring) {
-            TraceSlot slot{};
-            while (st.event_ring->try_pop(slot)) {
-                const size_t n = format_slot_ndjson_buf(
-                    slot, st.qpc_start, st.freq, s_crash_line_buf, sizeof(s_crash_line_buf));
-                if (n > 0) {
-                    (void)write_crash_bytes(h, s_crash_line_buf, n);
-                }
-            }
-        }
-        st.drain_lock.unlock();
     }
 
     // 4. Final crash marker record.
