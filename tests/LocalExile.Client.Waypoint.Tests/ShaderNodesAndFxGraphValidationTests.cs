@@ -1399,4 +1399,151 @@ public sealed class ShaderNodesAndFxGraphValidationTests : IDisposable
         Assert.Contains(report.Errors, e => e.Code == "PAY009"
             && e.Message.Contains("collides with a payload directory", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void ValidatorReportsShd004BeforeShd005ForDuplicateUnprefixedBlocks()
+    {
+        string pkgDir = Path.Combine(_tempDir, "shd004-before-shd005");
+        string snippetPath = Path.Combine(pkgDir, "client", "shaders", "dup_unprefixed.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(snippetPath)!);
+
+        File.WriteAllBytes(snippetPath, ClientTextEncoding.EncodeUtf16LeBomCrlf("""
+            FRAGMENT BadPrefix
+            {{
+                out_color = in_color;
+            }}
+            FRAGMENT BadPrefix
+            {{
+                out_color = in_color;
+            }}
+            """));
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/dup_unprefixed.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.False(report.IsValid);
+        Assert.Equal(["SHD004", "SHD004", "SHD005"], report.Errors.Select(e => e.Code).ToArray());
+    }
+
+    [Fact]
+    public void LeceCacheBridgeRejectsSymlinkedShaderNodeWithoutFallingBackToShadowedCopy()
+    {
+        string root = Path.Combine(_tempDir, "bridge-symlink-shadow-root");
+        string stockDir = Path.Combine(root, "Stock", "shaders", "renderer", "nodes");
+        Directory.CreateDirectory(stockDir);
+        File.WriteAllBytes(
+            Path.Combine(stockDir, "effects.ffx"),
+            ClientTextEncoding.EncodeUtf16LeBomCrlf("FRAGMENT StockA\n{{\n    out_color = in_color;\n}}\n"));
+
+        string outsideFile = Path.Combine(_tempDir, "outside_shader_secret.ffx");
+        File.WriteAllBytes(
+            outsideFile,
+            ClientTextEncoding.EncodeUtf16LeBomCrlf("FRAGMENT sym_mod_Outside\n{{\n    out_color = in_color;\n}}\n"));
+
+        string modDir = Path.Combine(root, "Client", "Mods", "sym-mod");
+        string filesShaderDir = Path.Combine(modDir, "files", "shaders");
+        string shadowedShaderDir = Path.Combine(modDir, "client", "shaders");
+        Directory.CreateDirectory(filesShaderDir);
+        Directory.CreateDirectory(shadowedShaderDir);
+
+        // Place a valid shadowed copy in modDir/client/shaders/glow.ffx so a fallback would succeed silently.
+        File.WriteAllBytes(
+            Path.Combine(shadowedShaderDir, "glow.ffx"),
+            ClientTextEncoding.EncodeUtf16LeBomCrlf("FRAGMENT sym_mod_Shadowed\n{{\n    out_color = in_color;\n}}\n"));
+
+        string symlinkPath = Path.Combine(filesShaderDir, "glow.ffx");
+        try
+        {
+            File.CreateSymbolicLink(symlinkPath, outsideFile);
+        }
+        catch (Exception ex) when (OperatingSystem.IsWindows()
+            && ex is IOException or UnauthorizedAccessException)
+        {
+            // Windows without SeCreateSymbolicLinkPrivilege; exercised on Linux/WSL.
+            return;
+        }
+
+        var manifest = new DualModManifest
+        {
+            Id = "sym-mod",
+            Name = "Symlink Mod",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                PayloadDir = "client",
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/glow.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(modDir, "mod.json"), manifest.ToJson());
+
+        LeceCacheBridge.BridgeResponse res = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "rebuild-cache",
+            ClientDirectory = Path.Combine(root, "Stock"),
+            ModsDirectory = Path.Combine(root, "Client", "Mods"),
+            StockClientDirectory = Path.Combine(root, "Stock"),
+        });
+
+        Assert.False(res.Ok);
+        Assert.Contains("symbolic link or junction", res.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("declares missing shaderNodes snippet", res.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        // Also verify a dangling symlink at modDir/client is rejected as a symlink by IsPhysicalUnderRoot.
+        string danglingRoot = Path.Combine(_tempDir, "bridge-dangling-client-root");
+        string danglingStockDir = Path.Combine(danglingRoot, "Stock", "shaders", "renderer", "nodes");
+        Directory.CreateDirectory(danglingStockDir);
+        File.WriteAllBytes(
+            Path.Combine(danglingStockDir, "effects.ffx"),
+            ClientTextEncoding.EncodeUtf16LeBomCrlf("FRAGMENT StockA\n{{\n    out_color = in_color;\n}}\n"));
+
+        string danglingModDir = Path.Combine(danglingRoot, "Client", "Mods", "dangling-mod");
+        Directory.CreateDirectory(danglingModDir);
+        Directory.CreateSymbolicLink(
+            Path.Combine(danglingModDir, "client"),
+            Path.Combine(_tempDir, "nonexistent_target_dir"));
+        File.WriteAllText(Path.Combine(danglingModDir, "mod.json"), new DualModManifest
+        {
+            Id = "dangling-mod",
+            Name = "Dangling Mod",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                PayloadDir = "client",
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/glow.ffx"],
+                },
+            },
+        }.ToJson());
+
+        LeceCacheBridge.BridgeResponse danglingRes = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "rebuild-cache",
+            ClientDirectory = Path.Combine(danglingRoot, "Stock"),
+            ModsDirectory = Path.Combine(danglingRoot, "Client", "Mods"),
+            StockClientDirectory = Path.Combine(danglingRoot, "Stock"),
+        });
+
+        Assert.False(danglingRes.Ok);
+        Assert.Contains("symbolic link or junction", danglingRes.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+    }
 }

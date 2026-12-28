@@ -5,7 +5,7 @@
 
 Complete deterministic API reference generated directly from the C# public declarations
 and `///` XML documentation comments across all **4 public NativeMods assemblies**
-(`783` public types, `7049` public members/parameters, `20` namespaces).
+(`783` public types, `7050` public members/parameters, `20` namespaces).
 
 [← Documentation Home](../README.md) · [Capabilities & Limits](../guides/capabilities-and-limits.md) · [Getting Started](../guides/getting-started.md)
 
@@ -543,7 +543,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`NeutralGraphSpec`](asset-pipeline.md#neutralgraphspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Neutral description of a shader graph converted to a PoE `.fxgraph` file. |
 | [`NeutralTrailSpec`](asset-pipeline.md#neutraltrailspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Neutral description of one ribbon/trail effect converted to a PoE `.trl` file. |
 | [`NeutralVatSpec`](asset-pipeline.md#neutralvatspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Optional destruction/cloth Vertex Animation Texture (VAT) settings compiled into a starter/placeholder mod-prefixed custom shader node `.ffx` fragment stub (texture paths recorded as comments, placeholder output math, and unlinked `in_time` input) plus `.fxgraph`/`.mat` scaffolding. |
-| [`NeutralVfxBuilder`](asset-pipeline.md#neutralvfxbuilder) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` files. |
+| [`NeutralVfxBuilder`](asset-pipeline.md#neutralvfxbuilder) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` and `.ffx` files. |
 | [`NeutralVfxBuildResult`](asset-pipeline.md#neutralvfxbuildresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Generated and validated PoE 3.29 VFX asset bundle produced by `NeutralVfxBuilder`. |
 | [`NeutralVfxSpec`](asset-pipeline.md#neutralvfxspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, `.trl`, and optional `.ffx` assets. |
 | [`NeutralVolumetricSpec`](asset-pipeline.md#neutralvolumetricspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Optional volumetric fluid/smoke simulation settings emitted as `Volumetric` shader-group `.fxgraph` custom parameters and `.mat` bindings. |

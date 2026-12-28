@@ -138,6 +138,7 @@ public sealed record ClientModManifest(string Id, string Name, string Version, s
 | `public string DescriptionFor(string? language)` | Returns the localized description for a language tag, or the upstream English description when absent. |
 | `public string? LocalizedName(string? language)` | Looks up a localized display name by exact tag, then by canonical Simplified Chinese tag (`zh-Hans` for `zh-Hans-*`, `zh-CN` and `zh-SG`), then by a non-Chinese language prefix, without changing the upstream name. |
 | `public string? LocalizedDescription(string? language)` | Looks up a localized description by exact tag, then by canonical Simplified Chinese tag (`zh-Hans` for `zh-Hans-*`, `zh-CN` and `zh-SG`), then by a non-Chinese language prefix, without changing the upstream description. |
+| `public static bool IsSimplifiedChineseLanguageTag(string? language)` | Returns `true` when `language` matches the strict Simplified Chinese BCP-47 allowlist (`zh-Hans`, `zh-Hans-*`, `zh-CN`, or `zh-SG`). Traditional Chinese tags (`zh-Hant`, `zh-TW`, `zh-HK`, `zh-MO`), POSIX underscore tags, and trailing hyphens (`zh-Hans-`) return `false`. |
 
 ---
 

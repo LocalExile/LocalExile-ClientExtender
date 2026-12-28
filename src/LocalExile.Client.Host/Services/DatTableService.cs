@@ -674,7 +674,7 @@ public sealed class DatTableService : IDatTableService
                 return ov;
             }
 
-            string? envLang = Environment.GetEnvironmentVariable("LECE_LANGUAGE");
+            string? envLang = LeceText.CapturedLanguage;
             if (!string.IsNullOrWhiteSpace(envLang))
             {
                 return envLang.Trim();

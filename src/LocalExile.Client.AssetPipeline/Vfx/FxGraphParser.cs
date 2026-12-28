@@ -367,6 +367,12 @@ public static class FxGraphParser
             {
                 foreach (var (key, value) in doc.ExtraRootFields)
                 {
+                    if (key is "version" or "shader_group" or "nodes" or "links" or "custom_parameter")
+                    {
+                        throw new InvalidDataException(
+                            $".fxgraph ExtraRootFields cannot overwrite reserved root property '{key}'.");
+                    }
+
                     writer.WritePropertyName(key);
                     value.WriteTo(writer);
                 }
@@ -476,8 +482,8 @@ public static class FxGraphParser
             warnings.Add(".fxgraph declares zero nodes.");
         }
 
-        var nodeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var nodeTypeIndexKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nodeKeys = new HashSet<NodeKey>(NodeKeyComparer.Instance);
+        var nodeTypeIndexKeys = new HashSet<NodeKey>(NodeKeyComparer.Instance);
         var seenTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < doc.Nodes.Count; i++)
@@ -494,8 +500,20 @@ public static class FxGraphParser
                 errors.Add($".fxgraph nodes[{i}] ('{node.Type}') has negative index {node.Index}.");
             }
 
-            string exactKey = BuildNodeKey(node.Type, node.Index, node.Stage);
-            string baseKey = BuildNodeKey(node.Type, node.Index, null);
+            if (node.UiPosition is not null)
+            {
+                for (int c = 0; c < node.UiPosition.Count; c++)
+                {
+                    if (!double.IsFinite(node.UiPosition[c]))
+                    {
+                        errors.Add(
+                            $".fxgraph nodes[{i}] ('{node.Type}') ui_position[{c}] must be a finite number.");
+                    }
+                }
+            }
+
+            NodeKey exactKey = BuildNodeKey(node.Type, node.Index, node.Stage);
+            NodeKey baseKey = BuildNodeKey(node.Type, node.Index, null);
             if (!nodeKeys.Add(exactKey))
             {
                 errors.Add($".fxgraph contains duplicate node '{node.Type}' index {node.Index}" +
@@ -538,6 +556,14 @@ public static class FxGraphParser
         if (doc.CustomParameters is not null)
         {
             foreach (JsonElement value in doc.CustomParameters.Values)
+            {
+                CollectAssetReferences(value, materials, textures, errors);
+            }
+        }
+
+        if (doc.ExtraRootFields is not null)
+        {
+            foreach (JsonElement value in doc.ExtraRootFields.Values)
             {
                 CollectAssetReferences(value, materials, textures, errors);
             }
@@ -588,8 +614,8 @@ public static class FxGraphParser
         FxGraphEndpoint endpoint,
         string side,
         int linkIndex,
-        HashSet<string> exactKeys,
-        HashSet<string> baseKeys,
+        HashSet<NodeKey> exactKeys,
+        HashSet<NodeKey> baseKeys,
         List<string> errors)
     {
         if (string.IsNullOrWhiteSpace(endpoint.Type))
@@ -620,7 +646,7 @@ public static class FxGraphParser
             }
         }
 
-        string exactKey = BuildNodeKey(endpoint.Type, endpoint.Index, endpoint.Stage);
+        NodeKey exactKey = BuildNodeKey(endpoint.Type, endpoint.Index, endpoint.Stage);
         bool exists = endpoint.Stage is not null
             ? exactKeys.Contains(exactKey)
             : baseKeys.Contains(BuildNodeKey(endpoint.Type, endpoint.Index, null));
@@ -634,8 +660,26 @@ public static class FxGraphParser
         }
     }
 
-    private static string BuildNodeKey(string type, int index, string? stage) =>
-        stage is null ? $"{type}#{index}" : $"{type}#{index}@{stage}";
+    private readonly record struct NodeKey(string Type, int Index, string? Stage);
+
+    private sealed class NodeKeyComparer : IEqualityComparer<NodeKey>
+    {
+        public static readonly NodeKeyComparer Instance = new();
+
+        public bool Equals(NodeKey x, NodeKey y) =>
+            x.Index == y.Index
+            && string.Equals(x.Type, y.Type, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(x.Stage, y.Stage, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode(NodeKey obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Type),
+                obj.Index,
+                obj.Stage is null ? 0 : StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Stage));
+    }
+
+    private static NodeKey BuildNodeKey(string type, int index, string? stage) =>
+        new(type, index, stage);
 
     private static void CollectAssetReferences(
         JsonElement element,
@@ -923,6 +967,12 @@ public static class FxGraphParser
                 {
                     foreach (var (k, v) in param.ExtraFields)
                     {
+                        if (k is "value" or "layout")
+                        {
+                            throw new InvalidDataException(
+                                $".fxgraph parameter ExtraFields cannot overwrite reserved property '{k}'.");
+                        }
+
                         writer.WritePropertyName(k);
                         v.WriteTo(writer);
                     }
@@ -940,6 +990,12 @@ public static class FxGraphParser
             writer.WriteStartArray();
             foreach (double coord in node.UiPosition)
             {
+                if (!double.IsFinite(coord))
+                {
+                    throw new InvalidDataException(
+                        $".fxgraph node '{node.Type}' ui_position coordinate must be finite.");
+                }
+
                 writer.WriteNumberValue(coord);
             }
 
@@ -950,6 +1006,12 @@ public static class FxGraphParser
         {
             foreach (var (k, v) in node.ExtraFields)
             {
+                if (k is "type" or "index" or "stage" or "parameters" or "ui_position")
+                {
+                    throw new InvalidDataException(
+                        $".fxgraph node ExtraFields cannot overwrite reserved property '{k}'.");
+                }
+
                 writer.WritePropertyName(k);
                 v.WriteTo(writer);
             }
@@ -969,6 +1031,12 @@ public static class FxGraphParser
         {
             foreach (var (k, v) in link.ExtraFields)
             {
+                if (k is "src" or "dst")
+                {
+                    throw new InvalidDataException(
+                        $".fxgraph link ExtraFields cannot overwrite reserved property '{k}'.");
+                }
+
                 writer.WritePropertyName(k);
                 v.WriteTo(writer);
             }
@@ -1006,6 +1074,12 @@ public static class FxGraphParser
         {
             foreach (var (k, v) in endpoint.ExtraFields)
             {
+                if (k is "type" or "index" or "stage" or "variable" or "swizzle" or "socket")
+                {
+                    throw new InvalidDataException(
+                        $".fxgraph endpoint ExtraFields cannot overwrite reserved property '{k}'.");
+                }
+
                 writer.WritePropertyName(k);
                 v.WriteTo(writer);
             }

@@ -72,7 +72,7 @@ public sealed class VfxCliTests
 
             Assert.Equal(NativeModsCliApp.ExitSuccess, valDirCode);
             Assert.Empty(valDirErr.ToString());
-            Assert.Contains("VFX validation VALID: 3 file(s), 0 error(s)", valDirOut.ToString());
+            Assert.Contains("VFX validation VALID: 4 file(s), 0 error(s)", valDirOut.ToString());
 
             using var valSingleOut = new StringWriter();
             using var valSingleErr = new StringWriter();
@@ -250,7 +250,7 @@ public sealed class VfxCliTests
                 valErr);
             Assert.Equal(NativeModsCliApp.ExitSuccess, valCode);
             Assert.Empty(valErr.ToString());
-            Assert.Contains("VFX validation VALID: 3 file(s), 0 error(s)", valOut.ToString());
+            Assert.Contains("VFX validation VALID: 4 file(s), 0 error(s)", valOut.ToString());
         }
         finally
         {
@@ -357,7 +357,7 @@ public sealed class VfxCliTests
             Assert.Contains("[ERROR] bad_syntax.ffx:", err);
             Assert.DoesNotContain("<memory>", err);
             Assert.Contains("[ERROR] bad.pet:", err);
-            Assert.Contains("VFX validation FAILED: 2 file(s)", stdout.ToString());
+            Assert.Contains("VFX validation FAILED: 4 file(s)", stdout.ToString());
         }
         finally
         {
@@ -531,6 +531,120 @@ public sealed class VfxCliTests
                     NativeModsCliApp.Run(["validate-vfx", fifoPet], TextWriter.Null, errFifoPet));
                 Assert.Contains("regular file", errFifoPet.ToString());
             }
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildVfxRefusesOverwriteWithoutForceAndSucceedsWithForce()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-vfx-cli-force-").FullName;
+        try
+        {
+            string specPath = Path.Combine(tempRoot, "spark.vfx.json");
+            string outDir = Path.Combine(tempRoot, "out");
+            var spec = new NeutralVfxSpec
+            {
+                Name = "spark",
+                NamespaceRoot = "Metadata/Effects/Mods/my-mod/spark",
+                Emitters = [new NeutralEmitterSpec { Name = "main" }],
+            };
+            File.WriteAllText(specPath, spec.ToJson());
+
+            using var firstOut = new StringWriter();
+            using var firstErr = new StringWriter();
+            Assert.Equal(
+                NativeModsCliApp.ExitSuccess,
+                NativeModsCliApp.Run(["build-vfx", specPath, "--out", outDir], firstOut, firstErr));
+            Assert.Empty(firstErr.ToString());
+
+            // Second run without --force must refuse to overwrite existing outputs.
+            using var secondOut = new StringWriter();
+            using var secondErr = new StringWriter();
+            Assert.Equal(
+                NativeModsCliApp.ExitFailure,
+                NativeModsCliApp.Run(["build-vfx", specPath, "--out", outDir], secondOut, secondErr));
+            Assert.Contains("already exists", secondErr.ToString(), StringComparison.OrdinalIgnoreCase);
+
+            // Second run with --force succeeds.
+            using var forceOut = new StringWriter();
+            using var forceErr = new StringWriter();
+            Assert.Equal(
+                NativeModsCliApp.ExitSuccess,
+                NativeModsCliApp.Run(["build-vfx", specPath, "--out", outDir, "--force"], forceOut, forceErr));
+            Assert.Empty(forceErr.ToString());
+            Assert.Contains("Built VFX 'spark'", forceOut.ToString());
+
+            // Top-level help must advertise [--force] on build-vfx.
+            using var helpOut = new StringWriter();
+            Assert.Equal(
+                NativeModsCliApp.ExitSuccess,
+                NativeModsCliApp.Run(["--help"], helpOut, TextWriter.Null));
+            Assert.Contains("nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>] [--force]", helpOut.ToString());
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ValidateVfxStopsScanningImmediatelyWhenAggregateDirectoryBudgetIsExhausted()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-vfx-budget-").FullName;
+        try
+        {
+            // Case 1: budget exhausted during sibling .ffx scan stops remaining .ffx and all .pet files.
+            string ffxBudgetDir = Directory.CreateDirectory(Path.Combine(tempRoot, "ffx-budget")).FullName;
+            byte[] validFfx = ClientTextEncoding.EncodeUtf16LeBomCrlf(
+                "FRAGMENT my_mod_Ok\n{{\n    out_color = in_color;\n}}\n");
+            File.WriteAllBytes(Path.Combine(ffxBudgetDir, "a_ok.ffx"), validFfx);
+            File.WriteAllBytes(Path.Combine(ffxBudgetDir, "b_over.ffx"), validFfx);
+            File.WriteAllText(Path.Combine(ffxBudgetDir, "c_invalid.ffx"), "not utf16");
+            File.WriteAllText(Path.Combine(ffxBudgetDir, "z_invalid.pet"), "broken pet");
+
+            using var ffxOut = new StringWriter();
+            using var ffxErr = new StringWriter();
+            int ffxCode = NativeModsCliApp.RunValidateVfx(
+                [ffxBudgetDir],
+                ffxOut,
+                ffxErr,
+                maxDirectoryTotalBytes: validFfx.Length + 10);
+
+            Assert.Equal(NativeModsCliApp.ExitFailure, ffxCode);
+            string[] ffxErrLines = ffxErr.ToString()
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            Assert.Single(ffxErrLines);
+            Assert.Contains("maximum aggregate size", ffxErrLines[0], StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("c_invalid.ffx", ffxErr.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("z_invalid.pet", ffxErr.ToString(), StringComparison.Ordinal);
+
+            // Case 2: budget exhausted during .pet scan stops remaining .pet files immediately.
+            string petBudgetDir = Directory.CreateDirectory(Path.Combine(tempRoot, "pet-budget")).FullName;
+            byte[] validPet = VfxAssetParser.WritePet(
+                new PetDocument(5, []) { GpuJson = "{\"gpu_emitters\":[]}" });
+            File.WriteAllBytes(Path.Combine(petBudgetDir, "a_ok.pet"), validPet);
+            File.WriteAllBytes(Path.Combine(petBudgetDir, "b_over.pet"), validPet);
+            File.WriteAllText(Path.Combine(petBudgetDir, "c_invalid.pet"), "broken pet");
+
+            using var petOut = new StringWriter();
+            using var petErr = new StringWriter();
+            int petCode = NativeModsCliApp.RunValidateVfx(
+                [petBudgetDir],
+                petOut,
+                petErr,
+                maxDirectoryTotalBytes: validPet.Length + 4);
+
+            Assert.Equal(NativeModsCliApp.ExitFailure, petCode);
+            string[] petErrLines = petErr.ToString()
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            Assert.Single(petErrLines);
+            Assert.Contains("b_over.pet", petErrLines[0], StringComparison.Ordinal);
+            Assert.Contains("maximum aggregate size", petErrLines[0], StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("c_invalid.pet", petErr.ToString(), StringComparison.Ordinal);
         }
         finally
         {

@@ -385,7 +385,9 @@ internal static class VfxFileGuards
 
         if (!GetFileInformationByHandle(handle, out ByHandleFileInformation info))
         {
-            throw new InvalidDataException($"{kind} '{path}' could not be verified as a regular file.");
+            int win32Error = Marshal.GetLastPInvokeError();
+            throw new InvalidDataException(
+                $"{kind} '{path}' could not be verified as a regular file (Win32 error {win32Error}).");
         }
 
         if ((info.FileAttributes & FileAttributeReparsePoint) != 0)
@@ -399,9 +401,20 @@ internal static class VfxFileGuards
         }
     }
 
-    private static string TrimTrailingSeparator(string path)
+    internal static string TrimTrailingSeparator(string path)
     {
-        string trimmed = Path.TrimEndingDirectorySeparator(path);
+        string trimmed = path;
+        while (trimmed.Length > 0)
+        {
+            string next = Path.TrimEndingDirectorySeparator(trimmed);
+            if (next.Length == trimmed.Length)
+            {
+                break;
+            }
+
+            trimmed = next;
+        }
+
         return string.IsNullOrEmpty(trimmed) ? path : trimmed;
     }
 
@@ -474,6 +487,11 @@ internal static class VfxFileGuards
 
     private static byte[] EncodeNullTerminatedUtf8(string value)
     {
+        if (value.Contains('\0'))
+        {
+            throw new InvalidDataException("Path cannot contain an embedded NUL character.");
+        }
+
         int byteCount = Encoding.UTF8.GetByteCount(value);
         byte[] result = new byte[byteCount + 1];
         Encoding.UTF8.GetBytes(value, 0, value.Length, result, 0);

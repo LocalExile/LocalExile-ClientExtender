@@ -2230,6 +2230,134 @@ public sealed class LiveEffectsAssetTests
         }
     }
 
+    [Fact]
+    public void FxGraphParserValidatesNonFiniteUiPositionExtraRootRefsAndReservedKeys()
+    {
+        // 1. Non-finite UiPosition rejected in ValidateDocument and Write.
+        var badPosDoc = new FxGraphDocument(
+            Version: 3,
+            ShaderGroup: ["Material"],
+            Nodes: [new FxGraphNode("AlbedoColor", 0, "PreLighting", UiPosition: [double.NaN, 10.0])],
+            Links: []);
+        FxGraphValidationResult posResult = FxGraphParser.ValidateDocument(badPosDoc);
+        Assert.False(posResult.IsValid);
+        Assert.Contains(posResult.Errors, e => e.Contains("ui_position[0]", StringComparison.Ordinal));
+        Assert.Throws<InvalidDataException>(() => FxGraphParser.Write(badPosDoc));
+
+        // 2. ExtraRootFields asset references are collected during validation.
+        var extraRefDoc = new FxGraphDocument(
+            Version: 3,
+            ShaderGroup: ["Material"],
+            Nodes: [new FxGraphNode("AlbedoColor", 0, "PreLighting")],
+            Links: [],
+            ExtraRootFields: new Dictionary<string, JsonElement>
+            {
+                ["custom_tex"] = JsonSerializer.SerializeToElement("Art/Textures/Mods/my-mod/extra.dds"),
+                ["custom_mat"] = JsonSerializer.SerializeToElement("Metadata/Effects/Mods/my-mod/extra.mat"),
+            });
+        FxGraphValidationResult extraResult = FxGraphParser.ValidateDocument(extraRefDoc);
+        Assert.True(extraResult.IsValid, string.Join("; ", extraResult.Errors));
+        Assert.Contains("Art/Textures/Mods/my-mod/extra.dds", extraResult.ReferencedTextures);
+        Assert.Contains("Metadata/Effects/Mods/my-mod/extra.mat", extraResult.ReferencedMaterials);
+
+        // 3. Reserved root keys in ExtraRootFields are rejected on Write.
+        foreach (string reserved in new[] { "version", "shader_group", "nodes", "links", "custom_parameter" })
+        {
+            var reservedDoc = new FxGraphDocument(
+                Version: 3,
+                ShaderGroup: ["Material"],
+                Nodes: [new FxGraphNode("AlbedoColor", 0, "PreLighting")],
+                Links: [],
+                ExtraRootFields: new Dictionary<string, JsonElement>
+                {
+                    [reserved] = JsonSerializer.SerializeToElement(123),
+                });
+            Assert.Throws<InvalidDataException>(() => FxGraphParser.Write(reservedDoc));
+        }
+    }
+
+    [Fact]
+    public void ShaderNodeMergerRejectsPunctuationOnlyModIdAndHandlesApostrophesInComments()
+    {
+        byte[] stockBytes = ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT StockA\n{{\n    out_color = in_color;\n}}\n");
+
+        // Punctuation-only ModId has no alphanumeric characters -> InvalidDataException.
+        Assert.Throws<InvalidDataException>(() => ShaderNodeMerger.Merge(
+            "shaders/renderer/nodes/effects.ffx",
+            stockBytes,
+            [new ShaderNodeSnippet("---", "shaders/renderer/nodes/effects.ffx", "bad.ffx", "FRAGMENT _Glow\n{{\n    out_color = in_color;\n}}\n")]));
+
+        // Unmatched apostrophes both inside comments and outside comments (before closing '}}'
+        // on the same line) must not break brace scanning.
+        string apostropheSnippet =
+            "FRAGMENT my_mod_Apostrophe\n" +
+            "{{\n" +
+            "    // don't break brace scanning when an apostrophe appears in a comment\n" +
+            "    /* it's also fine inside block comments */\n" +
+            "    #define MY_MOD_NOTE don't\n" +
+            "    out_color = in_color; #pragma note don't }}\n";
+        ShaderNodeMergeResult merged = ShaderNodeMerger.Merge(
+            "shaders/renderer/nodes/effects.ffx",
+            stockBytes,
+            [new ShaderNodeSnippet("my-mod", "shaders/renderer/nodes/effects.ffx", "ok.ffx", apostropheSnippet)]);
+        Assert.Contains("my_mod_Apostrophe", merged.AddedFragments);
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderTrimsAndValidatesOptionalMaterialAndMeshPaths()
+    {
+        NeutralVfxBuildResult built = NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "trimmed_paths",
+            NamespaceRoot = "Metadata/Effects/Mods/my-mod/trimmed",
+            Emitters =
+            [
+                new NeutralEmitterSpec
+                {
+                    Name = "main",
+                    UpdateMaterial = "  Art/Materials/Mods/my-mod/update.mat  ",
+                    RenderMaterial = "  Art/Materials/Mods/my-mod/render.mat  ",
+                    ParticleMesh = "  Art/Models/Mods/my-mod/shard.sm  ",
+                },
+            ],
+            Trails =
+            [
+                new NeutralTrailSpec
+                {
+                    Name = "ribbon",
+                    Material = "  Art/Materials/Mods/my-mod/trail.mat  ",
+                },
+            ],
+        });
+
+        PetDocument pet = VfxAssetParser.ParsePet(built.Files[built.PetVirtualPath]);
+        GpuEmittersDocument gpu = VfxAssetParser.ParseGpuEmitters(pet.GpuJson!);
+        GpuEmitterDefinition em = Assert.Single(gpu.Emitters);
+        Assert.Equal("art/materials/mods/my-mod/update.mat", em.UpdateMaterial);
+        Assert.Equal("art/materials/mods/my-mod/render.mat", em.RenderPasses[0].RenderMaterial);
+        Assert.Equal("art/models/mods/my-mod/shard.sm", em.ParticleMesh);
+
+        TrlDocument trl = VfxAssetParser.ParseTrl(built.Files[built.TrailVirtualPath!]);
+        TrlTrailBlock block = Assert.Single(trl.Trails);
+        Assert.Equal("art/materials/mods/my-mod/trail.mat", block.MaterialPath);
+
+        // Invalid optional paths (traversal, absolute, control chars) must be rejected.
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_mat",
+            NamespaceRoot = "Metadata/Effects/Mods/my-mod/bad",
+            Emitters = [new NeutralEmitterSpec { Name = "main", UpdateMaterial = "../escape.mat" }],
+        }));
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "bad_trail_ctrl",
+            NamespaceRoot = "Metadata/Effects/Mods/my-mod/bad",
+            Emitters = [new NeutralEmitterSpec { Name = "main" }],
+            Trails = [new NeutralTrailSpec { Name = "ribbon", Material = " \n " }],
+        }));
+    }
+
     private static bool TryCreateFileSymlink(string linkPath, string targetFile)
     {
         try

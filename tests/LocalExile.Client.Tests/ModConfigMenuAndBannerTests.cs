@@ -1551,7 +1551,7 @@ public sealed class ModConfigMenuAndBannerTests
     }
 
     /// <summary>Thin forwarding wrapper simulating DX11 where <see cref="IOverlayService.IsAvailable"/> is <c>false</c>.</summary>
-    private sealed class OverlayUnavailableBridge(SimulatedNativeBridge inner) : INativeBridge
+    internal sealed class OverlayUnavailableBridge(SimulatedNativeBridge inner) : INativeBridge
     {
         public ClientBuildId DetectedBuild => inner.DetectedBuild;
         public string BuildVersion => inner.BuildVersion;

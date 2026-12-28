@@ -16,6 +16,8 @@ namespace LocalExile.Client.Cli;
 
 internal sealed class CliUsageException(string message) : Exception(message);
 
+internal sealed class DirectoryBudgetExceededException(string message) : Exception(message);
+
 /// <summary>
 /// Main entry point and command dispatcher for the <c>nativemods</c> developer CLI.
 /// Supports <c>new</c> (<c>tier1</c>, <c>dual</c>, <c>content</c>, <c>overlay</c>),
@@ -163,6 +165,7 @@ public static class NativeModsCliApp
         string? specPath = null;
         string? outDir = null;
         string? stockNodesDir = null;
+        bool force = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -174,6 +177,10 @@ public static class NativeModsCliApp
             else if (arg == "--stock-nodes")
             {
                 stockNodesDir = RequireValue(args, ref i, arg);
+            }
+            else if (arg == "--force")
+            {
+                force = true;
             }
             else if (arg.StartsWith('-'))
             {
@@ -191,7 +198,8 @@ public static class NativeModsCliApp
 
         if (string.IsNullOrWhiteSpace(specPath))
         {
-            throw new CliUsageException("Usage: nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>]");
+            throw new CliUsageException(
+                "Usage: nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>] [--force]");
         }
 
         if (string.IsNullOrWhiteSpace(outDir))
@@ -224,6 +232,19 @@ public static class NativeModsCliApp
         NeutralVfxSpec spec = NeutralVfxSpec.Parse(ReadBoundedText(fullSpec, MaxVfxSpecFileBytes, "VFX spec file"));
         NeutralVfxBuildResult result = NeutralVfxBuilder.Build(spec, knownNodeTypes);
         string fullOut = Path.GetFullPath(outDir);
+        if (!force && Directory.Exists(fullOut))
+        {
+            foreach (string virtualPath in result.Files.Keys)
+            {
+                string destPath = Path.Combine(fullOut, virtualPath.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(destPath))
+                {
+                    throw new InvalidDataException(
+                        $"Output file '{virtualPath}' already exists under '{outDir}'. Re-run with '--force' to overwrite.");
+                }
+            }
+        }
+
         NeutralVfxBuilder.WriteToDirectory(result, fullOut);
 
         stdout.WriteLine(string.Create(
@@ -240,7 +261,14 @@ public static class NativeModsCliApp
         return ExitSuccess;
     }
 
-    private static int RunValidateVfx(string[] args, TextWriter stdout, TextWriter stderr)
+    private static int RunValidateVfx(string[] args, TextWriter stdout, TextWriter stderr) =>
+        RunValidateVfx(args, stdout, stderr, MaxVfxDirectoryTotalBytes);
+
+    internal static int RunValidateVfx(
+        string[] args,
+        TextWriter stdout,
+        TextWriter stderr,
+        long maxDirectoryTotalBytes)
     {
         if (args.Length == 0 || args[0] is "-h" or "--help")
         {
@@ -298,7 +326,9 @@ public static class NativeModsCliApp
 
         int totalErrors = 0;
         int totalWarnings = 0;
+        int siblingFfxCount = 0;
         long totalBytesRead = 0;
+        bool budgetExhausted = false;
 
         string fullTarget = Path.GetFullPath(targetPath);
         if (VfxFileGuards.IsReparsePointOrSymlink(fullTarget))
@@ -331,6 +361,7 @@ public static class NativeModsCliApp
             }
 
             List<string> siblingFfxFiles = EnumerateProjectFiles(fullTarget, "*.ffx", MaxVfxDirectoryFileCount);
+            siblingFfxCount = siblingFfxFiles.Count;
             if (filesToValidate.Count + siblingFfxFiles.Count > MaxVfxDirectoryFileCount)
             {
                 throw new InvalidDataException(
@@ -344,12 +375,30 @@ public static class NativeModsCliApp
             foreach (string ffxFile in siblingFfxFiles)
             {
                 string ffxDisplay = Path.GetRelativePath(fullTarget, ffxFile).Replace('\\', '/');
-                byte[] ffxBytes = ReadBoundedBytes(
-                    ffxFile,
-                    MaxVfxAssetFileBytes,
-                    "Shader node file",
-                    MaxVfxDirectoryTotalBytes - totalBytesRead,
-                    MaxVfxDirectoryTotalBytes);
+                byte[] ffxBytes;
+                try
+                {
+                    ffxBytes = ReadBoundedBytes(
+                        ffxFile,
+                        MaxVfxAssetFileBytes,
+                        "Shader node file",
+                        maxDirectoryTotalBytes - totalBytesRead,
+                        maxDirectoryTotalBytes);
+                }
+                catch (DirectoryBudgetExceededException ex)
+                {
+                    stderr.WriteLine($"[ERROR] {ffxDisplay}: {ex.Message}");
+                    totalErrors++;
+                    budgetExhausted = true;
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    stderr.WriteLine($"[ERROR] {ffxDisplay}: {ex.Message}");
+                    totalErrors++;
+                    continue;
+                }
+
                 totalBytesRead += ffxBytes.Length;
 
                 if (!ShaderNodeMerger.TryDecodeStrictUtf16LeBomCrlf(ffxBytes, out string ffxText, out string? encErr))
@@ -362,7 +411,7 @@ public static class NativeModsCliApp
                 try
                 {
                     IReadOnlyList<ShaderNodeBlock> blocks =
-                        ShaderNodeMerger.ParseBlocks(ffxText, ffxFile, strictBlocksOnly: true);
+                        ShaderNodeMerger.ParseBlocks(ffxText, ffxDisplay, strictBlocksOnly: true);
                     if (combined is not null)
                     {
                         foreach (ShaderNodeBlock block in blocks)
@@ -412,15 +461,50 @@ public static class NativeModsCliApp
 
         foreach (string file in filesToValidate)
         {
+            if (budgetExhausted)
+            {
+                break;
+            }
+
             string displayPath = isDir
                 ? Path.GetRelativePath(fullTarget, file).Replace('\\', '/')
                 : Path.GetFileName(file);
-            byte[] bytes = ReadBoundedBytes(
-                file,
-                MaxVfxAssetFileBytes,
-                "VFX asset file",
-                isDir ? MaxVfxDirectoryTotalBytes - totalBytesRead : null,
-                isDir ? MaxVfxDirectoryTotalBytes : null);
+            byte[] bytes;
+            if (isDir)
+            {
+                try
+                {
+                    bytes = ReadBoundedBytes(
+                        file,
+                        MaxVfxAssetFileBytes,
+                        "VFX asset file",
+                        maxDirectoryTotalBytes - totalBytesRead,
+                        maxDirectoryTotalBytes);
+                }
+                catch (DirectoryBudgetExceededException ex)
+                {
+                    stderr.WriteLine($"[ERROR] {displayPath}: {ex.Message}");
+                    totalErrors++;
+                    budgetExhausted = true;
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    stderr.WriteLine($"[ERROR] {displayPath}: {ex.Message}");
+                    totalErrors++;
+                    continue;
+                }
+            }
+            else
+            {
+                bytes = ReadBoundedBytes(
+                    file,
+                    MaxVfxAssetFileBytes,
+                    "VFX asset file",
+                    null,
+                    null);
+            }
+
             totalBytesRead += bytes.Length;
             string ext = Path.GetExtension(file).ToLowerInvariant();
 
@@ -458,10 +542,11 @@ public static class NativeModsCliApp
             }
         }
 
+        int totalValidatedFiles = filesToValidate.Count + siblingFfxCount;
         string status = totalErrors == 0 ? "VALID" : "FAILED";
         stdout.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"VFX validation {status}: {filesToValidate.Count} file(s), {totalErrors} error(s), " +
+            $"VFX validation {status}: {totalValidatedFiles} file(s), {totalErrors} error(s), " +
             $"{totalWarnings} warning(s)."));
         return totalErrors == 0 ? ExitSuccess : ExitFailure;
     }
@@ -1832,7 +1917,7 @@ public static class NativeModsCliApp
             if (remainingTotalBytes.HasValue && length > remainingTotalBytes.Value)
             {
                 long aggregateLimit = maxAggregateBytes ?? remainingTotalBytes.Value;
-                throw new InvalidDataException(
+                throw new DirectoryBudgetExceededException(
                     $"Directory scan exceeds maximum aggregate size of {aggregateLimit} bytes at '{path}'.");
             }
         }
@@ -1862,7 +1947,7 @@ public static class NativeModsCliApp
             if (remainingTotalBytes.HasValue && total > remainingTotalBytes.Value)
             {
                 long aggregateLimit = maxAggregateBytes ?? remainingTotalBytes.Value;
-                throw new InvalidDataException(
+                throw new DirectoryBudgetExceededException(
                     $"Directory scan exceeds maximum aggregate size of {aggregateLimit} bytes at '{path}'.");
             }
 
@@ -1966,7 +2051,7 @@ public static class NativeModsCliApp
         writer.WriteLine("  nativemods new overlay <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods validate-skills <patchOrModDir> [--stock <stockDir>] [--against <patchOrModDir>...]");
         writer.WriteLine("  nativemods inspect-skill-tables");
-        writer.WriteLine("  nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>]");
+        writer.WriteLine("  nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>] [--force]");
         writer.WriteLine("  nativemods validate-vfx <path> [--stock-nodes <dir>]");
         writer.WriteLine("  nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--stock <stockDir>] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
         writer.WriteLine("  nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--ooz-worker <ooz_worker.mjs>] [--json] <patchOrModDir>...");
@@ -1985,7 +2070,7 @@ public static class NativeModsCliApp
 
     private static void PrintBuildVfxUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>]");
+        writer.WriteLine("Usage: nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>] [--force]");
     }
 
     private static void PrintValidateVfxUsage(TextWriter writer)

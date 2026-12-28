@@ -1,3 +1,5 @@
+using LocalExile.Client.Sdk;
+
 namespace LocalExile.Client.Host.Services;
 
 /// <summary>
@@ -43,15 +45,8 @@ internal static class LeceText
     /// tags (zh_CN, zh_SG, zh_Hans) and variants outside this list (for example zh-CN-*) are
     /// deliberately rejected and keep the upstream English UI; a trailing hyphen (zh-Hans-) is rejected too.
     /// </summary>
-    internal static bool IsSimplifiedChinese(string? language)
-    {
-        if (string.IsNullOrWhiteSpace(language)) return false;
-        string lang = language.Trim();
-        return lang.Equals("zh-Hans", StringComparison.OrdinalIgnoreCase)
-            || (lang.Length > "zh-Hans-".Length && lang.StartsWith("zh-Hans-", StringComparison.OrdinalIgnoreCase))
-            || lang.Equals("zh-CN", StringComparison.OrdinalIgnoreCase)
-            || lang.Equals("zh-SG", StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool IsSimplifiedChinese(string? language) =>
+        ClientModManifest.IsSimplifiedChineseLanguageTag(language);
 
     /// <summary>Returns the upstream English text by default or the optional Simplified Chinese translation.</summary>
     internal static string T(string en, string zh) => IsZh ? zh : en;

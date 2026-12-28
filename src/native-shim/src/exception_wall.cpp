@@ -650,30 +650,45 @@ void ensure_exception_wall_installed() noexcept {
 
 void uninstall_unhandled_filter(bool detaching) noexcept {
 #if defined(_WIN32)
-    UnhandledFilterSpinGuard lock;
-    if (detaching) {
-        g_unhandled_filter_detached.store(true, std::memory_order_release);
-    }
-    if (!g_unhandled_filter_installed) {
-        return;
-    }
-    const LPTOP_LEVEL_EXCEPTION_FILTER prev =
-        g_prev_unhandled_filter.load(std::memory_order_acquire);
-    const LPTOP_LEVEL_EXCEPTION_FILTER cur = SetUnhandledExceptionFilter(prev);
-    if (cur == &TraceUnhandledExceptionFilter) {
-        g_prev_unhandled_filter.store(nullptr, std::memory_order_release);
-        g_unhandled_filter_installed = false;
-    } else {
-        // Another module replaced or explicitly cleared (nullptr) the filter after us;
-        // restore their value and keep g_prev_unhandled_filter intact so cur's chain
-        // through TraceUnhandledExceptionFilter back to prev remains unbroken.
-        // When not detaching, keep g_unhandled_filter_installed = true so a later
-        // ensure_exception_wall_installed() does not re-install on top of cur and
-        // form a Trace -> cur -> Trace recursion cycle.
-        SetUnhandledExceptionFilter(cur);
+    bool should_pin = false;
+    {
+        UnhandledFilterSpinGuard lock;
         if (detaching) {
-            g_unhandled_filter_installed = false;
+            g_unhandled_filter_detached.store(true, std::memory_order_release);
         }
+        if (!g_unhandled_filter_installed) {
+            return;
+        }
+        const LPTOP_LEVEL_EXCEPTION_FILTER prev =
+            g_prev_unhandled_filter.load(std::memory_order_acquire);
+        const LPTOP_LEVEL_EXCEPTION_FILTER cur = SetUnhandledExceptionFilter(prev);
+        if (cur == &TraceUnhandledExceptionFilter) {
+            g_prev_unhandled_filter.store(nullptr, std::memory_order_release);
+            g_unhandled_filter_installed = false;
+        } else {
+            // Another module replaced or explicitly cleared (nullptr) the filter after us;
+            // restore their value and keep g_prev_unhandled_filter intact so cur's chain
+            // through TraceUnhandledExceptionFilter back to prev remains unbroken.
+            // When cur != nullptr and not detaching, pin this module outside the spinlock
+            // (avoiding LdrpLoaderLock inversion / DLL_PROCESS_DETACH loader-lock hazards)
+            // so FreeLibrary cannot unload TraceUnhandledExceptionFilter while cur may still
+            // chain into it.
+            // When not detaching, keep g_unhandled_filter_installed = true so a later
+            // ensure_exception_wall_installed() does not re-install on top of cur and
+            // form a Trace -> cur -> Trace recursion cycle.
+            SetUnhandledExceptionFilter(cur);
+            should_pin = !detaching && (cur != nullptr);
+            if (detaching) {
+                g_unhandled_filter_installed = false;
+            }
+        }
+    }
+    if (should_pin) {
+        HMODULE pinned = nullptr;
+        (void)GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCSTR>(&TraceUnhandledExceptionFilter),
+            &pinned);
     }
 #else
     (void)detaching;

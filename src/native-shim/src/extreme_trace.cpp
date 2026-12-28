@@ -259,7 +259,7 @@ HANDLE open_file_no_reparse_w(const wchar_t* wpath) noexcept {
 #else
 int open_file_no_follow(const char* path) noexcept {
     if (!path || path[0] == '\0') return -1;
-    int flags = O_WRONLY | O_CREAT | O_NOFOLLOW;
+    int flags = O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK;
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
 #endif
@@ -269,6 +269,18 @@ int open_file_no_follow(const char* path) noexcept {
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink > 1u) {
         ::close(fd);
         return -1;
+    }
+    const int cur_flags = ::fcntl(fd, F_GETFL, 0);
+    if (cur_flags < 0 || ::fcntl(fd, F_SETFL, cur_flags & ~O_NONBLOCK) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    if (::fchmod(fd, 0600) != 0) {
+        const int err = errno;
+        if (err != ENOTSUP && err != EOPNOTSUPP && err != ENOSYS && err != EINVAL) {
+            ::close(fd);
+            return -1;
+        }
     }
     if (::ftruncate(fd, 0) != 0) {
         ::close(fd);
@@ -737,12 +749,29 @@ struct TraceState {
         stream_stopped = true;
         g_trace_mask.store(0, std::memory_order_release);
         stop_requested.store(true, std::memory_order_release);
-        (void)close_output_file();
+        const bool closed_ok = close_output_file();
         try {
-            logger_logf("WARN", "[TRACE] Streaming stopped (%s) after %llu bytes on '%s'",
-                        reason,
-                        static_cast<unsigned long long>(stream_bytes_written),
-                        out_path.c_str());
+            if (!closed_ok) {
+                if (!out_path.empty()) {
+                    logger_logf("WARN", "[TRACE] Failed to flush/close output file '%s'",
+                                out_path.c_str());
+                } else {
+                    logger_logf("WARN", "[TRACE] Failed to flush/close output file");
+                }
+            }
+            if (ring_sec > 0) {
+                if (!out_path.empty()) {
+                    logger_logf("WARN", "[TRACE] Writer stopped (%s) on '%s'",
+                                reason, out_path.c_str());
+                } else {
+                    logger_logf("WARN", "[TRACE] Writer stopped (%s)", reason);
+                }
+            } else {
+                logger_logf("WARN", "[TRACE] Streaming stopped (%s) after %llu bytes on '%s'",
+                            reason,
+                            static_cast<unsigned long long>(stream_bytes_written),
+                            out_path.c_str());
+            }
         } catch (...) {
         }
     }
@@ -847,7 +876,10 @@ struct TraceState {
                     dump_ram_ring_to_file();
                 }
             } else {
-                (void)close_output_file();
+                if (!close_output_file()) {
+                    logger_logf("WARN", "[TRACE] Close/flush failed on orderly shutdown for '%s'",
+                                out_path.c_str());
+                }
             }
         } catch (...) {
             stop_streaming("writer exception");

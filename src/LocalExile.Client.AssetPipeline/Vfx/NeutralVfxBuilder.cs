@@ -242,7 +242,8 @@ public sealed record NeutralVfxBuildResult(
 
 /// <summary>
 /// Converts a <see cref="NeutralVfxSpec"/> into validated PoE 3.29 <c>.pet</c> (v4 or v5 <c>gpu_emitters</c>),
-/// <c>.mat</c> (UTF-16LE no-BOM CRLF), <c>.fxgraph</c> (UTF-16LE BOM CRLF), and optional <c>.trl</c> files.
+/// <c>.mat</c> (UTF-16LE no-BOM CRLF), <c>.fxgraph</c> (UTF-16LE BOM CRLF), and optional <c>.trl</c> and
+/// <c>.ffx</c> files.
 /// </summary>
 public static class NeutralVfxBuilder
 {
@@ -417,14 +418,16 @@ public static class NeutralVfxBuilder
                 ValidateFlipbook(em.Flipbook);
             }
 
-            string updateMat = string.IsNullOrWhiteSpace(em.UpdateMaterial)
-                ? DefaultStockUpdateMaterial
-                : em.UpdateMaterial;
-            string renderMat = !string.IsNullOrWhiteSpace(em.RenderMaterial)
-                ? em.RenderMaterial
-                : defaultMatPath ?? $"{root}/{baseName}_{emitterName}_r.mat";
+            string? validatedUpdateMat = ValidateOptionalAssetPath(em.UpdateMaterial, $"Emitter '{em.Name}' updateMaterial");
+            string? validatedRenderMat = ValidateOptionalAssetPath(em.RenderMaterial, $"Emitter '{em.Name}' renderMaterial");
+            string? validatedParticleMesh = ValidateOptionalAssetPath(em.ParticleMesh, $"Emitter '{em.Name}' particleMesh");
 
-            if (string.IsNullOrWhiteSpace(em.RenderMaterial) && !files.ContainsKey(renderMat))
+            string updateMat = validatedUpdateMat ?? DefaultStockUpdateMaterial;
+            string renderMat = validatedRenderMat
+                ?? defaultMatPath
+                ?? $"{root}/{baseName}_{emitterName}_r.mat";
+
+            if (validatedRenderMat is null && !files.ContainsKey(renderMat))
             {
                 string matText = BuildMaterialText(graphPath, em.Flipbook, spec.Volumetric, spec.Vat);
                 files[renderMat] = ClientTextEncoding.EncodeUtf16LeNoBomCrlf(matText);
@@ -463,7 +466,7 @@ public static class NeutralVfxBuilder
                 IsContinuous = em.Continuous,
                 EmitBurst = em.BurstCount,
                 BoundingSize = em.BoundingSize,
-                ParticleMesh = em.ParticleMesh ?? string.Empty,
+                ParticleMesh = validatedParticleMesh ?? string.Empty,
                 Interval = new GpuEmitterInterval(
                     MinActive: Math.Max(0.01, em.EmitterDurationMin),
                     MaxActive: Math.Max(0.01, em.EmitterDurationMax)),
@@ -507,8 +510,9 @@ public static class NeutralVfxBuilder
                     throw new ArgumentException($"Trail '{t.Name}' must have positive segments (got {t.Segments}).");
                 }
 
+                string? validatedTrailMat = ValidateOptionalAssetPath(t.Material, $"Trail '{t.Name}' material");
                 string trailMat;
-                if (string.IsNullOrWhiteSpace(t.Material))
+                if (validatedTrailMat is null)
                 {
                     defaultMatPath ??= $"{root}/{baseName}_r.mat";
                     if (!files.ContainsKey(defaultMatPath))
@@ -521,7 +525,7 @@ public static class NeutralVfxBuilder
                 }
                 else
                 {
-                    trailMat = t.Material;
+                    trailMat = validatedTrailMat;
                 }
 
                 trailBlocks.Add(new TrlTrailBlock(
@@ -566,10 +570,11 @@ public static class NeutralVfxBuilder
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputRootDirectory);
-        string rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputRootDirectory));
-        ThrowIfPathOrAncestorsAreReparsePoints(rootFull, outputRootDirectory);
+        string rootFull = VfxFileGuards.TrimTrailingSeparator(Path.GetFullPath(outputRootDirectory));
+        ThrowIfOutputRootOrNearestExistingParentIsReparsePoint(rootFull, outputRootDirectory);
 
         var plannedWrites = new List<(string FullPath, string VirtualPath, byte[] Bytes)>(result.Files.Count);
+        var seenDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (virtualPath, bytes) in result.Files)
         {
             if (string.IsNullOrWhiteSpace(virtualPath)
@@ -604,6 +609,12 @@ public static class NeutralVfxBuilder
                     $"Output path '{virtualPath}' escapes destination directory '{outputRootDirectory}'.");
             }
 
+            if (!seenDestinations.Add(fullPath))
+            {
+                throw new InvalidDataException(
+                    $"Duplicate case-insensitive output destination '{virtualPath}'.");
+            }
+
             VerifyRelativeSegmentsNotReparsePoints(rootFull, rel, virtualPath);
             plannedWrites.Add((fullPath, virtualPath, bytes));
         }
@@ -631,25 +642,27 @@ public static class NeutralVfxBuilder
         }
     }
 
-    private static void ThrowIfPathOrAncestorsAreReparsePoints(string fullPath, string context)
+    private static void ThrowIfOutputRootOrNearestExistingParentIsReparsePoint(string fullPath, string context)
     {
+        // Check the output root itself and, if it does not yet exist, its nearest existing parent
+        // without walking up into OS-level symlinked roots (e.g. macOS /var, /tmp or Linux /home).
         string? root = Path.GetPathRoot(fullPath);
+        string? rootTrimmed = root is null ? null : VfxFileGuards.TrimTrailingSeparator(root);
         string? current = fullPath;
         while (!string.IsNullOrEmpty(current))
         {
-            if (root is not null && string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
-            {
-                break;
-            }
-
-            string trimmed = Path.TrimEndingDirectorySeparator(current);
-            if (root is not null && string.Equals(trimmed, Path.TrimEndingDirectorySeparator(root),
-                    StringComparison.OrdinalIgnoreCase))
+            string trimmed = VfxFileGuards.TrimTrailingSeparator(current);
+            if (rootTrimmed is not null && string.Equals(trimmed, rootTrimmed, StringComparison.OrdinalIgnoreCase))
             {
                 break;
             }
 
             ThrowIfReparsePoint(trimmed, context);
+            if (Directory.Exists(trimmed) || File.Exists(trimmed))
+            {
+                break;
+            }
+
             current = Path.GetDirectoryName(trimmed);
         }
     }
@@ -704,20 +717,7 @@ public static class NeutralVfxBuilder
 
     private static void ThrowIfReparsePoint(string path, string context)
     {
-        string trimmed = Path.TrimEndingDirectorySeparator(path);
-        if (string.IsNullOrEmpty(trimmed))
-        {
-            trimmed = path;
-        }
-
-        if (new FileInfo(trimmed).LinkTarget is not null || new DirectoryInfo(trimmed).LinkTarget is not null)
-        {
-            throw new InvalidDataException(
-                $"Output path '{context}' traverses or targets a symbolic link or reparse point.");
-        }
-
-        if ((Directory.Exists(trimmed) || File.Exists(trimmed))
-            && (File.GetAttributes(trimmed) & FileAttributes.ReparsePoint) != 0)
+        if (VfxFileGuards.IsReparsePointOrSymlink(path))
         {
             throw new InvalidDataException(
                 $"Output path '{context}' traverses or targets a symbolic link or reparse point.");
@@ -729,13 +729,15 @@ public static class NeutralVfxBuilder
         int dot = segment.IndexOf('.');
         string stem = (dot >= 0 ? segment[..dot] : segment).TrimEnd(' ', '.');
         return stem.Equals("CON", StringComparison.OrdinalIgnoreCase)
+            || stem.Equals("CONIN$", StringComparison.OrdinalIgnoreCase)
+            || stem.Equals("CONOUT$", StringComparison.OrdinalIgnoreCase)
             || stem.Equals("PRN", StringComparison.OrdinalIgnoreCase)
             || stem.Equals("AUX", StringComparison.OrdinalIgnoreCase)
             || stem.Equals("NUL", StringComparison.OrdinalIgnoreCase)
             || (stem.Length == 4
                 && (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
                     || stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase))
-                && stem[3] is >= '1' and <= '9');
+                && (stem[3] is >= '0' and <= '9' or '\u00B2' or '\u00B3' or '\u00B9'));
     }
 
     private static bool IsUnsafePathSegment(string segment) =>
@@ -743,6 +745,7 @@ public static class NeutralVfxBuilder
         || segment is "." or ".."
         || segment.EndsWith('.')
         || segment.EndsWith(' ')
+        || segment.IndexOfAny(['<', '>', '|', '*', '?', '"']) >= 0
         || IsWin32ReservedDeviceName(segment);
 
     private static bool ContainsForbiddenControlOrLineSeparator(string value)
@@ -758,6 +761,39 @@ public static class NeutralVfxBuilder
         return false;
     }
 
+    private static string? ValidateOptionalAssetPath(string? value, string fieldName)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        if (ContainsForbiddenControlOrLineSeparator(value))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' contains control or line-separator characters.");
+        }
+
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        string trimmed = value.Trim();
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('\\') || trimmed.Contains(':') || trimmed.Contains('"'))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' must be a relative virtual asset path.");
+        }
+
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(trimmed);
+        string[] segments = normalized.Split('/');
+        if (segments.Any(IsUnsafePathSegment))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' contains invalid or reserved path segments.");
+        }
+
+        return normalized;
+    }
+
     private static void ValidateSafeName(string? value, string fieldName)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -765,12 +801,18 @@ public static class NeutralVfxBuilder
             throw new ArgumentException($"{fieldName} must be non-empty.");
         }
 
+        if (ContainsForbiddenControlOrLineSeparator(value))
+        {
+            throw new ArgumentException(
+                $"{fieldName} '{value}' contains invalid path, reserved, or control characters.");
+        }
+
         string trimmed = value.Trim();
         if (trimmed is "." or ".."
             || trimmed.EndsWith('.')
             || trimmed.Contains('/') || trimmed.Contains('\\') || trimmed.Contains(':') || trimmed.Contains('"')
+            || trimmed.IndexOfAny(['<', '>', '|', '*', '?']) >= 0
             || trimmed.Contains("..", StringComparison.Ordinal)
-            || ContainsForbiddenControlOrLineSeparator(trimmed)
             || IsWin32ReservedDeviceName(trimmed))
         {
             throw new ArgumentException(
@@ -785,13 +827,18 @@ public static class NeutralVfxBuilder
             throw new ArgumentException($"{fieldName} must be non-empty.");
         }
 
+        if (ContainsForbiddenControlOrLineSeparator(value))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' contains invalid characters.");
+        }
+
         string trimmed = value.Trim();
         if (trimmed.StartsWith('/') || trimmed.StartsWith('\\'))
         {
             throw new ArgumentException($"{fieldName} '{value}' must be a relative virtual path.");
         }
 
-        if (trimmed.Contains(':') || trimmed.Contains('"') || ContainsForbiddenControlOrLineSeparator(trimmed))
+        if (trimmed.Contains(':') || trimmed.Contains('"'))
         {
             throw new ArgumentException($"{fieldName} '{value}' contains invalid characters.");
         }

@@ -486,23 +486,6 @@ public static class DualModPackageValidator
 
                         foreach (ShaderNodeBlock block in blocks)
                         {
-                            string blockKey = $"{block.Kind}:{block.Name}";
-                            if (seenBlocks.TryGetValue(blockKey, out string? existingTarget))
-                            {
-                                string dupMessage = existingTarget.Equals(
-                                    normalizedTarget,
-                                    StringComparison.OrdinalIgnoreCase)
-                                    ? $"Duplicate {block.Kind} '{block.Name}' for target '{normalizedTarget}' " +
-                                      $"in mod '{manifest.Id}' snippet '{snippetPath}'."
-                                    : $"Duplicate {block.Kind} '{block.Name}' across shaderNodes targets " +
-                                      $"('{existingTarget}' and '{normalizedTarget}') in mod '{manifest.Id}' " +
-                                      $"snippet '{snippetPath}'.";
-                                diagnostics.Add(new(DiagnosticSeverity.Error, "SHD005", dupMessage, snippetPath));
-                                continue;
-                            }
-
-                            seenBlocks[blockKey] = normalizedTarget;
-
                             if (!ShaderNodeMerger.TryNormalizeModIdPrefix(manifest.Id, out string modPrefix))
                             {
                                 diagnostics.Add(new(
@@ -520,6 +503,23 @@ public static class DualModPackageValidator
                                     $"must start with prefix '{modPrefix}_'.",
                                     snippetPath));
                             }
+
+                            string blockKey = $"{block.Kind}:{block.Name}";
+                            if (seenBlocks.TryGetValue(blockKey, out string? existingTarget))
+                            {
+                                string dupMessage = existingTarget.Equals(
+                                    normalizedTarget,
+                                    StringComparison.OrdinalIgnoreCase)
+                                    ? $"Duplicate {block.Kind} '{block.Name}' for target '{normalizedTarget}' " +
+                                      $"in mod '{manifest.Id}' snippet '{snippetPath}'."
+                                    : $"Duplicate {block.Kind} '{block.Name}' across shaderNodes targets " +
+                                      $"('{existingTarget}' and '{normalizedTarget}') in mod '{manifest.Id}' " +
+                                      $"snippet '{snippetPath}'.";
+                                diagnostics.Add(new(DiagnosticSeverity.Error, "SHD005", dupMessage, snippetPath));
+                                continue;
+                            }
+
+                            seenBlocks[blockKey] = normalizedTarget;
 
                             if (block.Kind == ShaderNodeBlockKind.Fragment)
                             {
@@ -1247,7 +1247,18 @@ public static class DualModPackageValidator
     {
         ArgumentNullException.ThrowIfNull(manifest);
         IReadOnlyDictionary<string, IReadOnlyList<string>>? shaderNodes = manifest.NativeClient?.ShaderNodes;
-        if (shaderNodes is not { Count: > 0 } || !IsPhysicalPath(payloadDir) || !Directory.Exists(payloadDir))
+        if (shaderNodes is not { Count: > 0 })
+        {
+            return [];
+        }
+
+        if (!IsPhysicalPath(payloadDir))
+        {
+            throw new InvalidDataException(
+                $"Shader node payload directory '{payloadDir}' uses a symbolic link or junction and cannot be loaded.");
+        }
+
+        if (!Directory.Exists(payloadDir))
         {
             return [];
         }
@@ -1285,8 +1296,15 @@ public static class DualModPackageValidator
         return snippets;
     }
 
-    private static string? ResolvePhysicalRelativeFile(string rootDir, string normalizedRelativePath)
+    internal static string? ResolvePhysicalRelativeFile(string rootDir, string normalizedRelativePath) =>
+        ResolvePhysicalRelativeFile(rootDir, normalizedRelativePath, out _);
+
+    internal static string? ResolvePhysicalRelativeFile(
+        string rootDir,
+        string normalizedRelativePath,
+        out bool rejectedAsSymlink)
     {
+        rejectedAsSymlink = false;
         string[] segments = normalizedRelativePath.Split('/');
         string currentDir = rootDir;
         for (int i = 0; i < segments.Length - 1; i++)
@@ -1302,8 +1320,24 @@ public static class DualModPackageValidator
             }
 
             string? nextDir = matchingDirs.Count == 1 ? matchingDirs[0] : null;
-            if (nextDir is null || !IsPhysicalPath(nextDir))
+            if (nextDir is null)
             {
+                foreach (string entry in Directory.EnumerateFileSystemEntries(currentDir))
+                {
+                    if (Path.GetFileName(entry).Equals(segments[i], StringComparison.OrdinalIgnoreCase) &&
+                        !IsPhysicalPath(entry))
+                    {
+                        rejectedAsSymlink = true;
+                        return null;
+                    }
+                }
+
+                return null;
+            }
+
+            if (!IsPhysicalPath(nextDir))
+            {
+                rejectedAsSymlink = true;
                 return null;
             }
 
@@ -1322,7 +1356,28 @@ public static class DualModPackageValidator
         }
 
         string? filePath = matchingFiles.Count == 1 ? matchingFiles[0] : null;
-        return filePath is not null && IsPhysicalPath(filePath) ? filePath : null;
+        if (filePath is null)
+        {
+            foreach (string entry in Directory.EnumerateFileSystemEntries(currentDir))
+            {
+                if (Path.GetFileName(entry).Equals(fileName, StringComparison.OrdinalIgnoreCase) &&
+                    !IsPhysicalPath(entry))
+                {
+                    rejectedAsSymlink = true;
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        if (!IsPhysicalPath(filePath))
+        {
+            rejectedAsSymlink = true;
+            return null;
+        }
+
+        return filePath;
     }
 
     /// <summary>
@@ -2014,6 +2069,11 @@ public static class DualModPackageValidator
     {
         bool AssetExistsOrExternal(string reference)
         {
+            if (!IsSafeRelativeVirtualPath(reference))
+            {
+                return false;
+            }
+
             string normalized = NormalizeVirtualPath(reference);
             return !IsModNamespacedPath(normalized, modId)
                    || lowerAssetSet.Contains(normalized.ToLowerInvariant());
@@ -2391,6 +2451,11 @@ public static class DualModPackageValidator
     {
         for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
         {
+            if (new FileInfo(current).LinkTarget is not null || new DirectoryInfo(current).LinkTarget is not null)
+            {
+                return false;
+            }
+
             if ((File.Exists(current) || Directory.Exists(current)) &&
                 (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
             {

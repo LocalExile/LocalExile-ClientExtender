@@ -4468,6 +4468,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     private Action<uint, uint, string>? _instanceShaderDiagCallback;
     private bool _shaderDiagHooked;
     private bool _shaderDiagDrainTimedOut;
+    private bool _primaryTeardownComplete;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnNativeShaderDiagCallback(
@@ -4613,13 +4614,17 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
             if (callback is not null)
             {
-                Volatile.Write(ref _instanceShaderDiagCallback, callback);
-                if (!_shaderDiagHooked && _table->SetShaderDiagCallback is not null)
+                if (_shaderDiagHooked)
+                {
+                    Volatile.Write(ref _instanceShaderDiagCallback, callback);
+                }
+                else if (_table->SetShaderDiagCallback is not null)
                 {
                     void* ud = EnsureSelfCallbackUserDataLocked();
                     if (_table->SetShaderDiagCallback(&OnNativeShaderDiagCallback, ud) == NmStatus.Ok)
                     {
                         _shaderDiagHooked = true;
+                        Volatile.Write(ref _instanceShaderDiagCallback, callback);
                     }
                 }
             }
@@ -4631,11 +4636,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                     _shaderDiagHooked = false;
                     if (_table->SetShaderDiagCallback(null, null) == NmStatus.Ok)
                     {
-                        _shaderDiagDrainTimedOut = false;
+                        Volatile.Write(ref _shaderDiagDrainTimedOut, false);
                     }
                     else
                     {
-                        _shaderDiagDrainTimedOut = true;
+                        Volatile.Write(ref _shaderDiagDrainTimedOut, true);
                     }
                 }
             }
@@ -6374,6 +6379,23 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     {
         if (Volatile.Read(ref _disposed))
         {
+            if (Volatile.Read(ref _shaderDiagDrainTimedOut))
+            {
+                lock (_phase1Gate)
+                {
+                    if (_primaryTeardownComplete && _shaderDiagDrainTimedOut &&
+                        _table->SetShaderDiagCallback is not null &&
+                        _table->SetShaderDiagCallback(null, null) == NmStatus.Ok)
+                    {
+                        Volatile.Write(ref _shaderDiagDrainTimedOut, false);
+                        if (_selfCallbackHandle.IsAllocated)
+                        {
+                            _selfCallbackHandle.Free();
+                        }
+                    }
+                }
+            }
+
             return;
         }
 
@@ -6434,12 +6456,12 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 _shaderDiagHooked = false;
                 if (_table->SetShaderDiagCallback(null, null) == NmStatus.Ok)
                 {
-                    _shaderDiagDrainTimedOut = false;
+                    Volatile.Write(ref _shaderDiagDrainTimedOut, false);
                     canFreeSelfHandle = true;
                 }
                 else
                 {
-                    _shaderDiagDrainTimedOut = true;
+                    Volatile.Write(ref _shaderDiagDrainTimedOut, true);
                     canFreeSelfHandle = false;
                 }
             }
@@ -6458,6 +6480,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             _affinityRouteCallbacks.Clear();
             _affinityBitsetCallbacks.Clear();
 
+            _primaryTeardownComplete = true;
             if (canFreeSelfHandle && _selfCallbackHandle.IsAllocated)
             {
                 _selfCallbackHandle.Free();

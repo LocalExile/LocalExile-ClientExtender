@@ -14685,7 +14685,7 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
         CHECK(dcap.count == 1);
         CHECK(LiveEngineHooks::drain_shader_diag_calls(50u));
         CHECK(nm_set_shader_diag_callback(nullptr, nullptr) == NM_OK);
-#  if !defined(_MSC_VER) && defined(__x86_64__)
+#  if !defined(_MSC_VER) && defined(__x86_64__) && defined(__SEH__)
         struct SehUnwindCtx {
             std::jmp_buf jb{};
             int          cb_entered = 0;
@@ -14696,15 +14696,20 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
             std::longjmp(u->jb, 1);
         };
         CHECK(nm_set_shader_diag_callback(unwind_cb, &uctx) == NM_OK);
-        auto run_with_setjmp = [](SehUnwindCtx* u, const FakeMsvcWString* msg) -> bool {
-            if (setjmp(u->jb) == 0) {
-                LiveEngineHooks::invoke_log_write_message_detour_for_tests(
-                    0x13cb2f72u, 0ull, 1u, 2u, 0u, 0ull, msg);
-                return false;
+        struct SetjmpRunner {
+            __attribute__((noinline)) static bool run(
+                SehUnwindCtx* u_in, const FakeMsvcWString* msg_in) {
+                SehUnwindCtx* volatile u = u_in;
+                const FakeMsvcWString* volatile msg = msg_in;
+                if (setjmp(u->jb) == 0) {
+                    LiveEngineHooks::invoke_log_write_message_detour_for_tests(
+                        0x13cb2f72u, 0ull, 1u, 2u, 0u, 0ull, msg);
+                    return false;
+                }
+                return true;
             }
-            return true;
         };
-        CHECK(run_with_setjmp(&uctx, &good_heap));
+        CHECK(SetjmpRunner::run(&uctx, &good_heap));
         CHECK(uctx.cb_entered == 1);
         CHECK(LiveEngineHooks::drain_shader_diag_calls(50u));
         CHECK(nm_set_shader_diag_callback(nullptr, nullptr) == NM_OK);
@@ -15483,6 +15488,11 @@ int test_extreme_trace() {
         CHECK(s_sentinel_a_called);
         s_b_prev = nullptr;
 
+        // Reset filter state so Case C is independent of Case B's chained-filter state.
+        nativemods::uninstall_unhandled_filter(true);
+        nativemods::reset_unhandled_filter_detach_for_tests();
+        SetUnhandledExceptionFilter(sentinel_a);
+
         // Case C: explicit nullptr clear after us is preserved (must not resurrect sentinel_a).
         nativemods::ensure_exception_wall_installed();
         SetUnhandledExceptionFilter(nullptr);
@@ -15497,10 +15507,22 @@ int test_extreme_trace() {
     }
 #endif
 
+    struct TraceTestCleanup {
+        std::vector<fs::path> files;
+        ~TraceTestCleanup() {
+            shutdown();
+            std::error_code ec;
+            for (const auto& p : files) {
+                fs::remove(p, ec);
+            }
+        }
+    };
+
     // 17. Hard-link rejection: target with nlink > 1 must not be truncated or overwritten.
     {
         const fs::path sentinel = fs::temp_directory_path() / "lece_trace_hardlink_sentinel.txt";
         const fs::path link_path = fs::temp_directory_path() / "lece_trace_hardlink.ndjson";
+        TraceTestCleanup cleanup{{link_path, sentinel}};
         std::error_code ec;
         fs::remove(link_path, ec);
         fs::remove(sentinel, ec);
@@ -15522,13 +15544,12 @@ int test_extreme_trace() {
         std::string content;
         std::getline(ifs, content);
         CHECK(content == "HARDLINK_DO_NOT_TRUNCATE");
-        fs::remove(link_path, ec);
-        fs::remove(sentinel, ec);
     }
 
     // 18. Streaming max-size cap: file mode stops cleanly at stream_max_bytes and clears mask.
     {
         const fs::path cap_path = fs::temp_directory_path() / "lece_trace_stream_cap.ndjson";
+        TraceTestCleanup cleanup{{cap_path}};
         std::error_code ec;
         fs::remove(cap_path, ec);
 
@@ -15549,7 +15570,6 @@ int test_extreme_trace() {
         const auto sz = fs::file_size(cap_path, ec);
         CHECK(!ec);
         CHECK(sz > 0u && sz <= 512u);
-        fs::remove(cap_path, ec);
     }
 
     // 19. UTF-8 boundary-safe truncation and invalid-byte \ufffd escaping.
@@ -15567,6 +15587,7 @@ int test_extreme_trace() {
         // Truncating a valid 98-byte UTF-8 detail string (94 ASCII + 4-byte emoji) at detail[95]
         // must drop the incomplete trailing emoji instead of emitting split bytes or \ufffd.
         const fs::path utf8_path = fs::temp_directory_path() / "lece_trace_utf8.ndjson";
+        TraceTestCleanup cleanup{{utf8_path}};
         std::error_code ec;
         fs::remove(utf8_path, ec);
         Config cfg{};
@@ -15580,7 +15601,6 @@ int test_extreme_trace() {
         std::ifstream ifs(utf8_path);
         CHECK(ifs.good());
         std::string all((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-        fs::remove(utf8_path, ec);
         CHECK(all.find("\\ufffd") == std::string::npos);
         CHECK(all.find("\"detail\":\"" + std::string(94, 'a') + "\"") != std::string::npos);
     }
@@ -15589,6 +15609,7 @@ int test_extreme_trace() {
     {
         const fs::path p1 = fs::temp_directory_path() / "lece_trace_reinit_1.ndjson";
         const fs::path p2 = fs::temp_directory_path() / "lece_trace_reinit_2.ndjson";
+        TraceTestCleanup cleanup{{p1, p2}};
         std::error_code ec;
         fs::remove(p1, ec);
         fs::remove(p2, ec);
@@ -15620,8 +15641,6 @@ int test_extreme_trace() {
         std::string s2((std::istreambuf_iterator<char>(ifs2)), std::istreambuf_iterator<char>());
         CHECK(s1.find("\"id\":\"first\"") != std::string::npos);
         CHECK(s2.find("\"id\":\"second\"") != std::string::npos);
-        fs::remove(p1, ec);
-        fs::remove(p2, ec);
     }
 
     ++g_tests_passed;
