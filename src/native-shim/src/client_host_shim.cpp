@@ -3235,13 +3235,12 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         HANDLE th = CreateThread(nullptr, 0, DeferredInitThread, nullptr, 0, nullptr);
         if (th) CloseHandle(th);
     } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {
-        // Invariant: while Extreme Trace's writer thread runs, it holds an extra
-        // GetModuleHandleExW reference on this DLL released only after shutdown(false)
-        // joins the writer. FreeLibrary therefore cannot reach DLL_PROCESS_DETACH
-        // (reserved == nullptr) while writer_loop() is live, so logger_destroy_for_unload()
-        // is safe here.
+        // Invariant: once Extreme Trace is active, init_with_config() permanently pins
+        // this DLL via GET_MODULE_HANDLE_EX_FLAG_PIN, so FreeLibrary cannot reach
+        // DLL_PROCESS_DETACH (reserved == nullptr) while writer_loop() is live,
+        // making logger_destroy_for_unload() safe here.
         g_in_dll_detach.store(true, std::memory_order_release);
-        uninstall_unhandled_filter();
+        uninstall_unhandled_filter(true);
         // During process exit Windows may have terminated a worker holding the logger mutex.
         logger_logf("INFO", "DLL_PROCESS_DETACH (process_exit=0, live_frames=%llu, msvc_cxx_passthrough=%llu, coreclr_booted=%d)",
                     static_cast<unsigned long long>(g_live_frame_count.load(std::memory_order_relaxed)),

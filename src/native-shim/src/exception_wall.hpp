@@ -27,7 +27,12 @@ private:
 void ensure_exception_wall_installed() noexcept;
 
 // Restores the previous Win32 unhandled exception filter if ours is still installed.
-void uninstall_unhandled_filter() noexcept;
+// When detaching is true (DllMain DLL_PROCESS_DETACH), latches a permanent tombstone
+// so late DeferredInitThread / ensure_exception_wall_installed() calls cannot re-install it.
+void uninstall_unhandled_filter(bool detaching = false) noexcept;
+
+// Resets the detach tombstone for unit tests.
+void reset_unhandled_filter_detach_for_tests() noexcept;
 
 // Returns count of unguarded first-chance MSVC C++ exceptions (0xE06D7363) observed and
 // passed straight through (EXCEPTION_CONTINUE_SEARCH) to the game / CoreCLR.

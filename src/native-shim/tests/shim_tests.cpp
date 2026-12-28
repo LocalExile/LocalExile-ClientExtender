@@ -15357,7 +15357,13 @@ int test_extreme_trace() {
         nativemods::ensure_exception_wall_installed();
         SetUnhandledExceptionFilter(nullptr);
         nativemods::uninstall_unhandled_filter();
-        CHECK(SetUnhandledExceptionFilter(orig) == nullptr);
+        CHECK(SetUnhandledExceptionFilter(sentinel_a) == nullptr);
+
+        // Case D: detach tombstone blocks late ensure_exception_wall_installed() calls.
+        nativemods::uninstall_unhandled_filter(true);
+        nativemods::ensure_exception_wall_installed();
+        CHECK(SetUnhandledExceptionFilter(orig) == sentinel_a);
+        nativemods::reset_unhandled_filter_detach_for_tests();
     }
 #endif
 

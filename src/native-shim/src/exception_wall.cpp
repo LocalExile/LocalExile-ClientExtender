@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <mutex>
 #include <type_traits>
 
 #if defined(_WIN32)
@@ -575,11 +574,27 @@ nm_status_t invoke_mingw_veh_wall(
 #endif
 
 #if defined(_WIN32)
-// Serializes install_unhandled_filter_once() and uninstall_unhandled_filter() outside the crash path.
-// TraceUnhandledExceptionFilter never locks this mutex; it only reads g_prev_unhandled_filter atomically.
-std::mutex g_unhandled_filter_mutex;
+// Trivially-destructible spinlock serializing install_unhandled_filter_once() and
+// uninstall_unhandled_filter() outside the crash path. Safe inside noexcept functions
+// and DllMain(DLL_PROCESS_DETACH) with no static destructor or loader-lock mutex hazards.
+// TraceUnhandledExceptionFilter never acquires this lock; it only reads g_prev_unhandled_filter.
+std::atomic_flag g_unhandled_filter_lock = ATOMIC_FLAG_INIT;
 std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> g_prev_unhandled_filter{nullptr};
+std::atomic<bool> g_unhandled_filter_detached{false};
 bool g_unhandled_filter_installed = false;
+
+struct UnhandledFilterSpinGuard {
+    UnhandledFilterSpinGuard() noexcept {
+        while (g_unhandled_filter_lock.test_and_set(std::memory_order_acquire)) {
+            YieldProcessor();
+        }
+    }
+    ~UnhandledFilterSpinGuard() noexcept {
+        g_unhandled_filter_lock.clear(std::memory_order_release);
+    }
+    UnhandledFilterSpinGuard(const UnhandledFilterSpinGuard&) = delete;
+    UnhandledFilterSpinGuard& operator=(const UnhandledFilterSpinGuard&) = delete;
+};
 
 LONG WINAPI TraceUnhandledExceptionFilter(PEXCEPTION_POINTERS ep) {
     if (ep && ep->ExceptionRecord) {
@@ -598,8 +613,12 @@ LONG WINAPI TraceUnhandledExceptionFilter(PEXCEPTION_POINTERS ep) {
 }
 
 void install_unhandled_filter_once() noexcept {
-    std::lock_guard<std::mutex> lock(g_unhandled_filter_mutex);
-    if (g_unhandled_filter_installed) {
+    if (g_unhandled_filter_detached.load(std::memory_order_acquire)) {
+        return;
+    }
+    UnhandledFilterSpinGuard lock;
+    if (g_unhandled_filter_detached.load(std::memory_order_acquire) ||
+        g_unhandled_filter_installed) {
         return;
     }
     const LPTOP_LEVEL_EXCEPTION_FILTER prev =
@@ -629,9 +648,12 @@ void ensure_exception_wall_installed() noexcept {
 #endif
 }
 
-void uninstall_unhandled_filter() noexcept {
+void uninstall_unhandled_filter(bool detaching) noexcept {
 #if defined(_WIN32)
-    std::lock_guard<std::mutex> lock(g_unhandled_filter_mutex);
+    UnhandledFilterSpinGuard lock;
+    if (detaching) {
+        g_unhandled_filter_detached.store(true, std::memory_order_release);
+    }
     if (!g_unhandled_filter_installed) {
         return;
     }
@@ -644,6 +666,15 @@ void uninstall_unhandled_filter() noexcept {
         // restore their value instead of overwriting it with stale prev.
         SetUnhandledExceptionFilter(cur);
     }
+#else
+    (void)detaching;
+#endif
+}
+
+void reset_unhandled_filter_detach_for_tests() noexcept {
+#if defined(_WIN32)
+    UnhandledFilterSpinGuard lock;
+    g_unhandled_filter_detached.store(false, std::memory_order_release);
 #endif
 }
 
