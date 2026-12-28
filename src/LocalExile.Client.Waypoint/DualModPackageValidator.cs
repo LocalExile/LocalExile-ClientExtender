@@ -361,6 +361,12 @@ public static class DualModPackageValidator
                         $"Offline node DAT output cannot be installed by Waypoint: '{virtualPath}'.", virtualPath));
                 }
 
+                if (actualPayloadDirs.Contains(virtualPath))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "PAY009",
+                        $"Payload file '{virtualPath}' collides with a payload directory.", virtualPath));
+                }
+
                 if (!actualPayloadFiles.TryAdd(virtualPath, file))
                 {
                     diagnostics.Add(new(DiagnosticSeverity.Error, "PAY009",
@@ -454,6 +460,12 @@ public static class DualModPackageValidator
                         string? resolvedPath = ResolvePhysicalRelativeFile(payloadFullDir, snippetPath);
                         if (resolvedPath is null)
                         {
+                            diagnostics.Add(new(
+                                DiagnosticSeverity.Error,
+                                "SHD003",
+                                $"Declared shaderNodes snippet '{snippetPath}' for target '{normalizedTarget}' " +
+                                $"could not be resolved as a physical file under '{payloadDirRel}/'.",
+                                snippetPath));
                             continue;
                         }
 
@@ -1260,7 +1272,9 @@ public static class DualModPackageValidator
                 string? filePath = ResolvePhysicalRelativeFile(payloadDir, normalized);
                 if (filePath is null)
                 {
-                    continue;
+                    throw new InvalidDataException(
+                        $"Declared shaderNodes snippet '{normalized}' for target '{normTarget}' " +
+                        "could not be resolved as a physical file.");
                 }
 
                 string content = ClientTextEncoding.DecodeText(File.ReadAllBytes(filePath));

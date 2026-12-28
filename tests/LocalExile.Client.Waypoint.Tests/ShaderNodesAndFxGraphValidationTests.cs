@@ -1308,4 +1308,95 @@ public sealed class ShaderNodesAndFxGraphValidationTests : IDisposable
         Assert.Contains(res.Diagnostics, d => d.Code == "SHD001");
         Assert.NotEmpty(res.Conflicts);
     }
+
+    [Fact]
+    public void ValidatePackageRejectsSymlinkedShaderNodeSnippetUnderSkippedDirectory()
+    {
+        string outsideFile = Path.Combine(_tempDir, "outside_bin_secret.ffx");
+        File.WriteAllBytes(outsideFile, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT my_mod_FromBinSymlink\n{{\n    out_color = in_color;\n}}\n"));
+
+        string pkgDir = Path.Combine(_tempDir, "symlink-bin-shd-pkg");
+        string binDir = Path.Combine(pkgDir, "client", "shaders", "bin");
+        Directory.CreateDirectory(binDir);
+        string symPath = Path.Combine(binDir, "boss.ffx");
+        try
+        {
+            File.CreateSymbolicLink(symPath, outsideFile);
+        }
+        catch (Exception ex) when (OperatingSystem.IsWindows()
+            && ex is IOException or UnauthorizedAccessException)
+        {
+            // Windows without SeCreateSymbolicLinkPrivilege; exercised on Linux/WSL.
+            return;
+        }
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-mod",
+            Name = "My Mod",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/bin/boss.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.False(report.IsValid);
+        Assert.Contains(report.Errors, e => e.Code == "SHD003");
+
+        string root = Path.Combine(_tempDir, "symlink-bin-shd-root");
+        Directory.CreateDirectory(Path.Combine(root, "Client", "Mods"));
+        LeceCacheBridge.BridgeResponse res = LeceCacheBridge.ValidatePackage(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "validate-package",
+            RootDirectory = root,
+            PackageDirectory = pkgDir,
+            IncludeStandaloneMods = true,
+        });
+        Assert.False(res.Ok);
+        Assert.Contains(res.Diagnostics, d => d.Code == "SHD003");
+        Assert.Contains(res.Diagnostics, d => d.Code == "SHD001");
+    }
+
+    [Fact]
+    public void ValidatePackageRejectsFileVsDirectoryCaseCollisionOnCaseSensitiveFs()
+    {
+        string pkgDir = Path.Combine(_tempDir, "file-dir-collision-pkg");
+        string payloadDir = Path.Combine(pkgDir, "client");
+        string dirPath = Path.Combine(payloadDir, "Mods", "my-mod", "Foo");
+        string filePath = Path.Combine(payloadDir, "Mods", "my-mod", "foo");
+        Directory.CreateDirectory(dirPath);
+
+        if (Directory.Exists(filePath))
+        {
+            // Case-insensitive filesystem (Windows/macOS default); exercised on Linux/ext4.
+            return;
+        }
+
+        File.WriteAllBytes(filePath, [1, 2, 3, 4]);
+        var manifest = new DualModManifest
+        {
+            Id = "my-mod",
+            Name = "My Mod",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                Replaces = ["Mods/my-mod/foo"],
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.False(report.IsValid);
+        Assert.Contains(report.Errors, e => e.Code == "PAY009"
+            && e.Message.Contains("collides with a payload directory", StringComparison.Ordinal));
+    }
 }
