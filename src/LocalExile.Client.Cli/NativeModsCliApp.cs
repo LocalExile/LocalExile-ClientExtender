@@ -2,11 +2,14 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LocalExile.Client.AssetPipeline.Audio;
 using LocalExile.Client.AssetPipeline.Dat64;
+using LocalExile.Client.AssetPipeline.Vfx;
 using LocalExile.Client.Sdk;
+using LocalExile.Client.Sdk.Engine;
 using LocalExile.Client.Waypoint;
 
 namespace LocalExile.Client.Cli;
@@ -66,6 +69,8 @@ public static class NativeModsCliApp
                 "rebuild-cache" => RunRebuildCache(rest, stdout, stderr),
                 "validate-skills" => RunValidateSkills(rest, stdout, stderr),
                 "inspect-skill-tables" => InspectSkillTables(rest, stdout),
+                "build-vfx" => RunBuildVfx(rest, stdout, stderr),
+                "validate-vfx" => RunValidateVfx(rest, stdout, stderr),
                 "validate" => RunValidate(rest, stdout, stderr),
                 "merge" => RunMerge(rest, stdout, stderr),
                 "convert-audio" => RunConvertAudio(rest, stdout, stderr),
@@ -145,6 +150,320 @@ public static class NativeModsCliApp
         }
 
         return response.Ok && (!checkOnly || response.IsCurrent) ? ExitSuccess : ExitFailure;
+    }
+
+    private static int RunBuildVfx(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help")
+        {
+            PrintBuildVfxUsage(stdout);
+            return ExitSuccess;
+        }
+
+        string? specPath = null;
+        string? outDir = null;
+        string? stockNodesDir = null;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg is "--out" or "-o")
+            {
+                outDir = RequireValue(args, ref i, arg);
+            }
+            else if (arg == "--stock-nodes")
+            {
+                stockNodesDir = RequireValue(args, ref i, arg);
+            }
+            else if (arg.StartsWith('-'))
+            {
+                throw new CliUsageException($"Unrecognized option '{arg}' for 'nativemods build-vfx'.");
+            }
+            else if (specPath is null)
+            {
+                specPath = arg;
+            }
+            else
+            {
+                throw new CliUsageException($"Unexpected positional argument '{arg}' for 'nativemods build-vfx'.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(specPath))
+        {
+            throw new CliUsageException("Usage: nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>]");
+        }
+
+        if (string.IsNullOrWhiteSpace(outDir))
+        {
+            throw new CliUsageException("Missing required '--out <dir>' option for 'nativemods build-vfx'.");
+        }
+
+        string fullSpec = Path.GetFullPath(specPath);
+        VfxFileGuards.EnsureRegularNonSymlinkFile(fullSpec, "VFX spec file");
+
+        IReadOnlySet<string>? knownNodeTypes = null;
+        if (!string.IsNullOrWhiteSpace(stockNodesDir))
+        {
+            string fullStockNodes = Path.GetFullPath(stockNodesDir);
+            if (VfxFileGuards.IsReparsePointOrSymlink(fullStockNodes))
+            {
+                throw new InvalidDataException(
+                    $"Stock nodes directory '{stockNodesDir}' cannot be a symbolic link or reparse point.");
+            }
+
+            if (!Directory.Exists(fullStockNodes))
+            {
+                throw new DirectoryNotFoundException($"Stock nodes directory not found: '{stockNodesDir}'.");
+            }
+
+            VfxFileGuards.EnsureDirectoryNotSymlink(fullStockNodes, "Stock nodes directory");
+            knownNodeTypes = ShaderNodeMerger.LoadStockFragmentNames(fullStockNodes);
+        }
+
+        NeutralVfxSpec spec = NeutralVfxSpec.Parse(ReadBoundedText(fullSpec, MaxVfxSpecFileBytes, "VFX spec file"));
+        NeutralVfxBuildResult result = NeutralVfxBuilder.Build(spec, knownNodeTypes);
+        string fullOut = Path.GetFullPath(outDir);
+        NeutralVfxBuilder.WriteToDirectory(result, fullOut);
+
+        stdout.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Built VFX '{spec.Name}' ({result.Files.Count} file(s)) into '{fullOut}':"));
+        foreach (var (virtualPath, bytes) in result.Files.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            stdout.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"  + {virtualPath} ({bytes.Length} bytes)"));
+        }
+
+        _ = stderr;
+        return ExitSuccess;
+    }
+
+    private static int RunValidateVfx(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help")
+        {
+            PrintValidateVfxUsage(stdout);
+            return ExitSuccess;
+        }
+
+        string? targetPath = null;
+        string? stockNodesDir = null;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg == "--stock-nodes")
+            {
+                stockNodesDir = RequireValue(args, ref i, arg);
+            }
+            else if (arg.StartsWith('-'))
+            {
+                throw new CliUsageException($"Unrecognized option '{arg}' for 'nativemods validate-vfx'.");
+            }
+            else if (targetPath is null)
+            {
+                targetPath = arg;
+            }
+            else
+            {
+                throw new CliUsageException($"Unexpected positional argument '{arg}' for 'nativemods validate-vfx'.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(targetPath))
+        {
+            throw new CliUsageException("Usage: nativemods validate-vfx <path> [--stock-nodes <dir>]");
+        }
+
+        IReadOnlySet<string>? knownNodeTypes = null;
+        if (!string.IsNullOrWhiteSpace(stockNodesDir))
+        {
+            string fullStockNodes = Path.GetFullPath(stockNodesDir);
+            if (VfxFileGuards.IsReparsePointOrSymlink(fullStockNodes))
+            {
+                throw new InvalidDataException(
+                    $"Stock nodes directory '{stockNodesDir}' cannot be a symbolic link or reparse point.");
+            }
+
+            if (!Directory.Exists(fullStockNodes))
+            {
+                throw new DirectoryNotFoundException($"Stock nodes directory not found: '{stockNodesDir}'.");
+            }
+
+            VfxFileGuards.EnsureDirectoryNotSymlink(fullStockNodes, "Stock nodes directory");
+            knownNodeTypes = ShaderNodeMerger.LoadStockFragmentNames(fullStockNodes);
+        }
+
+        int totalErrors = 0;
+        int totalWarnings = 0;
+        long totalBytesRead = 0;
+
+        string fullTarget = Path.GetFullPath(targetPath);
+        if (VfxFileGuards.IsReparsePointOrSymlink(fullTarget))
+        {
+            throw new InvalidDataException(
+                $"VFX input path '{targetPath}' cannot be a symbolic link or reparse point.");
+        }
+
+        var filesToValidate = new List<string>();
+        bool isDir = Directory.Exists(fullTarget);
+        if (isDir)
+        {
+            VfxFileGuards.EnsureDirectoryNotSymlink(fullTarget, "VFX directory");
+            foreach (string pattern in new[] { "*.pet", "*.fxgraph", "*.trl", "*.epk" })
+            {
+                filesToValidate.AddRange(EnumerateProjectFiles(fullTarget, pattern, MaxVfxDirectoryFileCount));
+                if (filesToValidate.Count > MaxVfxDirectoryFileCount)
+                {
+                    throw new InvalidDataException(
+                        $"VFX directory '{targetPath}' exceeds maximum allowed file count of " +
+                        $"{MaxVfxDirectoryFileCount}.");
+                }
+            }
+
+            filesToValidate.Sort(StringComparer.OrdinalIgnoreCase);
+            if (filesToValidate.Count == 0)
+            {
+                throw new InvalidDataException(
+                    $"No .pet, .fxgraph, .trl, or .epk files found under '{targetPath}'.");
+            }
+
+            List<string> siblingFfxFiles = EnumerateProjectFiles(fullTarget, "*.ffx", MaxVfxDirectoryFileCount);
+            if (filesToValidate.Count + siblingFfxFiles.Count > MaxVfxDirectoryFileCount)
+            {
+                throw new InvalidDataException(
+                    $"VFX directory '{targetPath}' exceeds maximum allowed file count of " +
+                    $"{MaxVfxDirectoryFileCount}.");
+            }
+
+            HashSet<string>? combined = knownNodeTypes is not null
+                ? new HashSet<string>(knownNodeTypes, StringComparer.OrdinalIgnoreCase)
+                : null;
+            foreach (string ffxFile in siblingFfxFiles)
+            {
+                string ffxDisplay = Path.GetRelativePath(fullTarget, ffxFile).Replace('\\', '/');
+                byte[] ffxBytes = ReadBoundedBytes(
+                    ffxFile,
+                    MaxVfxAssetFileBytes,
+                    "Shader node file",
+                    MaxVfxDirectoryTotalBytes - totalBytesRead,
+                    MaxVfxDirectoryTotalBytes);
+                totalBytesRead += ffxBytes.Length;
+
+                if (!ShaderNodeMerger.TryDecodeStrictUtf16LeBomCrlf(ffxBytes, out string ffxText, out string? encErr))
+                {
+                    stderr.WriteLine($"[ERROR] {ffxDisplay}: {encErr}");
+                    totalErrors++;
+                    continue;
+                }
+
+                try
+                {
+                    IReadOnlyList<ShaderNodeBlock> blocks =
+                        ShaderNodeMerger.ParseBlocks(ffxText, ffxFile, strictBlocksOnly: true);
+                    if (combined is not null)
+                    {
+                        foreach (ShaderNodeBlock block in blocks)
+                        {
+                            if (block.Kind == ShaderNodeBlockKind.Fragment)
+                            {
+                                combined.Add(block.Name);
+                            }
+                        }
+                    }
+                }
+                catch (InvalidDataException ex)
+                {
+                    stderr.WriteLine($"[ERROR] {ffxDisplay}: {ex.Message}");
+                    totalErrors++;
+                }
+            }
+
+            if (combined is not null)
+            {
+                knownNodeTypes = combined;
+            }
+        }
+        else if (File.Exists(fullTarget))
+        {
+            VfxFileGuards.EnsureRegularNonSymlinkFile(fullTarget, "VFX asset file");
+            string ext = Path.GetExtension(fullTarget);
+            if (!ext.Equals(".pet", StringComparison.OrdinalIgnoreCase)
+                && !ext.Equals(".fxgraph", StringComparison.OrdinalIgnoreCase)
+                && !ext.Equals(".trl", StringComparison.OrdinalIgnoreCase)
+                && !ext.Equals(".epk", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException(
+                    $"Unsupported VFX extension '{ext}' for '{targetPath}'. Expected .pet, .fxgraph, .trl, or .epk.");
+            }
+
+            filesToValidate.Add(fullTarget);
+        }
+        else
+        {
+            throw new FileNotFoundException($"VFX file or directory not found: '{targetPath}'.", fullTarget);
+        }
+
+        var graphOptions = new FxGraphValidationOptions(
+            KnownNodeTypes: knownNodeTypes,
+            RequireStrictEncoding: true);
+
+        foreach (string file in filesToValidate)
+        {
+            string displayPath = isDir
+                ? Path.GetRelativePath(fullTarget, file).Replace('\\', '/')
+                : Path.GetFileName(file);
+            byte[] bytes = ReadBoundedBytes(
+                file,
+                MaxVfxAssetFileBytes,
+                "VFX asset file",
+                isDir ? MaxVfxDirectoryTotalBytes - totalBytesRead : null,
+                isDir ? MaxVfxDirectoryTotalBytes : null);
+            totalBytesRead += bytes.Length;
+            string ext = Path.GetExtension(file).ToLowerInvariant();
+
+            IReadOnlyList<string> errors;
+            IReadOnlyList<string> warnings;
+            if (ext == ".fxgraph")
+            {
+                FxGraphValidationResult res = FxGraphParser.Validate(bytes, graphOptions);
+                errors = res.Errors;
+                warnings = res.Warnings;
+            }
+            else
+            {
+                VfxValidationResult res = ext switch
+                {
+                    ".pet" => VfxAssetParser.ValidatePet(bytes, requireStrictEncoding: true),
+                    ".trl" => VfxAssetParser.ValidateTrl(bytes, requireStrictEncoding: true),
+                    ".epk" => VfxAssetParser.ValidateEpk(bytes, requireStrictEncoding: true),
+                    _ => throw new InvalidDataException($"Unsupported VFX extension '{ext}'."),
+                };
+                errors = res.Errors;
+                warnings = res.Warnings;
+            }
+
+            foreach (string err in errors)
+            {
+                stderr.WriteLine($"[ERROR] {displayPath}: {err}");
+                totalErrors++;
+            }
+
+            foreach (string warn in warnings)
+            {
+                stdout.WriteLine($"[WARNING] {displayPath}: {warn}");
+                totalWarnings++;
+            }
+        }
+
+        string status = totalErrors == 0 ? "VALID" : "FAILED";
+        stdout.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"VFX validation {status}: {filesToValidate.Count} file(s), {totalErrors} error(s), " +
+            $"{totalWarnings} warning(s)."));
+        return totalErrors == 0 ? ExitSuccess : ExitFailure;
     }
 
     private static int RunValidateSkills(string[] args, TextWriter stdout, TextWriter stderr)
@@ -1465,16 +1784,116 @@ public static class NativeModsCliApp
         return files;
     }
 
-    private static List<string> EnumerateProjectFiles(string rootDir, string searchPattern)
+    private const long MaxVfxSpecFileBytes = 16L * 1024 * 1024;
+    private const long MaxVfxAssetFileBytes = 32L * 1024 * 1024;
+    private const int MaxVfxDirectoryFileCount = 4096;
+    private const long MaxVfxDirectoryTotalBytes = 256L * 1024 * 1024;
+
+    private static readonly UTF8Encoding StrictUtf8 = new(
+        encoderShouldEmitUTF8Identifier: false,
+        throwOnInvalidBytes: true);
+
+    private static string ReadBoundedText(string path, long maxBytes, string kind)
+    {
+        byte[] bytes = ReadBoundedBytes(path, maxBytes, kind);
+        ReadOnlySpan<byte> span = bytes;
+        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+        {
+            span = span[3..];
+        }
+
+        try
+        {
+            return StrictUtf8.GetString(span);
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new InvalidDataException($"{kind} '{path}' is not valid UTF-8: {ex.Message}", ex);
+        }
+    }
+
+    private static byte[] ReadBoundedBytes(
+        string path,
+        long maxBytes,
+        string kind,
+        long? remainingTotalBytes = null,
+        long? maxAggregateBytes = null)
+    {
+        using FileStream stream = VfxFileGuards.OpenRegularNonSymlinkFileForRead(path, kind);
+        if (stream.CanSeek)
+        {
+            long length = stream.Length;
+            if (length > maxBytes)
+            {
+                throw new InvalidDataException(
+                    $"{kind} '{path}' ({length} bytes) exceeds maximum allowed size of {maxBytes} bytes.");
+            }
+
+            if (remainingTotalBytes.HasValue && length > remainingTotalBytes.Value)
+            {
+                long aggregateLimit = maxAggregateBytes ?? remainingTotalBytes.Value;
+                throw new InvalidDataException(
+                    $"Directory scan exceeds maximum aggregate size of {aggregateLimit} bytes at '{path}'.");
+            }
+        }
+
+        long cap = remainingTotalBytes.HasValue
+            ? Math.Min(maxBytes, Math.Max(0L, remainingTotalBytes.Value))
+            : maxBytes;
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        while (true)
+        {
+            int toRead = (int)Math.Min(buffer.Length, (cap - total) + 1);
+            int read = stream.Read(buffer, 0, toRead);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new InvalidDataException(
+                    $"{kind} '{path}' exceeds maximum allowed size of {maxBytes} bytes.");
+            }
+
+            if (remainingTotalBytes.HasValue && total > remainingTotalBytes.Value)
+            {
+                long aggregateLimit = maxAggregateBytes ?? remainingTotalBytes.Value;
+                throw new InvalidDataException(
+                    $"Directory scan exceeds maximum aggregate size of {aggregateLimit} bytes at '{path}'.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return ms.ToArray();
+    }
+
+    private static List<string> EnumerateProjectFiles(string rootDir, string searchPattern, int? maxCount = null)
     {
         var results = new List<string>();
-        foreach (string file in Directory.EnumerateFiles(rootDir, searchPattern, SearchOption.AllDirectories))
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            MatchCasing = MatchCasing.CaseInsensitive,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+        foreach (string file in Directory.EnumerateFiles(rootDir, searchPattern, options))
         {
             string rel = Path.GetRelativePath(rootDir, file);
             string[] segments = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (segments.Any(s => s is "bin" or "obj" or ".git" or ".vs" or ".merged-cache"))
             {
                 continue;
+            }
+
+            if (maxCount.HasValue && results.Count >= maxCount.Value)
+            {
+                throw new InvalidDataException(
+                    $"Directory '{rootDir}' exceeds maximum allowed file count of {maxCount.Value}.");
             }
 
             results.Add(file);
@@ -1547,6 +1966,8 @@ public static class NativeModsCliApp
         writer.WriteLine("  nativemods new overlay <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
         writer.WriteLine("  nativemods validate-skills <patchOrModDir> [--stock <stockDir>] [--against <patchOrModDir>...]");
         writer.WriteLine("  nativemods inspect-skill-tables");
+        writer.WriteLine("  nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>]");
+        writer.WriteLine("  nativemods validate-vfx <path> [--stock-nodes <dir>]");
         writer.WriteLine("  nativemods validate <patchOrModDir> [--against <patchOrModDir>...] [--stock <stockDir>] [--schema <schema.json>] [--sdk-version <ver>] [--json]");
         writer.WriteLine("  nativemods merge --stock <stockDir> --out <outputDir> [--schema <schema.json>] [--ooz-worker <ooz_worker.mjs>] [--json] <patchOrModDir>...");
         writer.WriteLine("  nativemods convert-audio --in <audioFile> --out <file.ogg> [--sample-rate <hz>] [--channels <1|2>] [--quality <0..10>] [--json]");
@@ -1560,6 +1981,16 @@ public static class NativeModsCliApp
     private static void PrintNewUsage(TextWriter writer)
     {
         writer.WriteLine("Usage: nativemods new <tier1|dual|content|overlay> <ModId> [--out <dir>] [--name <title>] [--author <name>] [--force]");
+    }
+
+    private static void PrintBuildVfxUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>]");
+    }
+
+    private static void PrintValidateVfxUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: nativemods validate-vfx <path> [--stock-nodes <dir>]");
     }
 
     private static void PrintValidateUsage(TextWriter writer)

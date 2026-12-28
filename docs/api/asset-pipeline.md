@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `236`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `238`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -226,7 +226,9 @@
 | [`NeutralEmitterSpec`](#neutralemitterspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Neutral description of one GPU particle emitter. |
 | [`NeutralTrailSpec`](#neutraltrailspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Neutral description of one ribbon/trail effect converted to a PoE `.trl` file. |
 | [`NeutralGraphSpec`](#neutralgraphspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Neutral description of a shader graph converted to a PoE `.fxgraph` file. |
-| [`NeutralVfxSpec`](#neutralvfxspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, and `.trl` assets. |
+| [`NeutralVolumetricSpec`](#neutralvolumetricspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Optional volumetric fluid/smoke simulation settings emitted as `Volumetric` shader-group `.fxgraph` custom parameters and `.mat` bindings. |
+| [`NeutralVatSpec`](#neutralvatspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Optional destruction/cloth Vertex Animation Texture (VAT) settings compiled into a starter/placeholder mod-prefixed custom shader node `.ffx` fragment stub (texture paths recorded as comments, placeholder output math, and unlinked `in_time` input) plus `.fxgraph`/`.mat` scaffolding. |
+| [`NeutralVfxSpec`](#neutralvfxspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, `.trl`, and optional `.ffx` assets. |
 | [`NeutralVfxBuildResult`](#neutralvfxbuildresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Generated and validated PoE 3.29 VFX asset bundle produced by `NeutralVfxBuilder`. |
 | [`NeutralVfxBuilder`](#neutralvfxbuilder) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` files. |
 | [`ShaderNodeBlockKind`](#shadernodeblockkind) | `enum` | `LocalExile.Client.AssetPipeline.Vfx` | Top-level block kind inside a Path of Exile 3.29 `.ffx` shader node file. |
@@ -5829,11 +5831,57 @@ public sealed record NeutralGraphSpec
 
 ---
 
+### `NeutralVolumetricSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Optional volumetric fluid/smoke simulation settings emitted as `Volumetric` shader-group `.fxgraph` custom parameters and `.mat` bindings.
+
+```csharp
+public sealed record NeutralVolumetricSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public double Mass { get; init; }` | — |
+| `public double Temperature { get; init; }` | — |
+| `public IReadOnlyList<double> Velocity { get; init; }` | — |
+| `public double Viscosity { get; init; }` | — |
+| `public string? DensityTexturePath { get; init; }` | — |
+
+---
+
+### `NeutralVatSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Optional destruction/cloth Vertex Animation Texture (VAT) settings compiled into a starter/placeholder mod-prefixed custom shader node `.ffx` fragment stub (texture paths recorded as comments, placeholder output math, and unlinked `in_time` input) plus `.fxgraph`/`.mat` scaffolding.
+
+```csharp
+public sealed record NeutralVatSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public required string ModId { get; init; }` | — |
+| `public required string PositionTexturePath { get; init; }` | — |
+| `public string? NormalTexturePath { get; init; }` | — |
+| `public int FrameCount { get; init; }` | — |
+| `public double Fps { get; init; }` | — |
+| `public IReadOnlyList<double> BoundsMin { get; init; }` | — |
+| `public IReadOnlyList<double> BoundsMax { get; init; }` | — |
+
+---
+
 ### `NeutralVfxSpec`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
 
-Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, and `.trl` assets.
+Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, `.trl`, and optional `.ffx` assets.
 
 ```csharp
 public sealed record NeutralVfxSpec
@@ -5850,6 +5898,8 @@ public sealed record NeutralVfxSpec
 | `public IReadOnlyList<NeutralEmitterSpec> Emitters { get; init; }` | — |
 | `public IReadOnlyList<NeutralTrailSpec> Trails { get; init; }` | — |
 | `public NeutralGraphSpec? Graph { get; init; }` | — |
+| `public NeutralVolumetricSpec? Volumetric { get; init; }` | — |
+| `public NeutralVatSpec? Vat { get; init; }` | — |
 
 **Methods:**
 
@@ -5881,6 +5931,13 @@ public sealed record NeutralVfxBuildResult(IReadOnlyDictionary<string, byte[]> F
 | `VfxValidationResult PetValidation` | — |
 | `FxGraphValidationResult? GraphValidation` | — |
 | `VfxValidationResult? TrailValidation` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? ShaderNodeVirtualPath { get; init; }` | Virtual path of the generated starter/placeholder `.ffx` shader node fragment stub (when VAT is set). |
+| `public string? VatFragmentName { get; init; }` | Mod-prefixed `FRAGMENT` identifier generated for the VAT starter stub, if any. |
 
 ---
 
@@ -6020,6 +6077,7 @@ public static partial class ShaderNodeMerger
 | `public static bool HasModIdPrefix(string fragmentName, string modId)` | Returns `true` when `fragmentName` begins with `<NormalizedModId>_` (case-insensitive). |
 | `public static IReadOnlyList<ShaderNodeBlock> ParseBlocks(string text, string sourceName = "<memory>", bool strictBlocksOnly = false)` | Parses all top-level `DECLARATIONS` and `FRAGMENT` blocks from an `.ffx` file or snippet. When `strictBlocksOnly` is `true`, any non-blank/non-comment text outside a block (such as modification or deletion directives) throws `InvalidDataException`. |
 | `public static IReadOnlySet<string> ExtractFragmentNames(string ffxText)` | Extracts all `FRAGMENT` block names declared in `ffxText`. |
+| `public static bool TryDecodeStrictUtf16LeBomCrlf(ReadOnlySpan<byte> bytes, out string text, out string? error)` | Validates and decodes strict UTF-16LE BOM + CRLF `.ffx` shader node bytes. |
 | `public static IReadOnlySet<string> LoadStockFragmentNames(string stockNodesDirectory)` | Scans all `*.ffx` files under `stockNodesDirectory` and returns every stock `FRAGMENT` name found (used by `FxGraphParser` for validating node types). |
 | `public static ShaderNodeMergeResult Merge(string targetPath, ReadOnlySpan<byte> stockFfxBytes, IReadOnlyList<ShaderNodeSnippet> snippets, string? outputMergedCacheDir = null)` | Merges one or more mod `.ffx` snippets onto stock `.ffx` bytes in append-only mode. Rejects duplicate `FRAGMENT` or `DECLARATIONS` names across stock and all mods, forbids modifying or removing stock nodes, enforces `<NormalizedModId>_` prefix on every added `FRAGMENT`, and emits UTF-16LE with BOM + CRLF line endings. |
 

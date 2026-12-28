@@ -973,6 +973,121 @@ Enabled mods share one append pass per rig. Existing clip indices and complete c
 
 Use the exported bundle from the same rebuild on the server. The row map records SHA-256 hashes for the overlays. The root `animation-contacts.json` contributes to the gameplay digest. Changing only keyframe values leaves that digest unchanged when timing, bindings and clip indices stay the same.
 
+## 9. Live Effects: Composable `shaderNodes`, `.ffx`/`.fxgraph` Encoding & Neutral VFX Importer
+
+Mods can ship custom GPU particles (`.pet` v4/v5 `gpu_emitters`), shader graphs (`.fxgraph`), trails (`.trl`), volumetric effects, Vertex Animation Textures (VAT), and composable custom shader nodes (`.ffx`) without replacing stock shader node files.
+
+### Composable `shaderNodes` Manifest Patches
+
+Declare `shaderNodes` inside `nativeClient` in `mod.json` to append custom `DECLARATIONS` and `FRAGMENT` blocks onto stock `shaders/renderer/nodes/*.ffx` files during `.merged-cache` builds (`ShaderNodeMerger`):
+
+```json
+{
+  "nativeClient": {
+    "payloadDir": "client",
+    "shaderNodes": {
+      "shaders/renderer/nodes/effects.ffx": [
+        "shaders/boss_glow.ffx"
+      ]
+    }
+  }
+}
+```
+
+- **Target paths** must be canonical relative paths under `shaders/renderer/nodes/*.ffx` (no `..`, leading slashes, or empty segments).
+- **Append-only merge:** Stock `DECLARATIONS` and `FRAGMENT` blocks are preserved verbatim; modifying or deleting stock blocks is rejected.
+- **Mod-ID namespacing:** Every added `DECLARATIONS` and `FRAGMENT` identifier must begin with `<normalized_mod_id>_` (for example `my-boss` -> `my_boss_GlowTint`). Duplicate names across stock or multiple mods fail validation and cache merge.
+
+### `.ffx` & `.fxgraph` Text Encoding
+
+`ClientTextEncoding` enforces PoE 3.29's strict UTF-16LE encoding rules:
+
+- **UTF-16LE with BOM (`0xFF 0xFE`) + CRLF:** `.ffx`, `.fxgraph`, `.pet`, `.epk`, `.trl` (along with `.ot`, `.ao`, `.ui`, etc.).
+- **UTF-16LE without BOM + CRLF:** `.mat`, `.sm`, `.amd`, and `art/uiimages1.txt`.
+
+Asset hot reload watches `.fxgraph`, `.ffx`, `.pet`, `.epk`, and `.trl` alongside `.mat` and `.hlsl`.
+
+### Neutral VFX Spec (`NeutralVfxSpec` JSON)
+
+Export an engine-neutral JSON description (for example from Unreal Niagara / Houdini / Blender) and compile it into validated `.pet`, `.mat`, `.fxgraph`, `.trl`, and optional `_vat.ffx` assets using `NeutralVfxBuilder` or `nativemods build-vfx`:
+
+```json
+{
+  "name": "boss_beam",
+  "namespaceRoot": "Metadata/Effects/Mods/my-boss/beam",
+  "petVersion": 5,
+  "emitters": [
+    {
+      "name": "embers",
+      "emitterDurationMin": 0.25,
+      "emitterDurationMax": 0.75,
+      "particleDurationMin": 0.5,
+      "particleDurationMax": 1.5,
+      "continuous": true,
+      "rateCurve": [
+        { "time": 0.0, "value": 12.0, "mode": "Linear" },
+        { "time": 1.0, "value": 24.0, "mode": "Linear" }
+      ],
+      "forces": { "gravity": -9.8, "drag": 0.2, "curlNoiseStrength": 1.5 },
+      "flipbook": {
+        "texturePath": "Art/Textures/Mods/my-boss/smoke.dds",
+        "rows": 8,
+        "columns": 8,
+        "motionVectors": true,
+        "motionVectorTexturePath": "Art/Textures/Mods/my-boss/smoke_mv.dds"
+      }
+    }
+  ],
+  "trails": [
+    { "name": "ribbon", "width": 14.0, "lifetime": 0.35, "segments": 20 }
+  ],
+  "graph": {
+    "shaderGroup": ["Material"],
+    "customNodeType": "my_boss_BeamTint",
+    "customParameters": { "phase": [0.0, 1.0] }
+  },
+  "volumetric": {
+    "mass": 2.0,
+    "temperature": 750.0,
+    "velocity": [0.0, 3.5, 0.0],
+    "viscosity": 0.25,
+    "densityTexturePath": "Art/Textures/Mods/my-boss/smoke_density.dds"
+  },
+  "vat": {
+    "modId": "my-boss",
+    "positionTexturePath": "Art/Textures/Mods/my-boss/shatter_pos.dds",
+    "normalTexturePath": "Art/Textures/Mods/my-boss/shatter_nrm.dds",
+    "frameCount": 90,
+    "fps": 60.0,
+    "boundsMin": [-150.0, -20.0, -150.0],
+    "boundsMax": [150.0, 220.0, 150.0]
+  }
+}
+```
+
+- **`emitters`:** Compiles to typed `.pet` v4/v5 `gpu_emitters` with update/render materials, rate curves, forces, and optional motion-vector flipbook textures.
+- **`trails`:** Compiles to a validated `.trl` ribbon definition.
+- **`volumetric`:** Emits validated `.fxgraph` (`Volumetric` shader group when no custom `graph` overrides it, `volumetric_mass` / `volumetric_temperature` / `volumetric_velocity` / `volumetric_viscosity` `custom_parameter` entries, and `Texture2D` density binding) plus matching `.mat` parameters.
+- **`vat`:** Generates a **starter/placeholder** mod-prefixed custom shader node `<name>_vat.ffx` (`FRAGMENT <modId>_<name>_VatSample`, where non-alphanumeric characters in `<modId>` and `<name>` normalize to `_` and digit-leading `<modId>` values are prefixed with `_`, UTF-16LE BOM + CRLF, validated against `ShaderNodeMerger` rules) and `.fxgraph`/`.mat` scaffolding wiring `InputPosition` / `InputUv` -> VAT fragment -> `Position` (and optional `Normal`). The generated `_vat.ffx` records texture paths as HLSL comments, uses placeholder output math (`lerp` / `float3(0, 0, 1)`), and leaves `in_time` unlinked in `.fxgraph` for the mod author to wire to a time source and texture sampler. Register the generated `_vat.ffx` under `nativeClient.shaderNodes`.
+
+### VFX CLI Commands (`nativemods`)
+
+```bash
+# Compile a NeutralVfxSpec JSON into validated .pet/.fxgraph/.mat/.trl/.ffx files under --out
+nativemods build-vfx boss_beam.vfx.json --out ./client --stock-nodes "$EXTRACTED_DIR/shaders/renderer/nodes"
+
+# Validate a single .pet/.fxgraph/.trl/.epk file or recursively validate a directory
+nativemods validate-vfx ./client --stock-nodes "$EXTRACTED_DIR/shaders/renderer/nodes"
+```
+
+- `build-vfx` rejects path traversal in `name` / `namespaceRoot`, validates generated assets strictly, writes files safely under `--out`, prints a per-file byte summary, and returns non-zero on any error. When `--stock-nodes` is passed, any `graph.customNodeType` (such as `my_boss_BeamTint` in the sample above) must be declared in a `.ffx` snippet under `--stock-nodes`.
+- `validate-vfx` runs `VfxAssetParser` (`.pet`, `.trl`, `.epk`) and `FxGraphParser` (`.fxgraph`) with strict UTF-16LE BOM checks (and optional `--stock-nodes` fragment-name verification, also discovering `.ffx` fragments inside the target directory so generated `_vat.ffx` bundles validate cleanly), printing per-file diagnostics and returning non-zero on any failure.
+
+### Skeleton `.ast` v7 Bone Limit & Upcoming Phase 2 Runtime APIs
+
+- **254-bone `.ast` v7 limit:** `PoeAstWriter` and `GlbToAstConverter` currently enforce up to **254 bones** in `.ast` v7 skeletons.
+- **Live Effects Phase 2 (`ABI 0.11.0`, PR #114):** Runtime handle-based effect control (`IWorldService`), animation progress telemetry (`ActorStateInfo`), and shader/graph compile-error forwarding ship separately in PR #114.
+
 ## Related API Reference
 
 - [AssetPipeline API Reference](../api/asset-pipeline.md)
