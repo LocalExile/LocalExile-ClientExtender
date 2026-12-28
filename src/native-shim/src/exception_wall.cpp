@@ -625,6 +625,20 @@ void ensure_exception_wall_installed() noexcept {
 #endif
 }
 
+void uninstall_unhandled_filter() noexcept {
+#if defined(_WIN32)
+    if (!g_unhandled_filter_installed.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    const LPTOP_LEVEL_EXCEPTION_FILTER prev =
+        g_prev_unhandled_filter.exchange(nullptr, std::memory_order_acq_rel);
+    const LPTOP_LEVEL_EXCEPTION_FILTER cur = SetUnhandledExceptionFilter(prev);
+    if (cur && cur != &TraceUnhandledExceptionFilter) {
+        SetUnhandledExceptionFilter(cur);
+    }
+#endif
+}
+
 uint64_t get_msvc_cxx_passthrough_count() noexcept {
     return g_msvc_cxx_passthrough_count.load(std::memory_order_relaxed);
 }

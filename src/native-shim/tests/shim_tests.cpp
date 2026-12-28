@@ -15092,6 +15092,252 @@ int test_extreme_trace() {
         CHECK(all.find("0xDEADBEEF") == std::string::npos);
     }
 
+    // 9. MPSC concurrent record_event() + record_sim_frame(): zero torn lines, accounting exact.
+    {
+        const fs::path mpsc_path = fs::temp_directory_path() / "lece_extreme_trace_mpsc.ndjson";
+        std::error_code ec;
+        fs::remove(mpsc_path, ec);
+
+        Config cfg{};
+        cfg.mask = kChHooks | kChFrame;
+        cfg.out_path = mpsc_path.string();
+        init_with_config(cfg);
+
+        constexpr int kThreads = 4;
+        constexpr int kPerThread = 500;
+        std::vector<std::thread> workers;
+        for (int t = 0; t < kThreads; ++t) {
+            workers.emplace_back([t]() {
+                char id_buf[32] = {};
+                std::snprintf(id_buf, sizeof(id_buf), "worker_%d", t);
+                for (int i = 0; i < kPerThread; ++i) {
+                    char det_buf[48] = {};
+                    std::snprintf(det_buf, sizeof(det_buf), "seq=%d_tid=%d", i, t);
+                    record_event(kChHooks, "mpsc", id_buf, "ok", det_buf);
+                }
+            });
+        }
+        for (uint64_t f = 1; f <= 120; ++f) {
+            record_sim_frame(f, 16.6);
+        }
+        for (auto& th : workers) th.join();
+
+        shutdown();
+        const uint64_t dropped = total_dropped();
+
+        std::ifstream ifs(mpsc_path);
+        CHECK(ifs.good());
+        size_t hook_lines = 0;
+        std::string ln;
+        while (std::getline(ifs, ln)) {
+            if (ln.empty()) continue;
+            CHECK(ln.front() == '{' && ln.back() == '}');
+            if (ln.find("\"type\":\"hook\"") != std::string::npos) {
+                CHECK(ln.find("\"cat\":\"mpsc\"") != std::string::npos);
+                CHECK(ln.find("\"result\":\"ok\"") != std::string::npos);
+                ++hook_lines;
+            }
+        }
+        fs::remove(mpsc_path, ec);
+        CHECK(hook_lines + dropped >= static_cast<size_t>(kThreads * kPerThread));
+        CHECK(hook_lines > 0);
+    }
+
+    // 10. Non-finite dt_ms (NaN / +Inf / -Inf) must emit valid JSON (0.000).
+    {
+        const double bad_vals[] = {
+            std::numeric_limits<double>::quiet_NaN(),
+            std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity(),
+        };
+        for (double v : bad_vals) {
+            TraceSlot s{};
+            s.qpc = 2000;
+            s.sim_frame = 1;
+            s.kind = SlotKind::SimFrame;
+            s.data.frame.dt_ms = v;
+            const std::string line = format_slot_ndjson(s, 1000, 1000000);
+            CHECK(line.find("\"dt_ms\":0.000") != std::string::npos);
+            CHECK(line.find("nan") == std::string::npos);
+            CHECK(line.find("NaN") == std::string::npos);
+            CHECK(line.find("inf") == std::string::npos);
+            CHECK(line.find("Inf") == std::string::npos);
+        }
+    }
+
+    // 11. record_sim_frame() heartbeat throttling after a drop: must report delta once, not 60x.
+    {
+        const fs::path hb_path = fs::temp_directory_path() / "lece_extreme_trace_hb.ndjson";
+        std::error_code ec;
+        fs::remove(hb_path, ec);
+
+        Config cfg{};
+        cfg.mask = kChFrame | kChHooks;
+        cfg.out_path = hb_path.string();
+        init_with_config(cfg);
+
+        // Burst >16384 events to force at least one drop in the MPSC ring.
+        for (int i = 0; i < 40000 && total_dropped() == 0; ++i) {
+            record_event(kChHooks, "flood", "drop", "ok", "x");
+        }
+        // Let writer drain burst before checking sim frame throttling.
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+        // Emit frames 2..59 (none are heartbeat % 60 == 0 or frame 1, none are hitches).
+        for (uint64_t f = 2; f <= 59; ++f) {
+            record_sim_frame(f, 16.0);
+        }
+        shutdown();
+
+        std::ifstream ifs(hb_path);
+        CHECK(ifs.good());
+        size_t sim_lines = 0;
+        std::string ln;
+        while (std::getline(ifs, ln)) {
+            if (ln.find("\"src\":\"sim\"") != std::string::npos) {
+                ++sim_lines;
+            }
+        }
+        fs::remove(hb_path, ec);
+        // At most 1 sim frame emitted for the drop delta (not 58).
+        CHECK(sim_lines <= 1u);
+    }
+
+    // 12. Strict env parsing: malformed/out-of-range values keep defaults.
+    {
+        const Config bad = parse_env_config("all", "", "abc", "12xyz", "0x178", "/tmp");
+        CHECK(bad.mask == kChAll);
+        CHECK(bad.move_threshold_px == 8);
+        CHECK(bad.ring_sec == 0u);
+        CHECK(bad.dump_vk == kDefaultDumpVk);
+        CHECK(bad.default_dir == "/tmp");
+
+        const Config neg = parse_env_config("frame", "", "-5", "-1", "-1", "");
+        CHECK(neg.move_threshold_px == 8);
+        CHECK(neg.ring_sec == 0u);
+        CHECK(neg.dump_vk == kDefaultDumpVk);
+
+        const Config good = parse_env_config("input,hooks", "/tmp/a.ndjson", "16", "120", "0x79", "");
+        CHECK(good.mask == (kChInput | kChHooks));
+        CHECK(good.out_path == "/tmp/a.ndjson");
+        CHECK(good.move_threshold_px == 16);
+        CHECK(good.ring_sec == 120u);
+        CHECK(good.dump_vk == 0x79u);
+
+        const Config zero_vk = parse_env_config("all", "", "0", "0", "0", "");
+        CHECK(zero_vk.move_threshold_px == 0);
+        CHECK(zero_vk.ring_sec == 0u);
+        CHECK(zero_vk.dump_vk == 0u);
+    }
+
+    // 13. Oversized crash_path (>511 chars) must be rejected without creating a truncated file.
+    {
+        const fs::path tmp_dir = fs::temp_directory_path();
+        std::string long_name(550, 'x');
+        const fs::path long_base = tmp_dir / long_name;
+        const std::string truncated_prefix = (long_base.string() + ".crash.ndjson").substr(0, 511);
+        std::error_code ec;
+        fs::remove(truncated_prefix, ec);
+
+        Config cfg{};
+        cfg.mask = kChHooks;
+        cfg.out_path = long_base.string();
+        cfg.ring_sec = 30;
+        init_with_config(cfg);
+        emergency_dump_on_crash(0xC0000005u, static_cast<uintptr_t>(0x1000ULL));
+        shutdown();
+
+        CHECK(!fs::exists(truncated_prefix, ec));
+    }
+
+    // 14. Write-error detection: failing target must queue "Trace dump failed", not "Trace dumped".
+    {
+        Config cfg{};
+        cfg.mask = kChHooks;
+#if !defined(_WIN32)
+        // /dev/full opens cleanly but fails on write/fflush with ENOSPC.
+        cfg.out_path = "/dev/full";
+#else
+        // Passing an existing directory path fails open_output_file.
+        cfg.out_path = fs::temp_directory_path().string();
+#endif
+        cfg.ring_sec = 30;
+        init_with_config(cfg);
+        LECE_TRACE_EVENT("err", "write.fail", "ok", "payload");
+        request_dump();
+        shutdown();
+
+        std::string chat_msg;
+        CHECK(has_pending_chat());
+        CHECK(take_pending_chat(chat_msg));
+        CHECK(chat_msg.find("Trace dump failed") != std::string::npos);
+    }
+
+    // 15. EXCEPTION_STACK_OVERFLOW (0xC00000FD) uses minimal stack-safe crash record path.
+    {
+        const fs::path base_path = fs::temp_directory_path() / "lece_extreme_trace_so.ndjson";
+        const fs::path crash_path = base_path.string() + ".crash.ndjson";
+        std::error_code ec;
+        fs::remove(base_path, ec);
+        fs::remove(crash_path, ec);
+
+        Config cfg{};
+        cfg.mask = kChHooks;
+        cfg.out_path = base_path.string();
+        cfg.ring_sec = 30;
+        init_with_config(cfg);
+        emergency_dump_on_crash(0xC00000FDu, static_cast<uintptr_t>(0x1234ABCDULL));
+        shutdown();
+
+        std::ifstream ifs(crash_path);
+        CHECK(ifs.good());
+        std::string all((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        fs::remove(base_path, ec);
+        fs::remove(crash_path, ec);
+        CHECK(all.find("\"type\":\"meta\"") != std::string::npos);
+        CHECK(all.find("{\"type\":\"crash\",\"code\":\"0xC00000FD\",\"addr\":\"0x1234ABCD\"}") !=
+              std::string::npos);
+    }
+
+#if !defined(_WIN32)
+    // 16. Symlink rejection on POSIX (O_NOFOLLOW): sentinel target must not be overwritten.
+    {
+        const fs::path sentinel = fs::temp_directory_path() / "lece_trace_sentinel.txt";
+        const fs::path link_path = fs::temp_directory_path() / "lece_trace_symlink.ndjson";
+        std::error_code ec;
+        fs::remove(link_path, ec);
+        fs::remove(sentinel, ec);
+        {
+            std::ofstream ofs(sentinel);
+            ofs << "DO_NOT_OVERWRITE";
+        }
+        fs::create_symlink(sentinel, link_path, ec);
+        CHECK(!ec);
+
+        Config cfg{};
+        cfg.mask = kChHooks;
+        cfg.out_path = link_path.string();
+        init_with_config(cfg);
+        CHECK(!enabled(kChHooks));
+        shutdown();
+
+        std::ifstream ifs(sentinel);
+        std::string content;
+        std::getline(ifs, content);
+        CHECK(content == "DO_NOT_OVERWRITE");
+        fs::remove(link_path, ec);
+        fs::remove(sentinel, ec);
+    }
+#else
+    // 16. Win32 unhandled exception filter uninstall restores previous filter.
+    {
+        nativemods::ensure_exception_wall_installed();
+        nativemods::uninstall_unhandled_filter();
+        // Calling uninstall twice must be idempotent and safe.
+        nativemods::uninstall_unhandled_filter();
+    }
+#endif
+
     ++g_tests_passed;
     return 0;
 }

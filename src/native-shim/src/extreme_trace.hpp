@@ -133,6 +133,77 @@ private:
     T buf_[Capacity]{};
 };
 
+// Fixed-capacity lock-free bounded MPSC ring (Vyukov per-slot sequence protocol).
+// Allows arbitrary hook threads to enqueue concurrently while one writer drains.
+template <typename T, size_t Capacity>
+class MpscRing {
+    static_assert((Capacity & (Capacity - 1)) == 0 && Capacity >= 2,
+                  "Capacity must be a power of 2 >= 2");
+
+public:
+    MpscRing() noexcept { reset(); }
+
+    bool try_push(const T& item) noexcept {
+        size_t pos = enqueue_pos_.load(std::memory_order_relaxed);
+        for (;;) {
+            Cell& cell = cells_[pos & kMask];
+            const size_t seq = cell.seq.load(std::memory_order_acquire);
+            const intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(pos);
+            if (diff == 0) {
+                if (enqueue_pos_.compare_exchange_weak(
+                        pos, pos + 1u, std::memory_order_relaxed)) {
+                    cell.data = item;
+                    cell.seq.store(pos + 1u, std::memory_order_release);
+                    return true;
+                }
+            } else if (diff < 0) {
+                dropped_.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            } else {
+                pos = enqueue_pos_.load(std::memory_order_relaxed);
+            }
+        }
+    }
+
+    bool try_pop(T& out) noexcept {
+        const size_t pos = dequeue_pos_.load(std::memory_order_relaxed);
+        Cell& cell = cells_[pos & kMask];
+        const size_t seq = cell.seq.load(std::memory_order_acquire);
+        const intptr_t diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(pos + 1u);
+        if (diff != 0) {
+            return false;
+        }
+        out = cell.data;
+        cell.seq.store(pos + Capacity, std::memory_order_release);
+        dequeue_pos_.store(pos + 1u, std::memory_order_relaxed);
+        return true;
+    }
+
+    uint64_t dropped() const noexcept {
+        return dropped_.load(std::memory_order_relaxed);
+    }
+
+    void reset() noexcept {
+        enqueue_pos_.store(0, std::memory_order_relaxed);
+        dequeue_pos_.store(0, std::memory_order_relaxed);
+        dropped_.store(0, std::memory_order_relaxed);
+        for (size_t i = 0; i < Capacity; ++i) {
+            cells_[i].seq.store(i, std::memory_order_relaxed);
+        }
+    }
+
+private:
+    struct Cell {
+        std::atomic<size_t> seq{0};
+        T data{};
+    };
+    static constexpr size_t kMask = Capacity - 1u;
+    alignas(64) std::atomic<size_t> enqueue_pos_{0};
+    alignas(64) std::atomic<size_t> dequeue_pos_{0};
+    alignas(64) std::atomic<uint64_t> dropped_{0};
+    Cell cells_[Capacity]{};
+};
+
 // Cursor delta filter state (UI thread only, lock-free, zero allocation).
 struct CursorDeltaFilter {
     int32_t threshold_px = 8;
@@ -176,6 +247,7 @@ bool take_pending_chat(std::string& out);
 struct Config {
     uint32_t mask = 0;
     std::string out_path;
+    std::string default_dir;
     int32_t move_threshold_px = 8;
     uint32_t ring_sec = 0; // >0 enables ShadowPlay RAM ring mode
     size_t ring_max_bytes = 64u * 1024u * 1024u;
@@ -184,6 +256,11 @@ struct Config {
 
 // Parse LECE_TRACE channel string (e.g. "input,frame,hooks", "all", "").
 uint32_t parse_channels(const char* spec) noexcept;
+
+// Parse env strings strictly (rejects trailing garbage, negatives, and out-of-range values).
+Config parse_env_config(const char* spec, const char* out_path, const char* move_px,
+                        const char* ring_sec, const char* dump_vk,
+                        const std::string& default_dir_utf8);
 
 // Privacy filter: returns true only for non-sensitive hotkey/navigation/modifier VKs.
 // Printable text keys, digits, space, backspace, numpad, OEM punctuation, and WM_CHAR are excluded.
@@ -198,13 +275,15 @@ void init(const std::string& default_dir_utf8);
 void init_with_config(const Config& cfg);
 
 // Drain remaining slots, flush buffer to disk (or ring), and stop writer thread.
-void shutdown();
+// Pass in_loader_lock=true when invoked from DllMain(DLL_PROCESS_DETACH) to avoid joining
+// under LdrpLoaderLock.
+void shutdown(bool in_loader_lock = false);
+
+// Non-blocking detach path for DllMain(DLL_PROCESS_DETACH) process termination.
+void detach_for_process_exit() noexcept;
 
 // Request a ShadowPlay ring-buffer dump (non-blocking flag picked up by writer thread).
 void request_dump() noexcept;
-
-// Emergency crash-path flush (no locks, no malloc). Writes buffered ring chunks directly if open.
-void emergency_flush() noexcept;
 
 // Synchronous crash-safe auto-dump for fatal/unhandled crashes.
 // At most once per process, lock-safe (try-lock only), zero heap allocation.

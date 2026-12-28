@@ -85,6 +85,9 @@ ShimState& state() {
 // checks the count and fails fast instead of waiting under init_mutex.
 std::atomic<uint32_t> g_active_work{0};
 thread_local uint32_t t_work_depth = 0;
+#if defined(_WIN32)
+std::atomic<bool> g_in_dll_detach{false};
+#endif
 
 } // namespace
 
@@ -653,7 +656,13 @@ static nm_status_t transition_host(const HostInitialization* next) {
 
     if (!teardown_locked(s, actions_drained)) return NM_ERR_ALLOC_FAILED;
     if (!next) {
-        ::nativemods::trace::shutdown();
+#if defined(_WIN32)
+        const bool in_loader_lock = g_in_dll_detach.load(std::memory_order_acquire);
+        ::nativemods::trace::shutdown(in_loader_lock);
+#else
+        ::nativemods::trace::shutdown(false);
+#endif
+        uninstall_unhandled_filter();
         s.build_id = NM_BUILD_UNKNOWN;
         s.flags = NM_HOST_FLAG_NONE;
         s.image_base = 0;
@@ -3226,15 +3235,23 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         HANDLE th = CreateThread(nullptr, 0, DeferredInitThread, nullptr, 0, nullptr);
         if (th) CloseHandle(th);
     } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {
+        g_in_dll_detach.store(true, std::memory_order_release);
+        uninstall_unhandled_filter();
         // During process exit Windows may have terminated a worker holding the logger mutex.
         logger_logf("INFO", "DLL_PROCESS_DETACH (process_exit=0, live_frames=%llu, msvc_cxx_passthrough=%llu, coreclr_booted=%d)",
                     static_cast<unsigned long long>(g_live_frame_count.load(std::memory_order_relaxed)),
                     static_cast<unsigned long long>(get_msvc_cxx_passthrough_count()),
                     state().clr.is_booted() ? 1 : 0);
-        if (nm_shutdown() != NM_OK) return TRUE;
+        if (nm_shutdown() != NM_OK) {
+            ::nativemods::trace::detach_for_process_exit();
+            return TRUE;
+        }
         overlay::OverlayRuntime::destroy_for_unload();
         delete &state();
         logger_destroy_for_unload();
+    } else if (reason == DLL_PROCESS_DETACH && reserved != nullptr) {
+        g_in_dll_detach.store(true, std::memory_order_release);
+        ::nativemods::trace::detach_for_process_exit();
     }
     return TRUE;
 }

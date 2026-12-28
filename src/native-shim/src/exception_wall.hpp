@@ -26,6 +26,9 @@ private:
 // Ensures the Win64 VEH exception wall is registered (safe to call outside DllMain; idempotent).
 void ensure_exception_wall_installed() noexcept;
 
+// Restores the previous Win32 unhandled exception filter if ours is still installed.
+void uninstall_unhandled_filter() noexcept;
+
 // Returns count of unguarded first-chance MSVC C++ exceptions (0xE06D7363) observed and
 // passed straight through (EXCEPTION_CONTINUE_SEARCH) to the game / CoreCLR.
 uint64_t get_msvc_cxx_passthrough_count() noexcept;

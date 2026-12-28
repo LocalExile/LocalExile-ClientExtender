@@ -4,12 +4,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -36,6 +39,7 @@ namespace {
 // Checked before touching state() so disabled runs allocate zero TraceState memory
 // and crash paths never allocate on the heap when tracing was never enabled.
 std::atomic<bool> g_trace_initialized{false};
+std::atomic<bool> g_rings_allocated{false};
 
 constexpr size_t kRingCapacity = 16384u; // power of 2
 constexpr size_t kStageReserve = 256u * 1024u;
@@ -57,12 +61,130 @@ void copy_cstr(char (&dst)[N], const char* src) noexcept {
     dst[i] = '\0';
 }
 
+uint64_t current_tid_u64() noexcept {
+#if defined(_WIN32)
+    const uint64_t tid = static_cast<uint64_t>(GetCurrentThreadId());
+    return tid != 0 ? tid : 1ULL;
+#else
+    return static_cast<uint64_t>(::pthread_self()) | 1ULL;
+#endif
+}
+
 uint32_t current_tid() noexcept {
 #if defined(_WIN32)
     return static_cast<uint32_t>(GetCurrentThreadId());
 #else
-    return static_cast<uint32_t>(::getpid());
+    return static_cast<uint32_t>(::pthread_self());
 #endif
+}
+
+double sanitize_finite(double v) noexcept {
+    return std::isfinite(v) ? v : 0.0;
+}
+
+// Lock-free owner-tracked spinlock. Unlike std::mutex::try_lock(),
+// try_lock_crash_safe() detects self-reentrancy cleanly without UB.
+class OwnerSpinLock {
+public:
+    void lock() noexcept {
+        const uint64_t tid = current_tid_u64();
+        uint64_t expected = 0;
+        while (!owner_.compare_exchange_weak(
+                   expected, tid, std::memory_order_acquire, std::memory_order_relaxed)) {
+            expected = 0;
+            std::this_thread::yield();
+        }
+    }
+
+    bool try_lock_crash_safe() noexcept {
+        const uint64_t tid = current_tid_u64();
+        if (owner_.load(std::memory_order_acquire) == tid) {
+            return false;
+        }
+        uint64_t expected = 0;
+        return owner_.compare_exchange_strong(
+            expected, tid, std::memory_order_acquire, std::memory_order_relaxed);
+    }
+
+    void unlock() noexcept {
+        owner_.store(0, std::memory_order_release);
+    }
+
+private:
+    std::atomic<uint64_t> owner_{0};
+};
+
+class SpinLockGuard {
+public:
+    explicit SpinLockGuard(OwnerSpinLock& lock) noexcept : lock_(lock) { lock_.lock(); }
+    ~SpinLockGuard() noexcept { lock_.unlock(); }
+    SpinLockGuard(const SpinLockGuard&) = delete;
+    SpinLockGuard& operator=(const SpinLockGuard&) = delete;
+
+private:
+    OwnerSpinLock& lock_;
+};
+
+#if defined(_WIN32)
+HANDLE open_file_no_reparse_w(const wchar_t* wpath) noexcept {
+    if (!wpath || wpath[0] == L'\0') return INVALID_HANDLE_VALUE;
+    const DWORD attrs = GetFileAttributesW(wpath);
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE h = CreateFileW(
+        wpath,
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    if (!SetEndOfFile(h)) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    return h;
+}
+#else
+int open_file_no_follow(const char* path) noexcept {
+    if (!path || path[0] == '\0') return -1;
+    int flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    return ::open(path, flags, 0644);
+}
+#endif
+
+bool parse_strict_long(const char* s, long min_v, long max_v, long& out) noexcept {
+    if (!s || s[0] == '\0' || s[0] == ' ' || s[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    const long v = std::strtol(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0') return false;
+    if (v < min_v || v > max_v) return false;
+    out = v;
+    return true;
+}
+
+bool parse_strict_ulong(const char* s, int base, unsigned long min_v, unsigned long max_v,
+                        unsigned long& out) noexcept {
+    if (!s || s[0] == '\0' || s[0] == ' ' || s[0] == '\t' || s[0] == '-') return false;
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long v = std::strtoul(s, &end, base);
+    if (errno != 0 || end == s || *end != '\0') return false;
+    if (v < min_v || v > max_v) return false;
+    out = v;
+    return true;
 }
 
 uint32_t current_pid() noexcept {
@@ -226,8 +348,10 @@ struct TraceState {
     std::atomic<bool> initialized{false};
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> dump_requested{false};
+    std::atomic<uint32_t> active_emitters{0};
     std::atomic<uint64_t> sim_frame{0};
     std::atomic<uint64_t> present_frame{0};
+    std::atomic<uint64_t> last_reported_dropped{0};
     std::atomic<uint32_t> dump_vk{kDefaultDumpVk};
 
     uint64_t qpc_start = 0;
@@ -243,9 +367,12 @@ struct TraceState {
 
     CursorDeltaFilter cursor_filter;
 
-    // 3 wait-free per-producer SPSC rings (allocated only when trace is initialized).
-    SpscRing<TraceSlot, kRingCapacity>* rings[static_cast<size_t>(Producer::Count)] = {
-        nullptr, nullptr, nullptr};
+    // 3 wait-free per-producer SPSC rings + 1 lock-free MPSC ring for arbitrary hook threads.
+    // Once allocated, rings live for process lifetime (only reset on re-init) so permanent
+    // callbacks (e.g. Vulkan wrap_queue_present) or late crash dumps can never UAF.
+    std::unique_ptr<SpscRing<TraceSlot, kRingCapacity>>
+        rings[static_cast<size_t>(Producer::Count)];
+    std::unique_ptr<MpscRing<TraceSlot, kRingCapacity>> event_ring;
 
     // Background writer thread state.
     std::thread writer;
@@ -257,29 +384,23 @@ struct TraceState {
     FILE* file_ptr = nullptr;
 #endif
 
-    // Emergency pre-allocated output path (narrow UTF-8 for POSIX / wide for Win32).
-    char emergency_path[512] = {};
+    // Pre-validated crash dump output path (narrow UTF-8 for POSIX / wide for Win32).
     char crash_path[512] = {};
 #if defined(_WIN32)
-    wchar_t emergency_path_w[512] = {};
     wchar_t crash_path_w[512] = {};
 #endif
-    std::atomic<bool> has_emergency_path{false};
     std::atomic<bool> has_crash_path{false};
-    std::atomic<bool> file_open{false};
     std::atomic<bool> crash_dumped{false};
 
-    // Guard for draining SPSC rings (writer thread vs emergency crash dump).
-    // Uses try-acquire on the crash path so it never deadlocks.
-    std::atomic_flag spsc_drain_busy = ATOMIC_FLAG_INIT;
+    // Owner-tracked spinlocks for draining rings and mutating ShadowPlay RAM ring.
+    // Crash handler uses try_lock_crash_safe() to avoid UB on self-reentrancy.
+    OwnerSpinLock drain_lock;
 
-    // ShadowPlay RAM ring (writer thread mutates under ram_ring_mutex;
-    // emergency crash dump uses try_lock to avoid deadlock).
     struct RingLine {
         uint64_t qpc = 0;
         std::string line;
     };
-    std::mutex ram_ring_mutex;
+    OwnerSpinLock ram_ring_lock;
     std::deque<RingLine> ram_ring;
     size_t ram_ring_bytes = 0;
 
@@ -298,18 +419,17 @@ struct TraceState {
     void allocate_rings() {
         for (size_t i = 0; i < static_cast<size_t>(Producer::Count); ++i) {
             if (!rings[i]) {
-                rings[i] = new SpscRing<TraceSlot, kRingCapacity>();
+                rings[i] = std::make_unique<SpscRing<TraceSlot, kRingCapacity>>();
             } else {
                 rings[i]->reset();
             }
         }
-    }
-
-    void free_rings() {
-        for (size_t i = 0; i < static_cast<size_t>(Producer::Count); ++i) {
-            delete rings[i];
-            rings[i] = nullptr;
+        if (!event_ring) {
+            event_ring = std::make_unique<MpscRing<TraceSlot, kRingCapacity>>();
+        } else {
+            event_ring->reset();
         }
+        g_rings_allocated.store(true, std::memory_order_release);
     }
 
     bool open_output_file(const std::string& path) {
@@ -317,68 +437,66 @@ struct TraceState {
 #if defined(_WIN32)
         const std::wstring wpath = utf8_to_wide(path);
         if (wpath.empty()) return false;
-        HANDLE h = CreateFileW(
-            wpath.c_str(),
-            GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            nullptr,
-            CREATE_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL,
-            nullptr);
+        HANDLE h = open_file_no_reparse_w(wpath.c_str());
         if (h == INVALID_HANDLE_VALUE) return false;
         file_handle = h;
-        file_open.store(true, std::memory_order_release);
         return true;
 #else
-        FILE* fp = std::fopen(path.c_str(), "wb");
-        if (!fp) return false;
+        const int fd = open_file_no_follow(path.c_str());
+        if (fd < 0) return false;
+        FILE* fp = ::fdopen(fd, "wb");
+        if (!fp) {
+            ::close(fd);
+            return false;
+        }
         file_ptr = fp;
-        file_open.store(true, std::memory_order_release);
         return true;
 #endif
     }
 
-    void write_raw(const char* data, size_t len) noexcept {
-        if (!data || len == 0) return;
+    bool write_raw(const char* data, size_t len) noexcept {
+        if (!data || len == 0) return true;
 #if defined(_WIN32)
-        if (file_handle != INVALID_HANDLE_VALUE) {
+        if (file_handle == INVALID_HANDLE_VALUE) return false;
+        size_t off = 0;
+        while (off < len) {
+            const DWORD chunk = static_cast<DWORD>(
+                std::min(len - off, static_cast<size_t>(0x40000000u)));
             DWORD written = 0;
-            WriteFile(file_handle, data, static_cast<DWORD>(len), &written, nullptr);
+            if (!WriteFile(file_handle, data + off, chunk, &written, nullptr) || written == 0) {
+                return false;
+            }
+            off += static_cast<size_t>(written);
         }
+        return true;
 #else
-        if (file_ptr) {
-            std::fwrite(data, 1, len, file_ptr);
+        if (!file_ptr) return false;
+        size_t off = 0;
+        while (off < len) {
+            const size_t written = std::fwrite(data + off, 1, len - off, file_ptr);
+            if (written == 0) return false;
+            off += written;
         }
+        return true;
 #endif
     }
 
-    void flush_output_file() noexcept {
+    bool close_output_file() noexcept {
+        bool ok = true;
 #if defined(_WIN32)
         if (file_handle != INVALID_HANDLE_VALUE) {
-            FlushFileBuffers(file_handle);
-        }
-#else
-        if (file_ptr) {
-            std::fflush(file_ptr);
-        }
-#endif
-    }
-
-    void close_output_file() noexcept {
-        file_open.store(false, std::memory_order_release);
-#if defined(_WIN32)
-        if (file_handle != INVALID_HANDLE_VALUE) {
-            FlushFileBuffers(file_handle);
-            CloseHandle(file_handle);
+            if (!FlushFileBuffers(file_handle)) ok = false;
+            if (!CloseHandle(file_handle)) ok = false;
             file_handle = INVALID_HANDLE_VALUE;
         }
 #else
         if (file_ptr) {
-            std::fflush(file_ptr);
-            std::fclose(file_ptr);
+            if (std::fflush(file_ptr) != 0) ok = false;
+            if (std::fclose(file_ptr) != 0) ok = false;
             file_ptr = nullptr;
         }
 #endif
+        return ok;
     }
 
     void build_meta_line() {
@@ -417,7 +535,7 @@ struct TraceState {
     }
 
     void push_ram_ring(uint64_t qpc, std::string&& line) {
-        std::lock_guard<std::mutex> lock(ram_ring_mutex);
+        SpinLockGuard lock(ram_ring_lock);
         ram_ring_bytes += line.size();
         ram_ring.push_back(RingLine{qpc, std::move(line)});
         const uint64_t max_age_ticks = static_cast<uint64_t>(ring_sec) * freq;
@@ -436,43 +554,58 @@ struct TraceState {
         const size_t sep = target.find_last_of("\\/");
         const std::string base = (sep == std::string::npos) ? target : target.substr(sep + 1);
         char chat_buf[320] = {};
-        if (open_output_file(target)) {
-            write_raw(meta_line.data(), meta_line.size());
-            std::string stage;
-            stage.reserve(kStageReserve);
-            size_t count = 0;
-            {
-                std::lock_guard<std::mutex> lock(ram_ring_mutex);
-                count = ram_ring.size();
-                for (const auto& entry : ram_ring) {
-                    stage.append(entry.line);
-                    if (stage.size() >= kStageReserve) {
-                        write_raw(stage.data(), stage.size());
-                        stage.clear();
+        if (!open_output_file(target)) {
+            logger_logf("WARN", "[TRACE] ShadowPlay dump failed to open '%s'",
+                        target.c_str());
+            std::snprintf(chat_buf, sizeof(chat_buf),
+                          "Trace dump failed: cannot open %s", base.c_str());
+            queue_pending_chat(chat_buf);
+            return;
+        }
+
+        bool ok = write_raw(meta_line.data(), meta_line.size());
+        std::string stage;
+        stage.reserve(kStageReserve);
+        size_t count = 0;
+        {
+            SpinLockGuard lock(ram_ring_lock);
+            count = ram_ring.size();
+            for (const auto& entry : ram_ring) {
+                if (!ok) break;
+                stage.append(entry.line);
+                if (stage.size() >= kStageReserve) {
+                    if (!write_raw(stage.data(), stage.size())) {
+                        ok = false;
+                        break;
                     }
+                    stage.clear();
                 }
             }
-            if (!stage.empty()) {
-                write_raw(stage.data(), stage.size());
-            }
-            close_output_file();
+        }
+        if (ok && !stage.empty()) {
+            ok = write_raw(stage.data(), stage.size());
+        }
+        const bool closed_ok = close_output_file();
+        ok = ok && closed_ok;
+
+        if (ok) {
             logger_logf("INFO", "[TRACE] ShadowPlay dump wrote %zu lines to '%s'",
                         count, target.c_str());
             std::snprintf(chat_buf, sizeof(chat_buf),
                           "Trace dumped: %s (%zu events)", base.c_str(), count);
             queue_pending_chat(chat_buf);
         } else {
-            logger_logf("WARN", "[TRACE] ShadowPlay dump failed to open '%s'",
+            logger_logf("WARN", "[TRACE] ShadowPlay dump write/flush failed for '%s'",
                         target.c_str());
             std::snprintf(chat_buf, sizeof(chat_buf),
-                          "Trace dump failed: cannot open %s", base.c_str());
+                          "Trace dump failed: write error on %s", base.c_str());
             queue_pending_chat(chat_buf);
         }
     }
 
     void drain_once(std::vector<TraceSlot>& batch, std::string& stage) {
         batch.clear();
-        if (spsc_drain_busy.test_and_set(std::memory_order_acquire)) {
+        if (!drain_lock.try_lock_crash_safe()) {
             return;
         }
         for (size_t i = 0; i < static_cast<size_t>(Producer::Count); ++i) {
@@ -482,10 +615,16 @@ struct TraceState {
                 batch.push_back(slot);
             }
         }
-        spsc_drain_busy.clear(std::memory_order_release);
+        if (event_ring) {
+            TraceSlot slot{};
+            while (event_ring->try_pop(slot)) {
+                batch.push_back(slot);
+            }
+        }
+        drain_lock.unlock();
         if (batch.empty()) return;
 
-        // QPC merge-sort across all 3 SPSC producer rings.
+        // QPC merge-sort across all SPSC + MPSC producer rings.
         std::stable_sort(batch.begin(), batch.end(), [](const TraceSlot& a, const TraceSlot& b) {
             return a.qpc < b.qpc;
         });
@@ -499,12 +638,12 @@ struct TraceState {
             for (const auto& slot : batch) {
                 stage.append(format_slot_ndjson(slot, qpc_start, freq));
                 if (stage.size() >= kStageReserve) {
-                    write_raw(stage.data(), stage.size());
+                    (void)write_raw(stage.data(), stage.size());
                     stage.clear();
                 }
             }
             if (!stage.empty()) {
-                write_raw(stage.data(), stage.size());
+                (void)write_raw(stage.data(), stage.size());
             }
         }
     }
@@ -532,7 +671,7 @@ struct TraceState {
                 dump_ram_ring_to_file();
             }
         } else {
-            close_output_file();
+            (void)close_output_file();
         }
     }
 };
@@ -547,11 +686,29 @@ TraceState& state() {
 #endif
 }
 
+struct EmitterGuard {
+    TraceState& st;
+    explicit EmitterGuard(TraceState& s) noexcept : st(s) {
+        st.active_emitters.fetch_add(1u, std::memory_order_acq_rel);
+    }
+    ~EmitterGuard() noexcept {
+        st.active_emitters.fetch_sub(1u, std::memory_order_release);
+    }
+    EmitterGuard(const EmitterGuard&) = delete;
+    EmitterGuard& operator=(const EmitterGuard&) = delete;
+};
+
 bool push_slot(Producer prod, const TraceSlot& slot) noexcept {
     auto& st = state();
     const size_t idx = static_cast<size_t>(prod);
     if (idx >= static_cast<size_t>(Producer::Count) || !st.rings[idx]) return false;
     return st.rings[idx]->try_push(slot);
+}
+
+bool push_event_slot(const TraceSlot& slot) noexcept {
+    auto& st = state();
+    if (!st.event_ring) return false;
+    return st.event_ring->try_push(slot);
 }
 
 } // namespace
@@ -709,7 +866,7 @@ std::string json_escape(const char* s) {
 }
 
 std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64_t freq) {
-    const double t_ms = qpc_delta_ms(slot.qpc, qpc_start, freq);
+    const double t_ms = sanitize_finite(qpc_delta_ms(slot.qpc, qpc_start, freq));
     char buf[768] = {};
     switch (slot.kind) {
         case SlotKind::SimFrame:
@@ -720,7 +877,7 @@ std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64
                 static_cast<unsigned long long>(slot.qpc), t_ms,
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
-                slot.data.frame.dt_ms,
+                sanitize_finite(slot.data.frame.dt_ms),
                 slot.data.frame.hitch ? "true" : "false",
                 static_cast<unsigned long long>(total_dropped()));
             return std::string(buf);
@@ -734,7 +891,7 @@ std::string format_slot_ndjson(const TraceSlot& slot, uint64_t qpc_start, uint64
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
                 slot.data.frame.api == 1 ? "dx12" : (slot.data.frame.api == 2 ? "vulkan" : "unknown"),
-                slot.data.frame.dt_ms,
+                sanitize_finite(slot.data.frame.dt_ms),
                 slot.data.frame.hitch ? "true" : "false",
                 static_cast<unsigned long long>(total_dropped()));
             return std::string(buf);
@@ -847,6 +1004,7 @@ void init_with_config(const Config& cfg) {
     if (st.initialized.load(std::memory_order_acquire)) return;
 
     st.mask = cfg.mask;
+    st.default_dir = cfg.default_dir;
     st.freq = qpc_freq();
     st.qpc_start = qpc_now();
     st.utc_start = get_utc_iso_and_tz(st.tz_offset_min);
@@ -856,11 +1014,15 @@ void init_with_config(const Config& cfg) {
     st.cursor_filter.reset(cfg.move_threshold_px);
     st.sim_frame.store(0, std::memory_order_relaxed);
     st.present_frame.store(0, std::memory_order_relaxed);
+    st.last_reported_dropped.store(0, std::memory_order_relaxed);
     st.stop_requested.store(false, std::memory_order_relaxed);
     st.dump_requested.store(false, std::memory_order_relaxed);
     st.crash_dumped.store(false, std::memory_order_relaxed);
-    st.ram_ring.clear();
-    st.ram_ring_bytes = 0;
+    {
+        SpinLockGuard ring_lock(st.ram_ring_lock);
+        st.ram_ring.clear();
+        st.ram_ring_bytes = 0;
+    }
     {
         std::lock_guard<std::mutex> chat_lock(st.pending_chat_mutex);
         st.pending_chat.clear();
@@ -876,41 +1038,43 @@ void init_with_config(const Config& cfg) {
                                          ? default_crash_trace_path(st.default_dir)
                                          : (cfg.out_path + ".crash.ndjson");
 
-    copy_cstr(st.emergency_path, st.out_path.c_str());
-    copy_cstr(st.crash_path, crash_target.c_str());
+    st.crash_path[0] = '\0';
 #if defined(_WIN32)
-    if (!st.out_path.empty()) {
-        const std::wstring wp = utf8_to_wide(st.out_path);
-        const size_t n = std::min(wp.size(), static_cast<size_t>(511));
-        std::wmemcpy(st.emergency_path_w, wp.data(), n);
-        st.emergency_path_w[n] = L'\0';
-        st.has_emergency_path.store(true, std::memory_order_release);
-    } else {
-        st.has_emergency_path.store(false, std::memory_order_release);
-    }
-    if (!crash_target.empty()) {
+    st.crash_path_w[0] = L'\0';
+    bool crash_ok = false;
+    if (!crash_target.empty() && crash_target.size() < sizeof(st.crash_path)) {
         const std::wstring cwp = utf8_to_wide(crash_target);
-        const size_t cn = std::min(cwp.size(), static_cast<size_t>(511));
-        std::wmemcpy(st.crash_path_w, cwp.data(), cn);
-        st.crash_path_w[cn] = L'\0';
-        st.has_crash_path.store(true, std::memory_order_release);
-    } else {
-        st.has_crash_path.store(false, std::memory_order_release);
+        if (!cwp.empty() && cwp.size() < std::size(st.crash_path_w)) {
+            copy_cstr(st.crash_path, crash_target.c_str());
+            std::wmemcpy(st.crash_path_w, cwp.data(), cwp.size());
+            st.crash_path_w[cwp.size()] = L'\0';
+            crash_ok = true;
+        }
     }
+    if (!crash_ok && !crash_target.empty()) {
+        logger_logf("WARN", "[TRACE] Crash path exceeds buffer or invalid UTF-8; crash dump disabled");
+    }
+    st.has_crash_path.store(crash_ok, std::memory_order_release);
 #else
-    st.has_emergency_path.store(!st.out_path.empty(), std::memory_order_release);
-    st.has_crash_path.store(!crash_target.empty(), std::memory_order_release);
+    bool crash_ok = false;
+    if (!crash_target.empty() && crash_target.size() < sizeof(st.crash_path)) {
+        copy_cstr(st.crash_path, crash_target.c_str());
+        crash_ok = true;
+    } else if (!crash_target.empty()) {
+        logger_logf("WARN", "[TRACE] Crash path exceeds %zu bytes; crash dump disabled",
+                    sizeof(st.crash_path) - 1u);
+    }
+    st.has_crash_path.store(crash_ok, std::memory_order_release);
 #endif
 
     st.build_meta_line();
     st.allocate_rings();
 
     if (st.ring_sec == 0) {
-        if (st.open_output_file(st.out_path)) {
-            st.write_raw(st.meta_line.data(), st.meta_line.size());
-        } else {
-            logger_logf("WARN", "[TRACE] Failed to open trace output '%s'", st.out_path.c_str());
-            st.free_rings();
+        if (!st.open_output_file(st.out_path) ||
+            !st.write_raw(st.meta_line.data(), st.meta_line.size())) {
+            (void)st.close_output_file();
+            logger_logf("WARN", "[TRACE] Failed to open/write trace output '%s'", st.out_path.c_str());
             g_trace_mask.store(0, std::memory_order_relaxed);
             return;
         }
@@ -931,54 +1095,93 @@ void init_with_config(const Config& cfg) {
                 cfg.dump_vk);
 }
 
+Config parse_env_config(const char* spec, const char* out_path, const char* move_px,
+                        const char* ring_sec, const char* dump_vk_str,
+                        const std::string& default_dir_utf8) {
+    Config cfg{};
+    cfg.mask = parse_channels(spec);
+    cfg.default_dir = default_dir_utf8;
+    if (out_path && out_path[0] != '\0') {
+        cfg.out_path = out_path;
+    }
+
+    long parsed_move = 0;
+    if (parse_strict_long(move_px, 0, 1024, parsed_move)) {
+        cfg.move_threshold_px = static_cast<int32_t>(parsed_move);
+    }
+
+    long parsed_ring = 0;
+    if (parse_strict_long(ring_sec, 1, 3600, parsed_ring)) {
+        cfg.ring_sec = static_cast<uint32_t>(parsed_ring);
+    }
+
+    unsigned long parsed_vk = 0;
+    if (parse_strict_ulong(dump_vk_str, 0, 0, 0xFFul, parsed_vk)) {
+        cfg.dump_vk = static_cast<uint32_t>(parsed_vk);
+    }
+    return cfg;
+}
+
 void init(const std::string& default_dir_utf8) {
     const std::string spec = env_str("LECE_TRACE");
-    const uint32_t mask = parse_channels(spec.c_str());
-    if (mask == 0) return;
+    if (parse_channels(spec.c_str()) == 0) return;
 
-    auto& st = state();
-    st.default_dir = default_dir_utf8;
-
-    Config cfg{};
-    cfg.mask = mask;
-    cfg.out_path = env_str("LECE_TRACE_OUT");
-
+    const std::string out_path = env_str("LECE_TRACE_OUT");
     const std::string move_px = env_str("LECE_TRACE_MOVE_PX");
-    if (!move_px.empty()) {
-        const long v = std::strtol(move_px.c_str(), nullptr, 10);
-        if (v >= 0 && v <= 1024) cfg.move_threshold_px = static_cast<int32_t>(v);
-    }
-
     const std::string ring_sec = env_str("LECE_TRACE_RING_SEC");
-    if (!ring_sec.empty()) {
-        const long v = std::strtol(ring_sec.c_str(), nullptr, 10);
-        if (v > 0 && v <= 3600) cfg.ring_sec = static_cast<uint32_t>(v);
-    }
-
     const std::string dump_vk_str = env_str("LECE_TRACE_DUMP_VK");
-    if (!dump_vk_str.empty()) {
-        const unsigned long v = std::strtoul(dump_vk_str.c_str(), nullptr, 0);
-        cfg.dump_vk = static_cast<uint32_t>(v & 0xFFu);
-    }
 
+    const Config cfg = parse_env_config(
+        spec.c_str(), out_path.c_str(), move_px.c_str(),
+        ring_sec.c_str(), dump_vk_str.c_str(), default_dir_utf8);
     init_with_config(cfg);
 }
 
-void shutdown() {
+void detach_for_process_exit() noexcept {
+    if (!g_trace_initialized.load(std::memory_order_acquire)) return;
+    auto& st = state();
+    g_trace_mask.store(0, std::memory_order_release);
+    st.initialized.store(false, std::memory_order_release);
+    g_trace_initialized.store(false, std::memory_order_release);
+    st.stop_requested.store(true, std::memory_order_release);
+}
+
+void shutdown(bool in_loader_lock) {
     if (!g_trace_initialized.load(std::memory_order_acquire)) return;
 
     auto& st = state();
+    if (in_loader_lock) {
+        // Under Windows LdrpLoaderLock (DllMain DLL_PROCESS_DETACH), joining st.writer
+        // deadlocks on LdrShutdownThread. Signal stop and detach instead.
+        g_trace_mask.store(0, std::memory_order_release);
+        st.initialized.store(false, std::memory_order_release);
+        g_trace_initialized.store(false, std::memory_order_release);
+        st.stop_requested.store(true, std::memory_order_release);
+        if (st.lifecycle_mutex.try_lock()) {
+            if (st.writer.joinable()) {
+                st.writer.detach();
+            }
+            st.lifecycle_mutex.unlock();
+        }
+        return;
+    }
+
     std::lock_guard<std::mutex> lock(st.lifecycle_mutex);
     if (!st.initialized.load(std::memory_order_acquire)) return;
 
+    // Clear visibility flags FIRST so no new emitters enter before we drain & stop.
     g_trace_mask.store(0, std::memory_order_release);
+    st.initialized.store(false, std::memory_order_release);
+    g_trace_initialized.store(false, std::memory_order_release);
+
+    while (st.active_emitters.load(std::memory_order_acquire) != 0u) {
+        std::this_thread::yield();
+    }
+
     st.stop_requested.store(true, std::memory_order_release);
     if (st.writer.joinable()) {
         st.writer.join();
     }
-    st.free_rings();
-    st.initialized.store(false, std::memory_order_release);
-    g_trace_initialized.store(false, std::memory_order_release);
 }
 
 void request_dump() noexcept {
@@ -1002,23 +1205,6 @@ bool take_pending_chat(std::string& out) {
     st.pending_chat.clear();
     g_has_pending_chat.store(false, std::memory_order_release);
     return true;
-}
-
-void emergency_flush() noexcept {
-    if (!g_trace_initialized.load(std::memory_order_acquire)) return;
-    auto& st = state();
-    if (!st.initialized.load(std::memory_order_acquire)) return;
-    // Mark stop and avoid locks/allocations.
-    st.stop_requested.store(true, std::memory_order_release);
-#if defined(_WIN32)
-    if (st.file_open.load(std::memory_order_acquire) && st.file_handle != INVALID_HANDLE_VALUE) {
-        FlushFileBuffers(st.file_handle);
-    }
-#else
-    if (st.file_open.load(std::memory_order_acquire) && st.file_ptr) {
-        std::fflush(st.file_ptr);
-    }
-#endif
 }
 
 bool is_fatal_exception_code(uint32_t code) noexcept {
@@ -1084,7 +1270,7 @@ size_t json_escape_buf(const char* src, char* dst, size_t dst_cap) noexcept {
 size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_t freq,
                               char* buf, size_t buf_cap) noexcept {
     if (!buf || buf_cap == 0) return 0;
-    const double t_ms = qpc_delta_ms(slot.qpc, qpc_start, freq);
+    const double t_ms = sanitize_finite(qpc_delta_ms(slot.qpc, qpc_start, freq));
     int n = 0;
     switch (slot.kind) {
         case SlotKind::SimFrame:
@@ -1095,7 +1281,7 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
                 static_cast<unsigned long long>(slot.qpc), t_ms,
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
-                slot.data.frame.dt_ms,
+                sanitize_finite(slot.data.frame.dt_ms),
                 slot.data.frame.hitch ? "true" : "false",
                 static_cast<unsigned long long>(total_dropped()));
             break;
@@ -1108,7 +1294,7 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
                 static_cast<unsigned long long>(slot.sim_frame),
                 static_cast<unsigned long long>(slot.present_frame),
                 slot.data.frame.api == 1 ? "dx12" : (slot.data.frame.api == 2 ? "vulkan" : "unknown"),
-                slot.data.frame.dt_ms,
+                sanitize_finite(slot.data.frame.dt_ms),
                 slot.data.frame.hitch ? "true" : "false",
                 static_cast<unsigned long long>(total_dropped()));
             break;
@@ -1177,10 +1363,11 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
             break;
         }
         case SlotKind::HookEvent: {
-            char cat[64] = {};
-            char id[128] = {};
-            char res[64] = {};
-            char det[256] = {};
+            // Static buffers keep crash-path stack usage minimal (guarded by one-shot crash_dumped).
+            static char cat[64];
+            static char id[128];
+            static char res[64];
+            static char det[256];
             json_escape_buf(slot.data.hook.cat, cat, sizeof(cat));
             json_escape_buf(slot.data.hook.id, id, sizeof(id));
             json_escape_buf(slot.data.hook.result, res, sizeof(res));
@@ -1202,25 +1389,67 @@ size_t format_slot_ndjson_buf(const TraceSlot& slot, uint64_t qpc_start, uint64_
     return static_cast<size_t>(std::min(n, static_cast<int>(buf_cap - 1)));
 }
 
-void write_crash_bytes(
+bool write_crash_bytes(
 #if defined(_WIN32)
     HANDLE h,
 #else
     int fd,
 #endif
     const char* data, size_t len) noexcept {
-    if (!data || len == 0) return;
+    if (!data || len == 0) return true;
 #if defined(_WIN32)
-    DWORD written = 0;
-    WriteFile(h, data, static_cast<DWORD>(len), &written, nullptr);
+    size_t off = 0;
+    while (off < len) {
+        const DWORD chunk = static_cast<DWORD>(
+            std::min(len - off, static_cast<size_t>(0x40000000u)));
+        DWORD written = 0;
+        if (!WriteFile(h, data + off, chunk, &written, nullptr) || written == 0) {
+            return false;
+        }
+        off += static_cast<size_t>(written);
+    }
+    return true;
 #else
     size_t off = 0;
     while (off < len) {
         const ssize_t w = ::write(fd, data + off, len - off);
-        if (w <= 0) break;
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (w == 0) return false;
         off += static_cast<size_t>(w);
     }
+    return true;
 #endif
+}
+
+size_t format_stack_overflow_crash_record(uintptr_t addr, char* out, size_t cap) noexcept {
+    // Minimal stack-free hex formatter (avoids snprintf on an exhausted stack).
+    static constexpr char kPrefix[] = "{\"type\":\"crash\",\"code\":\"0xC00000FD\",\"addr\":\"0x";
+    static constexpr char kSuffix[] = "\"}\n";
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    constexpr size_t kPreLen = sizeof(kPrefix) - 1u;
+    constexpr size_t kSufLen = sizeof(kSuffix) - 1u;
+    if (!out || cap < kPreLen + 16u + kSufLen + 1u) return 0;
+    std::memcpy(out, kPrefix, kPreLen);
+    size_t pos = kPreLen;
+    uint64_t v = static_cast<uint64_t>(addr);
+    if (v == 0) {
+        out[pos++] = '0';
+    } else {
+        int shift = 60;
+        while (shift > 0 && ((v >> shift) & 0xFu) == 0) {
+            shift -= 4;
+        }
+        for (; shift >= 0; shift -= 4) {
+            out[pos++] = kHex[(v >> shift) & 0xFu];
+        }
+    }
+    std::memcpy(out + pos, kSuffix, kSufLen);
+    pos += kSufLen;
+    out[pos] = '\0';
+    return pos;
 }
 
 } // namespace
@@ -1243,74 +1472,90 @@ void emergency_dump_on_crash(uint32_t exception_code, uintptr_t exception_addr) 
     }
 
     // Stop hot-path recording and signal writer thread to exit.
+    // Never touch writer-owned file_handle/file_ptr here; write a fresh crash file instead.
     g_trace_mask.store(0, std::memory_order_release);
     st.stop_requested.store(true, std::memory_order_release);
 
-    // Best-effort flush of any already-open normal trace file.
 #if defined(_WIN32)
-    if (st.file_open.load(std::memory_order_acquire) && st.file_handle != INVALID_HANDLE_VALUE) {
-        FlushFileBuffers(st.file_handle);
-    }
-    HANDLE h = CreateFileW(
-        st.crash_path_w,
-        GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr,
-        CREATE_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
+    HANDLE h = open_file_no_reparse_w(st.crash_path_w);
     if (h == INVALID_HANDLE_VALUE) {
         return;
     }
 #else
-    if (st.file_open.load(std::memory_order_acquire) && st.file_ptr) {
-        std::fflush(st.file_ptr);
-    }
-    const int h = ::open(st.crash_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    const int h = open_file_no_follow(st.crash_path);
     if (h < 0) {
         return;
     }
 #endif
 
     // 1. Pre-built immutable meta line.
-    write_crash_bytes(h, st.meta_line.data(), st.meta_line.size());
+    (void)write_crash_bytes(h, st.meta_line.data(), st.meta_line.size());
 
-    // 2. Buffered ShadowPlay RAM ring lines (try-lock only — never deadlock if writer holds lock).
-    if (st.ram_ring_mutex.try_lock()) {
-        for (const auto& entry : st.ram_ring) {
-            write_crash_bytes(h, entry.line.data(), entry.line.size());
+    // On EXCEPTION_STACK_OVERFLOW (0xC00000FD), avoid snprintf and ring draining on an
+    // exhausted stack: write only the pre-built meta line and a minimal crash marker.
+    constexpr uint32_t kExceptionStackOverflow = 0xC00000FDu;
+    if (exception_code == kExceptionStackOverflow) {
+        static char s_overflow_rec[96];
+        const size_t n = format_stack_overflow_crash_record(
+            exception_addr, s_overflow_rec, sizeof(s_overflow_rec));
+        if (n > 0) {
+            (void)write_crash_bytes(h, s_overflow_rec, n);
         }
-        st.ram_ring_mutex.unlock();
+#if defined(_WIN32)
+        FlushFileBuffers(h);
+        CloseHandle(h);
+#else
+        ::close(h);
+#endif
+        return;
     }
 
-    // 3. Pending SPSC producer ring slots (try-acquire only — never deadlock).
-    if (!st.spsc_drain_busy.test_and_set(std::memory_order_acquire)) {
-        char line_buf[1024];
+    // 2. Buffered ShadowPlay RAM ring lines (owner-tracked spinlock; safe on self-reentry).
+    if (st.ram_ring_lock.try_lock_crash_safe()) {
+        for (const auto& entry : st.ram_ring) {
+            (void)write_crash_bytes(h, entry.line.data(), entry.line.size());
+        }
+        st.ram_ring_lock.unlock();
+    }
+
+    // 3. Pending SPSC + MPSC ring slots (static formatting buffer keeps stack small).
+    if (st.drain_lock.try_lock_crash_safe()) {
+        static char s_crash_line_buf[1024];
         for (size_t i = 0; i < static_cast<size_t>(Producer::Count); ++i) {
             if (!st.rings[i]) continue;
             TraceSlot slot{};
             while (st.rings[i]->try_pop(slot)) {
                 const size_t n = format_slot_ndjson_buf(
-                    slot, st.qpc_start, st.freq, line_buf, sizeof(line_buf));
+                    slot, st.qpc_start, st.freq, s_crash_line_buf, sizeof(s_crash_line_buf));
                 if (n > 0) {
-                    write_crash_bytes(h, line_buf, n);
+                    (void)write_crash_bytes(h, s_crash_line_buf, n);
                 }
             }
         }
-        st.spsc_drain_busy.clear(std::memory_order_release);
+        if (st.event_ring) {
+            TraceSlot slot{};
+            while (st.event_ring->try_pop(slot)) {
+                const size_t n = format_slot_ndjson_buf(
+                    slot, st.qpc_start, st.freq, s_crash_line_buf, sizeof(s_crash_line_buf));
+                if (n > 0) {
+                    (void)write_crash_bytes(h, s_crash_line_buf, n);
+                }
+            }
+        }
+        st.drain_lock.unlock();
     }
 
     // 4. Final crash marker record.
-    char crash_rec[192] = {};
+    static char s_crash_rec[192];
     const int cn = std::snprintf(
-        crash_rec, sizeof(crash_rec),
+        s_crash_rec, sizeof(s_crash_rec),
         "{\"type\":\"crash\",\"code\":\"0x%08X\",\"addr\":\"0x%llX\"}\n",
         static_cast<unsigned>(exception_code),
         static_cast<unsigned long long>(exception_addr));
     if (cn > 0) {
-        write_crash_bytes(
-            h, crash_rec,
-            static_cast<size_t>(std::min(cn, static_cast<int>(sizeof(crash_rec) - 1))));
+        (void)write_crash_bytes(
+            h, s_crash_rec,
+            static_cast<size_t>(std::min(cn, static_cast<int>(sizeof(s_crash_rec) - 1))));
     }
 
 #if defined(_WIN32)
@@ -1334,12 +1579,13 @@ std::string output_path() {
 }
 
 uint64_t total_dropped() noexcept {
-    if (!g_trace_initialized.load(std::memory_order_relaxed)) return 0u;
+    if (!g_rings_allocated.load(std::memory_order_acquire)) return 0u;
     auto& st = state();
     uint64_t total = 0;
     for (size_t i = 0; i < static_cast<size_t>(Producer::Count); ++i) {
         if (st.rings[i]) total += st.rings[i]->dropped();
     }
+    if (st.event_ring) total += st.event_ring->dropped();
     return total;
 }
 
@@ -1349,13 +1595,23 @@ uint64_t current_present_frame() noexcept {
 }
 
 void record_sim_frame(uint64_t sim_frame, double dt_ms) noexcept {
-    if (!g_trace_initialized.load(std::memory_order_relaxed)) return;
+    if (!g_trace_initialized.load(std::memory_order_acquire)) return;
     auto& st = state();
+    EmitterGuard guard(st);
+    if (!st.initialized.load(std::memory_order_acquire)) return;
     st.sim_frame.store(sim_frame, std::memory_order_relaxed);
     if (!enabled(kChFrame)) return;
-    const bool hitch = (dt_ms * 1000.0) >= static_cast<double>(kHitchThresholdUs);
+
+    const double safe_dt_ms = sanitize_finite(dt_ms);
+    const bool hitch = (safe_dt_ms * 1000.0) >= static_cast<double>(kHitchThresholdUs);
     const bool heartbeat = (sim_frame % kHeartbeatInterval) == 0 || sim_frame == 1;
-    if (!hitch && !heartbeat && total_dropped() == 0) return;
+    const uint64_t cur_dropped = total_dropped();
+    const uint64_t prev_dropped = st.last_reported_dropped.load(std::memory_order_relaxed);
+    const bool new_drops = cur_dropped > prev_dropped;
+    if (!hitch && !heartbeat && !new_drops) return;
+    if (new_drops) {
+        st.last_reported_dropped.store(cur_dropped, std::memory_order_relaxed);
+    }
 
     TraceSlot slot{};
     slot.qpc = qpc_now();
@@ -1364,15 +1620,17 @@ void record_sim_frame(uint64_t sim_frame, double dt_ms) noexcept {
     slot.tid = current_tid();
     slot.channel = static_cast<uint16_t>(kChFrame);
     slot.kind = SlotKind::SimFrame;
-    slot.data.frame.dt_ms = dt_ms;
+    slot.data.frame.dt_ms = safe_dt_ms;
     slot.data.frame.hitch = hitch ? 1 : 0;
     slot.data.frame.api = 0;
     push_slot(Producer::SimHooks, slot);
 }
 
 void record_present_frame(uint8_t api) noexcept {
-    if (!g_trace_initialized.load(std::memory_order_relaxed)) return;
+    if (!g_trace_initialized.load(std::memory_order_acquire)) return;
     auto& st = state();
+    EmitterGuard guard(st);
+    if (!st.initialized.load(std::memory_order_acquire)) return;
     const uint64_t pf = st.present_frame.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!enabled(kChFrame)) return;
 
@@ -1405,6 +1663,9 @@ void record_present_frame(uint8_t api) noexcept {
 void record_wndproc(uint32_t msg, uintptr_t wparam, intptr_t lparam,
                     bool overlay_active, bool want_mouse, bool want_kbd) noexcept {
     if (!enabled(kChInput)) return;
+    auto& st = state();
+    EmitterGuard guard(st);
+    if (!st.initialized.load(std::memory_order_acquire)) return;
 
     // Win32 WM_* message constants (defined inline so Linux host tests can exercise this path).
     constexpr uint32_t kWmSetFocus       = 0x0007u;
@@ -1429,7 +1690,6 @@ void record_wndproc(uint32_t msg, uintptr_t wparam, intptr_t lparam,
     constexpr uint32_t kWmXButtonDblClk  = 0x020Du;
     constexpr uint32_t kWmMouseHWheel    = 0x020Eu;
 
-    auto& st = state();
     const uint8_t base_flags = static_cast<uint8_t>(
         (overlay_active ? 0x02u : 0u) |
         (want_mouse ? 0x04u : 0u) |
@@ -1545,6 +1805,8 @@ void record_event(uint32_t ch_bit, const char* cat, const char* id,
                   const char* result, const char* detail) noexcept {
     if (!enabled(ch_bit)) return;
     auto& st = state();
+    EmitterGuard guard(st);
+    if (!st.initialized.load(std::memory_order_acquire)) return;
     TraceSlot slot{};
     slot.qpc = qpc_now();
     slot.sim_frame = st.sim_frame.load(std::memory_order_relaxed);
@@ -1556,7 +1818,7 @@ void record_event(uint32_t ch_bit, const char* cat, const char* id,
     copy_cstr(slot.data.hook.id, id);
     copy_cstr(slot.data.hook.result, result);
     copy_cstr(slot.data.hook.detail, detail);
-    push_slot(Producer::SimHooks, slot);
+    push_event_slot(slot);
 }
 
 } // namespace nativemods::trace
