@@ -735,7 +735,8 @@ public sealed class FileOverlayAndUiTests
     {
         foreach (string bomPath in new[]
         {
-            "a.ui", "a.ot", "a.otc", "a.it", "a.itc", "a.ao", "a.aoc", "a.act", "a.epk", "a.ddt", "a.pet", "a.trl",
+            "a.ui", "a.ot", "a.otc", "a.it", "a.itc", "a.ao", "a.aoc", "a.act",
+            "a.epk", "a.ddt", "a.pet", "a.trl", "a.txt", "a.xml", "a.ffx", "a.fxgraph",
         })
         {
             Assert.True(ClientTextEncoding.RequiresUtf16LeBomCrlf(bomPath), bomPath);

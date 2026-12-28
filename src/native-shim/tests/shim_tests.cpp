@@ -2223,7 +2223,7 @@ int test_guarded_8arg_int_float_calls() {
 int test_utf16_extensions_nobom_and_overlay_reclaim() {
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
 
-    // Verify all 15 ClientTextEncoding extensions: .otc/.it/.trl -> BOM+CRLF, .sm/.mat/.amd -> NO BOM+CRLF!
+    // Verify all 17 ClientTextEncoding extensions (.ffx/.fxgraph -> BOM+CRLF, .sm/.mat/.amd -> NO BOM+CRLF).
     static uint8_t kUtf8Sample[] = {'a', '\n', 'b', '\n'};
     uint64_t tok = 0;
     auto cb = [](const char*, uint8_t** out_data, size_t* out_size, void*) -> nm_status_t {
@@ -2233,7 +2233,8 @@ int test_utf16_extensions_nobom_and_overlay_reclaim() {
     };
     CHECK(nm_register_file_overlay(cb, nullptr, nullptr, &tok) == NM_OK);
 
-    const char* bom_exts[] = {"a.ui", "a.ot", "a.otc", "a.it", "a.itc", "a.ao", "a.aoc", "a.act", "a.epk", "a.ddt", "a.pet", "a.trl"};
+    const char* bom_exts[] = {"a.ui", "a.ot", "a.otc", "a.it", "a.itc", "a.ao", "a.aoc",
+                              "a.act", "a.epk", "a.ddt", "a.pet", "a.trl", "a.ffx", "a.fxgraph"};
     for (const char* p : bom_exts) {
         uint8_t* data = nullptr;
         size_t sz = 0;

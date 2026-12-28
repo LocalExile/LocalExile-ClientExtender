@@ -346,9 +346,12 @@ public sealed class ClientModLoader : IDisposable
     private readonly Lock _gate = new();
     private bool _disposed;
 
+    // files.hot_reload_invalidate_ext (0x1010560) is static_verified (live client invalidation for
+    // .fxgraph/.ffx/.pet/.epk/.trl not yet verified in PoE 3.29.3d).
     private static readonly HashSet<string> HotReloadAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".ui", ".dds", ".ot", ".ao", ".txt", ".xml", ".hlsl", ".fx", ".ogg", ".wav", ".png", ".json", ".mat", ".sm", ".arm", ".tdt",
+        ".ui", ".dds", ".ot", ".ao", ".txt", ".xml", ".hlsl", ".fx", ".fxgraph", ".ffx", ".pet", ".epk", ".trl",
+        ".ogg", ".wav", ".png", ".json", ".mat", ".sm", ".arm", ".tdt",
     };
 
     /// <summary>Raised when a mod throws an unhandled exception inside the host fault wall.</summary>

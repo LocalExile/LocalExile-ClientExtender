@@ -54,7 +54,7 @@ enum class PoeTextFormat {
 };
 
 // Matches ClientTextEncoding in FileOverlayTypes.cs:
-//   - 12 BOM + CRLF extensions: .ui .ot .otc .it .itc .ao .aoc .act .epk .ddt .pet .trl
+//   - 14 BOM + CRLF extensions: .ui .ot .otc .it .itc .ao .aoc .act .epk .ddt .pet .trl .ffx .fxgraph
 //   -  3 no-BOM + CRLF extensions: .sm .mat .amd
 PoeTextFormat classify_poe_utf16_text_extension(const std::string& normalized_path) {
     const size_t dot = normalized_path.rfind('.');
@@ -62,7 +62,7 @@ PoeTextFormat classify_poe_utf16_text_extension(const std::string& normalized_pa
     const std::string_view ext(normalized_path.data() + dot, normalized_path.size() - dot);
     if (ext == ".ui" || ext == ".ot" || ext == ".otc" || ext == ".it" || ext == ".itc" ||
         ext == ".ao" || ext == ".aoc" || ext == ".act" || ext == ".epk" || ext == ".ddt" ||
-        ext == ".pet" || ext == ".trl") {
+        ext == ".pet" || ext == ".trl" || ext == ".ffx" || ext == ".fxgraph") {
         return PoeTextFormat::Utf16LeBomCrlf;
     }
     if (ext == ".sm" || ext == ".mat" || ext == ".amd") {

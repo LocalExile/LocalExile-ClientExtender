@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using LocalExile.Client.AssetPipeline.Animation;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Text;
+using LocalExile.Client.AssetPipeline.Vfx;
 using LocalExile.Client.Sdk.Engine;
 
 namespace LocalExile.Client.Waypoint;
@@ -227,11 +228,20 @@ public static class LeceCacheBridge
                 else if (isCurrent)
                 {
                     bool hasRequiredAnimationContacts = !activeMods.Any(m => m.Animations.Count > 0) ||
-                        rowMap.GeneratedOverlays.Any(o => o.VirtualPath.Equals(AnimationContactsExporter.FileName, StringComparison.OrdinalIgnoreCase));
+                        rowMap.GeneratedOverlays.Any(o => o.VirtualPath.Equals(
+                            AnimationContactsExporter.FileName, StringComparison.OrdinalIgnoreCase));
                     bool hasRequiredUiFonts = !activeMods.Any(m => m.UiFonts.Count > 0) ||
-                        rowMap.GeneratedOverlays.Any(o => o.VirtualPath.Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
+                        rowMap.GeneratedOverlays.Any(o => o.VirtualPath.Equals(
+                            UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
+                    bool hasRequiredShaderNodes = activeMods
+                        .SelectMany(m => m.ShaderNodes)
+                        .Select(s => ShaderNodeMerger.NormalizeTargetPath(s.TargetPath))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .All(target => rowMap.GeneratedOverlays.Any(o =>
+                            o.VirtualPath.Equals(target, StringComparison.OrdinalIgnoreCase)));
                     isCurrent = hasRequiredAnimationContacts &&
                         hasRequiredUiFonts &&
+                        hasRequiredShaderNodes &&
                         string.Equals(savedDigest, rowMap.Digest, StringComparison.OrdinalIgnoreCase) &&
                         AllDeclaredOutputsIntact(mergedCacheDir, rowMap, savedOutputs);
                 }
@@ -320,6 +330,7 @@ public static class LeceCacheBridge
         var spritePatches = new List<ModSpriteSheetPatch>();
         var textPatches = new List<TextAssetPatchDocument>();
         var uiFonts = new List<UiFontSettingsEntry>();
+        var shaderNodes = new List<ShaderNodeSnippet>();
 
         foreach (DiscoveredClientMod mod in activeMods)
         {
@@ -327,6 +338,7 @@ public static class LeceCacheBridge
             spritePatches.AddRange(mod.SpritePatches);
             textPatches.AddRange(mod.TextPatches);
             uiFonts.AddRange(mod.UiFonts);
+            shaderNodes.AddRange(mod.ShaderNodes);
         }
 
         var animations = activeMods.SelectMany(m => m.Animations).ToList();
@@ -335,6 +347,10 @@ public static class LeceCacheBridge
         if (uiFonts.Count > 0)
         {
             conflicts.AddRange(DualModPackageValidator.DetectConflicts(activeMods.Select(m => m.Manifest)).Where(c => c.Code == "CNF012"));
+        }
+        if (shaderNodes.Count > 0)
+        {
+            conflicts.AddRange(DualModPackageValidator.DetectShaderNodeConflicts(shaderNodes));
         }
         if (conflicts.Count > 0)
         {
@@ -461,6 +477,43 @@ public static class LeceCacheBridge
                 foreach (var input in animations) includedOverlayMods.Add(input.Document.ModId);
             }
 
+            if (shaderNodes.Count > 0)
+            {
+                foreach (var group in shaderNodes.GroupBy(
+                    s => ShaderNodeMerger.NormalizeTargetPath(s.TargetPath),
+                    StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!ShaderNodeMerger.IsValidTargetNodePath(group.Key))
+                    {
+                        throw new InvalidDataException($"Invalid shaderNodes target path '{group.Key}'.");
+                    }
+
+                    byte[]? stockBytes = dirSource?.ReadStockAsset(group.Key);
+                    if (stockBytes is null)
+                    {
+                        return new BridgeResponse
+                        {
+                            Ok = false,
+                            Error = $"Cannot merge nativeClient.shaderNodes into '{group.Key}': " +
+                                $"no stock client directory containing '{group.Key}' was found.",
+                            HasMergedContent = true,
+                            MergedCachePresent = Directory.Exists(mergedCacheDir)
+                                && File.Exists(Path.Combine(mergedCacheDir, ContentRowMapFileName)),
+                            StockDatSourceKind = sourceKind,
+                            MergedCacheDirectory = mergedCacheDir,
+                            Warnings = warnings,
+                        };
+                    }
+
+                    ShaderNodeMergeResult merged = ShaderNodeMerger.Merge(group.Key, stockBytes, group.ToList());
+                    foreach (ShaderNodeSnippet snippet in group) includedOverlayMods.Add(snippet.ModId);
+                    if (!extraOverlays.TryAdd(merged.TargetPath, merged.EncodedBytes))
+                    {
+                        throw new InvalidDataException($"Conflicting shaderNodes overlay '{merged.TargetPath}'.");
+                    }
+                }
+            }
+
             if (datPatches.Count == 0 && extraOverlays.Count == 0)
             {
                 string detail = warnings.Count > 0
@@ -555,9 +608,11 @@ public static class LeceCacheBridge
         var existingManifests = new List<DualModManifest>();
         var existingPatches = new List<DatPatchDocument>();
         var existingAnimations = new List<AnimationPatchInput>();
+        var existingShaderNodes = new List<ShaderNodeSnippet>();
         DualModManifest? candidateManifest = null;
         DatPatchDocument? candidatePatch = null;
         List<AnimationPatchInput>? candidateAnimations = null;
+        List<ShaderNodeSnippet>? candidateShaderNodes = null;
         string manifestPath = Path.Combine(pkgDir, "mod.json");
         bool hasContext = File.Exists(manifestPath) &&
             (!string.IsNullOrWhiteSpace(request.RootDirectory) ||
@@ -572,7 +627,16 @@ public static class LeceCacheBridge
                 if (candidateManifest.NativeClient is not null)
                 {
                     string payloadDir = DualModManifest.ResolveNormalizedPayloadDir(candidateManifest.NativeClient);
-                    candidateAnimations = DualModPackageValidator.LoadAnimations(Path.Combine(pkgDir, payloadDir), candidateManifest);
+                    string payloadFull = Path.Combine(pkgDir, payloadDir);
+                    candidateAnimations = DualModPackageValidator.LoadAnimations(payloadFull, candidateManifest);
+                    try
+                    {
+                        candidateShaderNodes = DualModPackageValidator.LoadShaderNodes(payloadFull, candidateManifest);
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                    {
+                        extraDiagnostics.Add(new BridgeDiagnostic("Error", "SHD001", ex.Message, payloadDir));
+                    }
                     var candidateDocs = new List<DatPatchDocument>();
                     foreach (string rel in candidateManifest.NativeClient.DatPatches)
                     {
@@ -596,6 +660,7 @@ public static class LeceCacheBridge
                 candidateManifest = null;
                 candidatePatch = null;
                 candidateAnimations = null;
+                candidateShaderNodes = null;
             }
 
             if (candidateManifest is not null)
@@ -613,6 +678,7 @@ public static class LeceCacheBridge
                 {
                     existingManifests.Add(existing.Manifest);
                     existingAnimations.AddRange(existing.Animations);
+                    existingShaderNodes.AddRange(existing.ShaderNodes);
                     if (existing.ConsolidateModPatches() is { } consolidated)
                     {
                         existingPatches.Add(consolidated);
@@ -650,6 +716,26 @@ public static class LeceCacheBridge
 
             // All alias sources are combined below, including mods without DAT files.
             conflicts.AddRange(DualModPackageValidator.DetectConflicts(allManifests).Where(c => c.Code != "CNF014"));
+
+            var allShaderNodes = new List<ShaderNodeSnippet>();
+            if (candidateShaderNodes is not null)
+            {
+                allShaderNodes.AddRange(candidateShaderNodes);
+            }
+            allShaderNodes.AddRange(existingShaderNodes);
+            if (allShaderNodes.Count > 0)
+            {
+                foreach (CrossModConflict sc in DualModPackageValidator.DetectShaderNodeConflicts(allShaderNodes))
+                {
+                    if (!conflicts.Any(c => c.Code == sc.Code
+                        && c.Kind == sc.Kind
+                        && c.Resource.Equals(sc.Resource, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        conflicts.Add(sc);
+                    }
+                }
+            }
+
             if (allPatches.Count > 1)
             {
                 conflicts.AddRange(DualModPackageValidator.DetectDatPatchConflicts(allPatches));
@@ -689,10 +775,12 @@ public static class LeceCacheBridge
         IReadOnlyList<TextAssetPatchDocument> TextPatches,
         IReadOnlyList<UiFontSettingsEntry> UiFonts,
         IReadOnlyList<AnimationPatchInput> Animations,
+        IReadOnlyList<ShaderNodeSnippet> ShaderNodes,
         IReadOnlyList<string> FingerprintedFiles)
     {
         public bool HasMergedContent => DatPatches.Count > 0 || ActionAliases.Count > 0 ||
-            SpritePatches.Count > 0 || TextPatches.Count > 0 || UiFonts.Count > 0 || Animations.Count > 0;
+            SpritePatches.Count > 0 || TextPatches.Count > 0 || UiFonts.Count > 0 || Animations.Count > 0 ||
+            ShaderNodes.Count > 0;
 
         public DatPatchDocument? ConsolidateModPatches() =>
             WaypointModInstaller.ConsolidateModDatPatches(ModId, Depends, DatPatches.Select(p => p.Doc).ToArray(), ActionAliases);
@@ -758,7 +846,8 @@ public static class LeceCacheBridge
         if (File.Exists(Path.Combine(candidate, "Content.ggpk")) ||
             File.Exists(Path.Combine(candidate, "Bundles2", "_.index.bin")) ||
             HasLooseDatFiles(Path.Combine(candidate, "Data")) ||
-            HasLooseDatFiles(candidate) || HasLooseRigs(candidate) || HasLooseUiSettings(candidate))
+            HasLooseDatFiles(candidate) || HasLooseRigs(candidate) ||
+            HasLooseUiSettings(candidate) || HasLooseShaderNodes(candidate))
         {
             return candidate;
         }
@@ -771,11 +860,17 @@ public static class LeceCacheBridge
         if (HasLooseDatFiles(Path.Combine(stockDir, "Data")) || HasLooseDatFiles(stockDir)) return "loose";
         if (File.Exists(Path.Combine(stockDir, "Content.ggpk"))) return "ggpk";
         if (File.Exists(Path.Combine(stockDir, "Bundles2", "_.index.bin"))) return "bundles2";
-        return (HasLooseRigs(stockDir) || HasLooseUiSettings(stockDir)) ? "loose" : "none";
+        return (HasLooseRigs(stockDir) || HasLooseUiSettings(stockDir) || HasLooseShaderNodes(stockDir))
+            ? "loose"
+            : "none";
     }
 
     internal static bool HasLooseRigs(string dir) => Directory.Exists(Path.Combine(dir, "Art", "Models", "Characters")) ||
         Directory.Exists(Path.Combine(dir, "art", "models", "characters"));
+
+    internal static bool HasLooseShaderNodes(string dir) =>
+        Directory.Exists(Path.Combine(dir, "Shaders", "Renderer", "Nodes")) ||
+        Directory.Exists(Path.Combine(dir, "shaders", "renderer", "nodes"));
 
     private static bool HasLooseUiSettings(string dir) =>
         File.Exists(Path.Combine(dir, "Metadata", "UI", "UISettings.xml")) ||
@@ -883,6 +978,7 @@ public static class LeceCacheBridge
                 var spriteList = new List<ModSpriteSheetPatch>();
                 var textList = new List<TextAssetPatchDocument>();
                 var uiFontList = new List<UiFontSettingsEntry>();
+                var shaderNodeList = new List<ShaderNodeSnippet>();
                 var files = new List<string> { manifestPath };
 
                 foreach (string rel in manifest.NativeClient.DatPatches)
@@ -922,6 +1018,28 @@ public static class LeceCacheBridge
                         font.Size, font.Style, font.Bold, font.Italic, font.TypefaceId));
                 }
 
+                var declaredShaderNodes = manifest.NativeClient.ShaderNodes
+                    ?? new Dictionary<string, IReadOnlyList<string>>();
+                foreach (var (targetPath, snippetPaths) in declaredShaderNodes)
+                {
+                    if (!ShaderNodeMerger.IsValidTargetNodePath(targetPath))
+                    {
+                        throw new InvalidDataException(
+                            $"Enabled mod '{manifest.Id}' declares invalid shaderNodes target '{targetPath}'.");
+                    }
+
+                    string normalizedTarget = ShaderNodeMerger.NormalizeTargetPath(targetPath);
+                    foreach (string rel in snippetPaths ?? [])
+                    {
+                        string full = ResolveModFile(modDir, rel, manifest.NativeClient.PayloadDir)
+                            ?? throw new FileNotFoundException(
+                                $"Enabled mod '{manifest.Id}' declares missing shaderNodes snippet '{rel}'.");
+                        string content = ClientTextEncoding.DecodeText(File.ReadAllBytes(full));
+                        shaderNodeList.Add(new ShaderNodeSnippet(manifest.Id, normalizedTarget, rel, content));
+                        files.Add(full);
+                    }
+                }
+
                 string payloadDir = DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient);
                 string installed = Path.Combine(modDir, "files");
                 string animPayload = Directory.Exists(installed) ? installed : Path.Combine(modDir, payloadDir);
@@ -930,7 +1048,13 @@ public static class LeceCacheBridge
                 // Keep first discovered folder on duplicate IDs to match ClientModLoader precedence.
                 discovered.TryAdd(manifest.Id, new DiscoveredClientMod(
                     manifest.Id, modDir, manifest, manifest.Depends, datDocs,
-                    manifest.NativeClient.ActionAliases ?? [], spriteList, textList, uiFontList, animations, files));
+                    manifest.NativeClient.ActionAliases ?? [],
+                    spriteList,
+                    textList,
+                    uiFontList,
+                    animations,
+                    shaderNodeList,
+                    files));
             }
             catch (Exception ex) when (onModError is not null && ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
             {
@@ -1118,18 +1242,26 @@ public static class LeceCacheBridge
             if (DualModPackageValidator.IsSafeRelativeVirtualPath(norm))
                 looseAssets.Add(norm);
         }
+        foreach (var shaderNode in mods.SelectMany(m => m.ShaderNodes))
+        {
+            if (ShaderNodeMerger.IsValidTargetNodePath(shaderNode.TargetPath))
+                looseAssets.Add(ShaderNodeMerger.NormalizeTargetPath(shaderNode.TargetPath));
+        }
         var rigs = mods.SelectMany(m => m.Animations).SelectMany(a => a.Document.Rigs.Keys)
             .SelectMany(CharacterRigCatalog.Expand).Distinct().OrderBy(r => r.AoPath, StringComparer.Ordinal).ToArray();
-        if (rigs.Length > 0)
+        using var looseSource = rigs.Length > 0 || looseAssets.Count > 0
+            ? new DirectoryDat64Source(assetRoot)
+            : null;
+        if (rigs.Length > 0 && looseSource is not null)
         {
-            using var rigSource = new DirectoryDat64Source(assetRoot);
             foreach (var rig in rigs)
             {
                 foreach (string rigPath in new[] { rig.AstPath, rig.AmdPath, rig.ActPath, rig.ControllerPath })
                 {
-                    if (rigSource.FindLooseAsset(rigPath) is { } file)
+                    if (looseSource.FindLooseAsset(rigPath) is { } file)
                     {
-                        FeedFileIdentity(feed, $"stock-rig:{rigPath.ToLowerInvariant()}", file, fullHashMaxBytes: 4 * 1024 * 1024);
+                        FeedFileIdentity(
+                            feed, $"stock-rig:{rigPath.ToLowerInvariant()}", file, fullHashMaxBytes: 4 * 1024 * 1024);
                     }
                 }
             }
@@ -1138,11 +1270,17 @@ public static class LeceCacheBridge
         foreach (string virtualPath in looseAssets)
         {
             string exact = Path.Combine(assetRoot, virtualPath.Replace('/', Path.DirectorySeparatorChar));
-            string lower = Path.Combine(assetRoot, virtualPath.ToLowerInvariant().Replace('/', Path.DirectorySeparatorChar));
-            string? resolved = File.Exists(exact) ? exact : File.Exists(lower) ? lower : null;
+            string lower = Path.Combine(
+                assetRoot, virtualPath.ToLowerInvariant().Replace('/', Path.DirectorySeparatorChar));
+            string? resolved = File.Exists(exact)
+                ? exact
+                : File.Exists(lower)
+                    ? lower
+                    : looseSource?.FindLooseAsset(virtualPath);
             if (resolved is not null)
             {
-                FeedFileIdentity(feed, $"stock-asset:{virtualPath.ToLowerInvariant()}", resolved, fullHashMaxBytes: 4 * 1024 * 1024);
+                FeedFileIdentity(
+                    feed, $"stock-asset:{virtualPath.ToLowerInvariant()}", resolved, fullHashMaxBytes: 4 * 1024 * 1024);
             }
         }
     }

@@ -165,6 +165,15 @@ public sealed record NativeClientManifest
     [JsonPropertyName("animationPatches")]
     public IReadOnlyList<string> AnimationPatches { get; init; } = [];
 
+    /// <summary>
+    /// Composable shader-node patches mapping a target stock <c>.ffx</c> file under
+    /// <c>shaders/renderer/nodes/*.ffx</c> (case-insensitive normalized) to payload-relative
+    /// <c>.ffx</c> snippet files appended into <c>Client/Mods/.merged-cache/</c> by <c>ShaderNodeMerger</c>.
+    /// </summary>
+    [JsonPropertyName("shaderNodes")]
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> ShaderNodes { get; init; } =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+
     [JsonPropertyName("rawAccess")]
     public bool RawAccess { get; init; }
 

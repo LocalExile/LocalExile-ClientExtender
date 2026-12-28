@@ -243,7 +243,7 @@ public sealed record TextAssetPatchResult(
 
 /// <summary>
 /// Structural anchor-based text patcher for Path of Exile 3.29 <c>.ui</c>, <c>.ot</c>, and <c>.ao</c> assets.
-/// Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance.
+/// Enforces exact 16 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance.
 /// </summary>
 public static class TextAssetPatcher
 {
@@ -251,7 +251,8 @@ public static class TextAssetPatcher
 
     private static readonly HashSet<string> BomExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".ui", ".ot", ".otc", ".it", ".itc", ".ao", ".aoc", ".act", ".epk", ".ddt", ".pet", ".trl", ".txt", ".xml",
+        ".ui", ".ot", ".otc", ".it", ".itc", ".ao", ".aoc", ".act",
+        ".epk", ".ddt", ".pet", ".trl", ".ffx", ".fxgraph", ".txt", ".xml",
     };
 
     private static readonly HashSet<string> NoBomExtensions = new(StringComparer.OrdinalIgnoreCase)

@@ -70,7 +70,8 @@ public static class ModBundlePacker
 
     private static readonly HashSet<string> ClientTextBomExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".ui", ".ot", ".otc", ".ao", ".aoc", ".it", ".itc", ".act", ".epk", ".ddt", ".pet", ".trl", ".txt", ".xml"
+        ".ui", ".ot", ".otc", ".ao", ".aoc", ".it", ".itc", ".act", ".epk", ".ddt", ".pet", ".trl",
+        ".txt", ".xml", ".ffx", ".fxgraph"
     };
 
     private static readonly HashSet<string> ClientTextNoBomExtensions = new(StringComparer.OrdinalIgnoreCase)

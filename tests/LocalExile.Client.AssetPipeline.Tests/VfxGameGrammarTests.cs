@@ -11,7 +11,9 @@ public sealed class VfxGameGrammarTests
     private static byte[] Utf16(string text) => [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(text)];
 
     private const string Emitter = "{\r\n\tPointEmitter\r\n\t\"Art/Particles/spark.mat\"\r\n\tlifetime 1.5\r\n}\r\n";
-    private const string GpuJson = "{\n  \"gpu_emitters\": [\n    { \"name\": \"a\" },\n  ]\n}";
+    private const string GpuJson =
+        "{\n  \"gpu_emitters\": [\n    { \"name\": \"a\", \"update_material\": \"Art/Particles/update.mat\", " +
+        "\"render_passes\": [ { \"render_material\": \"Art/Particles/render.mat\" } ] },\n  ]\n}";
 
     [Fact]
     public void PetWithVersionLineIsValidAndKeepsTheVersion()
@@ -140,7 +142,7 @@ public sealed class VfxGameGrammarTests
     [Fact]
     public void PetInBareLfWithCommentsANestedBlockAndBracesInJsonStringsRoundTrips()
     {
-        const string json = "{\n  \"gpu_emitters\": [ { \"name\": \"x}\\\"y\" } ]\n}";
+        const string json = "{\n  \"gpu_emitters\": [ { \"name\": \"x}\\\"y\", \"update_material\": \"a/u.mat\" } ]\n}";
         string text = "// header comment\nversion 3\n1\n// before the block\n{\n\tPointEmitter\n\t\"a/b.mat\"\n\t{\n\tcurve 1\n\t}\n}\n" + json + "\n";
 
         PetDocument doc = VfxAssetParser.ParsePet(Utf16(text));

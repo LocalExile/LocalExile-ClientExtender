@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `208`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `236`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -204,7 +204,7 @@
 | [`TextPatchOperation`](#textpatchoperation) | `record` | `LocalExile.Client.AssetPipeline.Text` | A single anchor-based structural mutation operation targeting a PoE text asset (`.ui`, `.ot`, `.ao`, etc.). |
 | [`TextAssetPatchDocument`](#textassetpatchdocument) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative `.textpatch.json` document describing anchor-based structural patches for a stock PoE text asset. |
 | [`TextAssetPatchResult`](#textassetpatchresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Output of applying one or more `TextAssetPatchDocument` patches to a PoE text asset. |
-| [`TextAssetPatcher`](#textassetpatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance. |
+| [`TextAssetPatcher`](#textassetpatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 16 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance. |
 | [`UiFontSettingsEntry`](#uifontsettingsentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | One declarative UI font contribution merged into `Metadata/UI/UISettings.xml`: an `<InstalledFont id="..." typeface="..." value="..."/>` binding and a named `<Font id="..." typeface="..." size="..."/>` referenced as `Fonts.<id>`. |
 | [`UiFontSettingsMergeResult`](#uifontsettingsmergeresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Deterministic result of merging mod UI font declarations into stock `Metadata/UI/UISettings.xml`. |
 | [`UiFontSettingsPatcher`](#uifontsettingspatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Multi-mod declarative UI font merger for Path of Exile 3.29's `Metadata/UI/UISettings.xml`. Preserves the stock XML document, inserts deterministic `<InstalledFont/>` and `<Font/>` entries inside the root `<Props id="PathOfExile">` element, and always emits UTF-16LE with BOM (`0xFF 0xFE`) + CRLF line endings. |
@@ -212,8 +212,36 @@
 | [`UiSpriteBuildResult`](#uispritebuildresult) | `record` | `LocalExile.Client.AssetPipeline.UI` | Result of converting one UI image into a PoE 3.29 `.dds` + `.dds.header` pair and sprite entry. |
 | [`UiBorderBuildResult`](#uiborderbuildresult) | `record` | `LocalExile.Client.AssetPipeline.UI` | Result of building an eight-sprite 9-slice border atlas for PoE 3.29 UI `border = normal, ...;`. |
 | [`UiSpriteBuilder`](#uispritebuilder) | `class` | `LocalExile.Client.AssetPipeline.UI` | Pure-C# builder for Path of Exile 3.29 UI sprite textures and `nativeClient.spritePatches` entries. Converts PNG/BMP/TGA/DDS input (through `DecodeFile`) into the DX10 `.dds` + `.dds.header` pair PoE streams, and emits JSON/`.ui` border snippets for mod manifests. |
+| [`FxGraphParameter`](#fxgraphparameter) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Typed parameter entry inside an `.fxgraph` node. |
+| [`FxGraphNode`](#fxgraphnode) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Typed node entry inside an `.fxgraph` document. |
+| [`FxGraphEndpoint`](#fxgraphendpoint) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Typed source or destination socket endpoint inside an `.fxgraph` link. |
+| [`FxGraphLink`](#fxgraphlink) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Typed connection between two `.fxgraph` node endpoints. |
+| [`FxGraphDocument`](#fxgraphdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Typed representation of a Path of Exile 3.29 `.fxgraph` shader graph. |
+| [`FxGraphValidationOptions`](#fxgraphvalidationoptions) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Validation options for `Validate` and `ValidateDocument`. |
+| [`FxGraphValidationResult`](#fxgraphvalidationresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Validation result for a Path of Exile 3.29 `.fxgraph` asset. |
+| [`FxGraphParser`](#fxgraphparser) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Typed parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29 `.fxgraph` shader graphs. Preserves unknown fields for lossless round-tripping of stock and mod-authored graphs. |
+| [`NeutralCurvePoint`](#neutralcurvepoint) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Keyframe in a neutral emitter rate curve. |
+| [`NeutralFlipbookSpec`](#neutralflipbookspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Optional flipbook motion-vector settings exported from an external DCC/engine (e.g. Unreal Niagara). |
+| [`NeutralForcesSpec`](#neutralforcesspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Optional force settings exported from a neutral particle description. |
+| [`NeutralEmitterSpec`](#neutralemitterspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Neutral description of one GPU particle emitter. |
+| [`NeutralTrailSpec`](#neutraltrailspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Neutral description of one ribbon/trail effect converted to a PoE `.trl` file. |
+| [`NeutralGraphSpec`](#neutralgraphspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Neutral description of a shader graph converted to a PoE `.fxgraph` file. |
+| [`NeutralVfxSpec`](#neutralvfxspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, and `.trl` assets. |
+| [`NeutralVfxBuildResult`](#neutralvfxbuildresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Generated and validated PoE 3.29 VFX asset bundle produced by `NeutralVfxBuilder`. |
+| [`NeutralVfxBuilder`](#neutralvfxbuilder) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` files. |
+| [`ShaderNodeBlockKind`](#shadernodeblockkind) | `enum` | `LocalExile.Client.AssetPipeline.Vfx` | Top-level block kind inside a Path of Exile 3.29 `.ffx` shader node file. |
+| [`ShaderNodeBlock`](#shadernodeblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | A single parsed `DECLARATIONS` or `FRAGMENT` block from an `.ffx` file. |
+| [`ShaderNodeSnippet`](#shadernodesnippet) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | One mod's `.ffx` snippet contribution targeting a stock `shaders/renderer/nodes/*.ffx` file. |
+| [`ShaderNodeMergeResult`](#shadernodemergeresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Result of merging one or more mod `.ffx` snippets onto a stock node file. |
+| [`ShaderNodeMerger`](#shadernodemerger) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Append-only parser and multi-mod merger for Path of Exile 3.29 `shaders/renderer/nodes/*.ffx` files. Preserves stock `DECLARATIONS` and `FRAGMENT` blocks verbatim, enforces mod-ID namespacing on every added `FRAGMENT` name, rejects duplicate names across stock and all mods, and emits UTF-16LE with BOM (`0xFF 0xFE`) + CRLF line endings. |
 | [`VfxValidationResult`](#vfxvalidationresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Validation report for a Path of Exile 3.29 VFX asset (`.pet`, `.epk`, or `.trl`). |
 | [`PetEmitterBlock`](#petemitterblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one emitter block inside a Path of Exile 3.29 `.pet` particle system file. |
+| [`GpuCurvePoint`](#gpucurvepoint) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a single keyframe inside a GPU emitter curve (such as `particles_per_second`). |
+| [`GpuCurve`](#gpucurve) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a typed curve with variance inside a `gpu_emitters` entry. |
+| [`GpuEmitterInterval`](#gpuemitterinterval) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents the active/pause/start timing interval of a `gpu_emitters` entry. |
+| [`GpuRenderPass`](#gpurenderpass) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a render pass inside a `gpu_emitters` entry. |
+| [`GpuEmitterDefinition`](#gpuemitterdefinition) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Typed representation of one entry inside a `.pet` v4/v5 `gpu_emitters` JSON array. |
+| [`GpuEmittersDocument`](#gpuemittersdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Typed representation of a `.pet` v4/v5 trailing `{"gpu_emitters": [...]}` JSON block. |
 | [`PetDocument`](#petdocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a parsed Path of Exile 3.29 `.pet` particle system definition: an optional `version N` line (`Version`, 0 when the file has none), the emitter count line, the emitter blocks, and an optional trailing JSON block (`{"gpu_emitters": [...]}`) kept in `GpuJson`. |
 | [`EpkRenderPass`](#epkrenderpass) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents a single render pass inside a Path of Exile 3.29 `.epk` effect pack JSON payload. |
 | [`EpkStatement`](#epkstatement) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Represents one statement line of a Path of Exile 3.29 `.epk` effect pack, such as `AttachedObject "<root>" "Metadata/.../x.ao"` or `ParticleEffect "grp_*" "Metadata/.../x.pet"`. `Arguments` is the rest of the line as written (quotes kept). A statement continued on following lines (lines that start with a quote) is read as one statement and written back on one line. |
@@ -5277,7 +5305,7 @@ public sealed record TextAssetPatchResult(string VirtualPath, byte[] EncodedByte
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Text` · **Source:** `LocalExile.Client.AssetPipeline/Text/TextAssetPatcher.cs`
 
-Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance.
+Structural anchor-based text patcher for Path of Exile 3.29 `.ui`, `.ot`, and `.ao` assets. Enforces exact 16 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance.
 
 ```csharp
 public static class TextAssetPatcher
@@ -5481,6 +5509,522 @@ public static class UiSpriteBuilder
 
 ## Namespace `LocalExile.Client.AssetPipeline.Vfx`
 
+### `FxGraphParameter`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/FxGraphParser.cs`
+
+Typed parameter entry inside an `.fxgraph` node.
+
+```csharp
+public sealed record FxGraphParameter(JsonElement Value, JsonElement? Layout = null, IReadOnlyDictionary<string, JsonElement>? ExtraFields = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `JsonElement Value` | — |
+| `JsonElement? Layout = null` | — |
+| `IReadOnlyDictionary<string, JsonElement>? ExtraFields = null` | — |
+
+---
+
+### `FxGraphNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/FxGraphParser.cs`
+
+Typed node entry inside an `.fxgraph` document.
+
+```csharp
+public sealed record FxGraphNode(string Type, int Index = 0, string? Stage = null, IReadOnlyList<double>? UiPosition = null, IReadOnlyList<FxGraphParameter>? Parameters = null, IReadOnlyDictionary<string, JsonElement>? ExtraFields = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Type` | — |
+| `int Index = 0` | — |
+| `string? Stage = null` | — |
+| `IReadOnlyList<double>? UiPosition = null` | — |
+| `IReadOnlyList<FxGraphParameter>? Parameters = null` | — |
+| `IReadOnlyDictionary<string, JsonElement>? ExtraFields = null` | — |
+
+---
+
+### `FxGraphEndpoint`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/FxGraphParser.cs`
+
+Typed source or destination socket endpoint inside an `.fxgraph` link.
+
+```csharp
+public sealed record FxGraphEndpoint(string Type, int Index = 0, string? Stage = null, string? Variable = null, string? Swizzle = null, int? Socket = null, IReadOnlyDictionary<string, JsonElement>? ExtraFields = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Type` | — |
+| `int Index = 0` | — |
+| `string? Stage = null` | — |
+| `string? Variable = null` | — |
+| `string? Swizzle = null` | — |
+| `int? Socket = null` | — |
+| `IReadOnlyDictionary<string, JsonElement>? ExtraFields = null` | — |
+
+---
+
+### `FxGraphLink`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/FxGraphParser.cs`
+
+Typed connection between two `.fxgraph` node endpoints.
+
+```csharp
+public sealed record FxGraphLink(FxGraphEndpoint Src, FxGraphEndpoint Dst, IReadOnlyDictionary<string, JsonElement>? ExtraFields = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `FxGraphEndpoint Src` | — |
+| `FxGraphEndpoint Dst` | — |
+| `IReadOnlyDictionary<string, JsonElement>? ExtraFields = null` | — |
+
+---
+
+### `FxGraphDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/FxGraphParser.cs`
+
+Typed representation of a Path of Exile 3.29 `.fxgraph` shader graph.
+
+```csharp
+public sealed record FxGraphDocument(int Version, IReadOnlyList<string> ShaderGroup, IReadOnlyList<FxGraphNode> Nodes, IReadOnlyList<FxGraphLink> Links, IReadOnlyDictionary<string, JsonElement>? CustomParameters = null, IReadOnlyDictionary<string, JsonElement>? ExtraRootFields = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Version` | — |
+| `IReadOnlyList<string> ShaderGroup` | — |
+| `IReadOnlyList<FxGraphNode> Nodes` | — |
+| `IReadOnlyList<FxGraphLink> Links` | — |
+| `IReadOnlyDictionary<string, JsonElement>? CustomParameters = null` | — |
+| `IReadOnlyDictionary<string, JsonElement>? ExtraRootFields = null` | — |
+
+---
+
+### `FxGraphValidationOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/FxGraphParser.cs`
+
+Validation options for `Validate` and `ValidateDocument`.
+
+```csharp
+public sealed record FxGraphValidationOptions(IReadOnlySet<string>? KnownNodeTypes = null, Func<string, bool>? MaterialExists = null, Func<string, bool>? TextureExists = null, bool RequireStrictEncoding = true)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlySet<string>? KnownNodeTypes = null` | — |
+| `Func<string, bool>? MaterialExists = null` | — |
+| `Func<string, bool>? TextureExists = null` | — |
+| `bool RequireStrictEncoding = true` | — |
+
+---
+
+### `FxGraphValidationResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/FxGraphParser.cs`
+
+Validation result for a Path of Exile 3.29 `.fxgraph` asset.
+
+```csharp
+public sealed record FxGraphValidationResult(bool IsValid, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, IReadOnlyList<string> ReferencedMaterials, IReadOnlyList<string> ReferencedTextures, IReadOnlyList<string> UsedNodeTypes)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `bool IsValid` | — |
+| `IReadOnlyList<string> Errors` | — |
+| `IReadOnlyList<string> Warnings` | — |
+| `IReadOnlyList<string> ReferencedMaterials` | — |
+| `IReadOnlyList<string> ReferencedTextures` | — |
+| `IReadOnlyList<string> UsedNodeTypes` | — |
+
+---
+
+### `FxGraphParser`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/FxGraphParser.cs`
+
+Typed parser, validator, and UTF-16LE BOM+CRLF writer for Path of Exile 3.29 `.fxgraph` shader graphs. Preserves unknown fields for lossless round-tripping of stock and mod-authored graphs.
+
+```csharp
+public static class FxGraphParser
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static readonly IReadOnlySet<string> BuiltInIntrinsicNodeTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Built-in graph intrinsic node types that exist in PoE's graph runtime outside `shaders/renderer/nodes/*.ffx` `FRAGMENT` definitions. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static FxGraphDocument Parse(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.fxgraph` asset from raw bytes. |
+| `public static FxGraphDocument ParseText(string json)` | Parses a `.fxgraph` JSON document from decoded text. |
+| `public static byte[] Write(FxGraphDocument doc)` | Serializes a `FxGraphDocument` as UTF-16LE with BOM + CRLF bytes. |
+| `public static FxGraphValidationResult Validate(ReadOnlySpan<byte> bytes, FxGraphValidationOptions? options = null)` | Validates raw `.fxgraph` bytes. |
+| `public static FxGraphValidationResult ValidateDocument(FxGraphDocument doc, FxGraphValidationOptions? options = null)` | Validates a parsed `FxGraphDocument`: version, shader groups, node types (when `KnownNodeTypes` is supplied), broken links (missing node IDs or negative socket indices), and referenced `.mat` / `.dds` / `.png` paths. |
+
+---
+
+### `NeutralCurvePoint`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Keyframe in a neutral emitter rate curve.
+
+```csharp
+public sealed record NeutralCurvePoint([property: JsonPropertyName("time")] double Time, [property: JsonPropertyName("value")] double Value, [property: JsonPropertyName("mode")] string Mode = "Linear")
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `[property: JsonPropertyName("time")] double Time` | — |
+| `[property: JsonPropertyName("value")] double Value` | — |
+| `[property: JsonPropertyName("mode")] string Mode = "Linear"` | — |
+
+---
+
+### `NeutralFlipbookSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Optional flipbook motion-vector settings exported from an external DCC/engine (e.g. Unreal Niagara).
+
+```csharp
+public sealed record NeutralFlipbookSpec([property: JsonPropertyName("texturePath")] string TexturePath, [property: JsonPropertyName("rows")] int Rows = 4, [property: JsonPropertyName("columns")] int Columns = 4, [property: JsonPropertyName("motionVectors")] bool MotionVectors = false, [property: JsonPropertyName("motionVectorTexturePath")] string? MotionVectorTexturePath = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `[property: JsonPropertyName("texturePath")] string TexturePath` | — |
+| `[property: JsonPropertyName("rows")] int Rows = 4` | — |
+| `[property: JsonPropertyName("columns")] int Columns = 4` | — |
+| `[property: JsonPropertyName("motionVectors")] bool MotionVectors = false` | — |
+| `[property: JsonPropertyName("motionVectorTexturePath")] string? MotionVectorTexturePath = null` | — |
+
+---
+
+### `NeutralForcesSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Optional force settings exported from a neutral particle description.
+
+```csharp
+public sealed record NeutralForcesSpec([property: JsonPropertyName("gravity")] double Gravity = 0.0, [property: JsonPropertyName("drag")] double Drag = 0.0, [property: JsonPropertyName("curlNoiseStrength")] double CurlNoiseStrength = 0.0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `[property: JsonPropertyName("gravity")] double Gravity = 0.0` | — |
+| `[property: JsonPropertyName("drag")] double Drag = 0.0` | — |
+| `[property: JsonPropertyName("curlNoiseStrength")] double CurlNoiseStrength = 0.0` | — |
+
+---
+
+### `NeutralEmitterSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Neutral description of one GPU particle emitter.
+
+```csharp
+public sealed record NeutralEmitterSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string Name { get; init; }` | — |
+| `public double EmitterDurationMin { get; init; }` | — |
+| `public double EmitterDurationMax { get; init; }` | — |
+| `public double ParticleDurationMin { get; init; }` | — |
+| `public double ParticleDurationMax { get; init; }` | — |
+| `public bool Continuous { get; init; }` | — |
+| `public double BurstCount { get; init; }` | — |
+| `public double RateVariance { get; init; }` | — |
+| `public IReadOnlyList<NeutralCurvePoint> RateCurve { get; init; }` | — |
+| `public string FaceLock { get; init; }` | — |
+| `public double BoundingSize { get; init; }` | — |
+| `public string? ParticleMesh { get; init; }` | — |
+| `public string? UpdateMaterial { get; init; }` | — |
+| `public string? RenderMaterial { get; init; }` | — |
+| `public NeutralForcesSpec? Forces { get; init; }` | — |
+| `public NeutralFlipbookSpec? Flipbook { get; init; }` | — |
+
+---
+
+### `NeutralTrailSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Neutral description of one ribbon/trail effect converted to a PoE `.trl` file.
+
+```csharp
+public sealed record NeutralTrailSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string Name { get; init; }` | — |
+| `public string? Material { get; init; }` | — |
+| `public double Width { get; init; }` | — |
+| `public double Lifetime { get; init; }` | — |
+| `public int Segments { get; init; }` | — |
+
+---
+
+### `NeutralGraphSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Neutral description of a shader graph converted to a PoE `.fxgraph` file.
+
+```csharp
+public sealed record NeutralGraphSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public IReadOnlyList<string> ShaderGroup { get; init; }` | — |
+| `public IReadOnlyList<double>? TintRgb { get; init; }` | — |
+| `public string? CustomNodeType { get; init; }` | — |
+| `public IReadOnlyDictionary<string, double[]>? CustomParameters { get; init; }` | — |
+
+---
+
+### `NeutralVfxSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, and `.trl` assets.
+
+```csharp
+public sealed record NeutralVfxSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static readonly JsonSerializerOptions JsonOptions = new ()` | — |
+| `public required string Name { get; init; }` | — |
+| `public required string NamespaceRoot { get; init; }` | — |
+| `public int PetVersion { get; init; }` | — |
+| `public IReadOnlyList<NeutralEmitterSpec> Emitters { get; init; }` | — |
+| `public IReadOnlyList<NeutralTrailSpec> Trails { get; init; }` | — |
+| `public NeutralGraphSpec? Graph { get; init; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static NeutralVfxSpec Parse(string json)` | — |
+| `public string ToJson()` | — |
+
+---
+
+### `NeutralVfxBuildResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Generated and validated PoE 3.29 VFX asset bundle produced by `NeutralVfxBuilder`.
+
+```csharp
+public sealed record NeutralVfxBuildResult(IReadOnlyDictionary<string, byte[]> Files, string PetVirtualPath, string? GraphVirtualPath, string? TrailVirtualPath, VfxValidationResult PetValidation, FxGraphValidationResult? GraphValidation, VfxValidationResult? TrailValidation)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyDictionary<string, byte[]> Files` | — |
+| `string PetVirtualPath` | — |
+| `string? GraphVirtualPath` | — |
+| `string? TrailVirtualPath` | — |
+| `VfxValidationResult PetValidation` | — |
+| `FxGraphValidationResult? GraphValidation` | — |
+| `VfxValidationResult? TrailValidation` | — |
+
+---
+
+### `NeutralVfxBuilder`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
+
+Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` files.
+
+```csharp
+public static class NeutralVfxBuilder
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string DefaultStockUpdateMaterial = "Metadata/Effects/Environment/hideout/BeaconOfSalvation/mat/HangingqwBrazier/flame_01b_U.mat"` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static NeutralVfxBuildResult Build(NeutralVfxSpec spec, IReadOnlySet<string>? knownNodeTypes = null)` | — |
+| `public static void WriteToDirectory(NeutralVfxBuildResult result, string outputRootDirectory)` | Writes all generated assets from `result` into `outputRootDirectory`. |
+
+---
+
+### `ShaderNodeBlockKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/ShaderNodeMerger.cs`
+
+Top-level block kind inside a Path of Exile 3.29 `.ffx` shader node file.
+
+```csharp
+public enum ShaderNodeBlockKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Declarations = 0` | — |
+| `Fragment = 1` | — |
+
+---
+
+### `ShaderNodeBlock`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/ShaderNodeMerger.cs`
+
+A single parsed `DECLARATIONS` or `FRAGMENT` block from an `.ffx` file.
+
+```csharp
+public sealed record ShaderNodeBlock(ShaderNodeBlockKind Kind, string Name, string RawText, int StartLine)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ShaderNodeBlockKind Kind` | — |
+| `string Name` | — |
+| `string RawText` | — |
+| `int StartLine` | — |
+
+---
+
+### `ShaderNodeSnippet`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/ShaderNodeMerger.cs`
+
+One mod's `.ffx` snippet contribution targeting a stock `shaders/renderer/nodes/*.ffx` file.
+
+```csharp
+public sealed record ShaderNodeSnippet(string ModId, string TargetPath, string SourcePath, string Content)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ModId` | — |
+| `string TargetPath` | — |
+| `string SourcePath` | — |
+| `string Content` | — |
+
+---
+
+### `ShaderNodeMergeResult`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/ShaderNodeMerger.cs`
+
+Result of merging one or more mod `.ffx` snippets onto a stock node file.
+
+```csharp
+public sealed record ShaderNodeMergeResult(string TargetPath, byte[] EncodedBytes, IReadOnlyList<string> StockFragments, IReadOnlyList<string> AddedFragments, IReadOnlyList<string> AddedDeclarations, string Sha256)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string TargetPath` | — |
+| `byte[] EncodedBytes` | — |
+| `IReadOnlyList<string> StockFragments` | — |
+| `IReadOnlyList<string> AddedFragments` | — |
+| `IReadOnlyList<string> AddedDeclarations` | — |
+| `string Sha256` | — |
+
+---
+
+### `ShaderNodeMerger`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/ShaderNodeMerger.cs`
+
+Append-only parser and multi-mod merger for Path of Exile 3.29 `shaders/renderer/nodes/*.ffx` files. Preserves stock `DECLARATIONS` and `FRAGMENT` blocks verbatim, enforces mod-ID namespacing on every added `FRAGMENT` name, rejects duplicate names across stock and all mods, and emits UTF-16LE with BOM (`0xFF 0xFE`) + CRLF line endings.
+
+```csharp
+public static partial class ShaderNodeMerger
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string NodesDirectoryPrefix = "shaders/renderer/nodes/"` | Normalized virtual directory prefix for stock shader node files. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string NormalizeTargetPath(string virtualPath)` | Normalizes a virtual path to lowercase forward-slash relative form with no leading slash. |
+| `public static bool IsValidTargetNodePath(string? virtualPath)` | Returns `true` when `virtualPath` is a safe relative path under `shaders/renderer/nodes/` ending with `.ffx`. |
+| `public static bool TryNormalizeModIdPrefix(string? modId, out string prefix)` | Attempts to convert a mod ID (such as `my-boss-mod`) into a valid HLSL identifier prefix (`my_boss_mod`) for `FRAGMENT` namespacing. |
+| `public static string NormalizeModIdPrefix(string modId)` | Converts a mod ID (such as `my-boss-mod`) into a valid HLSL identifier prefix (`my_boss_mod`) for `FRAGMENT` namespacing. |
+| `public static bool HasModIdPrefix(string fragmentName, string modId)` | Returns `true` when `fragmentName` begins with `<NormalizedModId>_` (case-insensitive). |
+| `public static IReadOnlyList<ShaderNodeBlock> ParseBlocks(string text, string sourceName = "<memory>", bool strictBlocksOnly = false)` | Parses all top-level `DECLARATIONS` and `FRAGMENT` blocks from an `.ffx` file or snippet. When `strictBlocksOnly` is `true`, any non-blank/non-comment text outside a block (such as modification or deletion directives) throws `InvalidDataException`. |
+| `public static IReadOnlySet<string> ExtractFragmentNames(string ffxText)` | Extracts all `FRAGMENT` block names declared in `ffxText`. |
+| `public static IReadOnlySet<string> LoadStockFragmentNames(string stockNodesDirectory)` | Scans all `*.ffx` files under `stockNodesDirectory` and returns every stock `FRAGMENT` name found (used by `FxGraphParser` for validating node types). |
+| `public static ShaderNodeMergeResult Merge(string targetPath, ReadOnlySpan<byte> stockFfxBytes, IReadOnlyList<ShaderNodeSnippet> snippets, string? outputMergedCacheDir = null)` | Merges one or more mod `.ffx` snippets onto stock `.ffx` bytes in append-only mode. Rejects duplicate `FRAGMENT` or `DECLARATIONS` names across stock and all mods, forbids modifying or removing stock nodes, enforces `<NormalizedModId>_` prefix on every added `FRAGMENT`, and emits UTF-16LE with BOM + CRLF line endings. |
+
+---
+
 ### `VfxValidationResult`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
@@ -5505,7 +6049,7 @@ public sealed record VfxValidationResult(bool IsValid, string Format, IReadOnlyL
 
 | Property | Summary |
 |---|---|
-| `public IReadOnlyList<string> ReferencedFiles { get; init; }` | Quoted file paths referenced by `.epk` statements (`.ao`, `.pet`, `.trl`, ...); empty for `.pet` and `.trl`. |
+| `public IReadOnlyList<string> ReferencedFiles { get; init; }` | Quoted file paths referenced by `.epk` statements (`.ao`, `.pet`, `.trl`, ...) and `particle_mesh` paths referenced by `.pet` `gpu_emitters`; empty for `.trl`. |
 
 ---
 
@@ -5526,6 +6070,149 @@ public sealed record PetEmitterBlock(string EmitterType, string MaterialPath, IR
 | `string EmitterType` | — |
 | `string MaterialPath` | — |
 | `IReadOnlyList<KeyValuePair<string, string>> Properties` | — |
+
+---
+
+### `GpuCurvePoint`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents a single keyframe inside a GPU emitter curve (such as `particles_per_second`).
+
+```csharp
+public sealed record GpuCurvePoint(double Time, double Value, string Mode = "Linear")
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `double Time` | — |
+| `double Value` | — |
+| `string Mode = "Linear"` | — |
+
+---
+
+### `GpuCurve`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents a typed curve with variance inside a `gpu_emitters` entry.
+
+```csharp
+public sealed record GpuCurve(double Variance, IReadOnlyList<GpuCurvePoint> Points)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `double Variance` | — |
+| `IReadOnlyList<GpuCurvePoint> Points` | — |
+
+---
+
+### `GpuEmitterInterval`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents the active/pause/start timing interval of a `gpu_emitters` entry.
+
+```csharp
+public sealed record GpuEmitterInterval(double MinActive, double MaxActive, double MinPause = 0.0, double MaxPause = 0.0, double MinStart = 0.0, double MaxStart = 0.0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `double MinActive` | — |
+| `double MaxActive` | — |
+| `double MinPause = 0.0` | — |
+| `double MaxPause = 0.0` | — |
+| `double MinStart = 0.0` | — |
+| `double MaxStart = 0.0` | — |
+
+---
+
+### `GpuRenderPass`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Represents a render pass inside a `gpu_emitters` entry.
+
+```csharp
+public sealed record GpuRenderPass(string RenderMaterial, string FaceLock = "Camera_Fixed", bool OverwriteMesh = false, bool Optional = false, bool VertexGroups = false, IReadOnlyDictionary<string, JsonElement>? ExtraFields = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string RenderMaterial` | — |
+| `string FaceLock = "Camera_Fixed"` | — |
+| `bool OverwriteMesh = false` | — |
+| `bool Optional = false` | — |
+| `bool VertexGroups = false` | — |
+| `IReadOnlyDictionary<string, JsonElement>? ExtraFields = null` | — |
+
+---
+
+### `GpuEmitterDefinition`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Typed representation of one entry inside a `.pet` v4/v5 `gpu_emitters` JSON array.
+
+```csharp
+public sealed record GpuEmitterDefinition(string UpdateMaterial, IReadOnlyList<GpuRenderPass> RenderPasses)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string UpdateMaterial` | — |
+| `IReadOnlyList<GpuRenderPass> RenderPasses` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public double EmitterDurationMin { get; init; }` | — |
+| `public double EmitterDurationMax { get; init; }` | — |
+| `public double ParticleDurationMin { get; init; }` | — |
+| `public double ParticleDurationMax { get; init; }` | — |
+| `public string CountType { get; init; }` | — |
+| `public bool IsContinuous { get; init; }` | — |
+| `public double EmitBurst { get; init; }` | — |
+| `public int GroupSize { get; init; }` | — |
+| `public double BoundingSize { get; init; }` | — |
+| `public string ParticleMesh { get; init; }` | — |
+| `public GpuEmitterInterval? Interval { get; init; }` | — |
+| `public GpuCurve? ParticlesPerSecond { get; init; }` | — |
+| `public int? ParticlesCountMin { get; init; }` | — |
+| `public int? ParticlesCountMax { get; init; }` | — |
+| `public IReadOnlyDictionary<string, JsonElement>? ExtraFields { get; init; }` | All other JSON fields preserved losslessly during round-trips. |
+
+---
+
+### `GpuEmittersDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/VfxAssetParser.cs`
+
+Typed representation of a `.pet` v4/v5 trailing `{"gpu_emitters": [...]}` JSON block.
+
+```csharp
+public sealed record GpuEmittersDocument(IReadOnlyList<GpuEmitterDefinition> Emitters, IReadOnlyDictionary<string, JsonElement>? ExtraRootFields = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<GpuEmitterDefinition> Emitters` | — |
+| `IReadOnlyDictionary<string, JsonElement>? ExtraRootFields = null` | — |
 
 ---
 
@@ -5551,6 +6238,12 @@ public sealed record PetDocument(int Version, IReadOnlyList<PetEmitterBlock> Emi
 | Property | Summary |
 |---|---|
 | `public string? GpuJson { get; init; }` | The trailing JSON object (`{"gpu_emitters": [...]}`), or `null` when the file has none. The writer checks that it is a JSON object with at least one member. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public GpuEmittersDocument? ParseGpuEmitters()` | Parses `GpuJson` into a typed `GpuEmittersDocument`, or returns `null` when absent. |
 
 ---
 
@@ -5681,6 +6374,8 @@ public static class VfxAssetParser
 | `public static PetDocument ParsePetText(string text)` | Parses a `.pet` particle system document from decoded text. |
 | `public static VfxValidationResult ValidatePet(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.pet` bytes (UTF-16LE BOM, version line, emitter count, blocks, emitter types, material paths). |
 | `public static byte[] WritePet(PetDocument doc)` | Serializes a `PetDocument` as strict PoE 3.29 UTF-16LE BOM + CRLF bytes. |
+| `public static GpuEmittersDocument ParseGpuEmitters(string gpuJson)` | Parses a `{"gpu_emitters": [...]}` JSON block (PoE 3.29 `.pet` v4 and v5) into typed records. |
+| `public static string SerializeGpuEmitters(GpuEmittersDocument document)` | Serializes a typed `GpuEmittersDocument` into PoE 3.29 `gpu_emitters` JSON. |
 | `public static EpkDocument ParseEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Parses a `.epk` effect pack file from raw bytes. |
 | `public static EpkDocument ParseEpkText(string text)` | Parses a `.epk` effect pack document from decoded text: statement lines (keyword, then its arguments; a line starting with a quote continues the previous statement) and an optional `RenderPasses` line followed by a JSON object. |
 | `public static VfxValidationResult ValidateEpk(ReadOnlySpan<byte> bytes, bool requireStrictEncoding = true)` | Validates raw `.epk` bytes (UTF-16LE BOM, statements, RenderPasses JSON, referenced paths). |
