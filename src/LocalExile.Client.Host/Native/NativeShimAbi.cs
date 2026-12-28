@@ -4,12 +4,12 @@ using LocalExile.Client.Sdk.Addresses;
 namespace LocalExile.Client.Host.Native;
 
 /// <summary>
-/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.10.0).
+/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.11.0).
 /// </summary>
 public static class NativeShimConstants
 {
-    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (10 &lt;&lt; 8) | 0</c>.</summary>
-    public const uint AbiVersion = 0x00000A00u;
+    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (11 &lt;&lt; 8) | 0</c>.</summary>
+    public const uint AbiVersion = 0x00000B00u;
 
     /// <summary>Largest decompressed (and compressed) size <c>nm_files_oodle_decompress</c> accepts (<c>NM_OODLE_MAX_DECOMPRESSED_BYTES</c>).</summary>
     public const int OodleMaxDecompressedBytes = 16 * 1024 * 1024;
@@ -1362,7 +1362,32 @@ public unsafe struct NmActorState
     public ushort Reserved0;
     public uint SkillCount;
     public uint DeployedCount;
-    public fixed ulong Reserved1[2];
+    public float AnimationElapsedTime;
+    public float AnimationDuration;
+    public float AnimationPlaybackSpeed;
+    public float AnimationNormalizedProgress;
+}
+
+/// <summary>Matches <c>nm_effect_placement_kind_t</c> (ABI 0.11.0).</summary>
+public enum NmEffectPlacementKind : uint
+{
+    AtEntity = 0u,
+    AtWorldPoint = 1u,
+}
+
+/// <summary>Matches <c>nm_effect_placement_t</c> (40 bytes, zero hidden padding; ABI 0.11.0).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NmEffectPlacement
+{
+    public uint StructSize;
+    public uint Kind;
+    public uint EntityId;
+    public float X;
+    public float Y;
+    public float Z;
+    public float RotationRad;
+    public float Scale;
+    public byte* BoneNameUtf8;
 }
 
 /// <summary>Matches <c>nm_actor_skill_t</c> (112 bytes, zero hidden padding; ABI 0.9.0).</summary>
@@ -1837,6 +1862,16 @@ public unsafe struct NmAbiTable
     public delegate* unmanaged[Cdecl]<byte*, NmAnimationOverride*, ulong*, NmStatus> ActionSetAnimationOverride;
     public delegate* unmanaged[Cdecl]<ulong, NmStatus> ActionClearOverride;
     public delegate* unmanaged[Cdecl]<NmActionDiagnostics*, NmStatus> ActionGetDiagnostics;
+
+    // ABI 0.11.0, slots 233..239.
+    public delegate* unmanaged[Cdecl]<byte*, NmEffectPlacement*, ulong*, NmStatus> WorldPlayEffectEx;
+    public delegate* unmanaged[Cdecl]<ulong, float, float, float, float, float, NmStatus> WorldEffectSetTransform;
+    public delegate* unmanaged[Cdecl]<ulong, byte*, float, float, float, float, NmStatus> WorldEffectSetParam;
+    public delegate* unmanaged[Cdecl]<ulong, byte, NmStatus> WorldEffectStop;
+    public delegate* unmanaged[Cdecl]<byte*, NmStatus> WorldPreloadEffect;
+    public delegate* unmanaged[Cdecl]<
+        delegate* unmanaged[Cdecl]<uint, uint, byte*, void*, void>, void*, NmStatus> SetShaderDiagCallback;
+    public delegate* unmanaged[Cdecl]<uint, byte*, float*, float*, float*, NmStatus> WorldGetBoneWorldPosition;
 }
 
 /// <summary>Matches <c>nm_atlas_widget_desc_t</c> (672 bytes, zero hidden padding).</summary>

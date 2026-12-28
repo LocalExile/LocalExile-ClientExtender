@@ -2591,7 +2591,8 @@ internal sealed class ScopedGameServices : IGameServices
         track(audio);
         Audio = audio;
         Stats = new TrackedStatsService(runtime.Stats, loader, mod.Manifest.Id, track);
-        var world = new TrackedWorldService(runtime.World, loader, mod.Manifest.Id);
+        var world = new TrackedWorldService(
+            runtime.World, runtime.Lifecycle, loader, mod.Manifest.Id);
         track(world);
         World = world;
         var buffs = new TrackedBuffsService(runtime.Buffs, loader, mod.Manifest.Id);
@@ -3551,12 +3552,46 @@ internal sealed class ScopedGameServices : IGameServices
         public void Dispose() => inner.Unload(_owner);
     }
 
-    private sealed class TrackedWorldService(IWorldService inner, ClientModLoader loader, string modId) : IWorldService, IDisposable
+    internal sealed class TrackedWorldService : IWorldService, IDisposable
     {
+        private readonly IWorldService inner;
+        private readonly IGameLifecycle? _lifecycle;
+        private readonly ClientModLoader? loader;
+        private readonly string modId;
         private readonly HashSet<uint> _ownedObjects = [];
+        private readonly HashSet<EffectHandle> _ownedEffects = [];
         private readonly List<(bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)> _lifecycleSubs = [];
         private readonly Lock _gate = new();
+        private readonly Action<string>? _onAreaLeft;
         private bool _disposed;
+
+        public TrackedWorldService(
+            IWorldService inner,
+            IGameLifecycle? lifecycle,
+            ClientModLoader? loader,
+            string modId)
+        {
+            this.inner = inner;
+            _lifecycle = lifecycle;
+            this.loader = loader;
+            this.modId = modId;
+            if (lifecycle is not null)
+            {
+                // Clear only on AreaLeft; AreaEntered can fire after CurrentAreaId updates.
+                _onAreaLeft = _ => ClearOwnedEffects();
+                lifecycle.AreaLeft += _onAreaLeft;
+            }
+        }
+
+        internal int OwnedEffectCount
+        {
+            get { lock (_gate) { return _ownedEffects.Count; } }
+        }
+
+        private void ClearOwnedEffects()
+        {
+            lock (_gate) { _ownedEffects.Clear(); }
+        }
 
         public string CurrentAreaId => inner.CurrentAreaId;
         public IReadOnlyCollection<WorldObjectInfo> Objects => inner.Objects;
@@ -3583,6 +3618,79 @@ internal sealed class ScopedGameServices : IGameServices
         }
 
         public void PlayEffect(uint targetObjectId, string effectPath) => inner.PlayEffect(targetObjectId, effectPath);
+
+        public EffectHandle PlayEffect(string path, EffectPlacement placement)
+        {
+            lock (_gate)
+            {
+                if (_disposed) return EffectHandle.Invalid;
+            }
+
+            EffectHandle handle = inner.PlayEffect(path, placement);
+            if (handle.IsValid)
+            {
+                bool stopImmediately = false;
+                lock (_gate)
+                {
+                    if (_disposed) stopImmediately = true;
+                    else _ownedEffects.Add(handle);
+                }
+
+                if (stopImmediately)
+                {
+                    try { inner.Stop(handle, letParticlesFinish: false); }
+                    catch { }
+                    return EffectHandle.Invalid;
+                }
+            }
+
+            return handle;
+        }
+
+        public bool SetTransform(
+            EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
+        {
+            lock (_gate) { if (_disposed) return false; }
+            return inner.SetTransform(effect, position, rotationRadians, scale);
+        }
+
+        public bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
+        {
+            lock (_gate) { if (_disposed) return false; }
+            return inner.SetParameter(effect, name, x, y, z, w);
+        }
+
+        public void Stop(EffectHandle effect, bool letParticlesFinish = true)
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _ownedEffects.Remove(effect);
+            }
+            inner.Stop(effect, letParticlesFinish);
+        }
+
+        public bool PreloadEffect(string path)
+        {
+            lock (_gate) { if (_disposed) return false; }
+            return inner.PreloadEffect(path);
+        }
+
+        public WorldPosition3D? GetBoneWorldPosition(uint entityId, string boneName) =>
+            TryGetBoneWorldPosition(entityId, boneName, out WorldPosition3D pos) ? pos : null;
+
+        public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
+        {
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    position = default;
+                    return false;
+                }
+            }
+            return inner.TryGetBoneWorldPosition(entityId, boneName, out position);
+        }
         public WorldEntitySnapshot? GetLocalPlayer() => inner.GetLocalPlayer();
         public IReadOnlyList<WorldEntitySnapshot> GetEntities(WorldEntityQuery? query = null) => inner.GetEntities(query);
         public WorldEntitySnapshot? GetEntity(uint entityId) => inner.GetEntity(entityId);
@@ -3604,7 +3712,11 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null) return;
-                Action<EntityLifecycleEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                Action<EntityLifecycleEventArgs> wrapped = args =>
+                {
+                    if (loader is not null) loader.ExecuteFaultIsolated(modId, () => value(args));
+                    else value(args);
+                };
                 lock (_gate) { if (_disposed) return; _lifecycleSubs.Add((true, value, wrapped)); }
                 inner.EntitySpawned += wrapped;
             }
@@ -3621,7 +3733,11 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null) return;
-                Action<EntityLifecycleEventArgs> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
+                Action<EntityLifecycleEventArgs> wrapped = args =>
+                {
+                    if (loader is not null) loader.ExecuteFaultIsolated(modId, () => value(args));
+                    else value(args);
+                };
                 lock (_gate) { if (_disposed) return; _lifecycleSubs.Add((false, value, wrapped)); }
                 inner.EntityRemoved += wrapped;
             }
@@ -3654,6 +3770,7 @@ internal sealed class ScopedGameServices : IGameServices
         public void Dispose()
         {
             uint[] ids;
+            EffectHandle[] effects;
             (bool IsSpawned, Action<EntityLifecycleEventArgs> Original, Action<EntityLifecycleEventArgs> Wrapped)[] subs;
             lock (_gate)
             {
@@ -3661,14 +3778,27 @@ internal sealed class ScopedGameServices : IGameServices
                 _disposed = true;
                 ids = [.. _ownedObjects];
                 _ownedObjects.Clear();
+                effects = [.. _ownedEffects];
+                _ownedEffects.Clear();
                 subs = [.. _lifecycleSubs];
                 _lifecycleSubs.Clear();
+            }
+
+            if (_lifecycle is not null && _onAreaLeft is not null)
+            {
+                _lifecycle.AreaLeft -= _onAreaLeft;
             }
 
             foreach (var sub in subs)
             {
                 if (sub.IsSpawned) inner.EntitySpawned -= sub.Wrapped;
                 else inner.EntityRemoved -= sub.Wrapped;
+            }
+
+            foreach (EffectHandle fx in effects)
+            {
+                try { inner.Stop(fx, letParticlesFinish: false); }
+                catch { }
             }
 
             foreach (uint id in ids)

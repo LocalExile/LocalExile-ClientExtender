@@ -2,8 +2,10 @@
 
 #include "nativemods_abi.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -51,6 +53,66 @@ public:
         float       rotation_rad,
         float       scale,
         uint64_t*   out_handle);
+
+    // ABI 0.11.0: Runtime effect handles, transform, parameter, stop, preload, bone world position
+    nm_status_t world_play_effect_ex(
+        const char*                  effect_path_utf8,
+        const nm_effect_placement_t* placement,
+        nm_effect_handle_t*          out_handle);
+    nm_status_t world_effect_set_transform(
+        nm_effect_handle_t handle,
+        float              x,
+        float              y,
+        float              z,
+        float              rotation_rad,
+        float              scale);
+    nm_status_t world_effect_set_param(
+        nm_effect_handle_t handle,
+        const char*        name_utf8,
+        float              x,
+        float              y,
+        float              z,
+        float              w);
+    nm_status_t world_effect_stop(
+        nm_effect_handle_t handle,
+        uint8_t            let_particles_finish);
+    nm_status_t world_preload_effect(const char* effect_path_utf8);
+    nm_status_t world_get_bone_world_position(
+        uint32_t    entity_id,
+        const char* bone_name_utf8,
+        float*      out_x,
+        float*      out_y,
+        float*      out_z) const;
+
+    // Pure helpers exposed for deterministic cross-platform C++20 unit tests
+    static uint32_t hash_bone_name_murmur2(const char* bone_name_utf8, size_t len) noexcept;
+    static bool     add_world_offset_finite(
+        float  base_coord,
+        float  offset,
+        float* out_coord) noexcept;
+    static int32_t  world_coord_to_grid_clamped(float world_coord) noexcept;
+    static bool     scale_bounds_finite(
+        const float base_bounds[3],
+        float       scale,
+        float       out_bounds[3]) noexcept;
+    static bool     safe_decrement_res_refcount_for_tests(int32_t* refcount) noexcept;
+    nm_effect_handle_t register_effect_handle_for_tests(
+        uint64_t     entity_ptr,
+        uint32_t     entity_id,
+        const float* base_bounds = nullptr);
+    bool lookup_effect_handle_for_tests(
+        nm_effect_handle_t handle,
+        uint64_t*          out_entity_ptr = nullptr,
+        uint32_t*          out_entity_id = nullptr,
+        bool*              out_has_base_bounds = nullptr) const;
+    void               store_effect_base_bounds_for_tests(nm_effect_handle_t handle, const float bounds[3]);
+    size_t             active_effect_handle_count_for_tests() const;
+    bool               has_active_effect_handles() const noexcept;
+    bool               track_preloaded_effect_handle_for_tests(uint64_t handle_ptr);
+    size_t             preloaded_effect_handle_count_for_tests() const;
+    void               clear_effect_handles() noexcept;
+    void               invalidate_effect_handles_for_entity(uint64_t entity_ptr);
+    void               invalidate_all_effect_handles_no_destroy();
 
     // State query helpers for deterministic unit tests
     bool is_u32_wire_enabled() const noexcept;
@@ -133,11 +195,37 @@ public:
     static bool        is_effect_asset_path(const std::string& normalized_path) noexcept;
 
 private:
+    struct EffectHandleSlot {
+        uint32_t generation      = 1u;
+        uint64_t entity_ptr      = 0u;
+        uint32_t entity_id       = 0u;
+        float    base_bounds[3]  = {0.0f, 0.0f, 0.0f};
+        bool     has_base_bounds = false;
+        bool     active          = false;
+    };
+
+    nm_effect_handle_t alloc_fx_handle(
+        uint64_t     entity_ptr,
+        uint32_t     entity_id,
+        const float* base_bounds = nullptr);
+    bool lookup_fx_handle(
+        nm_effect_handle_t handle,
+        uint64_t*          out_entity_ptr,
+        uint32_t*          out_entity_id,
+        float*             out_base_bounds = nullptr,
+        bool*              out_has_base_bounds = nullptr) const;
+    void store_fx_base_bounds(nm_effect_handle_t handle, const float bounds[3]);
+    bool release_fx_handle(nm_effect_handle_t handle, uint64_t* out_entity_ptr, uint32_t* out_entity_id);
+
     nm_build_id_t                 build_id_ = NM_BUILD_UNKNOWN;
     uint64_t                      image_base_ = 0;
     GameAllocator*                allocator_ = nullptr;
     Phase4Services*               phase4_ = nullptr;
     std::vector<nm_hook_handle_t> installed_handles_;
+    mutable std::mutex            live_fx_mutex_;
+    std::vector<EffectHandleSlot> live_fx_slots_; // index 0 unused (handle 0 = invalid)
+    std::atomic<size_t>           active_fx_handle_count_{0u};
+    std::vector<uint64_t>         preloaded_effect_handles_;
 };
 
 } // namespace nativemods

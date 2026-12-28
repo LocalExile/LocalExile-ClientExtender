@@ -338,6 +338,14 @@ const nm_abi_table_t kAbiTable = {
     &nm_action_set_animation_override,
     &nm_action_clear_override,
     &nm_action_get_diagnostics,
+    /* ABI 0.11.0: slots 233..239 */
+    &nm_world_play_effect_ex,
+    &nm_world_effect_set_transform,
+    &nm_world_effect_set_param,
+    &nm_world_effect_stop,
+    &nm_world_preload_effect,
+    &nm_set_shader_diag_callback,
+    &nm_world_get_bone_world_position,
 };
 
 #if defined(_WIN32)
@@ -2028,6 +2036,65 @@ NM_API nm_status_t NM_CALL nm_world_play_effect(uint32_t target_entity_id, const
     return state().phase5.world_play_effect(target_entity_id, effect_path_utf8);
 }
 
+NM_API nm_status_t NM_CALL nm_world_play_effect_ex(
+    const char*                  effect_path_utf8,
+    const nm_effect_placement_t* placement,
+    nm_effect_handle_t*          out_handle) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase5.world_play_effect_ex(effect_path_utf8, placement, out_handle);
+}
+
+NM_API nm_status_t NM_CALL nm_world_effect_set_transform(
+    nm_effect_handle_t handle,
+    float              x,
+    float              y,
+    float              z,
+    float              rotation_rad,
+    float              scale) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase5.world_effect_set_transform(handle, x, y, z, rotation_rad, scale);
+}
+
+NM_API nm_status_t NM_CALL nm_world_effect_set_param(
+    nm_effect_handle_t handle,
+    const char*        name_utf8,
+    float              x,
+    float              y,
+    float              z,
+    float              w) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase5.world_effect_set_param(handle, name_utf8, x, y, z, w);
+}
+
+NM_API nm_status_t NM_CALL nm_world_effect_stop(
+    nm_effect_handle_t handle,
+    uint8_t            let_particles_finish) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase5.world_effect_stop(handle, let_particles_finish);
+}
+
+NM_API nm_status_t NM_CALL nm_world_preload_effect(const char* effect_path_utf8) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase5.world_preload_effect(effect_path_utf8);
+}
+
+NM_API nm_status_t NM_CALL nm_set_shader_diag_callback(
+    nm_shader_diag_callback_t cb,
+    void*                     user_data) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().live_hooks.set_shader_diag_callback(cb, user_data);
+}
+
+NM_API nm_status_t NM_CALL nm_world_get_bone_world_position(
+    uint32_t    entity_id,
+    const char* bone_name_utf8,
+    float*      out_x,
+    float*      out_y,
+    float*      out_z) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().phase5.world_get_bone_world_position(entity_id, bone_name_utf8, out_x, out_y, out_z);
+}
+
 NM_API nm_status_t NM_CALL nm_world_create_client_object_ex(
     const char* metadata_utf8,
     float       x,
@@ -2088,8 +2155,8 @@ NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
 
 static_assert(sizeof(nm_overlay_state_t) == 64u, "nm_overlay_state_t must be 64 bytes");
 static_assert(sizeof(nm_overlay_config_t) == 32u, "nm_overlay_config_t must be 32 bytes");
-static_assert(NM_ABI_VERSION == 0x00000A00u, "NM_ABI_VERSION must be 0.10.0");
-static_assert(sizeof(nm_abi_table_t) == 1872u, "nm_abi_table_t must be 1872 bytes (8 + 233*8)");
+static_assert(NM_ABI_VERSION == 0x00000B00u, "NM_ABI_VERSION must be 0.11.0");
+static_assert(sizeof(nm_abi_table_t) == 1928u, "nm_abi_table_t must be 1928 bytes (8 + 240*8)");
 
 NM_API nm_status_t NM_CALL nm_overlay_get_state(nm_overlay_state_t* out_state) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;

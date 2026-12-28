@@ -179,9 +179,9 @@ public static class PoeAstWriter
         ArgumentNullException.ThrowIfNull(bones);
         ArgumentNullException.ThrowIfNull(animations);
 
-        if (bones.Count is 0 or > 254)
+        if (bones.Count is 0 or > 255)
         {
-            throw new ArgumentException($"AST bone count must be 1..254 (got {bones.Count}).", nameof(bones));
+            throw new ArgumentException($"AST bone count must be 1..255 (got {bones.Count}).", nameof(bones));
         }
 
         if (animations.Count == 0)

@@ -30,6 +30,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -93,7 +94,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(nm_get_abi_table(&table) == NM_OK);
     CHECK(table != nullptr);
     CHECK(table->struct_size == sizeof(nm_abi_table_t));
-    CHECK(sizeof(nm_abi_table_t) == 1872u);
+    CHECK(sizeof(nm_abi_table_t) == 1928u);
     CHECK(sizeof(nm_screens_state_t) == 280u);
     CHECK(sizeof(nm_screens_extra_t) == 16u);
     CHECK(offsetof(nm_screens_extra_t, active_stash_tab_flags) == 4u);
@@ -119,7 +120,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(sizeof(nm_native_ruleset_callbacks_t) == 64u);
     CHECK(sizeof(nm_custom_ui_control_callbacks_t) == 32u);
     CHECK(table->abi_version == NM_ABI_VERSION);
-    CHECK(NM_ABI_VERSION == 0x00000A00u);
+    CHECK(NM_ABI_VERSION == 0x00000B00u);
     CHECK(table->get_host_info != nullptr);
     CHECK(table->lookup_symbol != nullptr);
     CHECK(table->install_inline_hook != nullptr);
@@ -362,7 +363,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 612u);
+    CHECK(host.symbol_count == 622u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -531,7 +532,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 612u);
+    CHECK(host.symbol_count == 622u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -589,7 +590,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 612u);
+    CHECK(host.symbol_count == 622u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -598,7 +599,7 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 612u);
+        CHECK(tbl != nullptr && cnt == 622u);
         uint32_t unverified_code = 0;
         for (uint32_t i = 0; i < cnt; ++i) {
             CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
@@ -607,7 +608,7 @@ int test_address_table_3293d_and_3293c() {
                 CHECK(tbl[i].expected_bytes_hex == nullptr);
             }
         }
-        CHECK(unverified_code == 59u);  // 14 skill actions, 11 league category, 34 functions of the Atlas ascendancies
+        CHECK(unverified_code == 69u);  // 14 skill, 11 league, 34 Atlas ascendancy, 10 live FX/diag
     }
     CHECK(nm_shutdown() == NM_OK);
 
@@ -6047,7 +6048,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 612u);
+    CHECK(host.symbol_count == 622u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -6152,7 +6153,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 612u);
+    CHECK(host.symbol_count == 622u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -7271,8 +7272,8 @@ int test_abi_090_stage1_services() {
     using nativemods::Phase6Services;
 
     // 1. Exact ABI 0.9.0 Stage 1 struct sizes, flag bits, and tail slot offsets (slots 162..200)
-    CHECK(NM_ABI_VERSION == 0x00000A00u);
-    CHECK(sizeof(nm_abi_table_t) == 1872u);
+    CHECK(NM_ABI_VERSION == 0x00000B00u);
+    CHECK(sizeof(nm_abi_table_t) == 1928u);
     CHECK(NM_PANEL_ESCAPE_MENU == (1u << 17));
     CHECK(sizeof(nm_inventory_info_t) == 24u);
     CHECK(sizeof(nm_item_extra_t) == 32u);
@@ -8027,8 +8028,8 @@ int test_abi_090_stage2_gamestate() {
     using nativemods::Phase6Services;
 
     // 1. Exact ABI 0.9.0 Stage 2 struct layouts & appended slot offsets (slots 201..222; table is 233 slots, 1872 bytes)
-    CHECK(NM_ABI_VERSION == 0x00000A00u);
-    CHECK(sizeof(nm_abi_table_t) == 1872u);
+    CHECK(NM_ABI_VERSION == 0x00000B00u);
+    CHECK(sizeof(nm_abi_table_t) == 1928u);
     CHECK(sizeof(nm_item_details_t) == 320u);
     CHECK(sizeof(nm_item_mod_t) == 192u);
     CHECK(sizeof(nm_item_sockets_t) == 80u);
@@ -8894,7 +8895,7 @@ int test_action_detours() {
 
 int test_action_services() {
     const nm_abi_table_t* table = nullptr;
-    CHECK(nm_get_abi_table(&table) == NM_OK && table->abi_version == 0x00000A00u);
+    CHECK(nm_get_abi_table(&table) == NM_OK && table->abi_version == 0x00000B00u);
     CHECK(sizeof(nm_projectile_policy_t) == 16 && sizeof(nm_animation_override_t) == 80);
     CHECK(sizeof(nm_action_diagnostics_t) == 56);
     CHECK(offsetof(nm_abi_table_t, action_register_alias) == 1800);
@@ -14373,10 +14374,10 @@ int test_event_track_cap_synthetic() {
     CHECK(active_count == 64);
 
     CHECK(nm_shutdown() == NM_OK);
+
     ++g_tests_passed;
     return 0;
 }
-
 
 int test_audio_lifecycle() {
     if (test_shim_reset_failure_propagation() != 0) return 1;
@@ -14384,6 +14385,426 @@ int test_audio_lifecycle() {
 #if defined(_WIN32)
     if (test_play_ogg_3d_failure_semantics() != 0) return 1;
 #endif
+    return 0;
+}
+
+int test_abi_0110_live_effects_bones_and_shader_diag() {
+    // 1. ABI 0.11.0 layout & struct sizes
+    CHECK(NM_ABI_VERSION == 0x00000B00u);
+    CHECK(sizeof(nm_abi_table_t) == 1928u);
+    CHECK(sizeof(nm_actor_state_t) == 64u);
+    CHECK(sizeof(nm_effect_placement_t) == 40u);
+    CHECK(offsetof(nm_actor_state_t, animation_elapsed_time) == 0x30u);
+    CHECK(offsetof(nm_actor_state_t, animation_duration) == 0x34u);
+    CHECK(offsetof(nm_actor_state_t, animation_playback_speed) == 0x38u);
+    CHECK(offsetof(nm_actor_state_t, animation_normalized_progress) == 0x3cu);
+    CHECK(offsetof(nm_abi_table_t, world_play_effect_ex) == 8u + 233u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_effect_set_transform) == 8u + 234u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_effect_set_param) == 8u + 235u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_effect_stop) == 8u + 236u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_preload_effect) == 8u + 237u * 8u);
+    CHECK(offsetof(nm_abi_table_t, set_shader_diag_callback) == 8u + 238u * 8u);
+    CHECK(offsetof(nm_abi_table_t, world_get_bone_world_position) == 8u + 239u * 8u);
+
+    const nm_abi_table_t* tbl = nullptr;
+    CHECK(nm_get_abi_table(&tbl) == NM_OK && tbl != nullptr);
+    CHECK(tbl->world_play_effect_ex == &nm_world_play_effect_ex);
+    CHECK(tbl->world_effect_set_transform == &nm_world_effect_set_transform);
+    CHECK(tbl->world_effect_set_param == &nm_world_effect_set_param);
+    CHECK(tbl->world_effect_stop == &nm_world_effect_stop);
+    CHECK(tbl->world_preload_effect == &nm_world_preload_effect);
+    CHECK(tbl->set_shader_diag_callback == &nm_set_shader_diag_callback);
+    CHECK(tbl->world_get_bone_world_position == &nm_world_get_bone_world_position);
+
+    // 2. Effect handle generation tracking & stale-handle rejection
+    nativemods::Phase5Services p5;
+    p5.clear_effect_handles();
+    CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+    const nm_effect_handle_t h1 = p5.register_effect_handle_for_tests(0x1000u, 42u);
+    CHECK(h1 != 0u);
+    uint64_t ptr = 0u;
+    uint32_t eid = 0u;
+    CHECK(p5.lookup_effect_handle_for_tests(h1, &ptr, &eid) && ptr == 0x1000u && eid == 42u);
+    CHECK(p5.world_effect_stop(h1, 0u) == NM_OK);
+    CHECK(!p5.lookup_effect_handle_for_tests(h1, nullptr, nullptr));
+    CHECK(p5.world_effect_stop(h1, 0u) == NM_ERR_NOT_FOUND);
+    const nm_effect_handle_t h2 = p5.register_effect_handle_for_tests(0x2000u, 99u);
+    CHECK(h2 != h1); // generation bumped on reused slot
+    CHECK(!p5.lookup_effect_handle_for_tests(h1, nullptr, nullptr));
+    CHECK(p5.world_effect_set_param(h2, "Intensity", 1.0f, 0.5f, 0.0f, 1.0f) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(p5.world_effect_set_param(h2, "", 1.0f, 0.0f, 0.0f, 0.0f) == NM_ERR_INVALID_ARG);
+    p5.clear_effect_handles();
+    CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+
+    // Instance isolation: clearing on instance B must not clear or resolve instance A's handles,
+    // and must not zero or underflow instance A's active counter.
+    nativemods::Phase5Services p5_b;
+    const nm_effect_handle_t ha = p5.register_effect_handle_for_tests(0x3000u, 101u);
+    CHECK(p5.active_effect_handle_count_for_tests() == 1u);
+    CHECK(p5.has_active_effect_handles());
+    CHECK(p5_b.active_effect_handle_count_for_tests() == 0u);
+    CHECK(!p5_b.has_active_effect_handles());
+    CHECK(!p5_b.lookup_effect_handle_for_tests(ha, nullptr, nullptr));
+    p5_b.clear_effect_handles();
+    CHECK(p5.active_effect_handle_count_for_tests() == 1u);
+    CHECK(p5.has_active_effect_handles());
+    CHECK(p5.lookup_effect_handle_for_tests(ha, &ptr, &eid) && ptr == 0x3000u && eid == 101u);
+    CHECK(p5.world_effect_stop(ha, 0u) == NM_OK);
+    CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+    CHECK(!p5.has_active_effect_handles());
+
+    // Reject zero entity_ptr or zero entity_id (never mint an un-stoppable handle).
+    CHECK(p5.register_effect_handle_for_tests(0x4000u, 0u) == 0u);
+    CHECK(p5.register_effect_handle_for_tests(0u, 55u) == 0u);
+    CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+
+    // invalidate_effect_handles_for_entity: removes all matching handles, preserves others,
+    // bumps generation, and keeps active count exact.
+    const nm_effect_handle_t hm1 = p5.register_effect_handle_for_tests(0x4100u, 201u);
+    const nm_effect_handle_t hm2 = p5.register_effect_handle_for_tests(0x4100u, 201u);
+    const nm_effect_handle_t ho1 = p5.register_effect_handle_for_tests(0x4200u, 202u);
+    CHECK(hm1 != 0u && hm2 != 0u && ho1 != 0u);
+    CHECK(p5.active_effect_handle_count_for_tests() == 3u);
+    p5.invalidate_effect_handles_for_entity(0x4100u);
+    CHECK(p5.active_effect_handle_count_for_tests() == 1u);
+    CHECK(!p5.lookup_effect_handle_for_tests(hm1, nullptr, nullptr));
+    CHECK(!p5.lookup_effect_handle_for_tests(hm2, nullptr, nullptr));
+    CHECK(p5.lookup_effect_handle_for_tests(ho1, &ptr, &eid) && ptr == 0x4200u && eid == 202u);
+    const nm_effect_handle_t hm3 = p5.register_effect_handle_for_tests(0x4100u, 201u);
+    CHECK(hm3 != hm1 && hm3 != hm2); // generation bumped
+
+    // invalidate_all_effect_handles_no_destroy: bulk invalidates and zeroes active count.
+    p5.invalidate_all_effect_handles_no_destroy();
+    CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+    CHECK(!p5.has_active_effect_handles());
+    CHECK(!p5.lookup_effect_handle_for_tests(ho1, nullptr, nullptr));
+    CHECK(!p5.lookup_effect_handle_for_tests(hm3, nullptr, nullptr));
+
+    // Preload deduplication/cap & safe refcount decrement (never orphan at 0 or underflow to -1).
+    CHECK(p5.track_preloaded_effect_handle_for_tests(0x9000u));
+    CHECK(!p5.track_preloaded_effect_handle_for_tests(0x9000u)); // duplicate rejected
+    CHECK(p5.preloaded_effect_handle_count_for_tests() == 1u);
+    for (uint64_t i = 1u; i < 300u; ++i) {
+        (void)p5.track_preloaded_effect_handle_for_tests(0x9000u + i * 0x10u);
+    }
+    CHECK(p5.preloaded_effect_handle_count_for_tests() == 256u); // capped at 256
+    p5.clear_effect_handles();
+    CHECK(p5.preloaded_effect_handle_count_for_tests() == 0u);
+
+    int32_t rc_val = 3;
+    CHECK(nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 2);
+    CHECK(nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 1);
+    CHECK(!nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 1);
+    rc_val = 0;
+    CHECK(!nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 0);
+    rc_val = -5;
+    CHECK(!nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == -5);
+
+    // Finite offset addition and int32-clamped grid conversion guards.
+    float sum_out = 0.0f;
+    CHECK(nativemods::Phase5Services::add_world_offset_finite(100.0f, 5.5f, &sum_out) && sum_out == 105.5f);
+    CHECK(!nativemods::Phase5Services::add_world_offset_finite(3.0e38f, 3.0e38f, &sum_out));
+    CHECK(!nativemods::Phase5Services::add_world_offset_finite(
+        std::numeric_limits<float>::quiet_NaN(), 1.0f, &sum_out));
+    CHECK(nativemods::Phase5Services::world_coord_to_grid_clamped(250.0f) == 23);
+    CHECK(nativemods::Phase5Services::world_coord_to_grid_clamped(1.0e20f) ==
+          std::numeric_limits<int32_t>::max());
+    CHECK(nativemods::Phase5Services::world_coord_to_grid_clamped(-1.0e20f) ==
+          std::numeric_limits<int32_t>::min());
+    CHECK(nativemods::Phase5Services::world_coord_to_grid_clamped(
+        std::numeric_limits<float>::quiet_NaN()) == 0);
+
+    // Scaled Render+0x12C bounds overflow guard.
+    const float base_b[3] = {10.0f, 20.0f, 30.0f};
+    const float huge_b[3] = {1.0e38f, 1.0f, 1.0f};
+    const float neg_huge_b[3] = {-1.0e38f, 1.0f, 1.0f};
+    const float nan_b[3] = {std::numeric_limits<float>::quiet_NaN(), 1.0f, 1.0f};
+    float scaled_b[3]{};
+    CHECK(nativemods::Phase5Services::scale_bounds_finite(base_b, 2.5f, scaled_b) &&
+          scaled_b[0] == 25.0f && scaled_b[1] == 50.0f && scaled_b[2] == 75.0f);
+    CHECK(!nativemods::Phase5Services::scale_bounds_finite(huge_b, 10.0f, scaled_b));
+    CHECK(!nativemods::Phase5Services::scale_bounds_finite(neg_huge_b, 10.0f, scaled_b));
+    CHECK(!nativemods::Phase5Services::scale_bounds_finite(
+        base_b, std::numeric_limits<float>::quiet_NaN(), scaled_b));
+    CHECK(!nativemods::Phase5Services::scale_bounds_finite(nan_b, 1.0f, scaled_b));
+
+    // 3. MurmurHash2-32 bone name hashing (matches PoE 0x05cf010)
+    CHECK(nativemods::Phase5Services::hash_bone_name_murmur2("", 0u) == 0u);
+    const uint32_t h_head = nativemods::Phase5Services::hash_bone_name_murmur2("head", 4u);
+    CHECK(h_head != 0u && h_head == nativemods::Phase5Services::hash_bone_name_murmur2("head", 4u));
+    // Non-ASCII byte (>0x7F) clamped to '?'
+    const char non_ascii[2] = {'a', static_cast<char>(0xC3)};
+    const char clamped[2]   = {'a', '?'};
+    CHECK(nativemods::Phase5Services::hash_bone_name_murmur2(non_ascii, 2u) ==
+          nativemods::Phase5Services::hash_bone_name_murmur2(clamped, 2u));
+
+    // 4. Shader & effect-graph error prefix filtering, SSO bounds, drain, and callback routing
+    using nativemods::LiveEngineHooks;
+    CHECK(LiveEngineHooks::matches_shader_diag_message("Failed to create effect graph node \"Foo\" in graph \"Bar\""));
+    CHECK(LiveEngineHooks::matches_shader_diag_message("[SHADER] Compilation error: undeclared identifier"));
+    CHECK(LiveEngineHooks::matches_shader_diag_message("[DXC] Shader compiled with errors: syntax error"));
+    CHECK(LiveEngineHooks::matches_shader_diag_message("[DXC] Failed to compile shader (error)"));
+    CHECK(!LiveEngineHooks::matches_shader_diag_message("Normal info log line"));
+    CHECK(!LiveEngineHooks::matches_shader_diag_message(""));
+
+    // Verify POD UTF-16 extraction rejects corrupt SSO (cap < 8 && size > 7) and accepts heap string.
+    struct FakeMsvcWString {
+        union {
+            uint16_t        buf[8];
+            const uint16_t* ptr;
+        };
+        uint64_t size;
+        uint64_t cap;
+    };
+    uint16_t extracted[128]{};
+    size_t extracted_len = 0u;
+    FakeMsvcWString bad_sso{};
+    bad_sso.size = 16u;
+    bad_sso.cap = 7u;
+    CHECK(!LiveEngineHooks::extract_shader_diag_utf16_for_tests(
+        &bad_sso, extracted, 128u, &extracted_len));
+
+    static constexpr char16_t kGoodDiag[] = u"[SHADER] Compilation error: test";
+    FakeMsvcWString good_heap{};
+    good_heap.ptr = reinterpret_cast<const uint16_t*>(kGoodDiag);
+    good_heap.size = (sizeof(kGoodDiag) / sizeof(char16_t)) - 1u;
+    good_heap.cap = 64u;
+    CHECK(LiveEngineHooks::extract_shader_diag_utf16_for_tests(
+        &good_heap, extracted, 128u, &extracted_len));
+    CHECK(extracted_len == good_heap.size);
+
+    // Active-call drain blocks until in-flight detour exits.
+    LiveEngineHooks::enter_shader_diag_call_for_tests();
+    CHECK(!LiveEngineHooks::drain_shader_diag_calls(5u));
+    LiveEngineHooks::leave_shader_diag_call_for_tests();
+    CHECK(LiveEngineHooks::drain_shader_diag_calls(50u));
+
+    struct DiagCap { int count = 0; uint32_t last_cat = 0; uint32_t last_lvl = 0; std::string last_msg; } cap;
+    auto cb = +[](uint32_t cat, uint32_t lvl, const char* msg, void* ud) {
+        auto* c = static_cast<DiagCap*>(ud);
+        c->count++;
+        c->last_cat = cat;
+        c->last_lvl = lvl;
+        c->last_msg = msg ? msg : "";
+    };
+    LiveEngineHooks hooks;
+    CHECK(!LiveEngineHooks::has_shader_diag_callback_for_tests());
+    CHECK(hooks.set_shader_diag_callback(cb, &cap) == NM_OK);
+    CHECK(LiveEngineHooks::has_shader_diag_callback_for_tests());
+    LiveEngineHooks::dispatch_shader_diag_message(0x13cb2f72u, 1u, "Normal log skipped");
+    CHECK(cap.count == 0);
+    LiveEngineHooks::dispatch_shader_diag_message(0x13cb2f72u, 1u, "Failed to create effect graph node \"MyMod_Node\"");
+    CHECK(cap.count == 1 && cap.last_cat == 0x13cb2f72u && cap.last_lvl == 1u);
+    hooks.reset(nullptr);
+    CHECK(!LiveEngineHooks::has_shader_diag_callback_for_tests());
+    LiveEngineHooks::dispatch_shader_diag_message(0x13cb2f72u, 1u, "Failed to create effect graph node \"AfterReset\"");
+    CHECK(cap.count == 1);
+
+    // set_shader_diag_callback(nullptr, nullptr) drains in-flight worker callbacks before returning.
+    struct DrainSync {
+        std::atomic<bool> entered{false};
+        std::atomic<bool> release{false};
+        std::atomic<bool> exited{false};
+    } sync;
+    auto slow_cb = +[](uint32_t, uint32_t, const char*, void* ud) {
+        auto* s = static_cast<DrainSync*>(ud);
+        s->entered.store(true, std::memory_order_release);
+        while (!s->release.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        s->exited.store(true, std::memory_order_release);
+    };
+    CHECK(hooks.set_shader_diag_callback(slow_cb, &sync) == NM_OK);
+    std::thread worker([]() {
+        LiveEngineHooks::dispatch_shader_diag_message(
+            0x13cb2f72u, 2u, "[DXC] Failed to compile shader (drain test)");
+    });
+    while (!sync.entered.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    std::thread releaser([&sync]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        sync.release.store(true, std::memory_order_release);
+    });
+    CHECK(hooks.set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+    CHECK(sync.exited.load(std::memory_order_acquire));
+    worker.join();
+    releaser.join();
+
+    // Re-entrant unregister from inside callback clears hook but returns NM_ERR_QUEUE_FULL.
+    struct ReentrantCtx {
+        LiveEngineHooks* hooks = nullptr;
+        nm_status_t      unreg_status = NM_OK;
+        bool             has_cb_after_unreg = true;
+    } rctx{&hooks, NM_OK, true};
+    auto reentrant_cb = +[](uint32_t, uint32_t, const char*, void* ud) {
+        auto* ctx = static_cast<ReentrantCtx*>(ud);
+        ctx->unreg_status = ctx->hooks->set_shader_diag_callback(nullptr, nullptr);
+        ctx->has_cb_after_unreg = LiveEngineHooks::has_shader_diag_callback_for_tests();
+    };
+    CHECK(hooks.set_shader_diag_callback(reentrant_cb, &rctx) == NM_OK);
+    LiveEngineHooks::dispatch_shader_diag_message(
+        0x13cb2f72u, 2u, "[SHADER] Compilation error: reentrant unregister test");
+    CHECK(rctx.unreg_status == NM_ERR_QUEUE_FULL);
+    CHECK(!rctx.has_cb_after_unreg);
+    CHECK(!LiveEngineHooks::has_shader_diag_callback_for_tests());
+    CHECK(hooks.set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+
+    // Throwing callback must not escape dispatch or leak inflight counter.
+    auto throw_cb = +[](uint32_t, uint32_t, const char*, void*) {
+        throw std::runtime_error("boom");
+    };
+    CHECK(hooks.set_shader_diag_callback(throw_cb, nullptr) == NM_OK);
+    LiveEngineHooks::dispatch_shader_diag_message(
+        0x13cb2f72u, 2u, "[SHADER] Compilation error: throw test");
+    CHECK(hooks.set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+
+    // LiveEngineHooks::reset(nullptr) propagates shader-diag active-call drain timeout.
+    LiveEngineHooks::enter_shader_diag_call_for_tests();
+    CHECK(!hooks.reset(nullptr));
+    LiveEngineHooks::leave_shader_diag_call_for_tests();
+    CHECK(hooks.reset(nullptr));
+
+    // ActiveWork (g_active_work / t_work_depth) balance across detour_log_write_message
+    // and Win64 SEH unwind (RtlUnwindEx bypasses MinGW C++ destructors, so cleanup must
+    // release ActiveWork explicitly or nm_shutdown() would fail).
+    {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+#if defined(_WIN32)
+        struct DetourCap {
+            int count = 0;
+        } dcap;
+        auto detour_cb = +[](uint32_t, uint32_t, const char*, void* ud) {
+            ++static_cast<DetourCap*>(ud)->count;
+        };
+        CHECK(nm_set_shader_diag_callback(detour_cb, &dcap) == NM_OK);
+        LiveEngineHooks::invoke_log_write_message_detour_for_tests(
+            0x13cb2f72u, 0ull, 1u, 2u, 0u, 0ull, &good_heap);
+        CHECK(dcap.count == 1);
+        CHECK(LiveEngineHooks::drain_shader_diag_calls(50u));
+        CHECK(nm_set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+#  if !defined(_MSC_VER) && defined(__x86_64__)
+        struct SehUnwindCtx {
+            std::jmp_buf jb{};
+            int          cb_entered = 0;
+        } uctx;
+        auto unwind_cb = +[](uint32_t, uint32_t, const char*, void* ud) {
+            auto* u = static_cast<SehUnwindCtx*>(ud);
+            ++u->cb_entered;
+            std::longjmp(u->jb, 1);
+        };
+        CHECK(nm_set_shader_diag_callback(unwind_cb, &uctx) == NM_OK);
+        auto run_with_setjmp = [](SehUnwindCtx* u, const FakeMsvcWString* msg) -> bool {
+            if (setjmp(u->jb) == 0) {
+                LiveEngineHooks::invoke_log_write_message_detour_for_tests(
+                    0x13cb2f72u, 0ull, 1u, 2u, 0u, 0ull, msg);
+                return false;
+            }
+            return true;
+        };
+        CHECK(run_with_setjmp(&uctx, &good_heap));
+        CHECK(uctx.cb_entered == 1);
+        CHECK(LiveEngineHooks::drain_shader_diag_calls(50u));
+        CHECK(nm_set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+        // Verify g_in_shader_diag_detour was cleared on unwind by dispatching again.
+        CHECK(nm_set_shader_diag_callback(detour_cb, &dcap) == NM_OK);
+        LiveEngineHooks::invoke_log_write_message_detour_for_tests(
+            0x13cb2f72u, 0ull, 1u, 2u, 0u, 0ull, &good_heap);
+        CHECK(dcap.count == 2);
+        CHECK(nm_set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+#  endif
+#endif
+        // Verify g_active_work == 0 and t_work_depth == 0 (shutdown fails if either leaked).
+        CHECK(nm_shutdown() == NM_OK);
+    }
+
+    // Non-finite base_bounds must not be persisted on FX handle slots.
+    {
+        nativemods::Phase5Services p5;
+        static_assert(noexcept(p5.clear_effect_handles()));
+        const float nan_bounds[3] = {
+            std::numeric_limits<float>::quiet_NaN(), 1.0f, 1.0f
+        };
+        const nm_effect_handle_t nh = p5.register_effect_handle_for_tests(0x1000ull, 42u, nan_bounds);
+        CHECK(nh != 0u);
+        bool has_bounds = true;
+        CHECK(p5.lookup_effect_handle_for_tests(nh, nullptr, nullptr, &has_bounds));
+        CHECK(!has_bounds);
+        p5.store_effect_base_bounds_for_tests(nh, nan_bounds);
+        has_bounds = true;
+        CHECK(p5.lookup_effect_handle_for_tests(nh, nullptr, nullptr, &has_bounds));
+        CHECK(!has_bounds);
+
+        // Multi-batch zero-allocation clear_effect_handles (> 64 handles + preloaded handles).
+        std::vector<nm_effect_handle_t> batch_handles;
+        for (uint32_t i = 0u; i < 150u; ++i) {
+            const nm_effect_handle_t bh =
+                p5.register_effect_handle_for_tests(0x2000ull + i * 0x10ull, 100u + i);
+            CHECK(bh != 0u);
+            batch_handles.push_back(bh);
+        }
+        CHECK(p5.track_preloaded_effect_handle_for_tests(0xCAFE0001ull));
+        CHECK(p5.track_preloaded_effect_handle_for_tests(0xCAFE0002ull));
+        CHECK(p5.active_effect_handle_count_for_tests() == 151u);
+        CHECK(p5.preloaded_effect_handle_count_for_tests() == 2u);
+        p5.clear_effect_handles();
+        CHECK(p5.active_effect_handle_count_for_tests() == 0u);
+        CHECK(!p5.has_active_effect_handles());
+        CHECK(p5.preloaded_effect_handle_count_for_tests() == 0u);
+        CHECK(!p5.lookup_effect_handle_for_tests(nh));
+        for (nm_effect_handle_t bh : batch_handles) {
+            CHECK(!p5.lookup_effect_handle_for_tests(bh));
+        }
+    }
+
+    // 4b. Verify all newly registered 3.29.3d symbols resolve via address_table.
+    CHECK(nm_initialize_for_build(NM_BUILD_3_29_3D_328228, 0x140000000ull, 0x10000u, nullptr) == NM_OK);
+    const char* kNewSymbols[] = {
+        "runtime.log_write_message",
+        "world.positioned_set_rotation",
+        "world.positioned_set_world_xy",
+        "world.effect_res_mgr_get_or_load",
+        "components.get_animated",
+        "components.get_animation_controller",
+        "components.get_client_animation_controller",
+        "world.skeleton_find_bone_by_hash",
+        "world.skeleton_get_bone_count",
+        "world.get_bone_world_position",
+    };
+    for (const char* sym_name : kNewSymbols) {
+        nm_symbol_info_t sinfo{};
+        CHECK(nm_lookup_symbol(sym_name, &sinfo) == NM_OK);
+        CHECK(sinfo.rva != 0u);
+        CHECK(sinfo.status == NM_SYM_STATUS_STATIC_VERIFIED);
+    }
+    CHECK(nm_shutdown() == NM_OK);
+
+    // 5. Argument validation & build-ID gating on ABI 0.11.0 C exports
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+    nm_effect_handle_t out_h = 123u;
+    CHECK(nm_world_play_effect_ex(nullptr, nullptr, &out_h) == NM_ERR_INVALID_ARG);
+    nm_effect_placement_t bad_p{};
+    bad_p.struct_size = sizeof(bad_p);
+    bad_p.kind = 99u;
+    CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.ao", &bad_p, &out_h) == NM_ERR_INVALID_ARG);
+    bad_p.kind = NM_EFFECT_AT_WORLD_POINT;
+    bad_p.scale = 1.0f;
+    CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.ao", &bad_p, &out_h) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_world_preload_effect("Metadata/Effects/Test.ao") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_world_preload_effect("Metadata/Effects/Test.txt") == NM_ERR_INVALID_ARG);
+    float bx = 0.0f, by = 0.0f, bz = 0.0f;
+    CHECK(nm_world_get_bone_world_position(0u, "", &bx, &by, &bz) == NM_ERR_INVALID_ARG);
+    CHECK(nm_world_get_bone_world_position(0u, "head", &bx, &by, &bz) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_shutdown() == NM_OK);
+
+    // Non-3.29.3d build must never jump into hardcoded 3.29.3d RVAs.
+    CHECK(nm_initialize_for_build(NM_BUILD_3_29_3C_328126, 0x140000000ull, 0x10000u, nullptr) == NM_OK);
+    CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.ao", &bad_p, &out_h) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_world_preload_effect("Metadata/Effects/Test.ao") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_world_get_bone_world_position(0u, "head", &bx, &by, &bz) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_shutdown() == NM_OK);
+
+    ++g_tests_passed;
     return 0;
 }
 
@@ -14489,6 +14910,7 @@ int main(int argc, char** argv) {
     if (test_atlas_cluster_hardening_guards() != 0) return 1;
     if (test_atlas_central_widgets_registry_and_abi() != 0) return 1;
     if (test_audio_lifecycle() != 0) return 1;
+    if (test_abi_0110_live_effects_bones_and_shader_diag() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

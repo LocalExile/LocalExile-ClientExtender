@@ -3426,6 +3426,115 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
         bridge.PlayEffect(targetObjectId, effectPath);
     }
 
+    private readonly HashSet<EffectHandle> _activeEffects = [];
+    private readonly Lock _effectsGate = new();
+    private readonly Lock _areaHookGate = new();
+    private Action<string>? _onAreaLeft;
+    private bool _areaHooked;
+
+    private void EnsureAreaCleanupHooked()
+    {
+        if (Volatile.Read(ref _disposed) || Volatile.Read(ref _areaHooked)) return;
+        lock (_areaHookGate)
+        {
+            if (Volatile.Read(ref _disposed) || _areaHooked) return;
+            Action<string> onAreaLeft = _ => ClearActiveEffects();
+            // Clear only on AreaLeft; AreaEntered can fire frames after CurrentAreaId
+            // becomes non-null and would wipe newly spawned current-area effects.
+            lifecycle.AreaLeft += onAreaLeft;
+            _onAreaLeft = onAreaLeft;
+            Volatile.Write(ref _areaHooked, true);
+        }
+    }
+
+    private void ClearActiveEffects()
+    {
+        EffectHandle[] handles;
+        lock (_effectsGate)
+        {
+            if (_activeEffects.Count == 0) return;
+            handles = [.. _activeEffects];
+            _activeEffects.Clear();
+        }
+
+        foreach (EffectHandle h in handles)
+        {
+            try { bridge.StopEffect(h, letParticlesFinish: false); }
+            catch { }
+        }
+    }
+
+    /// <inheritdoc/>
+    public EffectHandle PlayEffect(string path, EffectPlacement placement)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (Volatile.Read(ref _disposed)) return EffectHandle.Invalid;
+        EnsureAreaCleanupHooked();
+        if (Volatile.Read(ref _disposed)) return EffectHandle.Invalid;
+
+        EffectHandle handle = bridge.PlayEffect(path, placement);
+        if (handle.IsValid)
+        {
+            bool stopImmediately = false;
+            lock (_effectsGate)
+            {
+                if (Volatile.Read(ref _disposed)) stopImmediately = true;
+                else _activeEffects.Add(handle);
+            }
+
+            if (stopImmediately)
+            {
+                try { bridge.StopEffect(handle, letParticlesFinish: false); }
+                catch { }
+                return EffectHandle.Invalid;
+            }
+        }
+
+        return handle;
+    }
+
+    /// <inheritdoc/>
+    public bool SetTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
+    {
+        if (Volatile.Read(ref _disposed) || !effect.IsValid) return false;
+        return bridge.SetEffectTransform(effect, position, rotationRadians, scale);
+    }
+
+    /// <inheritdoc/>
+    public bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
+    {
+        if (Volatile.Read(ref _disposed) || !effect.IsValid || string.IsNullOrWhiteSpace(name)) return false;
+        return bridge.SetEffectParameter(effect, name, x, y, z, w);
+    }
+
+    /// <inheritdoc/>
+    public void Stop(EffectHandle effect, bool letParticlesFinish = true)
+    {
+        if (Volatile.Read(ref _disposed) || !effect.IsValid) return;
+        lock (_effectsGate) { _activeEffects.Remove(effect); }
+        bridge.StopEffect(effect, letParticlesFinish);
+    }
+
+    /// <inheritdoc/>
+    public bool PreloadEffect(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (Volatile.Read(ref _disposed)) return false;
+        return bridge.PreloadEffect(path);
+    }
+
+    /// <inheritdoc/>
+    public WorldPosition3D? GetBoneWorldPosition(uint entityId, string boneName) =>
+        TryGetBoneWorldPosition(entityId, boneName, out WorldPosition3D pos) ? pos : null;
+
+    /// <inheritdoc/>
+    public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
+    {
+        position = default;
+        if (Volatile.Read(ref _disposed) || string.IsNullOrWhiteSpace(boneName)) return false;
+        return bridge.TryGetBoneWorldPosition(entityId, boneName, out position);
+    }
+
     /// <inheritdoc/>
     public WorldEntitySnapshot? GetLocalPlayer() => bridge.GetLocalPlayerEntity();
 
@@ -3635,13 +3744,28 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
                 return;
             }
 
-            _disposed = true;
+            Volatile.Write(ref _disposed, true);
             sub = _entityLifecycleSub;
             _entityLifecycleSub = null;
             _entitySpawned = null;
             _entityRemoved = null;
         }
 
+        Action<string>? onAreaLeft;
+        lock (_areaHookGate)
+        {
+            onAreaLeft = _onAreaLeft;
+            _onAreaLeft = null;
+            Volatile.Write(ref _areaHooked, false);
+        }
+
+        if (onAreaLeft is not null)
+        {
+            try { lifecycle.AreaLeft -= onAreaLeft; }
+            catch { }
+        }
+
+        ClearActiveEffects();
         sub?.Dispose();
     }
 

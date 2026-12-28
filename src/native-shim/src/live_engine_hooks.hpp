@@ -174,6 +174,30 @@ public:
     static std::vector<uint8_t> encode_c2s_ruleset_packet(uint32_t ruleset_id, const uint8_t* payload, uint32_t length);
     static std::vector<uint8_t> encode_c2s_raw_packet(uint16_t opcode, const uint8_t* payload, uint32_t length);
 
+    // ABI 0.11.0: Shader & effect-graph compile error capture (Log::WriteMessage 0xdefbc0)
+    nm_status_t set_shader_diag_callback(nm_shader_diag_callback_t cb, void* user_data);
+    static bool matches_shader_diag_message(const char* message_utf8) noexcept;
+    static void dispatch_shader_diag_message(uint32_t category_hash, uint32_t level, const char* message_utf8);
+    static bool has_shader_diag_callback_for_tests() noexcept;
+    static bool extract_shader_diag_utf16_for_tests(
+        const void* msvc_wstring,
+        uint16_t*   out_buf,
+        size_t      out_cap,
+        size_t*     out_len) noexcept;
+    static void enter_shader_diag_call_for_tests() noexcept;
+    static void leave_shader_diag_call_for_tests() noexcept;
+    static bool drain_shader_diag_calls(uint32_t timeout_ms = 500u) noexcept;
+#if defined(_WIN32)
+    static void invoke_log_write_message_detour_for_tests(
+        uint32_t    category_hash,
+        uint64_t    timestamp,
+        uint32_t    thread_id,
+        uint32_t    level,
+        uint8_t     flag0,
+        uint64_t    arg5,
+        const void* msvc_wstring);
+#endif
+
 private:
     nm_status_t ui_create_window_in_parent(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,
                                            void** out_control);

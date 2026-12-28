@@ -3,7 +3,7 @@
 
 # Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `65`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `67`
 >
 > Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`).
 
@@ -74,6 +74,8 @@
 | [`WorldItemAllocationInfo`](#worlditemallocationinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot of ground `WorldItem` loot allocation state (`WorldItem+0x40..0x52`) compared against the local player's `Player+0x188` allocation key. |
 | [`LifePoolSnapshot`](#lifepoolsnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot of a single `Life` component resource pool (Life, Mana, or Energy Shield), including flat/permyriad reservation, computed total reserved, unreserved maximum, and recharge delay. |
 | [`EntityLifePoolsSnapshot`](#entitylifepoolssnapshot) | `record` | `LocalExile.Client.Sdk.Engine` | Immutable snapshot of all three `Life` component resource pools (Life, Mana, Energy Shield) and corpse state flags for a live world entity. |
+| [`EffectHandle`](#effecthandle) | `record struct` | `LocalExile.Client.Sdk.Engine` | Opaque generation-tagged handle to a live spawned effect entity (SDK 1.9.0+). |
+| [`EffectPlacement`](#effectplacement) | `record struct` | `LocalExile.Client.Sdk.Engine` | Placement descriptor for `IWorldService.PlayEffect(string, EffectPlacement)` (SDK 1.9.0+). |
 | [`IWorldService`](#iworldservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Inspects world objects and live entities in the current area, spawns client-only objects, and plays visual effects. |
 | [`AreaInfo`](#areainfo) | `record` | `LocalExile.Client.Sdk.Engine` | Rich metadata snapshot describing the currently loaded game area (`WorldAreasRow` + `ClientWorld`). |
 | [`AreaEventArgs`](#areaeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Payload delivered when the client enters a game area. |
@@ -636,6 +638,10 @@ public sealed record ActorStateInfo(uint EntityId, uint CurrentAnimationId, uint
 
 | Property | Summary |
 |---|---|
+| `public float AnimationElapsedTime { get; init; }` | Elapsed time in seconds of the active animation (`AnimationController+0x1a4`, 0 when unavailable). |
+| `public float AnimationDuration { get; init; }` | Total duration in seconds of the active animation (`end_t - start_t`, 0 when unavailable). |
+| `public float AnimationPlaybackSpeed { get; init; }` | Playback speed multiplier of the active animation (`AnimationController+0x1b0`, 0 when unavailable). |
+| `public float AnimationNormalizedProgress { get; init; }` | Normalized playback progress (`elapsed / duration`, 0 when unavailable). |
 | `public bool IsExecutingAction { get; }` | Whether the actor is currently executing an action (`Flags & 0x02`). |
 | `public bool IsDead { get; }` | Whether the actor dead flag is set (`Flags & 0x40`). |
 | `public bool IsMoving { get; }` | Whether the actor is moving (`Flags & 0x80`). |
@@ -1658,6 +1664,66 @@ public sealed record EntityLifePoolsSnapshot(uint EntityId, LifePoolSnapshot Lif
 
 ---
 
+### `EffectHandle`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Opaque generation-tagged handle to a live spawned effect entity (SDK 1.9.0+).
+
+```csharp
+public readonly record struct EffectHandle(ulong Value)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `ulong Value` | — |
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public static readonly EffectHandle Invalid` | Invalid sentinel handle. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsValid { get; }` | Whether this handle is non-zero. |
+
+---
+
+### `EffectPlacement`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
+
+Placement descriptor for `IWorldService.PlayEffect(string, EffectPlacement)` (SDK 1.9.0+).
+
+```csharp
+public readonly record struct EffectPlacement(WorldPosition3D? WorldPosition = null, uint? EntityId = null, string? BoneName = null, WorldPosition3D Offset = default, float RotationRadians = 0f, float Scale = 1f)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `WorldPosition3D? WorldPosition = null` | — |
+| `uint? EntityId = null` | — |
+| `string? BoneName = null` | — |
+| `WorldPosition3D Offset = default` | — |
+| `float RotationRadians = 0f` | — |
+| `float Scale = 1f` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static EffectPlacement AtWorldPoint(WorldPosition3D position, float rotationRadians = 0f, float scale = 1f)` | Places the effect at an explicit world coordinate without an anchor entity. |
+| `public static EffectPlacement AtEntity(uint entityId = 0, string? boneName = null, WorldPosition3D offset = default, float rotationRadians = 0f, float scale = 1f)` | Places the effect on an entity (or local player when `entityId` is 0), optionally on a named bone with an offset. |
+
+---
+
 ### `IWorldService`
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/WorldAudioStatsLifecycle.cs`
@@ -1691,6 +1757,13 @@ public interface IWorldService
 | `uint SpawnClientObject(string metadataPath, float x, float y, float z, float rotationRadians, float scale = 1.0f)` | Spawns a client-only object invisible to the server with explicit rotation and scale transform. Returns: The allocated client-only object id. |
 | `bool RemoveClientObject(uint objectId)` | Removes a previously spawned client-only object. |
 | `void PlayEffect(uint targetObjectId, string effectPath)` | Queues a visual effect on a target object. |
+| `EffectHandle PlayEffect(string path, EffectPlacement placement)` | Spawns a live effect and returns a handle that can be moved, updated, or stopped. |
+| `bool SetTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)` | Updates the world transform of a live effect handle. |
+| `bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)` | Updates a named `custom_parameter` on a live effect handle (returns `false` when unavailable). |
+| `void Stop(EffectHandle effect, bool letParticlesFinish = true)` | Stops a live effect handle. Stale or invalid handles are ignored. |
+| `bool PreloadEffect(string path)` | Preloads an effect asset (`.ao`/`.epk`) through the client resource cache. |
+| `WorldPosition3D? GetBoneWorldPosition(uint entityId, string boneName)` | Returns the current world position of a named bone on an entity, or `null` if unavailable. |
+| `bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)` | Tries to resolve the current world position of a named bone on an entity. |
 | `WorldEntitySnapshot? GetLocalPlayer()` | Returns a snapshot of the local player entity in the current area, or `null` when not in-game. |
 | `IReadOnlyList<WorldEntitySnapshot> GetEntities(WorldEntityQuery? query = null)` | Queries live entities in the current area's `EntityManager`, optionally filtered by `query`. |
 | `WorldEntitySnapshot? GetEntity(uint entityId)` | Looks up a single live entity by its world entity id, or returns `null` if absent. |

@@ -1720,6 +1720,19 @@
       "source": "Game.exe 3.29.3d static disassembly (0x140134810)"
     },
     {
+      "name": "runtime.log_write_message",
+      "category": "runtime",
+      "kind": "code",
+      "rva": "0xdefbc0",
+      "va": "0x140defbc0",
+      "expectedBytes": "48895c240848896c2410488974241857",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void Log::WriteMessage(uint32_t categoryHash, uint64_t timestamp, uint32_t threadId, uint32_t level, uint8_t flag0, uint64_t arg5, const std::wstring* message)",
+      "notes": "Engine log writer hooked for shader and effect-graph compilation diagnostics.",
+      "source": "Live Effects Phase 2 RE"
+    },
+    {
       "name": "ui.control_set_position",
       "category": "ui",
       "kind": "code",
@@ -4320,6 +4333,19 @@
       "source": "Phase 2 RE #64/#65"
     },
     {
+      "name": "world.effect_res_mgr_get_or_load",
+      "category": "world",
+      "kind": "code",
+      "rva": "0xd264c0",
+      "va": "0x140d264c0",
+      "expectedBytes": "48895c24184c894c2420555657415441",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void* EffectResMgr::GetOrLoad(void* mgr, WStringView* keyOut, WStringView* path)",
+      "notes": "Preloads or fetches an effect resource handle (.ao/.epk).",
+      "source": "Live Effects Phase 2 RE"
+    },
+    {
       "name": "world.positioned_get_world_z",
       "category": "world",
       "kind": "code",
@@ -4331,6 +4357,71 @@
       "signature": "float Positioned::GetWorldZ(void* positioned)",
       "notes": "Computes terrain-following world Z coordinate from Positioned component.",
       "source": "Phase 2 RE #64/#65"
+    },
+    {
+      "name": "world.positioned_set_rotation",
+      "category": "world",
+      "kind": "code",
+      "rva": "0x1e35920",
+      "va": "0x141e35920",
+      "expectedBytes": "40534881ec600100000f28c1488bd9f6",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void Positioned::SetRotation(void* positioned, float radians)",
+      "notes": "Updates Positioned rotation in radians.",
+      "source": "Live Effects Phase 2 RE"
+    },
+    {
+      "name": "world.positioned_set_world_xy",
+      "category": "world",
+      "kind": "code",
+      "rva": "0x1e34540",
+      "va": "0x141e34540",
+      "expectedBytes": "4c894424185553565741544155415641",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void Positioned::SetPosition(void* positioned, const int32_t* gridXY, const float* worldXY)",
+      "notes": "Updates Positioned grid and world XY coordinates.",
+      "source": "Live Effects Phase 2 RE"
+    },
+    {
+      "name": "world.skeleton_find_bone_by_hash",
+      "category": "world",
+      "kind": "code",
+      "rva": "0x291b360",
+      "va": "0x14291b360",
+      "expectedBytes": "8954241056574883ec288bfa488bf181",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "int32_t Skeleton::FindBoneByHash(void* skeleton, uint32_t murmur2Hash)",
+      "notes": "Resolves bone index from MurmurHash2-32 bone name hash.",
+      "source": "Live Effects Phase 2 RE"
+    },
+    {
+      "name": "world.skeleton_get_bone_count",
+      "category": "world",
+      "kind": "code",
+      "rva": "0x133ac10",
+      "va": "0x14133ac10",
+      "expectedBytes": "40534883ec20488bd94883c118e89eeb",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "size_t Skeleton::GetBoneCount(void* skeleton)",
+      "notes": "Returns total bone count in skeleton.",
+      "source": "Live Effects Phase 2 RE"
+    },
+    {
+      "name": "world.get_bone_world_position",
+      "category": "world",
+      "kind": "code",
+      "rva": "0x2920490",
+      "va": "0x142920490",
+      "expectedBytes": "48895c240848896c2410488974241857",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "float* ClientAnimController::GetBoneWorldPosition(void* ctrl, float* outVec4, uint32_t idx)",
+      "notes": "Computes world-space position of an animated skeleton bone.",
+      "source": "Live Effects Phase 2 RE"
     },
     {
       "name": "world.client_world_init_area",
@@ -4396,6 +4487,45 @@
       "signature": "void* Entity::GetRender(Entity*)",
       "notes": "Returns Render component or nullptr.",
       "source": "Phase 2 RE #64/#65"
+    },
+    {
+      "name": "components.get_animated",
+      "category": "components",
+      "kind": "code",
+      "rva": "0x13e1b0",
+      "va": "0x14013e1b0",
+      "expectedBytes": "48895c2418574883ec20488bf94883c1",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void* Entity::GetAnimated(Entity*)",
+      "notes": "Returns Animated component or nullptr.",
+      "source": "Live Effects Phase 2 RE"
+    },
+    {
+      "name": "components.get_animation_controller",
+      "category": "components",
+      "kind": "code",
+      "rva": "0x13e220",
+      "va": "0x14013e220",
+      "expectedBytes": "48895c2418574883ec20488bf94883c1",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void* Entity::GetAnimationController(Entity*)",
+      "notes": "Returns AnimationController component or nullptr.",
+      "source": "Live Effects Phase 2 RE"
+    },
+    {
+      "name": "components.get_client_animation_controller",
+      "category": "components",
+      "kind": "code",
+      "rva": "0xcbd5f0",
+      "va": "0x140cbd5f0",
+      "expectedBytes": "48895c2418574883ec20488bf94883c1",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void* Entity::GetClientAnimationController(Entity*)",
+      "notes": "Returns ClientAnimationController component or nullptr.",
+      "source": "Live Effects Phase 2 RE"
     },
     {
       "name": "components.get_world_item",
