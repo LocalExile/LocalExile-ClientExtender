@@ -30,7 +30,7 @@ internal static class VfxFileGuards
     private const int LinuxONonblock = 0x800;
     private const int LinuxOCloexec = 0x80000;
     private const int LinuxONofollowX64 = 0x20000;
-    private const int LinuxONofollowArm64 = 0x10000;
+    private const int LinuxONofollowArm64 = 0x8000;
 
     private const uint GenericRead = 0x80000000u;
     private const uint FileShareRead = 0x00000001u;
