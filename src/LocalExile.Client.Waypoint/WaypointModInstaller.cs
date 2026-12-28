@@ -1276,11 +1276,21 @@ public sealed class WaypointModInstaller
                 "Pass InstallOptions.StockClientDirectory or rebuild with RebuildMergedCache(localExileRoot, stockClientDirectory).");
         }
 
+        if (shaderNodes.Count > 0 && stockDir is null)
+        {
+            throw new InvalidDataException(
+                "Cannot merge nativeClient.shaderNodes: no stock client directory containing target .ffx files " +
+                "was found. Pass InstallOptions.StockClientDirectory or rebuild with " +
+                "RebuildMergedCache(localExileRoot, stockClientDirectory).");
+        }
+
         if (patches.Count > 0 || installedMods.Any(m => m.Manifest.NativeClient?.AnimationPatches.Count > 0))
         {
             if (options.Dat64Source is not null)
             {
-                return BuildMergedCacheCore(localExileRoot, installedMods, options.Dat64Source, patches, spritePatches, textPatches, stockDir, uiFonts, deployment);
+                return BuildMergedCacheCore(
+                    localExileRoot, installedMods, options.Dat64Source, patches, spritePatches, textPatches,
+                    stockDir, uiFonts, deployment, shaderNodes);
             }
 
             if (stockDir is null)
@@ -1289,11 +1299,15 @@ public sealed class WaypointModInstaller
             }
 
             using var dirSource = new DirectoryDat64Source(stockDir);
-            return BuildMergedCacheCore(localExileRoot, installedMods, dirSource, patches, spritePatches, textPatches, stockDir, uiFonts, deployment);
+            return BuildMergedCacheCore(
+                localExileRoot, installedMods, dirSource, patches, spritePatches, textPatches,
+                stockDir, uiFonts, deployment, shaderNodes);
         }
 
-        // Sprite-only, text-patch-only, or uiFonts-only merged cache (no .datc64 source required).
-        return BuildMergedCacheCore(localExileRoot, installedMods, source: null, patches, spritePatches, textPatches, stockDir, uiFonts, deployment);
+        // Sprite-only, text-patch-only, uiFonts-only, or shaderNodes-only merged cache (no .datc64 source required).
+        return BuildMergedCacheCore(
+            localExileRoot, installedMods, source: null, patches, spritePatches, textPatches,
+            stockDir, uiFonts, deployment, shaderNodes);
     }
 
     private static MergedCacheBuildResult? BuildMergedCacheCore(
@@ -1305,13 +1319,15 @@ public sealed class WaypointModInstaller
         List<TextAssetPatchDocument>? preloadedTextPatches = null,
         string? stockClientDir = null,
         List<UiFontSettingsEntry>? preloadedUiFonts = null,
-        StagedDeployment? deployment = null)
+        StagedDeployment? deployment = null,
+        List<ShaderNodeSnippet>? preloadedShaderNodes = null)
     {
         List<DatPatchDocument> patches = preloadedPatches ?? CollectInstalledModDatPatches(localExileRoot, installedMods);
         List<ModSpriteSheetPatch> spritePatches = preloadedSpritePatches ?? CollectInstalledModSpritePatches(installedMods);
         List<TextAssetPatchDocument> textPatches = preloadedTextPatches ?? CollectInstalledModTextPatches(localExileRoot, installedMods);
         List<UiFontSettingsEntry> uiFonts = preloadedUiFonts ?? CollectInstalledModUiFonts(installedMods);
-        List<ShaderNodeSnippet> shaderNodes = CollectInstalledModShaderNodes(localExileRoot, installedMods);
+        List<ShaderNodeSnippet> shaderNodes =
+            preloadedShaderNodes ?? CollectInstalledModShaderNodes(localExileRoot, installedMods);
         string clientRoot = GetClientModsRoot(localExileRoot);
         string mergedCacheDir = GetMergedCacheDirectory(localExileRoot);
         EnsureWithinDirectory(mergedCacheDir, clientRoot);
@@ -1418,7 +1434,13 @@ public sealed class WaypointModInstaller
                 byte[]? stockBytes = TryReadStockAsset(effectiveStockDir, group.Key);
                 if (stockBytes is null)
                 {
-                    continue;
+                    string reason = string.IsNullOrWhiteSpace(effectiveStockDir)
+                        ? $"no stock client directory containing '{group.Key}' was found"
+                        : $"stock client directory '{effectiveStockDir}' does not contain a readable '{group.Key}'";
+                    throw new InvalidDataException(
+                        $"Cannot merge nativeClient.shaderNodes into '{group.Key}': {reason}. " +
+                        "Pass InstallOptions.StockClientDirectory or rebuild with " +
+                        "RebuildMergedCache(localExileRoot, stockClientDirectory).");
                 }
 
                 ShaderNodeMergeResult merged = ShaderNodeMerger.Merge(group.Key, stockBytes, group.ToList());

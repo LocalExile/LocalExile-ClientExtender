@@ -380,6 +380,7 @@ public static class DualModPackageValidator
             StringComparer.OrdinalIgnoreCase);
 
         var declaredShaderNodeSnippets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var shaderNodeTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var addedModFragmentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (nc.ShaderNodes is { Count: > 0 })
         {
@@ -397,6 +398,16 @@ public static class DualModPackageValidator
                 }
 
                 string normalizedTarget = ShaderNodeMerger.NormalizeTargetPath(targetPath);
+                shaderNodeTargets.Add(normalizedTarget);
+                if (declaredReplaces.Contains(normalizedTarget) || declaredOverlays.Contains(normalizedTarget))
+                {
+                    diagnostics.Add(new(
+                        DiagnosticSeverity.Error,
+                        "SHD006",
+                        $"ShaderNodes target '{normalizedTarget}' conflicts with nativeClient.replaces/overlays " +
+                        $"in mod '{manifest.Id}'.",
+                        normalizedTarget));
+                }
                 if (!seenBlocksByTarget.TryGetValue(normalizedTarget, out HashSet<string>? seenBlocks))
                 {
                     seenBlocks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -582,6 +593,19 @@ public static class DualModPackageValidator
                         "TXT003",
                         $"Unsafe .textpatch.json targetPath '{parsed.TargetPath}' (path traversal or rooted paths are forbidden).",
                         textPatchPath));
+                }
+                else
+                {
+                    string normalizedTextTarget = NormalizeVirtualPath(parsed.TargetPath);
+                    if (shaderNodeTargets.Contains(normalizedTextTarget))
+                    {
+                        diagnostics.Add(new(
+                            DiagnosticSeverity.Error,
+                            "SHD006",
+                            $"TextPatch '{textPatchPath}' target '{normalizedTextTarget}' conflicts with " +
+                            $"nativeClient.shaderNodes in mod '{manifest.Id}'.",
+                            textPatchPath));
+                    }
                 }
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
@@ -830,6 +854,8 @@ public static class DualModPackageValidator
         var uiFontOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var installedFontOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var actionOwners = new Dictionary<ushort, (string Mod, ActionAliasDeclaration Alias)>();
+        var shaderNodePrefixOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var shaderNodeTargetOwners = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var mod in list)
         {
@@ -860,6 +886,55 @@ public static class DualModPackageValidator
                 else
                 {
                     pathOwners[path] = mod.Id;
+                }
+
+                if (shaderNodeTargetOwners.TryGetValue(path, out List<string>? shaderMods))
+                {
+                    foreach (string shaderMod in shaderMods)
+                    {
+                        conflicts.Add(new("CNF002", "FilePath", path, shaderMod, mod.Id,
+                            $"Virtual path '{path}' is patched by shaderNodes in '{shaderMod}' " +
+                            $"and replaced/overlaid by '{mod.Id}'."));
+                    }
+                }
+            }
+
+            if (nc.ShaderNodes is { Count: > 0 })
+            {
+                string modPrefix = ShaderNodeMerger.NormalizeModIdPrefix(mod.Id);
+                if (shaderNodePrefixOwners.TryGetValue(modPrefix, out string? existingPrefixMod))
+                {
+                    conflicts.Add(new("CNF016", "ShaderNodePrefix", modPrefix, existingPrefixMod, mod.Id,
+                        $"ShaderNodes prefix '{modPrefix}_' collides between '{existingPrefixMod}' and '{mod.Id}'."));
+                }
+                else
+                {
+                    shaderNodePrefixOwners[modPrefix] = mod.Id;
+                }
+
+                foreach (string targetPath in nc.ShaderNodes.Keys)
+                {
+                    if (!ShaderNodeMerger.IsValidTargetNodePath(targetPath))
+                    {
+                        continue;
+                    }
+
+                    string normTarget = ShaderNodeMerger.NormalizeTargetPath(targetPath);
+                    if (pathOwners.TryGetValue(normTarget, out string? existingPathMod)
+                        && !existingPathMod.Equals(mod.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        conflicts.Add(new("CNF002", "FilePath", normTarget, existingPathMod, mod.Id,
+                            $"Virtual path '{normTarget}' is replaced/overlaid by '{existingPathMod}' " +
+                            $"and patched by shaderNodes in '{mod.Id}'."));
+                    }
+
+                    if (!shaderNodeTargetOwners.TryGetValue(normTarget, out List<string>? owners))
+                    {
+                        owners = [];
+                        shaderNodeTargetOwners[normTarget] = owners;
+                    }
+
+                    owners.Add(mod.Id);
                 }
             }
 
@@ -980,6 +1055,114 @@ public static class DualModPackageValidator
                     {
                         installedFontOwners[typefaceId] = mod.Id;
                     }
+                }
+            }
+        }
+
+        return conflicts;
+    }
+
+    /// <summary>
+    /// Detects cross-mod <c>shaderNodes</c> collisions across snippet payloads: colliding normalized
+    /// mod-ID prefixes, cross-mod prefix squatting, and duplicate <c>FRAGMENT</c>/<c>DECLARATIONS</c> names
+    /// targeting the same stock <c>.ffx</c> file.
+    /// </summary>
+    public static IReadOnlyList<CrossModConflict> DetectShaderNodeConflicts(IEnumerable<ShaderNodeSnippet> snippets)
+    {
+        ArgumentNullException.ThrowIfNull(snippets);
+
+        var list = snippets.ToList();
+        var conflicts = new List<CrossModConflict>();
+        var prefixOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (ShaderNodeSnippet snippet in list)
+        {
+            if (string.IsNullOrWhiteSpace(snippet.ModId))
+            {
+                continue;
+            }
+
+            string modPrefix = ShaderNodeMerger.NormalizeModIdPrefix(snippet.ModId);
+            if (prefixOwners.TryGetValue(modPrefix, out string? existingMod)
+                && !existingMod.Equals(snippet.ModId, StringComparison.OrdinalIgnoreCase))
+            {
+                conflicts.Add(new(
+                    "CNF016",
+                    "ShaderNodePrefix",
+                    modPrefix,
+                    existingMod,
+                    snippet.ModId,
+                    $"ShaderNodes prefix '{modPrefix}_' collides between '{existingMod}' and '{snippet.ModId}'."));
+            }
+            else
+            {
+                prefixOwners[modPrefix] = snippet.ModId;
+            }
+        }
+
+        var blockOwners = new Dictionary<(string Target, ShaderNodeBlockKind Kind, string Name), string>();
+        foreach (ShaderNodeSnippet snippet in list)
+        {
+            if (string.IsNullOrWhiteSpace(snippet.ModId)
+                || !ShaderNodeMerger.IsValidTargetNodePath(snippet.TargetPath))
+            {
+                continue;
+            }
+
+            string normTarget = ShaderNodeMerger.NormalizeTargetPath(snippet.TargetPath);
+            string modPrefix = ShaderNodeMerger.NormalizeModIdPrefix(snippet.ModId);
+            IReadOnlyList<ShaderNodeBlock> blocks;
+            try
+            {
+                blocks = ShaderNodeMerger.ParseBlocks(snippet.Content, snippet.SourcePath, strictBlocksOnly: true);
+            }
+            catch (InvalidDataException ex)
+            {
+                conflicts.Add(new(
+                    "CNF016",
+                    "InvalidShaderNode",
+                    snippet.SourcePath,
+                    snippet.ModId,
+                    snippet.ModId,
+                    ex.Message));
+                continue;
+            }
+
+            foreach (ShaderNodeBlock block in blocks)
+            {
+                foreach (var (otherPrefix, otherModId) in prefixOwners)
+                {
+                    if (!otherModId.Equals(snippet.ModId, StringComparison.OrdinalIgnoreCase)
+                        && otherPrefix.Length > modPrefix.Length
+                        && block.Name.StartsWith(otherPrefix + "_", StringComparison.OrdinalIgnoreCase)
+                        && block.Name.Length > otherPrefix.Length + 1)
+                    {
+                        conflicts.Add(new(
+                            "CNF016",
+                            "ShaderNodeNamespace",
+                            $"{normTarget}:{block.Kind}:{block.Name}",
+                            otherModId,
+                            snippet.ModId,
+                            $"{block.Kind} '{block.Name}' in mod '{snippet.ModId}' collides with " +
+                            $"mod '{otherModId}' namespace prefix '{otherPrefix}_'."));
+                    }
+                }
+
+                var key = (normTarget.ToLowerInvariant(), block.Kind, block.Name.ToLowerInvariant());
+                if (blockOwners.TryGetValue(key, out string? existingOwner))
+                {
+                    conflicts.Add(new(
+                        "CNF016",
+                        "ShaderNodeBlock",
+                        $"{normTarget}:{block.Kind}:{block.Name}",
+                        existingOwner,
+                        snippet.ModId,
+                        $"Duplicate {block.Kind} '{block.Name}' in '{normTarget}': " +
+                        $"declared by both '{existingOwner}' and '{snippet.ModId}'."));
+                }
+                else
+                {
+                    blockOwners[key] = snippet.ModId;
                 }
             }
         }

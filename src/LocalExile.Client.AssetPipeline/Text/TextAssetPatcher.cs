@@ -243,7 +243,7 @@ public sealed record TextAssetPatchResult(
 
 /// <summary>
 /// Structural anchor-based text patcher for Path of Exile 3.29 <c>.ui</c>, <c>.ot</c>, and <c>.ao</c> assets.
-/// Enforces exact 12 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance.
+/// Enforces exact 16 BOM+CRLF vs 3+1 No-BOM+CRLF output encoding rules and verifies block structural balance.
 /// </summary>
 public static class TextAssetPatcher
 {

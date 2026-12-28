@@ -1174,16 +1174,19 @@ public static class LeceCacheBridge
         }
         var rigs = mods.SelectMany(m => m.Animations).SelectMany(a => a.Document.Rigs.Keys)
             .SelectMany(CharacterRigCatalog.Expand).Distinct().OrderBy(r => r.AoPath, StringComparer.Ordinal).ToArray();
-        if (rigs.Length > 0)
+        using var looseSource = rigs.Length > 0 || looseAssets.Count > 0
+            ? new DirectoryDat64Source(assetRoot)
+            : null;
+        if (rigs.Length > 0 && looseSource is not null)
         {
-            using var rigSource = new DirectoryDat64Source(assetRoot);
             foreach (var rig in rigs)
             {
                 foreach (string rigPath in new[] { rig.AstPath, rig.AmdPath, rig.ActPath, rig.ControllerPath })
                 {
-                    if (rigSource.FindLooseAsset(rigPath) is { } file)
+                    if (looseSource.FindLooseAsset(rigPath) is { } file)
                     {
-                        FeedFileIdentity(feed, $"stock-rig:{rigPath.ToLowerInvariant()}", file, fullHashMaxBytes: 4 * 1024 * 1024);
+                        FeedFileIdentity(
+                            feed, $"stock-rig:{rigPath.ToLowerInvariant()}", file, fullHashMaxBytes: 4 * 1024 * 1024);
                     }
                 }
             }
@@ -1192,11 +1195,17 @@ public static class LeceCacheBridge
         foreach (string virtualPath in looseAssets)
         {
             string exact = Path.Combine(assetRoot, virtualPath.Replace('/', Path.DirectorySeparatorChar));
-            string lower = Path.Combine(assetRoot, virtualPath.ToLowerInvariant().Replace('/', Path.DirectorySeparatorChar));
-            string? resolved = File.Exists(exact) ? exact : File.Exists(lower) ? lower : null;
+            string lower = Path.Combine(
+                assetRoot, virtualPath.ToLowerInvariant().Replace('/', Path.DirectorySeparatorChar));
+            string? resolved = File.Exists(exact)
+                ? exact
+                : File.Exists(lower)
+                    ? lower
+                    : looseSource?.FindLooseAsset(virtualPath);
             if (resolved is not null)
             {
-                FeedFileIdentity(feed, $"stock-asset:{virtualPath.ToLowerInvariant()}", resolved, fullHashMaxBytes: 4 * 1024 * 1024);
+                FeedFileIdentity(
+                    feed, $"stock-asset:{virtualPath.ToLowerInvariant()}", resolved, fullHashMaxBytes: 4 * 1024 * 1024);
             }
         }
     }

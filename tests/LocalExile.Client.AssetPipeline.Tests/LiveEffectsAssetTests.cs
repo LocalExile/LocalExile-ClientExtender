@@ -420,7 +420,7 @@ public sealed class LiveEffectsAssetTests
     }
 
     [Fact]
-    public void ShaderNodeMergerCarriesBlockCommentAcrossClosingLineAndHandlesNestedBracesAndLiterals()
+    public void ShaderNodeMergerHandlesAdjacentClosingBracesNestedBracesAndSingleLineComments()
     {
         byte[] stockBytes = ClientTextEncoding.EncodeUtf16LeBomCrlf(SampleStockFfx);
         const string snippet = """
@@ -428,10 +428,9 @@ public sealed class LiveEffectsAssetTests
             {{
                 const char* s = "}} // /* not a comment";
                 const char c = '}';
-                // nested {{ }} pair inside block
+                if (1) { if (2) { out_color = in_color; }}
                 if (1) {{ out_color = in_color; }}
-            }} /* trailing comment
-            still commented out */
+            }} /* closed trailing comment */
             FRAGMENT my_boss_AfterComment
             {{
                 out_color = in_color * 2.0f;
@@ -444,6 +443,117 @@ public sealed class LiveEffectsAssetTests
             [new ShaderNodeSnippet("my-boss", "shaders/renderer/nodes/effects.ffx", "nested.ffx", snippet)]);
 
         Assert.Equal(["my_boss_Nested", "my_boss_AfterComment"], merged.AddedFragments);
+    }
+
+    [Fact]
+    public void ShaderNodeMergerRejectsUnclosedBlockCommentsAfterClosingBracesAndAtEof()
+    {
+        byte[] stockBytes = ClientTextEncoding.EncodeUtf16LeBomCrlf(SampleStockFfx);
+        const string unclosedAfterClose = """
+            FRAGMENT my_boss_Poison
+            {{
+                out_color = in_color;
+            }} /* unclosed across block boundary
+            still commented */
+            FRAGMENT my_boss_Next
+            {{
+                out_color = in_color;
+            }}
+            """;
+
+        InvalidDataException ex1 = Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.Merge(
+                "shaders/renderer/nodes/effects.ffx",
+                stockBytes,
+                [new ShaderNodeSnippet("my-boss", "shaders/renderer/nodes/effects.ffx", "p.ffx", unclosedAfterClose)]));
+        Assert.Contains("unclosed '/*' block comment", ex1.Message);
+
+        const string unclosedAtEof = """
+            FRAGMENT my_boss_Good
+            {{
+                out_color = in_color;
+            }}
+            /* unclosed at eof
+            """;
+
+        InvalidDataException ex2 = Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.Merge(
+                "shaders/renderer/nodes/effects.ffx",
+                stockBytes,
+                [new ShaderNodeSnippet("my-boss", "shaders/renderer/nodes/effects.ffx", "eof.ffx", unclosedAtEof)]));
+        Assert.Contains("unclosed '/*' block comment at end of file", ex2.Message);
+    }
+
+    [Fact]
+    public void ShaderNodeMergerHandlesDigitLeadingIdsAndRejectsPrefixCollisionsAndSquatting()
+    {
+        byte[] stockBytes = ClientTextEncoding.EncodeUtf16LeBomCrlf(SampleStockFfx);
+        Assert.Equal("_2d_vfx", ShaderNodeMerger.NormalizeModIdPrefix("2d-vfx"));
+        Assert.True(ShaderNodeMerger.HasModIdPrefix("_2d_vfx_Glow", "2d-vfx"));
+
+        const string digitSnippet = """
+            FRAGMENT _2d_vfx_Glow
+            {{
+                out_color = in_color;
+            }}
+            """;
+        ShaderNodeMergeResult digitMerged = ShaderNodeMerger.Merge(
+            "shaders/renderer/nodes/effects.ffx",
+            stockBytes,
+            [new ShaderNodeSnippet("2d-vfx", "shaders/renderer/nodes/effects.ffx", "d.ffx", digitSnippet)]);
+        Assert.Equal(["_2d_vfx_Glow"], digitMerged.AddedFragments);
+
+        InvalidDataException collisionEx = Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.Merge(
+                "shaders/renderer/nodes/effects.ffx",
+                stockBytes,
+                [
+                    new ShaderNodeSnippet(
+                        "my-mod", "shaders/renderer/nodes/effects.ffx", "a.ffx",
+                        "FRAGMENT my_mod_A\n{{\n    out_color = in_color;\n}}\n"),
+                    new ShaderNodeSnippet(
+                        "my_mod", "shaders/renderer/nodes/effects.ffx", "b.ffx",
+                        "FRAGMENT my_mod_B\n{{\n    out_color = in_color;\n}}\n"),
+                ]));
+        Assert.Contains("prefix collision", collisionEx.Message);
+
+        InvalidDataException squatEx = Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.Merge(
+                "shaders/renderer/nodes/effects.ffx",
+                stockBytes,
+                [
+                    new ShaderNodeSnippet(
+                        "foo", "shaders/renderer/nodes/effects.ffx", "a.ffx",
+                        "FRAGMENT foo_bar_Tint\n{{\n    out_color = in_color;\n}}\n"),
+                    new ShaderNodeSnippet(
+                        "foo-bar", "shaders/renderer/nodes/effects.ffx", "b.ffx",
+                        "FRAGMENT foo_bar_Glow\n{{\n    out_color = in_color;\n}}\n"),
+                ]));
+        Assert.Contains("collides with mod 'foo-bar' namespace prefix", squatEx.Message);
+    }
+
+    [Fact]
+    public void ShaderNodeMergerRejectsStockFragmentDuplicateViaOwnerCheckAndExtractsCaseInsensitively()
+    {
+        const string stockWithPrefixed = """
+            FRAGMENT my_boss_StockExisting
+            {{
+                out_color = in_color;
+            }}
+            """;
+        byte[] stockBytes = ClientTextEncoding.EncodeUtf16LeBomCrlf(stockWithPrefixed);
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.Merge(
+                "shaders/renderer/nodes/effects.ffx",
+                stockBytes,
+                [new ShaderNodeSnippet(
+                    "my-boss", "shaders/renderer/nodes/effects.ffx", "dup.ffx",
+                    "FRAGMENT my_boss_StockExisting\n{{\n    out_color = in_color;\n}}\n")]));
+        Assert.Contains("cannot modify or duplicate stock FRAGMENT 'my_boss_StockExisting'", ex.Message);
+
+        IReadOnlySet<string> extracted = ShaderNodeMerger.ExtractFragmentNames(stockWithPrefixed);
+        Assert.Contains("MY_BOSS_STOCKEXISTING", extracted);
     }
 
     [Fact]
@@ -642,5 +752,216 @@ public sealed class LiveEffectsAssetTests
         {
             if (Directory.Exists(tempOut)) Directory.Delete(tempOut, recursive: true);
         }
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderNormalizesCasingEmitsTrailMatPreservesFlipbooksAndValidatesFields()
+    {
+        var spec = new NeutralVfxSpec
+        {
+            Name = "BossBeam",
+            NamespaceRoot = "Metadata/Effects/Mods/MyBoss",
+            Emitters =
+            [
+                new NeutralEmitterSpec
+                {
+                    Name = "Core",
+                    Flipbook = new NeutralFlipbookSpec("art/a.dds"),
+                },
+                new NeutralEmitterSpec
+                {
+                    Name = "Sparks",
+                    Flipbook = new NeutralFlipbookSpec("art/b.dds"),
+                },
+            ],
+            Trails = [new NeutralTrailSpec { Name = "Ribbon", Segments = 8 }],
+            Graph = new NeutralGraphSpec { ShaderGroup = ["Material"] },
+        };
+
+        NeutralVfxBuildResult built = NeutralVfxBuilder.Build(spec);
+        Assert.Equal("metadata/effects/mods/myboss/bossbeam.pet", built.PetVirtualPath);
+        Assert.Equal("metadata/effects/mods/myboss/bossbeam.fxgraph", built.GraphVirtualPath);
+        Assert.Equal("metadata/effects/mods/myboss/bossbeam.trl", built.TrailVirtualPath);
+        Assert.Contains("metadata/effects/mods/myboss/bossbeam_core_r.mat", built.Files.Keys);
+        Assert.Contains("metadata/effects/mods/myboss/bossbeam_sparks_r.mat", built.Files.Keys);
+        Assert.Contains("metadata/effects/mods/myboss/bossbeam_r.mat", built.Files.Keys);
+
+        string coreMat = ClientTextEncoding.DecodeText(
+            built.Files["metadata/effects/mods/myboss/bossbeam_core_r.mat"]);
+        string sparksMat = ClientTextEncoding.DecodeText(
+            built.Files["metadata/effects/mods/myboss/bossbeam_sparks_r.mat"]);
+        Assert.Contains("art/a.dds", coreMat);
+        Assert.Contains("art/b.dds", sparksMat);
+
+        string tempOut = Path.Combine(Path.GetTempPath(), $"lece-nvfx-case-{Guid.NewGuid():N}");
+        try
+        {
+            NeutralVfxBuilder.WriteToDirectory(built, tempOut);
+            string expectedPet = Path.Combine(tempOut, Path.Combine(built.PetVirtualPath.Split('/')));
+            Assert.True(File.Exists(expectedPet));
+        }
+        finally
+        {
+            if (Directory.Exists(tempOut)) Directory.Delete(tempOut, recursive: true);
+        }
+
+        // Trail without graph still emits its referenced material
+        NeutralVfxBuildResult trailOnly = NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "TrailOnly",
+            NamespaceRoot = "Metadata/Effects/Mods/MyBoss",
+            Trails = [new NeutralTrailSpec { Name = "T1", Segments = 4 }],
+        });
+        Assert.Contains("metadata/effects/mods/myboss/trailonly_r.mat", trailOnly.Files.Keys);
+
+        // Duplicate emitter names rejected
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "dup",
+            NamespaceRoot = "Metadata/Effects/Mods/MyBoss",
+            Emitters = [new NeutralEmitterSpec { Name = "A" }, new NeutralEmitterSpec { Name = "a" }],
+        }));
+
+        // Bad TintRgb count rejected
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "tint",
+            NamespaceRoot = "Metadata/Effects/Mods/MyBoss",
+            Emitters = [new NeutralEmitterSpec()],
+            Graph = new NeutralGraphSpec { TintRgb = [1.0, 0.5] },
+        }));
+
+        // Non-positive trail segments rejected
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "seg",
+            NamespaceRoot = "Metadata/Effects/Mods/MyBoss",
+            Trails = [new NeutralTrailSpec { Segments = 0 }],
+        }));
+
+        // Explicit JSON null collections do not throw NullReferenceException
+        NeutralVfxSpec parsedNulls = NeutralVfxSpec.Parse("""
+            {
+              "name": "nulls",
+              "namespaceRoot": "Metadata/Effects/Mods/MyBoss",
+              "emitters": [ { "name": "e1", "rateCurve": null } ],
+              "trails": null,
+              "graph": { "shaderGroup": null }
+            }
+            """);
+        NeutralVfxBuildResult nullResult = NeutralVfxBuilder.Build(parsedNulls);
+        Assert.True(nullResult.PetValidation.IsValid);
+    }
+
+    [Fact]
+    public void VfxAssetParserRejectsMalformedIntervalPpsAndNegativeBounds()
+    {
+        const string badIntervalType = """
+            { "gpu_emitters": [ { "update_material": "a/u.mat", "interval": 42 } ] }
+            """;
+        Assert.False(VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = badIntervalType })).IsValid);
+
+        const string badPpsType = """
+            { "gpu_emitters": [ { "update_material": "a/u.mat", "particles_per_second": "fast" } ] }
+            """;
+        Assert.False(VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = badPpsType })).IsValid);
+
+        const string badBounds = """
+            {
+              "gpu_emitters": [
+                {
+                  "update_material": "a/u.mat",
+                  "group_size": -1,
+                  "bounding_size": -5.0,
+                  "emit_burst": -2.0,
+                  "interval": { "min_active": 2.0, "max_active": 1.0 },
+                  "particles_per_second": { "variance": -0.5, "points": [] }
+                }
+              ]
+            }
+            """;
+        VfxValidationResult res = VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = badBounds }));
+        Assert.False(res.IsValid);
+        Assert.Contains(res.Errors, e => e.Contains("group_size"));
+        Assert.Contains(res.Errors, e => e.Contains("bounding_size"));
+        Assert.Contains(res.Errors, e => e.Contains("emit_burst"));
+        Assert.Contains(res.Errors, e => e.Contains("interval active range"));
+        Assert.Contains(res.Errors, e => e.Contains("variance"));
+    }
+
+    [Fact]
+    public void FxGraphParserHandlesSocketIndexSurrogatesDuplicateKeysAndEmptyRoundTrip()
+    {
+        // Preserve socket_index, empty custom_parameter, parameters, ui_position, and variable: ""
+        const string roundTripJson = """
+            {
+              "version": 3,
+              "shader_group": ["Material"],
+              "nodes": [
+                { "type": "InputAlbedoColor", "index": 0, "stage": "PreLighting", "parameters": [], "ui_position": [] },
+                { "type": "AlbedoColor", "index": 0, "stage": "PreLighting" }
+              ],
+              "links": [
+                {
+                  "src": {
+                    "type": "InputAlbedoColor",
+                    "index": 0,
+                    "stage": "PreLighting",
+                    "variable": "",
+                    "socket_index": 2
+                  },
+                  "dst": { "type": "AlbedoColor", "index": 0, "stage": "PreLighting", "variable": "input", "socket": 0 }
+                }
+              ],
+              "custom_parameter": {}
+            }
+            """;
+        FxGraphDocument parsed = FxGraphParser.ParseText(roundTripJson);
+        byte[] written = FxGraphParser.Write(parsed);
+        string decoded = ClientTextEncoding.DecodeText(written);
+        Assert.Contains("\"socket_index\": 2", decoded);
+        Assert.Contains("\"custom_parameter\": {}", decoded);
+        Assert.Contains("\"parameters\": []", decoded);
+        Assert.Contains("\"ui_position\": []", decoded);
+        Assert.Contains("\"variable\": \"\"", decoded);
+
+        // Reject negative socket_index even when socket is also present
+        const string badSocketIndex = """
+            {
+              "version": 3,
+              "shader_group": ["Material"],
+              "nodes": [
+                { "type": "InputAlbedoColor", "index": 0 },
+                { "type": "AlbedoColor", "index": 0 }
+              ],
+              "links": [
+                {
+                  "src": { "type": "InputAlbedoColor", "index": 0, "socket": 0, "socket_index": -1 },
+                  "dst": { "type": "AlbedoColor", "index": 0, "socket": 0 }
+                }
+              ]
+            }
+            """;
+        Assert.False(FxGraphParser.Validate(ClientTextEncoding.EncodeUtf16LeBomCrlf(badSocketIndex)).IsValid);
+
+        // Reject duplicate JSON property names
+        const string dupPropJson = """
+            {
+              "version": 3,
+              "version": 4,
+              "shader_group": ["Material"],
+              "nodes": [],
+              "links": []
+            }
+            """;
+        Assert.False(FxGraphParser.Validate(ClientTextEncoding.EncodeUtf16LeBomCrlf(dupPropJson)).IsValid);
+
+        // Reject lone UTF-16LE surrogate under RequireStrictEncoding: true
+        byte[] loneSurrogate = [0xFF, 0xFE, 0x00, 0xD8];
+        var strictOpts = new FxGraphValidationOptions(RequireStrictEncoding: true);
+        Assert.False(FxGraphParser.Validate(loneSurrogate, strictOpts).IsValid);
     }
 }

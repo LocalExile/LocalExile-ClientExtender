@@ -192,13 +192,15 @@ public static class NeutralVfxBuilder
             throw new ArgumentOutOfRangeException(nameof(spec), "NeutralVfxSpec.PetVersion must be 4 or 5.");
         }
 
-        if (spec.Emitters.Count == 0 && spec.Trails.Count == 0)
+        IReadOnlyList<NeutralEmitterSpec> emitters = spec.Emitters ?? [];
+        IReadOnlyList<NeutralTrailSpec> trails = spec.Trails ?? [];
+        if (emitters.Count == 0 && trails.Count == 0)
         {
             throw new ArgumentException("NeutralVfxSpec must declare at least one emitter or trail.", nameof(spec));
         }
 
         string root = ClientTextEncoding.NormalizeVirtualPath(spec.NamespaceRoot).TrimEnd('/');
-        string baseName = spec.Name.Trim();
+        string baseName = spec.Name.Trim().ToLowerInvariant();
         var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
         string? graphPath = null;
@@ -216,20 +218,36 @@ public static class NeutralVfxBuilder
             if (!graphValidation.IsValid)
             {
                 throw new InvalidDataException(
-                    $"Generated .fxgraph '{graphPath}' failed validation: {string.Join("; ", graphValidation.Errors)}");
+                    $"Generated .fxgraph '{graphPath}' failed validation: " +
+                    $"{string.Join("; ", graphValidation.Errors)}");
             }
 
             files[graphPath] = graphBytes;
 
-            defaultMatPath = $"{root}/{baseName}_R.mat";
-            string matText = BuildMaterialText(graphPath, spec.Emitters.Count > 0 ? spec.Emitters[0].Flipbook : null);
-            files[defaultMatPath] = ClientTextEncoding.EncodeUtf16LeNoBomCrlf(matText);
+            if (emitters.Count == 1 && emitters[0] is not null)
+            {
+                defaultMatPath = $"{root}/{baseName}_r.mat";
+                string matText = BuildMaterialText(graphPath, emitters[0].Flipbook);
+                files[defaultMatPath] = ClientTextEncoding.EncodeUtf16LeNoBomCrlf(matText);
+            }
         }
 
-        var gpuEmitters = new List<GpuEmitterDefinition>(spec.Emitters.Count);
-        foreach (NeutralEmitterSpec em in spec.Emitters)
+        var seenEmitterNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var gpuEmitters = new List<GpuEmitterDefinition>(emitters.Count);
+        foreach (NeutralEmitterSpec em in emitters)
         {
+            if (em is null)
+            {
+                throw new ArgumentException("NeutralVfxSpec.Emitters cannot contain null entries.", nameof(spec));
+            }
+
             ValidateSafeName(em.Name, "NeutralEmitterSpec.Name");
+            string emitterName = em.Name.Trim().ToLowerInvariant();
+            if (!seenEmitterNames.Add(emitterName))
+            {
+                throw new ArgumentException($"Duplicate emitter name '{em.Name}' in NeutralVfxSpec.", nameof(spec));
+            }
+
             if (!double.IsFinite(em.EmitterDurationMin) || !double.IsFinite(em.EmitterDurationMax)
                 || em.EmitterDurationMin < 0 || em.EmitterDurationMax < em.EmitterDurationMin)
             {
@@ -242,16 +260,19 @@ public static class NeutralVfxBuilder
                 throw new ArgumentException($"Emitter '{em.Name}' has invalid particle duration range.");
             }
 
-            if (!double.IsFinite(em.BurstCount) || !double.IsFinite(em.RateVariance) || !double.IsFinite(em.BoundingSize))
+            if (!double.IsFinite(em.BurstCount) || em.BurstCount < 0
+                || !double.IsFinite(em.RateVariance) || em.RateVariance < 0
+                || !double.IsFinite(em.BoundingSize) || em.BoundingSize < 0)
             {
-                throw new ArgumentException($"Emitter '{em.Name}' has non-finite numeric parameter.");
+                throw new ArgumentException($"Emitter '{em.Name}' has invalid or non-finite numeric parameter.");
             }
 
-            foreach (NeutralCurvePoint pt in em.RateCurve)
+            IReadOnlyList<NeutralCurvePoint> rateCurvePoints = em.RateCurve ?? [];
+            foreach (NeutralCurvePoint pt in rateCurvePoints)
             {
-                if (!double.IsFinite(pt.Time) || !double.IsFinite(pt.Value))
+                if (pt is null || !double.IsFinite(pt.Time) || !double.IsFinite(pt.Value))
                 {
-                    throw new ArgumentException($"Emitter '{em.Name}' has non-finite rateCurve point.");
+                    throw new ArgumentException($"Emitter '{em.Name}' has invalid or non-finite rateCurve point.");
                 }
             }
 
@@ -260,7 +281,7 @@ public static class NeutralVfxBuilder
                 : em.UpdateMaterial;
             string renderMat = !string.IsNullOrWhiteSpace(em.RenderMaterial)
                 ? em.RenderMaterial
-                : defaultMatPath ?? $"{root}/{baseName}_{em.Name}_R.mat";
+                : defaultMatPath ?? $"{root}/{baseName}_{emitterName}_r.mat";
 
             if (string.IsNullOrWhiteSpace(em.RenderMaterial) && !files.ContainsKey(renderMat))
             {
@@ -268,10 +289,10 @@ public static class NeutralVfxBuilder
                 files[renderMat] = ClientTextEncoding.EncodeUtf16LeNoBomCrlf(matText);
             }
 
-            GpuCurve? rateCurve = em.RateCurve.Count > 0
+            GpuCurve? rateCurve = rateCurvePoints.Count > 0
                 ? new GpuCurve(
                     em.RateVariance,
-                    em.RateCurve.Select(pt => new GpuCurvePoint(pt.Time, pt.Value, pt.Mode)).ToList())
+                    rateCurvePoints.Select(pt => new GpuCurvePoint(pt.Time, pt.Value, pt.Mode)).ToList())
                 : null;
 
             Dictionary<string, JsonElement>? extraFields = null;
@@ -324,25 +345,54 @@ public static class NeutralVfxBuilder
 
         string? trailPath = null;
         VfxValidationResult? trailValidation = null;
-        if (spec.Trails.Count > 0)
+        if (trails.Count > 0)
         {
-            foreach (NeutralTrailSpec t in spec.Trails)
+            var trailBlocks = new List<TrlTrailBlock>(trails.Count);
+            foreach (NeutralTrailSpec t in trails)
             {
+                if (t is null)
+                {
+                    throw new ArgumentException("NeutralVfxSpec.Trails cannot contain null entries.", nameof(spec));
+                }
+
                 ValidateSafeName(t.Name, "NeutralTrailSpec.Name");
                 if (!double.IsFinite(t.Width) || t.Width < 0 || !double.IsFinite(t.Lifetime) || t.Lifetime < 0)
                 {
                     throw new ArgumentException($"Trail '{t.Name}' has invalid width or lifetime.");
                 }
+
+                if (t.Segments <= 0)
+                {
+                    throw new ArgumentException($"Trail '{t.Name}' must have positive segments (got {t.Segments}).");
+                }
+
+                string trailMat;
+                if (string.IsNullOrWhiteSpace(t.Material))
+                {
+                    defaultMatPath ??= $"{root}/{baseName}_r.mat";
+                    if (!files.ContainsKey(defaultMatPath))
+                    {
+                        string matText = BuildMaterialText(graphPath, flipbook: null);
+                        files[defaultMatPath] = ClientTextEncoding.EncodeUtf16LeNoBomCrlf(matText);
+                    }
+
+                    trailMat = defaultMatPath;
+                }
+                else
+                {
+                    trailMat = t.Material;
+                }
+
+                trailBlocks.Add(new TrlTrailBlock(
+                    trailMat,
+                    [
+                        new("width", t.Width.ToString(CultureInfo.InvariantCulture)),
+                        new("lifetime", t.Lifetime.ToString(CultureInfo.InvariantCulture)),
+                        new("segments", t.Segments.ToString(CultureInfo.InvariantCulture)),
+                    ]));
             }
 
             trailPath = $"{root}/{baseName}.trl";
-            var trailBlocks = spec.Trails.Select(t => new TrlTrailBlock(
-                string.IsNullOrWhiteSpace(t.Material) ? defaultMatPath ?? $"{root}/{baseName}_R.mat" : t.Material,
-                [
-                    new("width", t.Width.ToString(CultureInfo.InvariantCulture)),
-                    new("lifetime", t.Lifetime.ToString(CultureInfo.InvariantCulture)),
-                    new("segments", t.Segments.ToString(CultureInfo.InvariantCulture)),
-                ])).ToList();
             byte[] trlBytes = VfxAssetParser.WriteTrl(new TrlDocument(4, trailBlocks));
             trailValidation = VfxAssetParser.ValidateTrl(trlBytes, requireStrictEncoding: true);
             if (!trailValidation.IsValid)
@@ -455,6 +505,14 @@ public static class NeutralVfxBuilder
         };
         var links = new List<FxGraphLink>();
 
+        if (graph.TintRgb is not null)
+        {
+            if (graph.TintRgb.Count != 3 || graph.TintRgb.Any(v => !double.IsFinite(v)))
+            {
+                throw new ArgumentException("NeutralGraphSpec.TintRgb must contain exactly 3 finite RGB components.");
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(graph.CustomNodeType))
         {
             nodes.Add(new FxGraphNode(graph.CustomNodeType, 0, null, [1050.0, 20.0]));
@@ -503,7 +561,7 @@ public static class NeutralVfxBuilder
 
         return new FxGraphDocument(
             Version: 3,
-            ShaderGroup: graph.ShaderGroup.Count > 0 ? graph.ShaderGroup : ["Material"],
+            ShaderGroup: graph.ShaderGroup is { Count: > 0 } ? graph.ShaderGroup : ["Material"],
             Nodes: nodes,
             Links: links,
             CustomParameters: customParams);

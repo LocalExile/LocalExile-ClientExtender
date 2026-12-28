@@ -488,4 +488,226 @@ public sealed class ShaderNodesAndFxGraphValidationTests : IDisposable
         ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
         Assert.True(report.IsValid, string.Join(" | ", report.Errors.Select(e => $"{e.Code}: {e.Message}")));
     }
+
+    [Fact]
+    public void ModBundlePackerEncodesFfxAndFxGraphAsUtf16LeBomCrlf()
+    {
+        string pkgDir = Path.Combine(_tempDir, "bundle-ffx-mod");
+        string ffxPath = Path.Combine(pkgDir, "client", "shaders", "boss.ffx");
+        string graphPath = Path.Combine(pkgDir, "client", "Metadata", "Effects", "Mods", "my-boss", "g.fxgraph");
+        Directory.CreateDirectory(Path.GetDirectoryName(ffxPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(graphPath)!);
+        File.WriteAllText(ffxPath, "FRAGMENT my_boss_A\n{{\n    out_color = in_color;\n}}\n");
+        File.WriteAllText(graphPath, "{\"version\":3,\"shader_group\":[\"Material\"],\"nodes\":[],\"links\":[]}\n");
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest(),
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        string outDir = Path.Combine(_tempDir, "bundle-out");
+        PackedBundleResult packed = ModBundlePacker.Pack("my-boss", "1.0.0", Path.Combine(pkgDir, "client"), outDir);
+        Assert.Equal(2, packed.Manifest.Files.Count);
+        Assert.All(packed.Manifest.Files, f => Assert.Equal("utf-16le-bom-crlf", f.Encoding));
+    }
+
+    [Fact]
+    public void WaypointModInstallerDoesNotWipeExistingMergedCacheWhenShaderNodeStockIsMissing()
+    {
+        string localExileRoot = Path.Combine(_tempDir, "le-root-missing-stock");
+        string cacheDir = Path.Combine(localExileRoot, "Client", "Mods", ".merged-cache");
+        Directory.CreateDirectory(cacheDir);
+        string sentinel = Path.Combine(cacheDir, "sentinel.txt");
+        File.WriteAllText(sentinel, "keep-me");
+
+        string pkgDir = Path.Combine(_tempDir, "shader-mod-no-stock");
+        string snippetPath = Path.Combine(pkgDir, "client", "shaders", "boss.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(snippetPath)!);
+        File.WriteAllBytes(snippetPath, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT my_boss_Tint\n{{\n    out_color = in_color;\n}}\n"));
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/boss.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        var installer = new WaypointModInstaller();
+        InstallAuditReport res = installer.Install(pkgDir, localExileRoot);
+        Assert.False(res.Succeeded);
+        Assert.Contains("shaderNodes", res.FailureReason ?? string.Empty);
+        Assert.True(File.Exists(sentinel));
+    }
+
+    [Fact]
+    public void ValidatorDetectsSameModShaderNodesReplacesTextPatchAndCrossModCollisions()
+    {
+        string pkgDir = Path.Combine(_tempDir, "same-mod-collision");
+        string snippetPath = Path.Combine(pkgDir, "client", "shaders", "boss.ffx");
+        string replacePath = Path.Combine(pkgDir, "client", "shaders", "renderer", "nodes", "effects.ffx");
+        string textPatchPath = Path.Combine(pkgDir, "client", "patches", "fx.textpatch.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(snippetPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(replacePath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(textPatchPath)!);
+
+        File.WriteAllBytes(snippetPath, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT my_boss_Tint\n{{\n    out_color = in_color;\n}}\n"));
+        File.WriteAllBytes(replacePath, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT StockTint\n{{\n    out_color = in_color;\n}}\n"));
+        File.WriteAllText(textPatchPath, """
+            {
+              "formatVersion": 1,
+              "modId": "my-boss",
+              "targetPath": "shaders/renderer/nodes/effects.ffx",
+              "operations": []
+            }
+            """);
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                Replaces = ["shaders/renderer/nodes/effects.ffx"],
+                TextPatches = ["patches/fx.textpatch.json"],
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/boss.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.False(report.IsValid);
+        Assert.True(report.Errors.Count(e => e.Code == "SHD006") >= 2);
+
+        // Cross-mod manifest conflicts: colliding normalized prefix & shaderNodes vs replaces
+        var m1 = new DualModManifest
+        {
+            Id = "my-mod",
+            Name = "M1",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/a.ffx"],
+                },
+            },
+        };
+        var m2 = new DualModManifest
+        {
+            Id = "my_mod",
+            Name = "M2",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/b.ffx"],
+                },
+            },
+        };
+        IReadOnlyList<CrossModConflict> manifestConflicts = DualModPackageValidator.DetectConflicts([m1, m2]);
+        Assert.Contains(manifestConflicts, c => c.Code == "CNF016");
+
+        // Cross-mod snippet conflicts: prefix squatting and duplicate fragments
+        IReadOnlyList<CrossModConflict> snippetConflicts = DualModPackageValidator.DetectShaderNodeConflicts(
+        [
+            new ShaderNodeSnippet(
+                "foo", "shaders/renderer/nodes/effects.ffx", "a.ffx",
+                "FRAGMENT foo_bar_Tint\n{{\n    out_color = in_color;\n}}\n"),
+            new ShaderNodeSnippet(
+                "foo-bar", "shaders/renderer/nodes/effects.ffx", "b.ffx",
+                "FRAGMENT foo_bar_Tint\n{{\n    out_color = in_color;\n}}\n"),
+        ]);
+        Assert.Contains(snippetConflicts, c => c.Kind == "ShaderNodeNamespace");
+        Assert.Contains(snippetConflicts, c => c.Kind == "ShaderNodeBlock");
+    }
+
+    [Fact]
+    public void LeceCacheBridgeFingerprintDetectsMixedCaseStockFfxChanges()
+    {
+        string clientDir = Path.Combine(_tempDir, "le-root-fp");
+        string stockFfx = Path.Combine(clientDir, "Shaders", "Renderer", "Nodes", "Effects.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(stockFfx)!);
+        File.WriteAllBytes(stockFfx, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT StockA\n{{\n    out_color = in_color;\n}}\n"));
+
+        string modsDir = Path.Combine(clientDir, "Mods");
+        string modDir = Path.Combine(modsDir, "my-boss");
+        string snippetPath = Path.Combine(modDir, "client", "shaders", "boss.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(snippetPath)!);
+        File.WriteAllBytes(snippetPath, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT my_boss_Tint\n{{\n    out_color = in_color;\n}}\n"));
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/boss.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(modDir, "mod.json"), manifest.ToJson());
+
+        LeceCacheBridge.BridgeResponse r1 = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "rebuild-cache",
+            ClientDirectory = clientDir,
+            ModsDirectory = modsDir,
+            StockClientDirectory = clientDir,
+        });
+        Assert.True(r1.Ok, r1.Error);
+
+        File.WriteAllBytes(stockFfx, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT StockA\n{{\n    out_color = in_color * 3.0f;\n}}\n"));
+
+        LeceCacheBridge.BridgeResponse checkAfterEdit = LeceCacheBridge.CheckCache(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "check-cache",
+            ClientDirectory = clientDir,
+            ModsDirectory = modsDir,
+            StockClientDirectory = clientDir,
+        });
+        Assert.True(checkAfterEdit.Ok, checkAfterEdit.Error);
+        Assert.False(checkAfterEdit.IsCurrent);
+
+        LeceCacheBridge.BridgeResponse r2 = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "rebuild-cache",
+            ClientDirectory = clientDir,
+            ModsDirectory = modsDir,
+            StockClientDirectory = clientDir,
+        });
+        Assert.True(r2.Ok, r2.Error);
+        Assert.True(r2.Rebuilt);
+    }
 }

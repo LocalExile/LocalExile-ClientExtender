@@ -25,7 +25,7 @@ public sealed record FxGraphEndpoint(
     string Type,
     int Index = 0,
     string? Stage = null,
-    string Variable = "",
+    string? Variable = null,
     string? Swizzle = null,
     int? Socket = null,
     IReadOnlyDictionary<string, JsonElement>? ExtraFields = null);
@@ -67,6 +67,9 @@ public sealed record FxGraphValidationResult(
 /// </summary>
 public static class FxGraphParser
 {
+    private static readonly Encoding StrictUtf16Le =
+        new UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
+
     private static readonly JsonDocumentOptions ReadOptions = new()
     {
         AllowTrailingCommas = true,
@@ -131,8 +134,59 @@ public static class FxGraphParser
             throw new InvalidDataException($".fxgraph UTF-16LE file has odd byte length ({bytes.Length}).");
         }
 
-        string text = ClientTextEncoding.DecodeText(bytes);
+        string text = DecodeFxGraphBytes(bytes, hasUtf16Bom, requireStrictEncoding);
         return ParseText(text);
+    }
+
+    private static string DecodeFxGraphBytes(ReadOnlySpan<byte> bytes, bool hasUtf16Bom, bool requireStrictEncoding)
+    {
+        if (hasUtf16Bom && requireStrictEncoding)
+        {
+            try
+            {
+                return StrictUtf16Le.GetString(bytes[2..]);
+            }
+            catch (DecoderFallbackException ex)
+            {
+                throw new InvalidDataException(".fxgraph contains invalid UTF-16LE surrogate sequence.", ex);
+            }
+        }
+
+        return ClientTextEncoding.DecodeText(bytes);
+    }
+
+    private static void RejectDuplicatePropertyNames(JsonElement element, string path)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (JsonProperty prop in element.EnumerateObject())
+                {
+                    if (!seen.Add(prop.Name))
+                    {
+                        throw new InvalidDataException(
+                            $"Duplicate JSON property '{prop.Name}' in {path}.");
+                    }
+
+                    RejectDuplicatePropertyNames(prop.Value, $"{path}.{prop.Name}");
+                }
+
+                break;
+            }
+            case JsonValueKind.Array:
+            {
+                int idx = 0;
+                foreach (JsonElement item in element.EnumerateArray())
+                {
+                    RejectDuplicatePropertyNames(item, $"{path}[{idx}]");
+                    idx++;
+                }
+
+                break;
+            }
+        }
     }
 
     /// <summary>Parses a <c>.fxgraph</c> JSON document from decoded text.</summary>
@@ -150,6 +204,8 @@ public static class FxGraphParser
         {
             throw new InvalidDataException(".fxgraph root must be a JSON object.");
         }
+
+        RejectDuplicatePropertyNames(root, ".fxgraph");
 
         int version = ReadIntProperty(root, "version", 0, ".fxgraph");
 
@@ -267,7 +323,7 @@ public static class FxGraphParser
 
             writer.WriteEndArray();
 
-            if (doc.CustomParameters is { Count: > 0 })
+            if (doc.CustomParameters is not null)
             {
                 writer.WritePropertyName("custom_parameter");
                 writer.WriteStartObject();
@@ -328,7 +384,7 @@ public static class FxGraphParser
         FxGraphDocument doc;
         try
         {
-            doc = ParseText(ClientTextEncoding.DecodeText(bytes));
+            doc = ParseText(DecodeFxGraphBytes(bytes, hasUtf16Bom, options.RequireStrictEncoding));
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or FormatException or OverflowException)
         {
@@ -496,6 +552,22 @@ public static class FxGraphParser
         if (endpoint.Socket is < 0)
         {
             errors.Add($".fxgraph links[{linkIndex}].{side} ('{endpoint.Type}') has negative socket index {endpoint.Socket}.");
+        }
+
+        if (endpoint.ExtraFields is not null
+            && endpoint.ExtraFields.TryGetValue("socket_index", out JsonElement skiEl)
+            && skiEl.ValueKind != JsonValueKind.Null)
+        {
+            if (skiEl.ValueKind != JsonValueKind.Number || !skiEl.TryGetInt32(out int skiVal))
+            {
+                errors.Add(
+                    $".fxgraph links[{linkIndex}].{side} ('{endpoint.Type}') has non-integer socket_index.");
+            }
+            else if (skiVal < 0)
+            {
+                errors.Add(
+                    $".fxgraph links[{linkIndex}].{side} ('{endpoint.Type}') has negative socket_index {skiVal}.");
+            }
         }
 
         string exactKey = BuildNodeKey(endpoint.Type, endpoint.Index, endpoint.Stage);
@@ -687,7 +759,12 @@ public static class FxGraphParser
                 ? s.GetString()
                 : throw new InvalidDataException($".fxgraph endpoint 'stage' must be a string (got {s.ValueKind})."))
             : null;
-        string variable = ReadStringProperty(el, "variable", string.Empty, ".fxgraph endpoint");
+        string? variable = el.TryGetProperty("variable", out JsonElement v) && v.ValueKind != JsonValueKind.Null
+            ? (v.ValueKind == JsonValueKind.String
+                ? v.GetString()
+                : throw new InvalidDataException(
+                    $".fxgraph endpoint 'variable' must be a string (got {v.ValueKind})."))
+            : null;
         string? swizzle = el.TryGetProperty("swizzle", out JsonElement sw) && sw.ValueKind != JsonValueKind.Null
             ? (sw.ValueKind == JsonValueKind.String
                 ? sw.GetString()
@@ -695,14 +772,16 @@ public static class FxGraphParser
             : null;
         int? socket = el.TryGetProperty("socket", out JsonElement sk) && sk.ValueKind != JsonValueKind.Null
             ? ReadIntElement(sk, ".fxgraph endpoint 'socket'")
-            : el.TryGetProperty("socket_index", out JsonElement ski) && ski.ValueKind != JsonValueKind.Null
-                ? ReadIntElement(ski, ".fxgraph endpoint 'socket_index'")
-                : null;
+            : null;
+        if (el.TryGetProperty("socket_index", out JsonElement ski) && ski.ValueKind != JsonValueKind.Null)
+        {
+            _ = ReadIntElement(ski, ".fxgraph endpoint 'socket_index'");
+        }
 
         Dictionary<string, JsonElement>? extras = null;
         foreach (JsonProperty prop in el.EnumerateObject())
         {
-            if (prop.Name is "type" or "index" or "stage" or "variable" or "swizzle" or "socket" or "socket_index")
+            if (prop.Name is "type" or "index" or "stage" or "variable" or "swizzle" or "socket")
             {
                 continue;
             }
@@ -759,7 +838,7 @@ public static class FxGraphParser
             writer.WriteString("stage", node.Stage);
         }
 
-        if (node.Parameters is { Count: > 0 })
+        if (node.Parameters is not null)
         {
             writer.WritePropertyName("parameters");
             writer.WriteStartArray();
@@ -789,7 +868,7 @@ public static class FxGraphParser
             writer.WriteEndArray();
         }
 
-        if (node.UiPosition is { Count: > 0 })
+        if (node.UiPosition is not null)
         {
             writer.WritePropertyName("ui_position");
             writer.WriteStartArray();
@@ -842,7 +921,7 @@ public static class FxGraphParser
             writer.WriteString("stage", endpoint.Stage);
         }
 
-        if (!string.IsNullOrEmpty(endpoint.Variable))
+        if (endpoint.Variable is not null)
         {
             writer.WriteString("variable", endpoint.Variable);
         }

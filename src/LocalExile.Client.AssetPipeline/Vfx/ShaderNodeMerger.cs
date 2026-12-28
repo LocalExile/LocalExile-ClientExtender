@@ -102,6 +102,11 @@ public static partial class ShaderNodeMerger
             throw new ArgumentException($"Mod ID '{modId}' cannot be normalized into a valid shader node prefix.", nameof(modId));
         }
 
+        if (char.IsAsciiDigit(normalized[0]))
+        {
+            normalized = "_" + normalized;
+        }
+
         return normalized;
     }
 
@@ -188,6 +193,13 @@ public static partial class ShaderNodeMerger
                             $"Shader node file '{sourceName}' line {i + 1}: unexpected trailing text '{trailing}' after closing '}}}}' for {kind} '{name}'.");
                     }
 
+                    if (inBlockComment)
+                    {
+                        throw new InvalidDataException(
+                            $"Shader node file '{sourceName}' line {i + 1}: unclosed '/*' block comment " +
+                            $"after closing '}}}}' for {kind} '{name}'.");
+                    }
+
                     endIndex = i;
                     i++;
                     break;
@@ -212,6 +224,12 @@ public static partial class ShaderNodeMerger
             blocks.Add(new ShaderNodeBlock(kind, name, blockText, startIndex + 1));
         }
 
+        if (inBlockComment)
+        {
+            throw new InvalidDataException(
+                $"Shader node file '{sourceName}': unclosed '/*' block comment at end of file.");
+        }
+
         return blocks;
     }
 
@@ -219,7 +237,7 @@ public static partial class ShaderNodeMerger
     public static IReadOnlySet<string> ExtractFragmentNames(string ffxText)
     {
         ArgumentNullException.ThrowIfNull(ffxText);
-        var set = new HashSet<string>(StringComparer.Ordinal);
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (ShaderNodeBlock block in ParseBlocks(ffxText, strictBlocksOnly: false))
         {
             if (block.Kind == ShaderNodeBlockKind.Fragment)
@@ -314,6 +332,28 @@ public static partial class ShaderNodeMerger
             .ThenBy(s => s.SourcePath, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        var prefixOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ShaderNodeSnippet snippet in orderedSnippets)
+        {
+            if (string.IsNullOrWhiteSpace(snippet.ModId))
+            {
+                throw new InvalidDataException(
+                    $"Shader node snippet '{snippet.SourcePath}' for '{normalizedTarget}' is missing a mod ID.");
+            }
+
+            string modPrefix = NormalizeModIdPrefix(snippet.ModId);
+            if (prefixOwners.TryGetValue(modPrefix, out string? existingModId)
+                && !existingModId.Equals(snippet.ModId, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException(
+                    $"Shader node prefix collision in '{normalizedTarget}': " +
+                    $"mods '{existingModId}' and '{snippet.ModId}' " +
+                    $"both normalize to prefix '{modPrefix}_'.");
+            }
+
+            prefixOwners[modPrefix] = snippet.ModId;
+        }
+
         var sb = new StringBuilder(stockText.Length + 512);
         sb.Append(stockText.TrimEnd('\n'));
         sb.Append('\n');
@@ -323,11 +363,7 @@ public static partial class ShaderNodeMerger
 
         foreach (ShaderNodeSnippet snippet in orderedSnippets)
         {
-            if (string.IsNullOrWhiteSpace(snippet.ModId))
-            {
-                throw new InvalidDataException(
-                    $"Shader node snippet '{snippet.SourcePath}' for '{normalizedTarget}' is missing a mod ID.");
-            }
+            string modPrefix = NormalizeModIdPrefix(snippet.ModId);
 
             IReadOnlyList<ShaderNodeBlock> blocks = ParseBlocks(
                 snippet.Content,
@@ -342,16 +378,33 @@ public static partial class ShaderNodeMerger
 
             foreach (ShaderNodeBlock block in blocks)
             {
+                if (!HasModIdPrefix(block.Name, snippet.ModId))
+                {
+                    string expectedPrefix = modPrefix + "_";
+                    string kindLabel = block.Kind.ToString().ToUpperInvariant();
+                    throw new InvalidDataException(
+                        $"{kindLabel} '{block.Name}' in mod '{snippet.ModId}' " +
+                        $"snippet '{snippet.SourcePath}' (target '{normalizedTarget}') " +
+                        $"must be namespaced with prefix '{expectedPrefix}'.");
+                }
+
+                foreach (var (otherPrefix, otherModId) in prefixOwners)
+                {
+                    if (!otherModId.Equals(snippet.ModId, StringComparison.OrdinalIgnoreCase)
+                        && otherPrefix.Length > modPrefix.Length
+                        && block.Name.StartsWith(otherPrefix + "_", StringComparison.OrdinalIgnoreCase)
+                        && block.Name.Length > otherPrefix.Length + 1)
+                    {
+                        string kindLabel = block.Kind.ToString().ToUpperInvariant();
+                        throw new InvalidDataException(
+                            $"{kindLabel} '{block.Name}' in mod '{snippet.ModId}' " +
+                            $"snippet '{snippet.SourcePath}' (target '{normalizedTarget}') " +
+                            $"collides with mod '{otherModId}' namespace prefix '{otherPrefix}_'.");
+                    }
+                }
+
                 if (block.Kind == ShaderNodeBlockKind.Fragment)
                 {
-                    if (!HasModIdPrefix(block.Name, snippet.ModId))
-                    {
-                        string expectedPrefix = NormalizeModIdPrefix(snippet.ModId) + "_";
-                        throw new InvalidDataException(
-                            $"FRAGMENT '{block.Name}' in mod '{snippet.ModId}' snippet '{snippet.SourcePath}' (target '{normalizedTarget}') " +
-                            $"must be namespaced with prefix '{expectedPrefix}'.");
-                    }
-
                     if (fragmentOwners.TryGetValue(block.Name, out string? existingOwner))
                     {
                         bool isStock = existingOwner.StartsWith("stock:", StringComparison.Ordinal);
@@ -366,14 +419,6 @@ public static partial class ShaderNodeMerger
                 }
                 else
                 {
-                    if (!HasModIdPrefix(block.Name, snippet.ModId))
-                    {
-                        string expectedPrefix = NormalizeModIdPrefix(snippet.ModId) + "_";
-                        throw new InvalidDataException(
-                            $"DECLARATIONS '{block.Name}' in mod '{snippet.ModId}' snippet '{snippet.SourcePath}' (target '{normalizedTarget}') " +
-                            $"must be namespaced with prefix '{expectedPrefix}'.");
-                    }
-
                     if (declarationOwners.TryGetValue(block.Name, out string? existingOwner))
                     {
                         bool isStock = existingOwner.StartsWith("stock:", StringComparison.Ordinal);
@@ -462,23 +507,31 @@ public static partial class ShaderNodeMerger
                 continue;
             }
 
-            if (i + 1 < line.Length && c == '{' && line[i + 1] == '{')
+            if (!foundOpen)
             {
-                foundOpen = true;
-                depth++;
-                i++;
+                if (i + 1 < line.Length && c == '{' && line[i + 1] == '{')
+                {
+                    foundOpen = true;
+                    depth = 0;
+                    i++;
+                }
+
                 continue;
             }
 
-            if (foundOpen && i + 1 < line.Length && c == '}' && line[i + 1] == '}')
+            if (depth == 0 && i + 1 < line.Length && c == '}' && line[i + 1] == '}')
+            {
+                closeEndIdx = i + 2;
+                return true;
+            }
+
+            if (c == '{')
+            {
+                depth++;
+            }
+            else if (c == '}' && depth > 0)
             {
                 depth--;
-                i++;
-                if (depth == 0)
-                {
-                    closeEndIdx = i + 1;
-                    return true;
-                }
             }
         }
 

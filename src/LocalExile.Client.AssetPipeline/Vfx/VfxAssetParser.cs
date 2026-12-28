@@ -485,8 +485,14 @@ public static class VfxAssetParser
             }
 
             GpuEmitterInterval? interval = null;
-            if (emEl.TryGetProperty("interval", out JsonElement intEl) && intEl.ValueKind == JsonValueKind.Object)
+            if (emEl.TryGetProperty("interval", out JsonElement intEl))
             {
+                if (intEl.ValueKind != JsonValueKind.Object)
+                {
+                    throw new InvalidDataException(
+                        $".pet gpu_emitters[{emitters.Count}].interval must be an object (got {intEl.ValueKind}).");
+                }
+
                 interval = new GpuEmitterInterval(
                     MinActive: GetDouble(intEl, "min_active"),
                     MaxActive: GetDouble(intEl, "max_active"),
@@ -497,8 +503,15 @@ public static class VfxAssetParser
             }
 
             GpuCurve? pps = null;
-            if (emEl.TryGetProperty("particles_per_second", out JsonElement ppsEl) && ppsEl.ValueKind == JsonValueKind.Object)
+            if (emEl.TryGetProperty("particles_per_second", out JsonElement ppsEl))
             {
+                if (ppsEl.ValueKind != JsonValueKind.Object)
+                {
+                    throw new InvalidDataException(
+                        $".pet gpu_emitters[{emitters.Count}].particles_per_second must be an object " +
+                        $"(got {ppsEl.ValueKind}).");
+                }
+
                 var pts = new List<GpuCurvePoint>();
                 if (ppsEl.TryGetProperty("points", out JsonElement ptsEl))
                 {
@@ -751,6 +764,55 @@ public static class VfxAssetParser
                 || (em.ParticlesCountMin is { } pMin && em.ParticlesCountMax is { } pMax && pMax < pMin))
             {
                 errors.Add($".pet gpu_emitters[{i}] has invalid particles_count range [{em.ParticlesCountMin}, {em.ParticlesCountMax}].");
+            }
+
+            if (em.GroupSize < 0)
+            {
+                errors.Add($".pet gpu_emitters[{i}] has negative group_size {em.GroupSize}.");
+            }
+
+            if (!double.IsFinite(em.BoundingSize) || em.BoundingSize < 0)
+            {
+                errors.Add($".pet gpu_emitters[{i}] has invalid bounding_size {em.BoundingSize}.");
+            }
+
+            if (!double.IsFinite(em.EmitBurst) || em.EmitBurst < 0)
+            {
+                errors.Add($".pet gpu_emitters[{i}] has invalid emit_burst {em.EmitBurst}.");
+            }
+
+            if (em.Interval is { } iv)
+            {
+                if (!double.IsFinite(iv.MinActive) || !double.IsFinite(iv.MaxActive)
+                    || iv.MinActive < 0 || iv.MaxActive < iv.MinActive)
+                {
+                    errors.Add(
+                        $".pet gpu_emitters[{i}] has invalid interval active range " +
+                        $"[{iv.MinActive}, {iv.MaxActive}].");
+                }
+
+                if (!double.IsFinite(iv.MinPause) || !double.IsFinite(iv.MaxPause)
+                    || iv.MinPause < 0 || iv.MaxPause < iv.MinPause)
+                {
+                    errors.Add(
+                        $".pet gpu_emitters[{i}] has invalid interval pause range " +
+                        $"[{iv.MinPause}, {iv.MaxPause}].");
+                }
+
+                if (!double.IsFinite(iv.MinStart) || !double.IsFinite(iv.MaxStart)
+                    || iv.MinStart < 0 || iv.MaxStart < iv.MinStart)
+                {
+                    errors.Add(
+                        $".pet gpu_emitters[{i}] has invalid interval start range " +
+                        $"[{iv.MinStart}, {iv.MaxStart}].");
+                }
+            }
+
+            if (em.ParticlesPerSecond is { } ppsCurve
+                && (!double.IsFinite(ppsCurve.Variance) || ppsCurve.Variance < 0))
+            {
+                errors.Add(
+                    $".pet gpu_emitters[{i}] has invalid particles_per_second.variance {ppsCurve.Variance}.");
             }
 
             if (rawEm.TryGetProperty("update_material", out _))
@@ -1380,7 +1442,6 @@ public static class VfxAssetParser
         AppendGpuJson(sb, doc.GpuJson);
         return WriteUtf16LeWithBom(sb.ToString());
     }
-
 
     #endregion
 

@@ -43,11 +43,11 @@ PoE 3.29's `.datc64` loader resolves `foreignrow[]` array elements **in-place in
 - If an appended row cloned via `CloneRow(templateRow)` shares a `foreignrow[]` variable-section offset with the template row, processing the appended row treats the already-resolved pointer pair as a raw row index, writes `table_ptr = NULL`, and crashes at `Game.patched.exe + 0x129838` (`[NULL + 0x28]`) on town entry.
 - **Invariant:** Never alias any `foreignrow[]` variable-section offset across rows. Deep-copy or clear every `foreignrow[]` array column (`Pet.__col7` @36, `Pet.Skills` @68, `BaseItemTypes` 11 array columns, `ItemVisualIdentity` 16 array columns) to fresh offsets via `Dat64TablePatcher.SetForeignRowArray` (handled automatically by `MaxwellDatPatcher` and `CurrencyDatPatcher`). Also enforce unique `MtxTypes.__col18` (@137).
 
-### 3. Exact Client Text Encodings (12 BOM+CRLF vs. 3 + 1 No-BOM)
+### 3. Exact Client Text Encodings (16 BOM+CRLF vs. 3 + 1 No-BOM)
 
 | File Extensions / Paths | Required Encoding | Helper |
 |---|---|---|
-| `.ui`, `.ot`, `.otc`, `.it`, `.itc`, `.ao`, `.aoc`, `.act`, `.epk`, `.ddt`, `.pet`, `.trl`, `.txt`, `.xml` *(14 extensions; excluding `art/uiimages1.txt`)* | **UTF-16LE with BOM (`0xFF 0xFE`) + CRLF (`\r\n`)** | `ClientTextEncoding.EncodeUtf16LeBomCrlf`, `EncodeTextForPath`, `RegisterVirtualTextFile`, `ModBundlePacker.EncodeClientText` |
+| `.ui`, `.ot`, `.otc`, `.it`, `.itc`, `.ao`, `.aoc`, `.act`, `.epk`, `.ddt`, `.pet`, `.trl`, `.txt`, `.xml`, `.ffx`, `.fxgraph` *(16 extensions; excluding `art/uiimages1.txt`)* | **UTF-16LE with BOM (`0xFF 0xFE`) + CRLF (`\r\n`)** | `ClientTextEncoding.EncodeUtf16LeBomCrlf`, `EncodeTextForPath`, `RegisterVirtualTextFile`, `ModBundlePacker.EncodeClientText` |
 | `.sm` (v6), `.mat` (v4 JSON), `.amd` *(3 extensions)* + **`art/uiimages1.txt`** *(case-insensitive)* | **UTF-16LE without BOM + CRLF (`\r\n`)** | `ClientTextEncoding.EncodeUtf16LeNoBomCrlf`, `EncodeTextForPath`, `ModBundlePacker.EncodeClientTextNoBom`, `PoeAstWriter.BuildAmd` |
 | `mod.json`, `settings.json`, `manifest.json` | UTF-8 | Standard JSON |
 
