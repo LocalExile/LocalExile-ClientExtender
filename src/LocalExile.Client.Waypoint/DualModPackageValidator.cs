@@ -387,7 +387,7 @@ public static class DualModPackageValidator
         var addedModFragmentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (nc.ShaderNodes is { Count: > 0 })
         {
-            var seenBlocksByTarget = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            var seenBlocks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (targetPath, snippetPaths) in nc.ShaderNodes)
             {
                 if (!ShaderNodeMerger.IsValidTargetNodePath(targetPath))
@@ -411,11 +411,6 @@ public static class DualModPackageValidator
                         $"ShaderNodes target '{normalizedTarget}' conflicts with nativeClient.replaces/overlays " +
                         $"in mod '{manifest.Id}'.",
                         normalizedTarget));
-                }
-                if (!seenBlocksByTarget.TryGetValue(normalizedTarget, out HashSet<string>? seenBlocks))
-                {
-                    seenBlocks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    seenBlocksByTarget[normalizedTarget] = seenBlocks;
                 }
 
                 foreach (string rawSnippetPath in snippetPaths ?? [])
@@ -463,24 +458,37 @@ public static class DualModPackageValidator
                         foreach (ShaderNodeBlock block in blocks)
                         {
                             string blockKey = $"{block.Kind}:{block.Name}";
-                            if (!seenBlocks.Add(blockKey))
+                            if (seenBlocks.TryGetValue(blockKey, out string? existingTarget))
                             {
-                                diagnostics.Add(new(
-                                    DiagnosticSeverity.Error,
-                                    "SHD005",
-                                    $"Duplicate {block.Kind} '{block.Name}' for target '{normalizedTarget}' " +
-                                    $"in mod '{manifest.Id}' snippet '{snippetPath}'.",
-                                    snippetPath));
+                                string dupMessage = existingTarget.Equals(
+                                    normalizedTarget,
+                                    StringComparison.OrdinalIgnoreCase)
+                                    ? $"Duplicate {block.Kind} '{block.Name}' for target '{normalizedTarget}' " +
+                                      $"in mod '{manifest.Id}' snippet '{snippetPath}'."
+                                    : $"Duplicate {block.Kind} '{block.Name}' across shaderNodes targets " +
+                                      $"('{existingTarget}' and '{normalizedTarget}') in mod '{manifest.Id}' " +
+                                      $"snippet '{snippetPath}'.";
+                                diagnostics.Add(new(DiagnosticSeverity.Error, "SHD005", dupMessage, snippetPath));
                                 continue;
                             }
 
-                            if (!ShaderNodeMerger.HasModIdPrefix(block.Name, manifest.Id))
+                            seenBlocks[blockKey] = normalizedTarget;
+
+                            if (!ShaderNodeMerger.TryNormalizeModIdPrefix(manifest.Id, out string modPrefix))
+                            {
+                                diagnostics.Add(new(
+                                    DiagnosticSeverity.Error,
+                                    "SHD004",
+                                    $"Mod ID '{manifest.Id}' cannot be normalized into a valid shaderNodes prefix.",
+                                    snippetPath));
+                            }
+                            else if (!ShaderNodeMerger.HasModIdPrefix(block.Name, manifest.Id))
                             {
                                 diagnostics.Add(new(
                                     DiagnosticSeverity.Error,
                                     "SHD004",
                                     $"{block.Kind} '{block.Name}' in '{snippetPath}' (target '{normalizedTarget}') " +
-                                    $"must start with prefix '{ShaderNodeMerger.NormalizeModIdPrefix(manifest.Id)}_'.",
+                                    $"must start with prefix '{modPrefix}_'.",
                                     snippetPath));
                             }
 
@@ -919,15 +927,18 @@ public static class DualModPackageValidator
 
             if (nc.ShaderNodes is { Count: > 0 })
             {
-                string modPrefix = ShaderNodeMerger.NormalizeModIdPrefix(mod.Id);
-                if (shaderNodePrefixOwners.TryGetValue(modPrefix, out string? existingPrefixMod))
+                if (ShaderNodeMerger.TryNormalizeModIdPrefix(mod.Id, out string modPrefix))
                 {
-                    conflicts.Add(new("CNF016", "ShaderNodePrefix", modPrefix, existingPrefixMod, mod.Id,
-                        $"ShaderNodes prefix '{modPrefix}_' collides between '{existingPrefixMod}' and '{mod.Id}'."));
-                }
-                else
-                {
-                    shaderNodePrefixOwners[modPrefix] = mod.Id;
+                    if (shaderNodePrefixOwners.TryGetValue(modPrefix, out string? existingPrefixMod))
+                    {
+                        conflicts.Add(new("CNF016", "ShaderNodePrefix", modPrefix, existingPrefixMod, mod.Id,
+                            $"ShaderNodes prefix '{modPrefix}_' collides between " +
+                            $"'{existingPrefixMod}' and '{mod.Id}'."));
+                    }
+                    else
+                    {
+                        shaderNodePrefixOwners[modPrefix] = mod.Id;
+                    }
                 }
 
                 foreach (string targetPath in nc.ShaderNodes.Keys)
@@ -1095,12 +1106,11 @@ public static class DualModPackageValidator
 
         foreach (ShaderNodeSnippet snippet in list)
         {
-            if (string.IsNullOrWhiteSpace(snippet.ModId))
+            if (!ShaderNodeMerger.TryNormalizeModIdPrefix(snippet.ModId, out string modPrefix))
             {
                 continue;
             }
 
-            string modPrefix = ShaderNodeMerger.NormalizeModIdPrefix(snippet.ModId);
             if (prefixOwners.TryGetValue(modPrefix, out string? existingMod)
                 && !existingMod.Equals(snippet.ModId, StringComparison.OrdinalIgnoreCase))
             {
@@ -1127,8 +1137,19 @@ public static class DualModPackageValidator
                 continue;
             }
 
+            if (!ShaderNodeMerger.TryNormalizeModIdPrefix(snippet.ModId, out string modPrefix))
+            {
+                conflicts.Add(new(
+                    "CNF016",
+                    "InvalidShaderNode",
+                    snippet.SourcePath,
+                    snippet.ModId,
+                    snippet.ModId,
+                    $"Mod ID '{snippet.ModId}' cannot be normalized into a valid shader node prefix."));
+                continue;
+            }
+
             string normTarget = ShaderNodeMerger.NormalizeTargetPath(snippet.TargetPath);
-            string modPrefix = ShaderNodeMerger.NormalizeModIdPrefix(snippet.ModId);
             IReadOnlyList<ShaderNodeBlock> blocks;
             try
             {
@@ -1219,11 +1240,7 @@ public static class DualModPackageValidator
                 }
 
                 string normalized = NormalizeVirtualPath(rawRel);
-                string exactPath = Path.Combine(payloadDir, Path.Combine(normalized.Split('/')));
-                string lowerPath = Path.Combine(payloadDir, Path.Combine(normalized.ToLowerInvariant().Split('/')));
-                string? filePath = File.Exists(exactPath)
-                    ? exactPath
-                    : File.Exists(lowerPath) ? lowerPath : null;
+                string? filePath = ResolvePhysicalRelativeFile(payloadDir, normalized);
                 if (filePath is null)
                 {
                     continue;
@@ -1235,6 +1252,34 @@ public static class DualModPackageValidator
         }
 
         return snippets;
+    }
+
+    private static string? ResolvePhysicalRelativeFile(string rootDir, string normalizedRelativePath)
+    {
+        string[] segments = normalizedRelativePath.Split('/');
+        string exactPath = Path.Combine(rootDir, Path.Combine(segments));
+        if (File.Exists(exactPath))
+        {
+            return IsPhysicalPath(exactPath) ? exactPath : null;
+        }
+
+        string currentDir = rootDir;
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            string? nextDir = Directory.EnumerateDirectories(currentDir)
+                .FirstOrDefault(d => Path.GetFileName(d).Equals(segments[i], StringComparison.OrdinalIgnoreCase));
+            if (nextDir is null || !IsPhysicalPath(nextDir))
+            {
+                return null;
+            }
+
+            currentDir = nextDir;
+        }
+
+        string fileName = segments[^1];
+        string? filePath = Directory.EnumerateFiles(currentDir)
+            .FirstOrDefault(f => Path.GetFileName(f).Equals(fileName, StringComparison.OrdinalIgnoreCase));
+        return filePath is not null && IsPhysicalPath(filePath) ? filePath : null;
     }
 
     /// <summary>

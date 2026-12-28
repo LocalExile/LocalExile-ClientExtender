@@ -6015,6 +6015,7 @@ public static partial class ShaderNodeMerger
 |---|---|
 | `public static string NormalizeTargetPath(string virtualPath)` | Normalizes a virtual path to lowercase forward-slash relative form with no leading slash. |
 | `public static bool IsValidTargetNodePath(string? virtualPath)` | Returns `true` when `virtualPath` is a safe relative path under `shaders/renderer/nodes/` ending with `.ffx`. |
+| `public static bool TryNormalizeModIdPrefix(string? modId, out string prefix)` | Attempts to convert a mod ID (such as `my-boss-mod`) into a valid HLSL identifier prefix (`my_boss_mod`) for `FRAGMENT` namespacing. |
 | `public static string NormalizeModIdPrefix(string modId)` | Converts a mod ID (such as `my-boss-mod`) into a valid HLSL identifier prefix (`my_boss_mod`) for `FRAGMENT` namespacing. |
 | `public static bool HasModIdPrefix(string fragmentName, string modId)` | Returns `true` when `fragmentName` begins with `<NormalizedModId>_` (case-insensitive). |
 | `public static IReadOnlyList<ShaderNodeBlock> ParseBlocks(string text, string sourceName = "<memory>", bool strictBlocksOnly = false)` | Parses all top-level `DECLARATIONS` and `FRAGMENT` blocks from an `.ffx` file or snippet. When `strictBlocksOnly` is `true`, any non-blank/non-comment text outside a block (such as modification or deletion directives) throws `InvalidDataException`. |

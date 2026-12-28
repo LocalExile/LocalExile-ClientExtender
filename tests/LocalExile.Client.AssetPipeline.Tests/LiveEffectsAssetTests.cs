@@ -1116,4 +1116,94 @@ public sealed class LiveEffectsAssetTests
             Graph = new NeutralGraphSpec { ShaderGroup = ["Material", "   "] },
         }));
     }
+
+    [Fact]
+    public void FxGraphParserRejectsUnpairedSurrogateEscapesInParametersExtraFieldsAndCustomParameters()
+    {
+        string[] payloads =
+        [
+            """
+            {
+              "version": 3,
+              "shader_group": ["Material"],
+              "nodes": [
+                { "type": "ConstantFloat", "index": 0, "parameters": [ { "value": "\uD800" } ] }
+              ],
+              "links": []
+            }
+            """,
+            """
+            {
+              "version": 3,
+              "shader_group": ["Material"],
+              "nodes": [ { "type": "ConstantFloat", "index": 0, "extra_note": "\uD800" } ],
+              "links": []
+            }
+            """,
+            """
+            {"version":3,"shader_group":["Material"],"nodes":[],"links":[],"custom_parameter":{"bad":"\uD800"}}
+            """,
+        ];
+
+        foreach (string json in payloads)
+        {
+            Assert.Throws<InvalidDataException>(() => FxGraphParser.ParseText(json));
+            byte[] utf16 = ClientTextEncoding.EncodeUtf16LeBomCrlf(json);
+            FxGraphValidationResult res = FxGraphParser.Validate(utf16);
+            Assert.False(res.IsValid);
+            Assert.NotEmpty(res.Errors);
+        }
+    }
+
+    [Fact]
+    public void ShaderNodeMergerHandlesNonAlphanumericModIdWithoutThrowing()
+    {
+        Assert.False(ShaderNodeMerger.TryNormalizeModIdPrefix("---", out string emptyPrefix));
+        Assert.Equal(string.Empty, emptyPrefix);
+        Assert.False(ShaderNodeMerger.TryNormalizeModIdPrefix("   ", out _));
+        Assert.False(ShaderNodeMerger.TryNormalizeModIdPrefix(null, out _));
+        Assert.True(ShaderNodeMerger.TryNormalizeModIdPrefix("2d-vfx", out string validPrefix));
+        Assert.Equal("_2d_vfx", validPrefix);
+
+        Assert.False(ShaderNodeMerger.HasModIdPrefix("my_boss_Glow", "---"));
+        Assert.False(ShaderNodeMerger.HasModIdPrefix("___Glow", "---"));
+    }
+
+    [Fact]
+    public void ShaderNodeMergerStripsClosedMultilineCommentPrefixBeforeBlockHeader()
+    {
+        const string snippet = """
+            /* leading multi-line comment
+            */ FRAGMENT my_boss_Glow
+            {{
+                out_color = in_color;
+            }}
+            /* another comment
+            */ DECLARATIONS my_boss_Helpers
+            {{
+                float3 Helper(float3 c) { return c; }
+            }}
+            """;
+
+        IReadOnlyList<ShaderNodeBlock> blocks = ShaderNodeMerger.ParseBlocks(
+            snippet,
+            "shaders/comment_header.ffx",
+            strictBlocksOnly: true);
+
+        Assert.Equal(2, blocks.Count);
+        Assert.All(blocks, b => Assert.DoesNotContain("*/", b.RawText, StringComparison.Ordinal));
+        Assert.StartsWith("FRAGMENT my_boss_Glow", blocks[0].RawText, StringComparison.Ordinal);
+        Assert.StartsWith("DECLARATIONS my_boss_Helpers", blocks[1].RawText, StringComparison.Ordinal);
+
+        const string stock = "FRAGMENT StockNode\n{{\n    out_color = in_color;\n}}\n";
+        ShaderNodeMergeResult merged = ShaderNodeMerger.Merge(
+            "shaders/renderer/nodes/effects.ffx",
+            ClientTextEncoding.EncodeUtf16LeBomCrlf(stock),
+            [new ShaderNodeSnippet("my-boss", "shaders/renderer/nodes/effects.ffx", "shaders/c.ffx", snippet)]);
+
+        string mergedText = ClientTextEncoding.DecodeText(merged.EncodedBytes);
+        Assert.DoesNotContain("*/", mergedText, StringComparison.Ordinal);
+        Assert.Contains("FRAGMENT my_boss_Glow", mergedText, StringComparison.Ordinal);
+        Assert.Contains("DECLARATIONS my_boss_Helpers", mergedText, StringComparison.Ordinal);
+    }
 }

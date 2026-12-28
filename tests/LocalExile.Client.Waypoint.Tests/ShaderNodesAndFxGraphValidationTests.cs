@@ -963,4 +963,214 @@ public sealed class ShaderNodesAndFxGraphValidationTests : IDisposable
         Assert.Equal("loose", check.StockDatSourceKind);
         Assert.Contains("shaders/renderer/nodes/effects.ffx", check.GeneratedOverlays);
     }
+
+    [Fact]
+    public void ValidatorRejectsUnpairedSurrogateEscapeInFxGraphWithoutThrowing()
+    {
+        string pkgDir = Path.Combine(_tempDir, "fxgraph-surrogate");
+        string graphPath = Path.Combine(
+            pkgDir, "client", "Metadata", "Effects", "Mods", "my-boss", "bad_surrogate.fxgraph");
+        Directory.CreateDirectory(Path.GetDirectoryName(graphPath)!);
+
+        const string badJson = """
+            {
+              "version": 3,
+              "shader_group": ["Material"],
+              "nodes": [
+                { "type": "ConstantFloat", "index": 0, "parameters": [ { "value": "\uD800" } ] }
+              ],
+              "links": [],
+              "custom_parameter": { "bad": "\uD800" }
+            }
+            """;
+        File.WriteAllBytes(graphPath, ClientTextEncoding.EncodeUtf16LeBomCrlf(badJson));
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest(),
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.False(report.IsValid);
+        Assert.Contains(report.Errors, e => e.Code == "FXG001");
+    }
+
+    [Fact]
+    public void ValidatorAndConflictDetectorsHandleNonAlphanumericModIdWithoutThrowing()
+    {
+        string pkgDir = Path.Combine(_tempDir, "bad-mod-id");
+        string snippetPath = Path.Combine(pkgDir, "client", "shaders", "dash.ffx");
+        string graphPath = Path.Combine(pkgDir, "client", "Metadata", "Effects", "Mods", "dash", "g.fxgraph");
+        Directory.CreateDirectory(Path.GetDirectoryName(snippetPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(graphPath)!);
+
+        File.WriteAllBytes(snippetPath, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT dash_Glow\n{{\n    out_color = in_color;\n}}\n"));
+        File.WriteAllBytes(graphPath, FxGraphParser.Write(new FxGraphDocument(
+            Version: 3,
+            ShaderGroup: ["Material"],
+            Nodes: [new FxGraphNode("AlbedoColor", 0, "PreLighting")],
+            Links: [])));
+
+        var manifest = new DualModManifest
+        {
+            Id = "---",
+            Name = "Dash Mod",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/dash.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.False(report.IsValid);
+        Assert.Contains(report.Errors, e => e.Code == "MAN001");
+        Assert.Contains(report.Errors, e => e.Code == "SHD004");
+
+        IReadOnlyList<CrossModConflict> manifestConflicts = DualModPackageValidator.DetectConflicts([manifest]);
+        Assert.NotNull(manifestConflicts);
+
+        IReadOnlyList<CrossModConflict> shaderConflicts = DualModPackageValidator.DetectShaderNodeConflicts(
+        [
+            new ShaderNodeSnippet(
+                "---",
+                "shaders/renderer/nodes/effects.ffx",
+                "shaders/dash.ffx",
+                "FRAGMENT dash_Glow\n{{\n    out_color = in_color;\n}}\n"),
+        ]);
+        Assert.Contains(shaderConflicts, c => c.Code == "CNF016" && c.Kind == "InvalidShaderNode");
+    }
+
+    [Fact]
+    public void ValidatorRejectsDuplicateShaderNodeFragmentAcrossDifferentTargetsWithShd005()
+    {
+        string pkgDir = Path.Combine(_tempDir, "dup-cross-target");
+        string snipA = Path.Combine(pkgDir, "client", "shaders", "a.ffx");
+        string snipB = Path.Combine(pkgDir, "client", "shaders", "b.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(snipA)!);
+
+        const string body = "FRAGMENT my_boss_Glow\n{{\n    out_color = in_color;\n}}\n";
+        File.WriteAllBytes(snipA, ClientTextEncoding.EncodeUtf16LeBomCrlf(body));
+        File.WriteAllBytes(snipB, ClientTextEncoding.EncodeUtf16LeBomCrlf(body));
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-boss",
+            Name = "My Boss",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/a.ffx"] = ["shaders/a.ffx"],
+                    ["shaders/renderer/nodes/b.ffx"] = ["shaders/b.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), manifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.False(report.IsValid);
+        Assert.Contains(report.Errors, e => e.Code == "SHD005");
+    }
+
+    [Fact]
+    public void LoadShaderNodesResolvesMixedCasePathsAndSkipsSymlinkedSnippets()
+    {
+        string root = Path.Combine(_tempDir, "load-shd-root");
+        string existingModDir = Path.Combine(root, "Client", "Mods", "foo-bar");
+        string existingSnip = Path.Combine(existingModDir, "client", "shaders", "fb.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(existingSnip)!);
+        File.WriteAllBytes(existingSnip, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT foo_bar_Tint\n{{\n    out_color = in_color;\n}}\n"));
+        File.WriteAllText(Path.Combine(existingModDir, "mod.json"), new DualModManifest
+        {
+            Id = "foo-bar",
+            Name = "Foo Bar",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/fb.ffx"],
+                },
+            },
+        }.ToJson());
+
+        // Candidate mod stores mixed-case Shaders/Boss_Tint.ffx while manifest declares shaders/boss_tint.ffx.
+        string pkgDir = Path.Combine(_tempDir, "load-shd-mixedcase");
+        string mixedSnippet = Path.Combine(pkgDir, "client", "Shaders", "Boss_Tint.ffx");
+        Directory.CreateDirectory(Path.GetDirectoryName(mixedSnippet)!);
+        File.WriteAllBytes(mixedSnippet, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT foo_bar_Squat\n{{\n    out_color = in_color;\n}}\n"));
+        var candidateManifest = new DualModManifest
+        {
+            Id = "foo",
+            Name = "Foo",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/boss_tint.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), candidateManifest.ToJson());
+
+        LeceCacheBridge.BridgeResponse mixedRes = LeceCacheBridge.ValidatePackage(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "validate-package",
+            RootDirectory = root,
+            PackageDirectory = pkgDir,
+            IncludeStandaloneMods = true,
+        });
+        Assert.False(mixedRes.Ok);
+        Assert.Contains(mixedRes.Conflicts, c => c.Code == "CNF016" && c.Kind == "ShaderNodeNamespace");
+
+        // Verify symlinked snippet is skipped by LoadShaderNodes without reading its external target.
+        string outsideFile = Path.Combine(_tempDir, "outside_secret.ffx");
+        File.WriteAllBytes(outsideFile, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT foo_bar_FromSymlink\n{{\n    out_color = in_color;\n}}\n"));
+        string symPkgDir = Path.Combine(_tempDir, "load-shd-symlink");
+        string symDir = Path.Combine(symPkgDir, "client", "shaders");
+        Directory.CreateDirectory(symDir);
+        File.WriteAllText(Path.Combine(symPkgDir, "mod.json"), candidateManifest.ToJson());
+        string symPath = Path.Combine(symDir, "boss_tint.ffx");
+        try
+        {
+            File.CreateSymbolicLink(symPath, outsideFile);
+        }
+        catch (Exception ex) when (OperatingSystem.IsWindows()
+            && ex is IOException or UnauthorizedAccessException)
+        {
+            // Windows without SeCreateSymbolicLinkPrivilege; exercised on Linux/WSL.
+            return;
+        }
+
+        LeceCacheBridge.BridgeResponse symRes = LeceCacheBridge.ValidatePackage(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "validate-package",
+            RootDirectory = root,
+            PackageDirectory = symPkgDir,
+            IncludeStandaloneMods = true,
+        });
+        Assert.False(symRes.Ok);
+        Assert.Contains(symRes.Diagnostics, d => d.Code == "PKG005");
+        Assert.DoesNotContain(symRes.Conflicts, c => c.Code == "CNF016");
+    }
 }

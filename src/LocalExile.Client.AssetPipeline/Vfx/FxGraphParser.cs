@@ -167,13 +167,23 @@ public static class FxGraphParser
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 foreach (JsonProperty prop in element.EnumerateObject())
                 {
-                    if (!seen.Add(prop.Name))
+                    string propName;
+                    try
                     {
-                        throw new InvalidDataException(
-                            $"Duplicate JSON property '{prop.Name}' in {path}.");
+                        propName = prop.Name;
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        throw new InvalidDataException($"Invalid JSON property name in {path}: {ex.Message}", ex);
                     }
 
-                    RejectDuplicatePropertyNames(prop.Value, $"{path}.{prop.Name}");
+                    if (!seen.Add(propName))
+                    {
+                        throw new InvalidDataException(
+                            $"Duplicate JSON property '{propName}' in {path}.");
+                    }
+
+                    RejectDuplicatePropertyNames(prop.Value, $"{path}.{propName}");
                 }
 
                 break;
@@ -185,6 +195,19 @@ public static class FxGraphParser
                 {
                     RejectDuplicatePropertyNames(item, $"{path}[{idx}]");
                     idx++;
+                }
+
+                break;
+            }
+            case JsonValueKind.String:
+            {
+                try
+                {
+                    _ = element.GetString();
+                }
+                catch (InvalidOperationException ex)
+                {
+                    throw new InvalidDataException($"Invalid JSON string value in {path}: {ex.Message}", ex);
                 }
 
                 break;
@@ -489,7 +512,7 @@ public static class FxGraphParser
             {
                 foreach (FxGraphParameter param in node.Parameters)
                 {
-                    CollectAssetReferences(param.Value, materials, textures);
+                    CollectAssetReferences(param.Value, materials, textures, errors);
                 }
             }
 
@@ -497,7 +520,7 @@ public static class FxGraphParser
             {
                 foreach (JsonElement value in node.ExtraFields.Values)
                 {
-                    CollectAssetReferences(value, materials, textures);
+                    CollectAssetReferences(value, materials, textures, errors);
                 }
             }
         }
@@ -506,7 +529,7 @@ public static class FxGraphParser
         {
             foreach (JsonElement value in doc.CustomParameters.Values)
             {
-                CollectAssetReferences(value, materials, textures);
+                CollectAssetReferences(value, materials, textures, errors);
             }
         }
 
@@ -604,12 +627,26 @@ public static class FxGraphParser
     private static string BuildNodeKey(string type, int index, string? stage) =>
         stage is null ? $"{type}#{index}" : $"{type}#{index}@{stage}";
 
-    private static void CollectAssetReferences(JsonElement element, List<string> materials, List<string> textures)
+    private static void CollectAssetReferences(
+        JsonElement element,
+        List<string> materials,
+        List<string> textures,
+        List<string> errors)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.String:
-                string? s = element.GetString();
+                string? s;
+                try
+                {
+                    s = element.GetString();
+                }
+                catch (InvalidOperationException ex)
+                {
+                    errors.Add($"Invalid .fxgraph JSON string value: {ex.Message}");
+                    return;
+                }
+
                 if (string.IsNullOrWhiteSpace(s))
                 {
                     return;
@@ -630,7 +667,7 @@ public static class FxGraphParser
             case JsonValueKind.Array:
                 foreach (JsonElement item in element.EnumerateArray())
                 {
-                    CollectAssetReferences(item, materials, textures);
+                    CollectAssetReferences(item, materials, textures, errors);
                 }
 
                 break;
@@ -638,7 +675,7 @@ public static class FxGraphParser
             case JsonValueKind.Object:
                 foreach (JsonProperty prop in element.EnumerateObject())
                 {
-                    CollectAssetReferences(prop.Value, materials, textures);
+                    CollectAssetReferences(prop.Value, materials, textures, errors);
                 }
 
                 break;

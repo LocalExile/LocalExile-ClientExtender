@@ -97,18 +97,22 @@ public static partial class ShaderNodeMerger
     }
 
     /// <summary>
-    /// Converts a mod ID (such as <c>my-boss-mod</c>) into a valid HLSL identifier prefix
+    /// Attempts to convert a mod ID (such as <c>my-boss-mod</c>) into a valid HLSL identifier prefix
     /// (<c>my_boss_mod</c>) for <c>FRAGMENT</c> namespacing.
     /// </summary>
-    public static string NormalizeModIdPrefix(string modId)
+    public static bool TryNormalizeModIdPrefix(string? modId, out string prefix)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(modId);
+        if (string.IsNullOrWhiteSpace(modId))
+        {
+            prefix = string.Empty;
+            return false;
+        }
+
         string normalized = NonAlphanumericRegex().Replace(modId.Trim(), "_").Trim('_');
         if (normalized.Length == 0)
         {
-            throw new ArgumentException(
-                $"Mod ID '{modId}' cannot be normalized into a valid shader node prefix.",
-                nameof(modId));
+            prefix = string.Empty;
+            return false;
         }
 
         if (char.IsAsciiDigit(normalized[0]))
@@ -116,7 +120,25 @@ public static partial class ShaderNodeMerger
             normalized = "_" + normalized;
         }
 
-        return normalized;
+        prefix = normalized;
+        return true;
+    }
+
+    /// <summary>
+    /// Converts a mod ID (such as <c>my-boss-mod</c>) into a valid HLSL identifier prefix
+    /// (<c>my_boss_mod</c>) for <c>FRAGMENT</c> namespacing.
+    /// </summary>
+    public static string NormalizeModIdPrefix(string modId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modId);
+        if (!TryNormalizeModIdPrefix(modId, out string prefix))
+        {
+            throw new ArgumentException(
+                $"Mod ID '{modId}' cannot be normalized into a valid shader node prefix.",
+                nameof(modId));
+        }
+
+        return prefix;
     }
 
     /// <summary>
@@ -125,12 +147,13 @@ public static partial class ShaderNodeMerger
     /// </summary>
     public static bool HasModIdPrefix(string fragmentName, string modId)
     {
-        if (string.IsNullOrWhiteSpace(fragmentName) || string.IsNullOrWhiteSpace(modId))
+        if (string.IsNullOrWhiteSpace(fragmentName)
+            || !TryNormalizeModIdPrefix(modId, out string normalizedPrefix))
         {
             return false;
         }
 
-        string prefix = NormalizeModIdPrefix(modId) + "_";
+        string prefix = normalizedPrefix + "_";
         return fragmentName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
                && fragmentName.Length > prefix.Length;
     }
@@ -157,6 +180,7 @@ public static partial class ShaderNodeMerger
         while (i < lines.Length)
         {
             string rawLine = lines[i];
+            bool startedInBlockComment = inBlockComment;
             string trimmed = StripComments(rawLine, ref inBlockComment).Trim();
             if (trimmed.Length == 0)
             {
@@ -257,7 +281,19 @@ public static partial class ShaderNodeMerger
                     $"{kind} '{name}' is missing closing '}}}}'.");
             }
 
-            string blockText = string.Join('\n', lines, startIndex, endIndex - startIndex + 1);
+            string firstLine = rawLine;
+            if (startedInBlockComment)
+            {
+                int closeIdx = rawLine.IndexOf("*/", StringComparison.Ordinal);
+                if (closeIdx >= 0)
+                {
+                    firstLine = rawLine[(closeIdx + 2)..].TrimStart();
+                }
+            }
+
+            string blockText = startIndex == endIndex
+                ? firstLine
+                : firstLine + "\n" + string.Join('\n', lines, startIndex + 1, endIndex - startIndex);
             blocks.Add(new ShaderNodeBlock(kind, name, blockText, startIndex + 1));
         }
 
