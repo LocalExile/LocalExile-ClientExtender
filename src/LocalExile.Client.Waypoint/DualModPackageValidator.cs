@@ -336,6 +336,17 @@ public static class DualModPackageValidator
         var actualPayloadFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (Directory.Exists(payloadFullDir))
         {
+            var actualPayloadDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string dir in Directory.EnumerateDirectories(payloadFullDir, "*", SearchOption.AllDirectories))
+            {
+                string virtualDir = NormalizeVirtualPath(Path.GetRelativePath(payloadFullDir, dir));
+                if (!actualPayloadDirs.Add(virtualDir))
+                {
+                    diagnostics.Add(new(DiagnosticSeverity.Error, "PAY009",
+                        $"Multiple payload directories resolve to '{virtualDir}'.", virtualDir));
+                }
+            }
+
             foreach (string file in Directory.EnumerateFiles(payloadFullDir, "*", SearchOption.AllDirectories))
             {
                 string virtualPath = NormalizeVirtualPath(Path.GetRelativePath(payloadFullDir, file));
@@ -427,7 +438,7 @@ public static class DualModPackageValidator
 
                     string snippetPath = NormalizeVirtualPath(rawSnippetPath);
                     declaredShaderNodeSnippets.Add(snippetPath);
-                    if (!actualPayloadFiles.TryGetValue(snippetPath, out string? fullSnippetPath))
+                    if (!actualPayloadFiles.ContainsKey(snippetPath))
                     {
                         diagnostics.Add(new(
                             DiagnosticSeverity.Error,
@@ -440,7 +451,13 @@ public static class DualModPackageValidator
 
                     try
                     {
-                        string content = ClientTextEncoding.DecodeText(File.ReadAllBytes(fullSnippetPath));
+                        string? resolvedPath = ResolvePhysicalRelativeFile(payloadFullDir, snippetPath);
+                        if (resolvedPath is null)
+                        {
+                            continue;
+                        }
+
+                        string content = ClientTextEncoding.DecodeText(File.ReadAllBytes(resolvedPath));
                         IReadOnlyList<ShaderNodeBlock> blocks = ShaderNodeMerger.ParseBlocks(
                             content,
                             snippetPath,

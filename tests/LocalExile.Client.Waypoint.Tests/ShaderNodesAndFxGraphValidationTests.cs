@@ -1232,4 +1232,80 @@ public sealed class ShaderNodesAndFxGraphValidationTests : IDisposable
         var dirEx = Assert.IsType<InvalidDataException>(dirTie.InnerException);
         Assert.Contains("Ambiguous shader node path", dirEx.Message);
     }
+
+    [Fact]
+    public void ValidatePackageRejectsEmptyCaseCollidingSiblingDirOnCaseSensitiveFs()
+    {
+        string pkgDir = Path.Combine(_tempDir, "empty-dir-collision-pkg");
+        string payloadDir = Path.Combine(pkgDir, "client");
+        string lowerDir = Path.Combine(payloadDir, "shaders");
+        string upperDir = Path.Combine(payloadDir, "Shaders");
+        Directory.CreateDirectory(lowerDir);
+        Directory.CreateDirectory(upperDir);
+
+        if (Directory.EnumerateDirectories(payloadDir).Count() < 2)
+        {
+            // Case-insensitive filesystem (Windows/macOS default); exercised on Linux/ext4.
+            return;
+        }
+
+        File.WriteAllBytes(Path.Combine(lowerDir, "boss.ffx"), ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT my_mod_Tint\n{{\n    out_color = in_color;\n}}\n"));
+        string sharedReplace = Path.Combine(payloadDir, "art", "shared.dds");
+        Directory.CreateDirectory(Path.GetDirectoryName(sharedReplace)!);
+        File.WriteAllBytes(sharedReplace, [1, 2, 3, 4]);
+
+        var candidateManifest = new DualModManifest
+        {
+            Id = "my-mod",
+            Name = "My Mod",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                Replaces = ["art/shared.dds"],
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/boss.ffx"],
+                },
+            },
+        };
+        File.WriteAllText(Path.Combine(pkgDir, "mod.json"), candidateManifest.ToJson());
+
+        ValidationReport report = DualModPackageValidator.ValidatePackageDirectory(pkgDir);
+        Assert.False(report.IsValid);
+        Assert.NotEmpty(report.Errors);
+        Assert.Contains(report.Errors, e => e.Code == "PAY009");
+        Assert.Contains(report.Errors, e => e.Code == "SHD003");
+
+        string root = Path.Combine(_tempDir, "empty-dir-collision-root");
+        string existingModDir = Path.Combine(root, "Client", "Mods", "other-mod");
+        string existingReplace = Path.Combine(existingModDir, "client", "art", "shared.dds");
+        Directory.CreateDirectory(Path.GetDirectoryName(existingReplace)!);
+        File.WriteAllBytes(existingReplace, [5, 6, 7, 8]);
+        File.WriteAllText(Path.Combine(existingModDir, "mod.json"), new DualModManifest
+        {
+            Id = "other-mod",
+            Name = "Other Mod",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                Replaces = ["art/shared.dds"],
+            },
+        }.ToJson());
+
+        LeceCacheBridge.BridgeResponse res = LeceCacheBridge.ValidatePackage(new LeceCacheBridge.BridgeRequest
+        {
+            Action = "validate-package",
+            RootDirectory = root,
+            PackageDirectory = pkgDir,
+            IncludeStandaloneMods = true,
+        });
+        Assert.False(res.Ok);
+        Assert.False(string.IsNullOrWhiteSpace(res.Error));
+        Assert.Contains(res.Diagnostics, d => d.Code == "PAY009");
+        Assert.Contains(res.Diagnostics, d => d.Code == "SHD001");
+        Assert.NotEmpty(res.Conflicts);
+    }
 }

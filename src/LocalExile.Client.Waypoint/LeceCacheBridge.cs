@@ -629,7 +629,14 @@ public static class LeceCacheBridge
                     string payloadDir = DualModManifest.ResolveNormalizedPayloadDir(candidateManifest.NativeClient);
                     string payloadFull = Path.Combine(pkgDir, payloadDir);
                     candidateAnimations = DualModPackageValidator.LoadAnimations(payloadFull, candidateManifest);
-                    candidateShaderNodes = DualModPackageValidator.LoadShaderNodes(payloadFull, candidateManifest);
+                    try
+                    {
+                        candidateShaderNodes = DualModPackageValidator.LoadShaderNodes(payloadFull, candidateManifest);
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                    {
+                        extraDiagnostics.Add(new BridgeDiagnostic("Error", "SHD001", ex.Message, payloadDir));
+                    }
                     var candidateDocs = new List<DatPatchDocument>();
                     foreach (string rel in candidateManifest.NativeClient.DatPatches)
                     {
