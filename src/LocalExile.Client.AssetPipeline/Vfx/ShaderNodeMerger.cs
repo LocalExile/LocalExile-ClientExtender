@@ -376,6 +376,130 @@ public static partial class ShaderNodeMerger
     }
 
     private const long MaxShaderNodeFileBytes = 32L * 1024 * 1024;
+    private const int MaxStockShaderNodeFileCount = 4096;
+    private const long MaxStockShaderNodeTotalBytes = 256L * 1024 * 1024;
+    private static readonly Encoding StrictUtf16Le =
+        new UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
+
+    /// <summary>
+    /// Validates and decodes strict UTF-16LE BOM + CRLF <c>.ffx</c> shader node bytes.
+    /// </summary>
+    public static bool TryDecodeStrictUtf16LeBomCrlf(
+        ReadOnlySpan<byte> bytes,
+        out string text,
+        out string? error)
+    {
+        if (bytes.IsEmpty)
+        {
+            text = string.Empty;
+            error = "Shader node .ffx file is empty.";
+            return false;
+        }
+
+        if (bytes.Length < 2 || bytes[0] != 0xFF || bytes[1] != 0xFE)
+        {
+            text = string.Empty;
+            error = "Shader node .ffx must be UTF-16LE with BOM (0xFF 0xFE) per PoE 3.29 text encoding rules.";
+            return false;
+        }
+
+        if ((bytes.Length & 1) != 0)
+        {
+            text = string.Empty;
+            error = $"Shader node .ffx UTF-16LE file has odd byte length ({bytes.Length}).";
+            return false;
+        }
+
+        try
+        {
+            text = StrictUtf16Le.GetString(bytes[2..]);
+        }
+        catch (DecoderFallbackException)
+        {
+            text = string.Empty;
+            error = "Shader node .ffx contains invalid UTF-16LE surrogate sequence.";
+            return false;
+        }
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '\r')
+            {
+                if (i + 1 >= text.Length || text[i + 1] != '\n')
+                {
+                    text = string.Empty;
+                    error = "Shader node .ffx must use CRLF line endings (found bare CR).";
+                    return false;
+                }
+
+                i++;
+            }
+            else if (c == '\n')
+            {
+                text = string.Empty;
+                error = "Shader node .ffx must use CRLF line endings (found bare LF).";
+                return false;
+            }
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static byte[] ReadBoundedFileBytes(string path, long maxFileBytes, long remainingTotalBytes)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.CanSeek)
+        {
+            long length = stream.Length;
+            if (length > maxFileBytes)
+            {
+                throw new InvalidDataException(
+                    $"Shader node file '{path}' ({length} bytes) exceeds maximum allowed size of " +
+                    $"{maxFileBytes} bytes.");
+            }
+
+            if (length > remainingTotalBytes)
+            {
+                throw new InvalidDataException(
+                    $"Stock shader node scan exceeds maximum aggregate size of {MaxStockShaderNodeTotalBytes} bytes " +
+                    $"at '{path}'.");
+            }
+        }
+
+        long cap = Math.Min(maxFileBytes, remainingTotalBytes);
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        while (true)
+        {
+            int toRead = (int)Math.Min(buffer.Length, (cap - total) + 1);
+            int read = stream.Read(buffer, 0, toRead);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxFileBytes)
+            {
+                throw new InvalidDataException(
+                    $"Shader node file '{path}' exceeds maximum allowed size of {maxFileBytes} bytes.");
+            }
+
+            if (total > remainingTotalBytes)
+            {
+                throw new InvalidDataException(
+                    $"Stock shader node scan exceeds maximum aggregate size of {MaxStockShaderNodeTotalBytes} bytes " +
+                    $"at '{path}'.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return ms.ToArray();
+    }
 
     /// <summary>
     /// Scans all <c>*.ffx</c> files under <paramref name="stockNodesDirectory"/> and returns every stock
@@ -397,18 +521,33 @@ public static partial class ShaderNodeMerger
             AttributesToSkip = FileAttributes.ReparsePoint,
         };
 
-        foreach (string file in Directory.EnumerateFiles(stockNodesDirectory, "*.ffx", options)
-                     .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+        var files = new List<string>();
+        foreach (string file in Directory.EnumerateFiles(stockNodesDirectory, "*.ffx", options))
         {
-            long length = new FileInfo(file).Length;
-            if (length > MaxShaderNodeFileBytes)
+            if (files.Count >= MaxStockShaderNodeFileCount)
             {
                 throw new InvalidDataException(
-                    $"Shader node file '{file}' ({length} bytes) exceeds maximum allowed size of " +
-                    $"{MaxShaderNodeFileBytes} bytes.");
+                    $"Stock shader node directory '{stockNodesDirectory}' exceeds maximum allowed file count " +
+                    $"of {MaxStockShaderNodeFileCount}.");
             }
 
-            string text = ClientTextEncoding.DecodeText(File.ReadAllBytes(file));
+            files.Add(file);
+        }
+
+        files.Sort(StringComparer.OrdinalIgnoreCase);
+
+        long totalBytes = 0;
+        foreach (string file in files)
+        {
+            long remaining = MaxStockShaderNodeTotalBytes - totalBytes;
+            byte[] bytes = ReadBoundedFileBytes(file, MaxShaderNodeFileBytes, remaining);
+            totalBytes += bytes.Length;
+
+            if (!TryDecodeStrictUtf16LeBomCrlf(bytes, out string text, out string? decodeError))
+            {
+                throw new InvalidDataException($"Stock shader node file '{file}': {decodeError}");
+            }
+
             foreach (ShaderNodeBlock block in ParseBlocks(text, file, strictBlocksOnly: false))
             {
                 if (block.Kind == ShaderNodeBlockKind.Fragment)

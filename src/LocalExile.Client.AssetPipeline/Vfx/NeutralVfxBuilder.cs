@@ -120,7 +120,8 @@ public sealed record NeutralGraphSpec
 }
 
 /// <summary>
-/// Optional volumetric fluid/smoke simulation settings compatible with PoE <c>volumetricfx.ffx</c> parameters.
+/// Optional volumetric fluid/smoke simulation settings emitted as <c>Volumetric</c> shader-group
+/// <c>.fxgraph</c> custom parameters and <c>.mat</c> bindings.
 /// </summary>
 public sealed record NeutralVolumetricSpec
 {
@@ -141,8 +142,9 @@ public sealed record NeutralVolumetricSpec
 }
 
 /// <summary>
-/// Optional destruction/cloth Vertex Animation Texture (VAT) settings compiled into a mod-prefixed
-/// custom shader node <c>.ffx</c> fragment plus <c>.fxgraph</c>/<c>.mat</c> wiring.
+/// Optional destruction/cloth Vertex Animation Texture (VAT) settings compiled into a starter/placeholder
+/// mod-prefixed custom shader node <c>.ffx</c> fragment stub (texture paths recorded as comments, placeholder
+/// output math, and unlinked <c>in_time</c> input) plus <c>.fxgraph</c>/<c>.mat</c> scaffolding.
 /// </summary>
 public sealed record NeutralVatSpec
 {
@@ -229,11 +231,11 @@ public sealed record NeutralVfxBuildResult(
     VfxValidationResult? TrailValidation)
 {
     /// <summary>
-    /// Virtual path of the generated custom <c>.ffx</c> shader node fragment (when VAT is configured).
+    /// Virtual path of the generated starter/placeholder <c>.ffx</c> shader node fragment stub (when VAT is set).
     /// </summary>
     public string? ShaderNodeVirtualPath { get; init; }
 
-    /// <summary>Mod-prefixed <c>FRAGMENT</c> identifier generated for VAT sampling, if any.</summary>
+    /// <summary>Mod-prefixed <c>FRAGMENT</c> identifier generated for the VAT starter stub, if any.</summary>
     public string? VatFragmentName { get; init; }
 }
 
@@ -326,10 +328,14 @@ public static class NeutralVfxBuilder
             IReadOnlySet<string>? effectiveKnownNodes = knownNodeTypes;
             if (knownNodeTypes is not null && vatFragmentName is not null)
             {
-                effectiveKnownNodes = new HashSet<string>(knownNodeTypes, StringComparer.OrdinalIgnoreCase)
+                var combinedKnownNodes = new HashSet<string>(knownNodeTypes, StringComparer.OrdinalIgnoreCase);
+                if (!combinedKnownNodes.Add(vatFragmentName))
                 {
-                    vatFragmentName,
-                };
+                    throw new InvalidDataException(
+                        $"Generated VAT fragment '{vatFragmentName}' collides with an existing known shader node.");
+                }
+
+                effectiveKnownNodes = combinedKnownNodes;
             }
 
             graphValidation = FxGraphParser.Validate(
@@ -559,10 +565,10 @@ public static class NeutralVfxBuilder
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputRootDirectory);
-        string rootFull = Path.GetFullPath(outputRootDirectory);
-        ThrowIfReparsePoint(rootFull, outputRootDirectory);
+        string rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputRootDirectory));
+        ThrowIfPathOrAncestorsAreReparsePoints(rootFull, outputRootDirectory);
 
-        var plannedWrites = new List<(string FullPath, byte[] Bytes)>(result.Files.Count);
+        var plannedWrites = new List<(string FullPath, string VirtualPath, byte[] Bytes)>(result.Files.Count);
         foreach (var (virtualPath, bytes) in result.Files)
         {
             if (string.IsNullOrWhiteSpace(virtualPath)
@@ -597,46 +603,151 @@ public static class NeutralVfxBuilder
                     $"Output path '{virtualPath}' escapes destination directory '{outputRootDirectory}'.");
             }
 
-            string current = rootFull;
-            foreach (string part in rel.Split(Path.DirectorySeparatorChar))
-            {
-                current = Path.Combine(current, part);
-                ThrowIfReparsePoint(current, virtualPath);
-                if (!Directory.Exists(current) && !File.Exists(current))
-                {
-                    break;
-                }
-            }
-
-            plannedWrites.Add((fullPath, bytes));
+            VerifyRelativeSegmentsNotReparsePoints(rootFull, rel, virtualPath);
+            plannedWrites.Add((fullPath, virtualPath, bytes));
         }
 
-        foreach (var (fullPath, bytes) in plannedWrites)
+        foreach (var (fullPath, virtualPath, bytes) in plannedWrites)
         {
             string? dir = Path.GetDirectoryName(fullPath);
             if (!string.IsNullOrEmpty(dir))
             {
+                string relDir = Path.GetRelativePath(rootFull, dir);
+                if (relDir != ".")
+                {
+                    VerifyRelativeSegmentsNotReparsePoints(rootFull, relDir, virtualPath);
+                }
+
                 Directory.CreateDirectory(dir);
+                if (relDir != ".")
+                {
+                    VerifyRelativeSegmentsNotReparsePoints(rootFull, relDir, virtualPath);
+                }
             }
 
-            File.WriteAllBytes(fullPath, bytes);
+            ThrowIfReparsePoint(fullPath, virtualPath);
+            WriteFileAtomicallyNoFollow(fullPath, virtualPath, bytes);
+        }
+    }
+
+    private static void ThrowIfPathOrAncestorsAreReparsePoints(string fullPath, string context)
+    {
+        string? root = Path.GetPathRoot(fullPath);
+        string? current = fullPath;
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (root is not null && string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            string trimmed = Path.TrimEndingDirectorySeparator(current);
+            if (root is not null && string.Equals(trimmed, Path.TrimEndingDirectorySeparator(root),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            ThrowIfReparsePoint(trimmed, context);
+            current = Path.GetDirectoryName(trimmed);
+        }
+    }
+
+    private static void VerifyRelativeSegmentsNotReparsePoints(string rootFull, string relativePath, string context)
+    {
+        string current = rootFull;
+        foreach (string part in relativePath.Split(Path.DirectorySeparatorChar))
+        {
+            current = Path.Combine(current, part);
+            ThrowIfReparsePoint(current, context);
+            if (!Directory.Exists(current) && !File.Exists(current))
+            {
+                break;
+            }
+        }
+    }
+
+    private static void WriteFileAtomicallyNoFollow(string fullPath, string virtualPath, byte[] bytes)
+    {
+        string dir = Path.GetDirectoryName(fullPath)
+            ?? throw new InvalidDataException($"Output path '{virtualPath}' has no parent directory.");
+        string tempPath = Path.Combine(dir, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: false);
+            }
+
+            ThrowIfReparsePoint(fullPath, virtualPath);
+            File.Move(tempPath, fullPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
         }
     }
 
     private static void ThrowIfReparsePoint(string path, string context)
     {
-        if (new FileInfo(path).LinkTarget is not null || new DirectoryInfo(path).LinkTarget is not null)
+        string trimmed = Path.TrimEndingDirectorySeparator(path);
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            trimmed = path;
+        }
+
+        if (new FileInfo(trimmed).LinkTarget is not null || new DirectoryInfo(trimmed).LinkTarget is not null)
         {
             throw new InvalidDataException(
                 $"Output path '{context}' traverses or targets a symbolic link or reparse point.");
         }
 
-        if ((Directory.Exists(path) || File.Exists(path))
-            && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        if ((Directory.Exists(trimmed) || File.Exists(trimmed))
+            && (File.GetAttributes(trimmed) & FileAttributes.ReparsePoint) != 0)
         {
             throw new InvalidDataException(
                 $"Output path '{context}' traverses or targets a symbolic link or reparse point.");
         }
+    }
+
+    private static bool IsWin32ReservedDeviceName(string segment)
+    {
+        int dot = segment.IndexOf('.');
+        string stem = dot >= 0 ? segment[..dot] : segment;
+        return stem.Equals("CON", StringComparison.OrdinalIgnoreCase)
+            || stem.Equals("PRN", StringComparison.OrdinalIgnoreCase)
+            || stem.Equals("AUX", StringComparison.OrdinalIgnoreCase)
+            || stem.Equals("NUL", StringComparison.OrdinalIgnoreCase)
+            || (stem.Length == 4
+                && (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
+                    || stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase))
+                && stem[3] is >= '1' and <= '9');
+    }
+
+    private static bool ContainsForbiddenControlOrLineSeparator(string value)
+    {
+        foreach (char c in value)
+        {
+            if (char.IsControl(c) || c is '\u0085' or '\u2028' or '\u2029')
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static void ValidateSafeName(string? value, string fieldName)
@@ -648,11 +759,14 @@ public static class NeutralVfxBuilder
 
         string trimmed = value.Trim();
         if (trimmed is "." or ".."
+            || trimmed.EndsWith('.')
             || trimmed.Contains('/') || trimmed.Contains('\\') || trimmed.Contains(':') || trimmed.Contains('"')
             || trimmed.Contains("..", StringComparison.Ordinal)
-            || trimmed.Any(char.IsControl))
+            || ContainsForbiddenControlOrLineSeparator(trimmed)
+            || IsWin32ReservedDeviceName(trimmed))
         {
-            throw new ArgumentException($"{fieldName} '{value}' contains invalid path or control characters.");
+            throw new ArgumentException(
+                $"{fieldName} '{value}' contains invalid path, reserved, or control characters.");
         }
     }
 
@@ -663,48 +777,68 @@ public static class NeutralVfxBuilder
             throw new ArgumentException($"{fieldName} must be non-empty.");
         }
 
-        if (value.Contains(':') || value.Contains('"') || value.Any(char.IsControl))
+        string trimmed = value.Trim();
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('\\'))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' must be a relative virtual path.");
+        }
+
+        if (trimmed.Contains(':') || trimmed.Contains('"') || ContainsForbiddenControlOrLineSeparator(trimmed))
         {
             throw new ArgumentException($"{fieldName} '{value}' contains invalid characters.");
         }
 
-        string normalized = ClientTextEncoding.NormalizeVirtualPath(value).TrimEnd('/');
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(trimmed).TrimEnd('/');
         if (normalized.Length == 0)
         {
             throw new ArgumentException($"{fieldName} must be non-empty.");
         }
 
         string[] segments = normalized.Split('/');
-        if (segments.Any(s => s.Length == 0 || s is "." or ".."))
+        if (segments.Any(s =>
+                s.Length == 0 || s is "." or ".." || s.EndsWith('.') || IsWin32ReservedDeviceName(s)))
         {
-            throw new ArgumentException($"{fieldName} '{value}' contains invalid path segments.");
+            throw new ArgumentException($"{fieldName} '{value}' contains invalid or reserved path segments.");
         }
     }
 
-    private static void ValidateMaterialLiteral(string? value, string fieldName)
+    private static string ValidateVirtualTexturePath(string? value, string fieldName)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
             throw new ArgumentException($"{fieldName} must be non-empty.");
         }
 
-        if (value.Contains('"')
-            || value.Contains('\\')
-            || value.Contains('\r')
-            || value.Contains('\n')
-            || value.Contains('\u0085')
-            || value.Contains('\u2028')
-            || value.Contains('\u2029')
-            || value.Any(char.IsControl))
+        if (value != value.Trim())
+        {
+            throw new ArgumentException($"{fieldName} '{value}' cannot have leading or trailing whitespace.");
+        }
+
+        if (value.StartsWith('/') || value.StartsWith('\\'))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' must be a relative virtual path.");
+        }
+
+        if (value.Contains(':') || value.Contains('"') || ContainsForbiddenControlOrLineSeparator(value))
         {
             throw new ArgumentException(
-                $"{fieldName} '{value}' cannot contain quotes, backslashes, or control/newline characters.");
+                $"{fieldName} '{value}' cannot contain colons, quotes, or control/newline characters.");
         }
+
+        string normalized = value.Replace('\\', '/');
+        string[] segments = normalized.Split('/');
+        if (segments.Any(s =>
+                s.Length == 0 || s is "." or ".." || s.EndsWith('.') || IsWin32ReservedDeviceName(s)))
+        {
+            throw new ArgumentException($"{fieldName} '{value}' contains invalid or traversal path segments.");
+        }
+
+        return normalized;
     }
 
     private static void ValidateFlipbook(NeutralFlipbookSpec flipbook)
     {
-        ValidateMaterialLiteral(flipbook.TexturePath, "Flipbook.TexturePath");
+        ValidateVirtualTexturePath(flipbook.TexturePath, "Flipbook.TexturePath");
         if (flipbook.Rows <= 0 || flipbook.Columns <= 0)
         {
             throw new ArgumentException(
@@ -713,35 +847,43 @@ public static class NeutralVfxBuilder
 
         if (flipbook.MotionVectors && !string.IsNullOrWhiteSpace(flipbook.MotionVectorTexturePath))
         {
-            ValidateMaterialLiteral(flipbook.MotionVectorTexturePath, "Flipbook.MotionVectorTexturePath");
+            ValidateVirtualTexturePath(flipbook.MotionVectorTexturePath, "Flipbook.MotionVectorTexturePath");
         }
     }
 
+    private static double NormalizeZero(double value) => value == 0.0 ? 0.0 : value;
+
+    private static double[] NormalizeZeros(IReadOnlyList<double> values) => values.Select(NormalizeZero).ToArray();
+
     private static void ValidateVolumetricSpec(NeutralVolumetricSpec vol)
     {
-        if (!double.IsFinite(vol.Mass) || vol.Mass < 0)
+        if (!double.IsFinite(vol.Mass) || !float.IsFinite((float)vol.Mass) || vol.Mass < 0)
         {
-            throw new ArgumentException("NeutralVolumetricSpec.Mass must be a finite non-negative number.");
+            throw new ArgumentException("NeutralVolumetricSpec.Mass must be a finite non-negative float32 number.");
         }
 
-        if (!double.IsFinite(vol.Temperature) || vol.Temperature < 0)
+        if (!double.IsFinite(vol.Temperature) || !float.IsFinite((float)vol.Temperature) || vol.Temperature < 0)
         {
-            throw new ArgumentException("NeutralVolumetricSpec.Temperature must be a finite non-negative number.");
+            throw new ArgumentException(
+                "NeutralVolumetricSpec.Temperature must be a finite non-negative float32 number.");
         }
 
-        if (!double.IsFinite(vol.Viscosity) || vol.Viscosity < 0)
+        if (!double.IsFinite(vol.Viscosity) || !float.IsFinite((float)vol.Viscosity) || vol.Viscosity < 0)
         {
-            throw new ArgumentException("NeutralVolumetricSpec.Viscosity must be a finite non-negative number.");
+            throw new ArgumentException(
+                "NeutralVolumetricSpec.Viscosity must be a finite non-negative float32 number.");
         }
 
-        if (vol.Velocity is null || vol.Velocity.Count != 3 || vol.Velocity.Any(v => !double.IsFinite(v)))
+        if (vol.Velocity is null || vol.Velocity.Count != 3
+            || vol.Velocity.Any(v => !double.IsFinite(v) || !float.IsFinite((float)v)))
         {
-            throw new ArgumentException("NeutralVolumetricSpec.Velocity must contain exactly 3 finite numbers.");
+            throw new ArgumentException(
+                "NeutralVolumetricSpec.Velocity must contain exactly 3 finite float32 numbers.");
         }
 
         if (!string.IsNullOrWhiteSpace(vol.DensityTexturePath))
         {
-            ValidateMaterialLiteral(vol.DensityTexturePath, "Volumetric.DensityTexturePath");
+            _ = ValidateVirtualTexturePath(vol.DensityTexturePath, "Volumetric.DensityTexturePath");
         }
     }
 
@@ -764,10 +906,10 @@ public static class NeutralVfxBuilder
             throw new ArgumentException("NeutralVatSpec.PositionTexturePath must be non-empty.");
         }
 
-        ValidateMaterialLiteral(vat.PositionTexturePath, "Vat.PositionTexturePath");
+        _ = ValidateVirtualTexturePath(vat.PositionTexturePath, "Vat.PositionTexturePath");
         if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
         {
-            ValidateMaterialLiteral(vat.NormalTexturePath, "Vat.NormalTexturePath");
+            _ = ValidateVirtualTexturePath(vat.NormalTexturePath, "Vat.NormalTexturePath");
         }
 
         if (vat.FrameCount <= 0)
@@ -833,6 +975,11 @@ public static class NeutralVfxBuilder
         string maxY = FormatHlslFloat(vat.BoundsMax[1]);
         string maxZ = FormatHlslFloat(vat.BoundsMax[2]);
 
+        string posTexPath = ValidateVirtualTexturePath(vat.PositionTexturePath, "Vat.PositionTexturePath");
+        string? normalTexPath = !string.IsNullOrWhiteSpace(vat.NormalTexturePath)
+            ? ValidateVirtualTexturePath(vat.NormalTexturePath, "Vat.NormalTexturePath")
+            : null;
+
         var sb = new StringBuilder();
         sb.Append("FRAGMENT ").Append(fragmentName).Append('\n');
         sb.Append("    cost: cheap\n");
@@ -842,10 +989,11 @@ public static class NeutralVfxBuilder
         sb.Append("    out float3 out_position\n");
         sb.Append("    out float3 out_normal\n");
         sb.Append("{{\n");
-        sb.Append("    // VAT position texture: ").Append(vat.PositionTexturePath).Append('\n');
-        if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
+        sb.Append("    // Starter/placeholder VAT stub: replace with texture sampling and wire in_time in .fxgraph.\n");
+        sb.Append("    // VAT position texture: ").Append(posTexPath).Append('\n');
+        if (normalTexPath is not null)
         {
-            sb.Append("    // VAT normal texture: ").Append(vat.NormalTexturePath).Append('\n');
+            sb.Append("    // VAT normal texture: ").Append(normalTexPath).Append('\n');
         }
 
         sb.Append("    float vat_frame = fmod(max(in_time, 0.0f) * ").Append(fps)
@@ -911,7 +1059,7 @@ public static class NeutralVfxBuilder
         }
         else if (graph?.TintRgb is { Count: 3 })
         {
-            JsonElement tintValue = JsonSerializer.SerializeToElement(graph.TintRgb);
+            JsonElement tintValue = JsonSerializer.SerializeToElement(NormalizeZeros(graph.TintRgb));
             JsonElement tintLayout = JsonSerializer.SerializeToElement(new { mode = "ColorPicker" });
             nodes.Add(new FxGraphNode(
                 "ConstantFloat3",
@@ -941,40 +1089,63 @@ public static class NeutralVfxBuilder
             customParams = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             foreach (var (key, value) in graph.CustomParameters)
             {
-                customParams[key] = JsonSerializer.SerializeToElement(value);
+                if (value is null || value.Any(v => !double.IsFinite(v)))
+                {
+                    throw new ArgumentException(
+                        $"NeutralGraphSpec.CustomParameters['{key}'] must contain only finite numbers.");
+                }
+
+                customParams[key] = JsonSerializer.SerializeToElement(NormalizeZeros(value));
             }
         }
 
         if (volumetric is not null)
         {
             customParams ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-            customParams["volumetric_mass"] = JsonSerializer.SerializeToElement(new[] { volumetric.Mass });
-            customParams["volumetric_temperature"] =
-                JsonSerializer.SerializeToElement(new[] { volumetric.Temperature });
-            customParams["volumetric_velocity"] = JsonSerializer.SerializeToElement(volumetric.Velocity);
-            customParams["volumetric_viscosity"] =
-                JsonSerializer.SerializeToElement(new[] { volumetric.Viscosity });
+            AddReservedCustomParameter(
+                customParams,
+                "volumetric_mass",
+                JsonSerializer.SerializeToElement(new[] { NormalizeZero(volumetric.Mass) }));
+            AddReservedCustomParameter(
+                customParams,
+                "volumetric_temperature",
+                JsonSerializer.SerializeToElement(new[] { NormalizeZero(volumetric.Temperature) }));
+            AddReservedCustomParameter(
+                customParams,
+                "volumetric_velocity",
+                JsonSerializer.SerializeToElement(NormalizeZeros(volumetric.Velocity)));
+            AddReservedCustomParameter(
+                customParams,
+                "volumetric_viscosity",
+                JsonSerializer.SerializeToElement(new[] { NormalizeZero(volumetric.Viscosity) }));
 
             if (!string.IsNullOrWhiteSpace(volumetric.DensityTexturePath))
             {
+                string densityPath = ValidateVirtualTexturePath(
+                    volumetric.DensityTexturePath,
+                    "Volumetric.DensityTexturePath");
                 nodes.Add(new FxGraphNode(
                     "Texture2D",
                     0,
                     null,
                     [800.0, 180.0],
-                    [new FxGraphParameter(JsonSerializer.SerializeToElement(volumetric.DensityTexturePath))]));
+                    [new FxGraphParameter(JsonSerializer.SerializeToElement(densityPath))]));
             }
         }
 
         if (vat is not null && vatFragmentName is not null)
         {
+            string posPath = ValidateVirtualTexturePath(vat.PositionTexturePath, "Vat.PositionTexturePath");
+            string? normPath = !string.IsNullOrWhiteSpace(vat.NormalTexturePath)
+                ? ValidateVirtualTexturePath(vat.NormalTexturePath, "Vat.NormalTexturePath")
+                : null;
             var vatParams = new List<FxGraphParameter>
             {
-                new(JsonSerializer.SerializeToElement(vat.PositionTexturePath)),
+                new(JsonSerializer.SerializeToElement(posPath)),
             };
-            if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
+            if (normPath is not null)
             {
-                vatParams.Add(new FxGraphParameter(JsonSerializer.SerializeToElement(vat.NormalTexturePath)));
+                vatParams.Add(new FxGraphParameter(JsonSerializer.SerializeToElement(normPath)));
             }
 
             nodes.Add(new FxGraphNode("InputPosition", 0, "Vertex", [800.0, 320.0]));
@@ -992,7 +1163,7 @@ public static class NeutralVfxBuilder
                 new FxGraphEndpoint(vatFragmentName, 0, null, "out_position"),
                 new FxGraphEndpoint("Position", 0, "Vertex", "input")));
 
-            if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
+            if (normPath is not null)
             {
                 nodes.Add(new FxGraphNode("Normal", 0, "Vertex", [1300.0, 420.0]));
                 links.Add(new FxGraphLink(
@@ -1001,10 +1172,22 @@ public static class NeutralVfxBuilder
             }
 
             customParams ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-            customParams["vat_frame_count"] = JsonSerializer.SerializeToElement(new[] { (double)vat.FrameCount });
-            customParams["vat_fps"] = JsonSerializer.SerializeToElement(new[] { vat.Fps });
-            customParams["vat_bounds_min"] = JsonSerializer.SerializeToElement(vat.BoundsMin);
-            customParams["vat_bounds_max"] = JsonSerializer.SerializeToElement(vat.BoundsMax);
+            AddReservedCustomParameter(
+                customParams,
+                "vat_frame_count",
+                JsonSerializer.SerializeToElement(new[] { (double)vat.FrameCount }));
+            AddReservedCustomParameter(
+                customParams,
+                "vat_fps",
+                JsonSerializer.SerializeToElement(new[] { NormalizeZero(vat.Fps) }));
+            AddReservedCustomParameter(
+                customParams,
+                "vat_bounds_min",
+                JsonSerializer.SerializeToElement(NormalizeZeros(vat.BoundsMin)));
+            AddReservedCustomParameter(
+                customParams,
+                "vat_bounds_max",
+                JsonSerializer.SerializeToElement(NormalizeZeros(vat.BoundsMax)));
         }
 
         IReadOnlyList<string> shaderGroup;
@@ -1033,6 +1216,20 @@ public static class NeutralVfxBuilder
             CustomParameters: customParams);
     }
 
+    private static void AddReservedCustomParameter(
+        Dictionary<string, JsonElement> customParams,
+        string key,
+        JsonElement value)
+    {
+        if (customParams.ContainsKey(key))
+        {
+            throw new ArgumentException(
+                $"NeutralGraphSpec.CustomParameters cannot define reserved parameter '{key}'.");
+        }
+
+        customParams[key] = value;
+    }
+
     private static string BuildMaterialText(
         string? graphPath,
         NeutralFlipbookSpec? flipbook,
@@ -1043,17 +1240,21 @@ public static class NeutralVfxBuilder
         sb.Append("version 1\n");
         if (!string.IsNullOrWhiteSpace(graphPath))
         {
-            ValidateMaterialLiteral(graphPath, "Material graphPath");
-            sb.Append("graph \"").Append(graphPath).Append("\"\n");
+            string normalizedGraph = ValidateVirtualTexturePath(graphPath, "Material graphPath");
+            sb.Append("graph \"").Append(normalizedGraph).Append("\"\n");
         }
 
         if (flipbook is not null)
         {
             ValidateFlipbook(flipbook);
-            sb.Append("texture \"").Append(flipbook.TexturePath).Append("\"\n");
+            string texPath = ValidateVirtualTexturePath(flipbook.TexturePath, "Flipbook.TexturePath");
+            sb.Append("texture \"").Append(texPath).Append("\"\n");
             if (flipbook.MotionVectors && !string.IsNullOrWhiteSpace(flipbook.MotionVectorTexturePath))
             {
-                sb.Append("motion_vectors \"").Append(flipbook.MotionVectorTexturePath).Append("\"\n");
+                string mvPath = ValidateVirtualTexturePath(
+                    flipbook.MotionVectorTexturePath,
+                    "Flipbook.MotionVectorTexturePath");
+                sb.Append("motion_vectors \"").Append(mvPath).Append("\"\n");
             }
         }
 
@@ -1061,41 +1262,46 @@ public static class NeutralVfxBuilder
         {
             if (!string.IsNullOrWhiteSpace(volumetric.DensityTexturePath))
             {
-                sb.Append("volumetric_density \"").Append(volumetric.DensityTexturePath).Append("\"\n");
+                string densityPath = ValidateVirtualTexturePath(
+                    volumetric.DensityTexturePath,
+                    "Volumetric.DensityTexturePath");
+                sb.Append("volumetric_density \"").Append(densityPath).Append("\"\n");
             }
 
             sb.Append("volumetric_mass ")
-                .Append(volumetric.Mass.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                .Append(NormalizeZero(volumetric.Mass).ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("volumetric_temperature ")
-                .Append(volumetric.Temperature.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                .Append(NormalizeZero(volumetric.Temperature).ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("volumetric_velocity ")
-                .Append(volumetric.Velocity[0].ToString(CultureInfo.InvariantCulture)).Append(' ')
-                .Append(volumetric.Velocity[1].ToString(CultureInfo.InvariantCulture)).Append(' ')
-                .Append(volumetric.Velocity[2].ToString(CultureInfo.InvariantCulture)).Append('\n');
+                .Append(NormalizeZero(volumetric.Velocity[0]).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(NormalizeZero(volumetric.Velocity[1]).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(NormalizeZero(volumetric.Velocity[2]).ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("volumetric_viscosity ")
-                .Append(volumetric.Viscosity.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                .Append(NormalizeZero(volumetric.Viscosity).ToString(CultureInfo.InvariantCulture)).Append('\n');
         }
 
         if (vat is not null)
         {
-            sb.Append("vat_position \"").Append(vat.PositionTexturePath).Append("\"\n");
+            string posPath = ValidateVirtualTexturePath(vat.PositionTexturePath, "Vat.PositionTexturePath");
+            sb.Append("vat_position \"").Append(posPath).Append("\"\n");
             if (!string.IsNullOrWhiteSpace(vat.NormalTexturePath))
             {
-                sb.Append("vat_normal \"").Append(vat.NormalTexturePath).Append("\"\n");
+                string normPath = ValidateVirtualTexturePath(vat.NormalTexturePath, "Vat.NormalTexturePath");
+                sb.Append("vat_normal \"").Append(normPath).Append("\"\n");
             }
 
             sb.Append("vat_frame_count ")
                 .Append(vat.FrameCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("vat_fps ")
-                .Append(vat.Fps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                .Append(NormalizeZero(vat.Fps).ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("vat_bounds_min ")
-                .Append(vat.BoundsMin[0].ToString(CultureInfo.InvariantCulture)).Append(' ')
-                .Append(vat.BoundsMin[1].ToString(CultureInfo.InvariantCulture)).Append(' ')
-                .Append(vat.BoundsMin[2].ToString(CultureInfo.InvariantCulture)).Append('\n');
+                .Append(NormalizeZero(vat.BoundsMin[0]).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(NormalizeZero(vat.BoundsMin[1]).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(NormalizeZero(vat.BoundsMin[2]).ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("vat_bounds_max ")
-                .Append(vat.BoundsMax[0].ToString(CultureInfo.InvariantCulture)).Append(' ')
-                .Append(vat.BoundsMax[1].ToString(CultureInfo.InvariantCulture)).Append(' ')
-                .Append(vat.BoundsMax[2].ToString(CultureInfo.InvariantCulture)).Append('\n');
+                .Append(NormalizeZero(vat.BoundsMax[0]).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(NormalizeZero(vat.BoundsMax[1]).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(NormalizeZero(vat.BoundsMax[2]).ToString(CultureInfo.InvariantCulture)).Append('\n');
         }
 
         return sb.ToString();

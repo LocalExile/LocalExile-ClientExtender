@@ -306,4 +306,48 @@ public sealed class VfxCliTests
             Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void ValidateVfxReportsSiblingFfxErrorsWithoutAbortingRemainingFiles()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-vfx-ffx-err-").FullName;
+        try
+        {
+            string stockDir = Directory.CreateDirectory(Path.Combine(tempRoot, "stock")).FullName;
+            File.WriteAllBytes(
+                Path.Combine(stockDir, "stock.ffx"),
+                ClientTextEncoding.EncodeUtf16LeBomCrlf("FRAGMENT StockA\n{{\n    out_color = in_color;\n}}\n"));
+
+            string vfxDir = Directory.CreateDirectory(Path.Combine(tempRoot, "vfx")).FullName;
+            // Bad encoding (UTF-8 without BOM)
+            File.WriteAllText(
+                Path.Combine(vfxDir, "bad_enc.ffx"),
+                "FRAGMENT BadEnc\r\n{{\r\n    out_color = in_color;\r\n}}\r\n");
+            // Bad syntax (unclosed block)
+            File.WriteAllBytes(
+                Path.Combine(vfxDir, "bad_syntax.ffx"),
+                ClientTextEncoding.EncodeUtf16LeBomCrlf("FRAGMENT BrokenNode\n{{\n    out_color = in_color;\n"));
+            // Valid .pet plus invalid .pet so we prove remaining files are still validated.
+            File.WriteAllBytes(
+                Path.Combine(vfxDir, "ok.pet"),
+                VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = "{\"gpu_emitters\":[]}" }));
+            File.WriteAllText(Path.Combine(vfxDir, "bad.pet"), "version 5\n0\n");
+
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            int code = NativeModsCliApp.Run(["validate-vfx", vfxDir, "--stock-nodes", stockDir], stdout, stderr);
+
+            Assert.Equal(NativeModsCliApp.ExitFailure, code);
+            string err = stderr.ToString();
+            Assert.Contains("[ERROR] bad_enc.ffx:", err);
+            Assert.Contains("[ERROR] bad_syntax.ffx:", err);
+            Assert.DoesNotContain("<memory>", err);
+            Assert.Contains("[ERROR] bad.pet:", err);
+            Assert.Contains("VFX validation FAILED: 2 file(s)", stdout.ToString());
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

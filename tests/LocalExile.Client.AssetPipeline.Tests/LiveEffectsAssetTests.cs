@@ -1495,13 +1495,25 @@ public sealed class LiveEffectsAssetTests
             Volumetric = new NeutralVolumetricSpec { DensityTexturePath = "a.dds\"\ninjected" },
         }));
 
+        NeutralVfxBuildResult digitModVat = NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "digit_vat",
+            NamespaceRoot = "Metadata/Effects/Mods/123-mod",
+            Vat = new NeutralVatSpec
+            {
+                ModId = "123-mod",
+                PositionTexturePath = "pos.dds",
+            },
+        });
+        Assert.Equal("_123_mod_digit_vat_VatSample", digitModVat.VatFragmentName);
+
         Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
         {
             Name = "bad_vat",
             NamespaceRoot = "Metadata/Effects/Mods/my-boss",
             Vat = new NeutralVatSpec
             {
-                ModId = "123-mod",
+                ModId = "   ",
                 PositionTexturePath = "pos.dds",
             },
         }));
@@ -1728,7 +1740,7 @@ public sealed class LiveEffectsAssetTests
             });
             NeutralVfxBuilder.WriteToDirectory(mixedBuilt, mixedOut);
             string expectedMixedPet = Path.Combine(
-                mixedOut, "metadata", "effects", "mods", "my-boss", "BossBeam.pet");
+                mixedOut, "metadata", "effects", "mods", "my-boss", "bossbeam.pet");
             Assert.True(File.Exists(expectedMixedPet));
 
             string linkOut = Directory.CreateDirectory(Path.Combine(tempRoot, "link-out")).FullName;
@@ -1747,6 +1759,21 @@ public sealed class LiveEffectsAssetTests
                         null,
                         null);
                     Assert.Throws<InvalidDataException>(() => NeutralVfxBuilder.WriteToDirectory(linkResult, linkOut));
+                    Assert.False(File.Exists(Path.Combine(externalDir, "pwn.pet")));
+
+                    // Trailing separator on symlinked root and symlinked ancestor must also be rejected.
+                    var directResult = new NeutralVfxBuildResult(
+                        new Dictionary<string, byte[]> { ["pwn.pet"] = [9, 9, 9] },
+                        "pwn.pet",
+                        null,
+                        null,
+                        okVal,
+                        null,
+                        null);
+                    Assert.Throws<InvalidDataException>(() =>
+                        NeutralVfxBuilder.WriteToDirectory(directResult, linkPath + Path.DirectorySeparatorChar));
+                    Assert.Throws<InvalidDataException>(() =>
+                        NeutralVfxBuilder.WriteToDirectory(directResult, Path.Combine(linkPath, "nested")));
                     Assert.False(File.Exists(Path.Combine(externalDir, "pwn.pet")));
                 }
                 finally
@@ -1784,6 +1811,144 @@ public sealed class LiveEffectsAssetTests
                 fs.SetLength(33L * 1024 * 1024);
             }
 
+            Assert.Throws<InvalidDataException>(() => ShaderNodeMerger.LoadStockFragmentNames(tempRoot));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void NeutralVfxBuilderHardensPathsNumbersCollisionsAndReservedParams()
+    {
+        // Texture path validation: rejects traversal, rooted, colon/ADS, empty segments, whitespace; normalizes '\'.
+        string[] badTexPaths =
+        [
+            "../../secret.dds",
+            "/etc/passwd",
+            "//server/share/x.dds",
+            "C:/foo.dds",
+            "art/tex.dds:stream",
+            "Art//tex.dds",
+            " Art/tex.dds ",
+        ];
+        foreach (string badPath in badTexPaths)
+        {
+            Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+            {
+                Name = "tex_check",
+                NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+                Volumetric = new NeutralVolumetricSpec { DensityTexturePath = badPath },
+            }));
+        }
+
+        NeutralVfxBuildResult backslashResult = NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "tex_ok",
+            NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+            Volumetric = new NeutralVolumetricSpec { DensityTexturePath = @"Art\Textures\smoke.dds" },
+        });
+        string matText = ClientTextEncoding.DecodeText(
+            backslashResult.Files["metadata/effects/mods/my-mod/tex_ok_r.mat"]);
+        Assert.Contains("volumetric_density \"Art/Textures/smoke.dds\"", matText);
+
+        // Safe name & namespace root hardening: leading slash, U+2028/U+2029, Win32 reserved, trailing dot.
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "ok",
+            NamespaceRoot = "/Metadata/Effects/Mods/my-mod",
+            Emitters = [new NeutralEmitterSpec { Name = "main" }],
+        }));
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "ok",
+            NamespaceRoot = @"\Metadata\Effects\Mods\my-mod",
+            Emitters = [new NeutralEmitterSpec { Name = "main" }],
+        }));
+        foreach (string badName in new[] { "CON", "nul.txt", "COM1", "LPT9", "bad.", "bad\u2028name", "bad\u2029name" })
+        {
+            Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+            {
+                Name = badName,
+                NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+                Emitters = [new NeutralEmitterSpec { Name = "main" }],
+            }));
+        }
+
+        // Volumetric float32 finiteness and -0.0 normalization in .mat and .fxgraph.
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "overflow_vol",
+            NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+            Volumetric = new NeutralVolumetricSpec { Mass = 1e300 },
+        }));
+
+        NeutralVfxBuildResult negZeroResult = NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "neg_zero",
+            NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+            Volumetric = new NeutralVolumetricSpec
+            {
+                Mass = -0.0,
+                Temperature = -0.0,
+                Viscosity = -0.0,
+                Velocity = [-0.0, 1.0, -0.0],
+            },
+        });
+        string negMat = ClientTextEncoding.DecodeText(
+            negZeroResult.Files["metadata/effects/mods/my-mod/neg_zero_r.mat"]);
+        string negGraph = ClientTextEncoding.DecodeText(negZeroResult.Files[negZeroResult.GraphVirtualPath!]);
+        Assert.DoesNotContain("-0", negMat);
+        Assert.DoesNotContain("-0", negGraph);
+
+        // VAT fragment name collision with knownNodeTypes throws InvalidDataException.
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "my_mod_pillar_VatSample" };
+        Assert.Throws<InvalidDataException>(() => NeutralVfxBuilder.Build(
+            new NeutralVfxSpec
+            {
+                Name = "pillar",
+                NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+                Vat = new NeutralVatSpec
+                {
+                    ModId = "my-mod",
+                    PositionTexturePath = "Art/Textures/pos.dds",
+                },
+            },
+            known));
+
+        // Colliding reserved volumetric_* / vat_* customParameters keys throw ArgumentException.
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "param_clash",
+            NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+            Graph = new NeutralGraphSpec
+            {
+                CustomParameters = new Dictionary<string, double[]> { ["volumetric_mass"] = [5.0] },
+            },
+            Volumetric = new NeutralVolumetricSpec { Mass = 1.0 },
+        }));
+    }
+
+    [Fact]
+    public void ShaderNodeMergerLoadStockFragmentNamesRejectsNonBomAndBareLf()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-ffx-enc-").FullName;
+        try
+        {
+            string utf8Path = Path.Combine(tempRoot, "bad_utf8.ffx");
+            File.WriteAllText(utf8Path, "FRAGMENT BadUtf8\r\n{{\r\n    out_color = in_color;\r\n}}\r\n");
+            Assert.Throws<InvalidDataException>(() => ShaderNodeMerger.LoadStockFragmentNames(tempRoot));
+
+            File.Delete(utf8Path);
+            string lfPath = Path.Combine(tempRoot, "bad_lf.ffx");
+            byte[] payload = System.Text.Encoding.Unicode.GetBytes(
+                "FRAGMENT BadLf\n{{\n    out_color = in_color;\n}}\n");
+            byte[] withBom = new byte[payload.Length + 2];
+            withBom[0] = 0xFF;
+            withBom[1] = 0xFE;
+            Buffer.BlockCopy(payload, 0, withBom, 2, payload.Length);
+            File.WriteAllBytes(lfPath, withBom);
             Assert.Throws<InvalidDataException>(() => ShaderNodeMerger.LoadStockFragmentNames(tempRoot));
         }
         finally

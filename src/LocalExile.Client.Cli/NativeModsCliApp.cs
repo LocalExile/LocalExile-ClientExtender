@@ -284,6 +284,10 @@ public static class NativeModsCliApp
             knownNodeTypes = ShaderNodeMerger.LoadStockFragmentNames(fullStockNodes);
         }
 
+        int totalErrors = 0;
+        int totalWarnings = 0;
+        long totalBytesRead = 0;
+
         string fullTarget = Path.GetFullPath(targetPath);
         var filesToValidate = new List<string>();
         bool isDir = Directory.Exists(fullTarget);
@@ -291,7 +295,13 @@ public static class NativeModsCliApp
         {
             foreach (string pattern in new[] { "*.pet", "*.fxgraph", "*.trl", "*.epk" })
             {
-                filesToValidate.AddRange(EnumerateProjectFiles(fullTarget, pattern));
+                filesToValidate.AddRange(EnumerateProjectFiles(fullTarget, pattern, MaxVfxDirectoryFileCount));
+                if (filesToValidate.Count > MaxVfxDirectoryFileCount)
+                {
+                    throw new InvalidDataException(
+                        $"VFX directory '{targetPath}' exceeds maximum allowed file count of " +
+                        $"{MaxVfxDirectoryFileCount}.");
+                }
             }
 
             filesToValidate.Sort(StringComparer.OrdinalIgnoreCase);
@@ -301,19 +311,59 @@ public static class NativeModsCliApp
                     $"No .pet, .fxgraph, .trl, or .epk files found under '{targetPath}'.");
             }
 
-            if (knownNodeTypes is not null)
+            List<string> siblingFfxFiles = EnumerateProjectFiles(fullTarget, "*.ffx", MaxVfxDirectoryFileCount);
+            if (filesToValidate.Count + siblingFfxFiles.Count > MaxVfxDirectoryFileCount)
             {
-                var combined = new HashSet<string>(knownNodeTypes, StringComparer.OrdinalIgnoreCase);
-                foreach (string ffxFile in EnumerateProjectFiles(fullTarget, "*.ffx"))
+                throw new InvalidDataException(
+                    $"VFX directory '{targetPath}' exceeds maximum allowed file count of " +
+                    $"{MaxVfxDirectoryFileCount}.");
+            }
+
+            HashSet<string>? combined = knownNodeTypes is not null
+                ? new HashSet<string>(knownNodeTypes, StringComparer.OrdinalIgnoreCase)
+                : null;
+            foreach (string ffxFile in siblingFfxFiles)
+            {
+                string ffxDisplay = Path.GetRelativePath(fullTarget, ffxFile).Replace('\\', '/');
+                byte[] ffxBytes = ReadBoundedBytes(
+                    ffxFile,
+                    MaxVfxAssetFileBytes,
+                    "Shader node file",
+                    MaxVfxDirectoryTotalBytes - totalBytesRead,
+                    MaxVfxDirectoryTotalBytes);
+                totalBytesRead += ffxBytes.Length;
+
+                if (!ShaderNodeMerger.TryDecodeStrictUtf16LeBomCrlf(ffxBytes, out string ffxText, out string? encErr))
                 {
-                    byte[] ffxBytes = ReadBoundedBytes(ffxFile, MaxVfxAssetFileBytes, "Shader node file");
-                    string ffxText = ClientTextEncoding.DecodeText(ffxBytes);
-                    foreach (string fragment in ShaderNodeMerger.ExtractFragmentNames(ffxText))
-                    {
-                        combined.Add(fragment);
-                    }
+                    stderr.WriteLine($"[ERROR] {ffxDisplay}: {encErr}");
+                    totalErrors++;
+                    continue;
                 }
 
+                try
+                {
+                    IReadOnlyList<ShaderNodeBlock> blocks =
+                        ShaderNodeMerger.ParseBlocks(ffxText, ffxFile, strictBlocksOnly: true);
+                    if (combined is not null)
+                    {
+                        foreach (ShaderNodeBlock block in blocks)
+                        {
+                            if (block.Kind == ShaderNodeBlockKind.Fragment)
+                            {
+                                combined.Add(block.Name);
+                            }
+                        }
+                    }
+                }
+                catch (InvalidDataException ex)
+                {
+                    stderr.WriteLine($"[ERROR] {ffxDisplay}: {ex.Message}");
+                    totalErrors++;
+                }
+            }
+
+            if (combined is not null)
+            {
                 knownNodeTypes = combined;
             }
         }
@@ -336,8 +386,6 @@ public static class NativeModsCliApp
             throw new FileNotFoundException($"VFX file or directory not found: '{targetPath}'.", fullTarget);
         }
 
-        int totalErrors = 0;
-        int totalWarnings = 0;
         var graphOptions = new FxGraphValidationOptions(
             KnownNodeTypes: knownNodeTypes,
             RequireStrictEncoding: true);
@@ -347,7 +395,13 @@ public static class NativeModsCliApp
             string displayPath = isDir
                 ? Path.GetRelativePath(fullTarget, file).Replace('\\', '/')
                 : Path.GetFileName(file);
-            byte[] bytes = ReadBoundedBytes(file, MaxVfxAssetFileBytes, "VFX asset file");
+            byte[] bytes = ReadBoundedBytes(
+                file,
+                MaxVfxAssetFileBytes,
+                "VFX asset file",
+                isDir ? MaxVfxDirectoryTotalBytes - totalBytesRead : null,
+                isDir ? MaxVfxDirectoryTotalBytes : null);
+            totalBytesRead += bytes.Length;
             string ext = Path.GetExtension(file).ToLowerInvariant();
 
             IReadOnlyList<string> errors;
@@ -1712,32 +1766,78 @@ public static class NativeModsCliApp
 
     private const long MaxVfxSpecFileBytes = 16L * 1024 * 1024;
     private const long MaxVfxAssetFileBytes = 32L * 1024 * 1024;
+    private const int MaxVfxDirectoryFileCount = 4096;
+    private const long MaxVfxDirectoryTotalBytes = 256L * 1024 * 1024;
 
     private static string ReadBoundedText(string path, long maxBytes, string kind)
     {
-        long length = new FileInfo(path).Length;
-        if (length > maxBytes)
-        {
-            throw new InvalidDataException(
-                $"{kind} '{path}' ({length} bytes) exceeds maximum allowed size of {maxBytes} bytes.");
-        }
-
-        return File.ReadAllText(path);
+        byte[] bytes = ReadBoundedBytes(path, maxBytes, kind);
+        using var ms = new MemoryStream(bytes, writable: false);
+        using var reader = new StreamReader(ms, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
-    private static byte[] ReadBoundedBytes(string path, long maxBytes, string kind)
+    private static byte[] ReadBoundedBytes(
+        string path,
+        long maxBytes,
+        string kind,
+        long? remainingTotalBytes = null,
+        long? maxAggregateBytes = null)
     {
-        long length = new FileInfo(path).Length;
-        if (length > maxBytes)
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.CanSeek)
         {
-            throw new InvalidDataException(
-                $"{kind} '{path}' ({length} bytes) exceeds maximum allowed size of {maxBytes} bytes.");
+            long length = stream.Length;
+            if (length > maxBytes)
+            {
+                throw new InvalidDataException(
+                    $"{kind} '{path}' ({length} bytes) exceeds maximum allowed size of {maxBytes} bytes.");
+            }
+
+            if (remainingTotalBytes.HasValue && length > remainingTotalBytes.Value)
+            {
+                long aggregateLimit = maxAggregateBytes ?? remainingTotalBytes.Value;
+                throw new InvalidDataException(
+                    $"Directory scan exceeds maximum aggregate size of {aggregateLimit} bytes at '{path}'.");
+            }
         }
 
-        return File.ReadAllBytes(path);
+        long cap = remainingTotalBytes.HasValue
+            ? Math.Min(maxBytes, Math.Max(0L, remainingTotalBytes.Value))
+            : maxBytes;
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[81920];
+        long total = 0;
+        while (true)
+        {
+            int toRead = (int)Math.Min(buffer.Length, (cap - total) + 1);
+            int read = stream.Read(buffer, 0, toRead);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new InvalidDataException(
+                    $"{kind} '{path}' exceeds maximum allowed size of {maxBytes} bytes.");
+            }
+
+            if (remainingTotalBytes.HasValue && total > remainingTotalBytes.Value)
+            {
+                long aggregateLimit = maxAggregateBytes ?? remainingTotalBytes.Value;
+                throw new InvalidDataException(
+                    $"Directory scan exceeds maximum aggregate size of {aggregateLimit} bytes at '{path}'.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return ms.ToArray();
     }
 
-    private static List<string> EnumerateProjectFiles(string rootDir, string searchPattern)
+    private static List<string> EnumerateProjectFiles(string rootDir, string searchPattern, int? maxCount = null)
     {
         var results = new List<string>();
         var options = new EnumerationOptions
@@ -1753,6 +1853,12 @@ public static class NativeModsCliApp
             if (segments.Any(s => s is "bin" or "obj" or ".git" or ".vs" or ".merged-cache"))
             {
                 continue;
+            }
+
+            if (maxCount.HasValue && results.Count >= maxCount.Value)
+            {
+                throw new InvalidDataException(
+                    $"Directory '{rootDir}' exceeds maximum allowed file count of {maxCount.Value}.");
             }
 
             results.Add(file);

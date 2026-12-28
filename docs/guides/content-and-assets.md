@@ -1067,8 +1067,8 @@ Export an engine-neutral JSON description (for example from Unreal Niagara / Hou
 
 - **`emitters`:** Compiles to typed `.pet` v4/v5 `gpu_emitters` with update/render materials, rate curves, forces, and optional motion-vector flipbook textures.
 - **`trails`:** Compiles to a validated `.trl` ribbon definition.
-- **`volumetric`:** Emits validated `.fxgraph` (`Volumetric` shader group when no custom `graph` overrides it, `volumetric_mass` / `volumetric_temperature` / `volumetric_velocity` / `volumetric_viscosity` `custom_parameter` entries, and `Texture2D` density binding) plus `.mat` parameters compatible with `volumetricfx.ffx`.
-- **`vat`:** Generates a mod-prefixed custom shader node `<name>_vat.ffx` (`FRAGMENT <modId>_<name>_VatSample`, UTF-16LE BOM + CRLF, validated against `ShaderNodeMerger` rules) and wires `InputPosition` / `InputUv` -> VAT fragment -> `Position` (and optional `Normal`) in `.fxgraph` plus `.mat` bounds/timing parameters. Register the generated `_vat.ffx` under `nativeClient.shaderNodes`.
+- **`volumetric`:** Emits validated `.fxgraph` (`Volumetric` shader group when no custom `graph` overrides it, `volumetric_mass` / `volumetric_temperature` / `volumetric_velocity` / `volumetric_viscosity` `custom_parameter` entries, and `Texture2D` density binding) plus matching `.mat` parameters.
+- **`vat`:** Generates a **starter/placeholder** mod-prefixed custom shader node `<name>_vat.ffx` (`FRAGMENT <modId>_<name>_VatSample`, where non-alphanumeric characters in `<modId>` and `<name>` normalize to `_` and digit-leading `<modId>` values are prefixed with `_`, UTF-16LE BOM + CRLF, validated against `ShaderNodeMerger` rules) and `.fxgraph`/`.mat` scaffolding wiring `InputPosition` / `InputUv` -> VAT fragment -> `Position` (and optional `Normal`). The generated `_vat.ffx` records texture paths as HLSL comments, uses placeholder output math (`lerp` / `float3(0, 0, 1)`), and leaves `in_time` unlinked in `.fxgraph` for the mod author to wire to a time source and texture sampler. Register the generated `_vat.ffx` under `nativeClient.shaderNodes`.
 
 ### VFX CLI Commands (`nativemods`)
 

@@ -5,7 +5,7 @@
 
 Complete deterministic API reference generated directly from the C# public declarations
 and `///` XML documentation comments across all **4 public NativeMods assemblies**
-(`781` public types, `7022` public members/parameters, `20` namespaces).
+(`783` public types, `7039` public members/parameters, `20` namespaces).
 
 [← Documentation Home](../README.md) · [Capabilities & Limits](../guides/capabilities-and-limits.md) · [Getting Started](../guides/getting-started.md)
 
@@ -25,7 +25,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera](sdk-world-filter-stats-camera.md) | `LocalExile.Client.Sdk` | 67 | Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`). |
 | [Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw](sdk-net-files-raw-extend.md) | `LocalExile.Client.Sdk` | 187 | Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`). |
 | [ServerBridge API Reference](server-bridge.md) | `LocalExile.Client.ServerBridge` | 136 | Gateway-side dual-mod host (`ClientBridgeHost`, `LocalExileGatewayHost`), Tier 1 `0.3.0`/`0.4.0`/`1.2.0` sessions (`IClientPhase1Session`, `IClientPhase2Session`, `IClientPhase4Session`), server-driven UI (`IClientUiSession`), atomic item transactions (`LocalExileGatewayTransactions`), custom Pet MTX & Currency registrars, and affix manipulation (`LocalExileItemAffixService`). |
-| [AssetPipeline API Reference](asset-pipeline.md) | `LocalExile.Client.AssetPipeline` | 236 | Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`). |
+| [AssetPipeline API Reference](asset-pipeline.md) | `LocalExile.Client.AssetPipeline` | 238 | Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`). |
 | [Waypoint Integration API Reference](waypoint.md) | `LocalExile.Client.Waypoint` | 49 | Dual-side `mod.json` manifest models (`DualModManifest`, `NativeClientManifest`), package & `.ui` validation (`DualModPackageValidator`, `UiLayoutLinter`), stored-block `NMB1` bundling (`ModBundlePacker`), SemVer ranges, PE patcher bridge, and installer/extender management (`WaypointModInstaller`, `WaypointExtenderManager`). |
 
 ## Namespaces
@@ -42,7 +42,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | `LocalExile.Client.AssetPipeline.Skills` | `LocalExile.Client.AssetPipeline` | 19 |
 | `LocalExile.Client.AssetPipeline.Text` | `LocalExile.Client.AssetPipeline` | 14 |
 | `LocalExile.Client.AssetPipeline.UI` | `LocalExile.Client.AssetPipeline` | 4 |
-| `LocalExile.Client.AssetPipeline.Vfx` | `LocalExile.Client.AssetPipeline` | 37 |
+| `LocalExile.Client.AssetPipeline.Vfx` | `LocalExile.Client.AssetPipeline` | 39 |
 | `LocalExile.Client.Sdk` | `LocalExile.Client.Sdk` | 47 |
 | `LocalExile.Client.Sdk.Addresses` | `LocalExile.Client.Sdk` | 4 |
 | `LocalExile.Client.Sdk.Engine` | `LocalExile.Client.Sdk` | 270 |
@@ -542,9 +542,11 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`NeutralForcesSpec`](asset-pipeline.md#neutralforcesspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Optional force settings exported from a neutral particle description. |
 | [`NeutralGraphSpec`](asset-pipeline.md#neutralgraphspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Neutral description of a shader graph converted to a PoE `.fxgraph` file. |
 | [`NeutralTrailSpec`](asset-pipeline.md#neutraltrailspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Neutral description of one ribbon/trail effect converted to a PoE `.trl` file. |
+| [`NeutralVatSpec`](asset-pipeline.md#neutralvatspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Optional destruction/cloth Vertex Animation Texture (VAT) settings compiled into a starter/placeholder mod-prefixed custom shader node `.ffx` fragment stub (texture paths recorded as comments, placeholder output math, and unlinked `in_time` input) plus `.fxgraph`/`.mat` scaffolding. |
 | [`NeutralVfxBuilder`](asset-pipeline.md#neutralvfxbuilder) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` files. |
 | [`NeutralVfxBuildResult`](asset-pipeline.md#neutralvfxbuildresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Generated and validated PoE 3.29 VFX asset bundle produced by `NeutralVfxBuilder`. |
-| [`NeutralVfxSpec`](asset-pipeline.md#neutralvfxspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, and `.trl` assets. |
+| [`NeutralVfxSpec`](asset-pipeline.md#neutralvfxspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, `.trl`, and optional `.ffx` assets. |
+| [`NeutralVolumetricSpec`](asset-pipeline.md#neutralvolumetricspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Optional volumetric fluid/smoke simulation settings emitted as `Volumetric` shader-group `.fxgraph` custom parameters and `.mat` bindings. |
 | [`NullAtlasAscendancyService`](sdk-net-files-raw-extend.md#nullatlasascendancyservice) | `class` | `LocalExile.Client.Sdk` | [sdk-net-files-raw-extend.md](sdk-net-files-raw-extend.md) | No-op fallback implementation of `IAtlasAscendancyService`; its handles are inert. |
 | [`NullAtlasWidgetService`](sdk-net-files-raw-extend.md#nullatlaswidgetservice) | `class` | `LocalExile.Client.Sdk` | [sdk-net-files-raw-extend.md](sdk-net-files-raw-extend.md) | No-op fallback implementation of `IAtlasWidgetService`. |
 | [`NullDatTableService`](sdk-net-files-raw-extend.md#nulldattableservice) | `class` | `LocalExile.Client.Sdk.Engine` | [sdk-net-files-raw-extend.md](sdk-net-files-raw-extend.md) | No-op fallback `IDatTableService` used only as a default interface fallback. |
