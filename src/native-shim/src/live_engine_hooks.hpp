@@ -187,6 +187,16 @@ public:
     static void enter_shader_diag_call_for_tests() noexcept;
     static void leave_shader_diag_call_for_tests() noexcept;
     static bool drain_shader_diag_calls(uint32_t timeout_ms = 500u) noexcept;
+#if defined(_WIN32)
+    static void invoke_log_write_message_detour_for_tests(
+        uint32_t    category_hash,
+        uint64_t    timestamp,
+        uint32_t    thread_id,
+        uint32_t    level,
+        uint8_t     flag0,
+        uint64_t    arg5,
+        const void* msvc_wstring);
+#endif
 
 private:
     nm_status_t ui_create_window_in_parent(void* parent_control, const char* virtual_path_utf8, const char* root_ids_utf8,

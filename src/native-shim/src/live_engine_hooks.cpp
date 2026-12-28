@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -4001,14 +4002,6 @@ using LogWriteMessageFn = void(NM_CALL*)(
 
 HookOriginal<LogWriteMessageFn> g_orig_log_write_message;
 
-struct ShaderDiagGuard {
-    bool& flag;
-    explicit ShaderDiagGuard(bool& f) noexcept : flag(f) { flag = true; }
-    ~ShaderDiagGuard() noexcept { flag = false; }
-    ShaderDiagGuard(const ShaderDiagGuard&) = delete;
-    ShaderDiagGuard& operator=(const ShaderDiagGuard&) = delete;
-};
-
 void NM_CALL detour_log_write_message(
     uint32_t    category_hash,
     uint64_t    timestamp,
@@ -4018,26 +4011,27 @@ void NM_CALL detour_log_write_message(
     uint64_t    arg5,
     const void* msvc_wstring) {
     struct DetourCtx {
-        uint32_t          category_hash;
-        uint64_t          timestamp;
-        uint32_t          thread_id;
-        uint32_t          level;
-        uint8_t           flag0;
-        uint64_t          arg5;
-        const void*       msvc_wstring;
-        LogWriteMessageFn orig;
-        bool              reentry_set;
+        uint32_t                  category_hash;
+        uint64_t                  timestamp;
+        uint32_t                  thread_id;
+        uint32_t                  level;
+        uint8_t                   flag0;
+        uint64_t                  arg5;
+        const void*               msvc_wstring;
+        LogWriteMessageFn         orig;
+        bool                      reentry_set;
+        std::optional<ActiveWork> work;
     } dctx{
         category_hash, timestamp, thread_id, level, flag0, arg5,
-        msvc_wstring, g_orig_log_write_message.load(), false,
+        msvc_wstring, g_orig_log_write_message.load(), false, std::nullopt,
     };
 
     g_shader_diag_active_calls.fetch_add(1u, std::memory_order_acq_rel);
+    dctx.work.emplace();
     auto body = [](void* raw) {
         auto* d = static_cast<DetourCtx*>(raw);
         try {
-            ActiveWork work;
-            if (work.admitted() &&
+            if (d->work && d->work->admitted() &&
                 !g_in_shader_diag_detour &&
                 g_has_shader_diag_cb.load(std::memory_order_acquire) &&
                 d->msvc_wstring) {
@@ -4082,6 +4076,7 @@ void NM_CALL detour_log_write_message(
                 d->reentry_set = false;
             }
         }
+        d->work.reset();
         if (d->orig) {
             d->orig(
                 d->category_hash, d->timestamp, d->thread_id, d->level,
@@ -4094,6 +4089,7 @@ void NM_CALL detour_log_write_message(
             g_in_shader_diag_detour = false;
             d->reentry_set = false;
         }
+        d->work.reset();
         g_shader_diag_active_calls.fetch_sub(1u, std::memory_order_release);
     };
     invoke_with_seh_finally(body, cleanup, &dctx);
@@ -4174,6 +4170,20 @@ void LiveEngineHooks::enter_shader_diag_call_for_tests() noexcept {
 void LiveEngineHooks::leave_shader_diag_call_for_tests() noexcept {
     g_shader_diag_active_calls.fetch_sub(1u, std::memory_order_release);
 }
+
+#if defined(_WIN32)
+void LiveEngineHooks::invoke_log_write_message_detour_for_tests(
+    uint32_t    category_hash,
+    uint64_t    timestamp,
+    uint32_t    thread_id,
+    uint32_t    level,
+    uint8_t     flag0,
+    uint64_t    arg5,
+    const void* msvc_wstring) {
+    detour_log_write_message(
+        category_hash, timestamp, thread_id, level, flag0, arg5, msvc_wstring);
+}
+#endif
 
 bool LiveEngineHooks::drain_shader_diag_calls(uint32_t timeout_ms) noexcept {
     const auto deadline =

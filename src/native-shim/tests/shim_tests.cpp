@@ -30,6 +30,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14663,6 +14664,59 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     CHECK(!hooks.reset(nullptr));
     LiveEngineHooks::leave_shader_diag_call_for_tests();
     CHECK(hooks.reset(nullptr));
+
+    // ActiveWork (g_active_work / t_work_depth) balance across detour_log_write_message
+    // and Win64 SEH unwind (RtlUnwindEx bypasses MinGW C++ destructors, so cleanup must
+    // release ActiveWork explicitly or nm_shutdown() would fail).
+    {
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+#if defined(_WIN32)
+        struct DetourCap {
+            int count = 0;
+        } dcap;
+        auto detour_cb = +[](uint32_t, uint32_t, const char*, void* ud) {
+            ++static_cast<DetourCap*>(ud)->count;
+        };
+        CHECK(nm_set_shader_diag_callback(detour_cb, &dcap) == NM_OK);
+        LiveEngineHooks::invoke_log_write_message_detour_for_tests(
+            0x13cb2f72u, 0ull, 1u, 2u, 0u, 0ull, &good_heap);
+        CHECK(dcap.count == 1);
+        CHECK(LiveEngineHooks::drain_shader_diag_calls(50u));
+        CHECK(nm_set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+#  if !defined(_MSC_VER) && defined(__x86_64__)
+        struct SehUnwindCtx {
+            std::jmp_buf jb{};
+            int          cb_entered = 0;
+        } uctx;
+        auto unwind_cb = +[](uint32_t, uint32_t, const char*, void* ud) {
+            auto* u = static_cast<SehUnwindCtx*>(ud);
+            ++u->cb_entered;
+            std::longjmp(u->jb, 1);
+        };
+        CHECK(nm_set_shader_diag_callback(unwind_cb, &uctx) == NM_OK);
+        auto run_with_setjmp = [](SehUnwindCtx* u, const FakeMsvcWString* msg) -> bool {
+            if (setjmp(u->jb) == 0) {
+                LiveEngineHooks::invoke_log_write_message_detour_for_tests(
+                    0x13cb2f72u, 0ull, 1u, 2u, 0u, 0ull, msg);
+                return false;
+            }
+            return true;
+        };
+        CHECK(run_with_setjmp(&uctx, &good_heap));
+        CHECK(uctx.cb_entered == 1);
+        CHECK(LiveEngineHooks::drain_shader_diag_calls(50u));
+        CHECK(nm_set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+        // Verify g_in_shader_diag_detour was cleared on unwind by dispatching again.
+        CHECK(nm_set_shader_diag_callback(detour_cb, &dcap) == NM_OK);
+        LiveEngineHooks::invoke_log_write_message_detour_for_tests(
+            0x13cb2f72u, 0ull, 1u, 2u, 0u, 0ull, &good_heap);
+        CHECK(dcap.count == 2);
+        CHECK(nm_set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+#  endif
+#endif
+        // Verify g_active_work == 0 and t_work_depth == 0 (shutdown fails if either leaked).
+        CHECK(nm_shutdown() == NM_OK);
+    }
 
     // Non-finite base_bounds must not be persisted on FX handle slots.
     {
