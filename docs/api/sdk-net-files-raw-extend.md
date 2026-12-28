@@ -1200,6 +1200,15 @@ public sealed record ModInfo(string Id, string Name, string Version, string Auth
 | `IReadOnlyList<string> OptionalDepends` | Optional dependency mod ids declared by the manifest. |
 | `IReadOnlyList<string> Conflicts` | Conflicting mod ids declared by the manifest. |
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public string? DisplayName { get; init; }` | Display name for the current host UI language (the manifest's `localizedNames` entry when it has one); `null` means use `Name`. |
+| `public string? DisplayDescription { get; init; }` | Display description for the current host UI language (the manifest's `localizedDescriptions` entry when it has one); `null` means use `Description`. |
+| `public string DisplayNameOrName { get; }` | Gets `DisplayName` when present, else the upstream `Name`. |
+| `public string DisplayDescriptionOrDescription { get; }` | Gets `DisplayDescription` when present, else the upstream `Description`. |
+
 ---
 
 ### `IModRegistryService`

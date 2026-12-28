@@ -16,6 +16,7 @@ using Xunit;
 
 namespace LocalExile.Client.Tests;
 
+[Collection("HostLocalizationSerial")]
 public sealed class ModConfigMenuAndBannerTests
 {
     private const string StockPoe329EscapeMenuUi =
