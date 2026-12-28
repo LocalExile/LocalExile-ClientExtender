@@ -2162,6 +2162,87 @@ public sealed class LiveEffectsAssetTests
         }
     }
 
+    [Fact]
+    public void VfxFileGuardsOpenRegularNonSymlinkFileForReadAndFailClosedStatx()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-open-guard-").FullName;
+        try
+        {
+            string regularPath = Path.Combine(tempRoot, "regular.txt");
+            byte[] expected = "atomic-open-ok"u8.ToArray();
+            File.WriteAllBytes(regularPath, expected);
+
+            using (FileStream fs = VfxFileGuards.OpenRegularNonSymlinkFileForRead(regularPath, "Test file"))
+            {
+                byte[] actual = new byte[expected.Length];
+                fs.ReadExactly(actual);
+                Assert.Equal(expected, actual);
+            }
+
+            string missingPath = Path.Combine(tempRoot, "missing.txt");
+            Assert.Throws<FileNotFoundException>(
+                () => VfxFileGuards.OpenRegularNonSymlinkFileForRead(missingPath, "Test file"));
+
+            Assert.Throws<InvalidDataException>(
+                () => VfxFileGuards.OpenRegularNonSymlinkFileForRead(tempRoot, "Test file"));
+
+            string linkFile = Path.Combine(tempRoot, "link.txt");
+            if (TryCreateFileSymlink(linkFile, regularPath))
+            {
+                InvalidDataException ex = Assert.Throws<InvalidDataException>(
+                    () => VfxFileGuards.OpenRegularNonSymlinkFileForRead(linkFile, "Test file"));
+                Assert.Contains("symbolic link or reparse point", ex.Message);
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                string fifoPath = Path.Combine(tempRoot, "unbacked.fifo");
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "mkfifo",
+                    ArgumentList = { fifoPath },
+                    UseShellExecute = false,
+                });
+                Assert.NotNull(proc);
+                proc.WaitForExit();
+                Assert.Equal(0, proc.ExitCode);
+
+                InvalidDataException fifoEx = Assert.Throws<InvalidDataException>(
+                    () => VfxFileGuards.OpenRegularNonSymlinkFileForRead(fifoPath, "Test file"));
+                Assert.Contains("regular file", fifoEx.Message);
+
+                using var invalidHandle = new Microsoft.Win32.SafeHandles.SafeFileHandle(new nint(-1), false);
+                Assert.Throws<InvalidDataException>(
+                    () => VfxFileGuards.ValidateLinuxOpenedRegularHandle(invalidHandle, regularPath, "Test file"));
+            }
+
+            // Fail-closed Linux statx validation on errors (e.g. ENOSYS / EPERM).
+            Assert.Throws<InvalidDataException>(
+                () => VfxFileGuards.EnsureLinuxStatxDirectory(tempRoot, "Test dir", false, 0, 38));
+            Assert.Throws<DirectoryNotFoundException>(
+                () => VfxFileGuards.EnsureLinuxStatxDirectory(tempRoot, "Test dir", false, 0, 2));
+            Assert.Throws<InvalidDataException>(
+                () => VfxFileGuards.EnsureLinuxStatxRegularFd(regularPath, "Test file", false, 0));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static bool TryCreateFileSymlink(string linkPath, string targetFile)
+    {
+        try
+        {
+            File.CreateSymbolicLink(linkPath, targetFile);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private static bool TryCreateDirectoryLink(string linkPath, string targetDir)
     {
         try

@@ -1819,9 +1819,7 @@ public static class NativeModsCliApp
         long? remainingTotalBytes = null,
         long? maxAggregateBytes = null)
     {
-        VfxFileGuards.EnsureRegularNonSymlinkFile(path, kind);
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        VfxFileGuards.EnsureOpenedRegularFile(stream, path, kind);
+        using FileStream stream = VfxFileGuards.OpenRegularNonSymlinkFileForRead(path, kind);
         if (stream.CanSeek)
         {
             long length = stream.Length;

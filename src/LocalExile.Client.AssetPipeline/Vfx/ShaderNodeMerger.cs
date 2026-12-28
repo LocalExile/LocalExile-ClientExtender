@@ -449,9 +449,7 @@ public static partial class ShaderNodeMerger
 
     private static byte[] ReadBoundedFileBytes(string path, long maxFileBytes, long remainingTotalBytes)
     {
-        VfxFileGuards.EnsureRegularNonSymlinkFile(path, "Shader node file");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        VfxFileGuards.EnsureOpenedRegularFile(stream, path, "Shader node file");
+        using FileStream stream = VfxFileGuards.OpenRegularNonSymlinkFileForRead(path, "Shader node file");
         if (stream.CanSeek)
         {
             long length = stream.Length;
