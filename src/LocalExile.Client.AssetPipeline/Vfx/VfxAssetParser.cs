@@ -163,6 +163,8 @@ public sealed record TrlDocument(
 public static class VfxAssetParser
 {
     private static readonly Encoding Utf16LeWithBom = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
+    private static readonly Encoding StrictUtf16Le =
+        new UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
     // Relaxed escaping keeps non-ASCII text and '<' as written instead of \uXXXX escapes.
     private static readonly JsonSerializerOptions IndentedJsonOptions = new()
     {
@@ -742,12 +744,22 @@ public static class VfxAssetParser
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 foreach (JsonProperty prop in element.EnumerateObject())
                 {
-                    if (!seen.Add(prop.Name))
+                    string propName;
+                    try
                     {
-                        throw new InvalidDataException($"Duplicate JSON property '{prop.Name}' in {path}.");
+                        propName = prop.Name;
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        throw new InvalidDataException($"Invalid JSON property name in {path}: {ex.Message}", ex);
                     }
 
-                    RejectDuplicatePropertyNames(prop.Value, $"{path}.{prop.Name}");
+                    if (!seen.Add(propName))
+                    {
+                        throw new InvalidDataException($"Duplicate JSON property '{propName}' in {path}.");
+                    }
+
+                    RejectDuplicatePropertyNames(prop.Value, $"{path}.{propName}");
                 }
 
                 break;
@@ -759,6 +771,19 @@ public static class VfxAssetParser
                 {
                     RejectDuplicatePropertyNames(item, $"{path}[{idx}]");
                     idx++;
+                }
+
+                break;
+            }
+            case JsonValueKind.String:
+            {
+                try
+                {
+                    _ = element.GetString();
+                }
+                catch (InvalidOperationException ex)
+                {
+                    throw new InvalidDataException($"Invalid JSON string value in {path}: {ex.Message}", ex);
                 }
 
                 break;
@@ -1537,7 +1562,22 @@ public static class VfxAssetParser
                 return string.Empty;
             }
 
-            decoded = Encoding.Unicode.GetString(bytes[2..]);
+            if (requireStrictEncoding)
+            {
+                try
+                {
+                    decoded = StrictUtf16Le.GetString(bytes[2..]);
+                }
+                catch (DecoderFallbackException)
+                {
+                    encodingErrors.Add($"{ext} contains invalid UTF-16LE surrogate sequence.");
+                    return string.Empty;
+                }
+            }
+            else
+            {
+                decoded = Encoding.Unicode.GetString(bytes[2..]);
+            }
         }
         else
         {

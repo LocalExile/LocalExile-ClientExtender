@@ -56,6 +56,13 @@ public static partial class ShaderNodeMerger
     [GeneratedRegex(@"^\s*(?:FRAGMENT|DECLARATIONS)\b", RegexOptions.CultureInvariant)]
     private static partial Regex LeadingBlockHeaderRegex();
 
+    [GeneratedRegex(
+        @"^(?:(?:in|out|inout|uniform)\s+[A-Za-z_][A-Za-z0-9_<>]*\s+[A-Za-z_][A-Za-z0-9_]*" +
+        @"(?:\s*\[[^\]]*\])?(?:\s*:\s*[A-Za-z_][A-Za-z0-9_]*)?(?:\s*=\s*[^;{}]+)?" +
+        @"|[A-Za-z_][A-Za-z0-9_]*\s*:\s*[^;{}]+)$",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex FragmentHeaderClauseRegex();
+
     [GeneratedRegex(@"[^A-Za-z0-9]+", RegexOptions.CultureInvariant)]
     private static partial Regex NonAlphanumericRegex();
 
@@ -225,11 +232,16 @@ public static partial class ShaderNodeMerger
                         out int closeEndIdx,
                         out string? textBeforeOpen))
                 {
-                    if (!wasOpen && textBeforeOpen is not null && LeadingBlockHeaderRegex().IsMatch(textBeforeOpen))
+                    if (!wasOpen && textBeforeOpen is not null)
                     {
-                        throw new InvalidDataException(
-                            $"Shader node file '{sourceName}' line {i + 1}: unexpected block header " +
-                            $"'{textBeforeOpen.Trim()}' before opening '{{{{' for {kind} '{name}'.");
+                        ValidatePreOpenText(
+                            textBeforeOpen,
+                            sameLineAsOpen: true,
+                            kind,
+                            name,
+                            sourceName,
+                            i + 1,
+                            strictBlocksOnly);
                     }
 
                     foundClose = true;
@@ -256,12 +268,14 @@ public static partial class ShaderNodeMerger
                 if (!wasOpen)
                 {
                     string prefixToCheck = foundOpen ? (textBeforeOpen ?? string.Empty) : bodyLine;
-                    if (LeadingBlockHeaderRegex().IsMatch(prefixToCheck))
-                    {
-                        throw new InvalidDataException(
-                            $"Shader node file '{sourceName}' line {i + 1}: unexpected block header " +
-                            $"'{prefixToCheck.Trim()}' before opening '{{{{' for {kind} '{name}'.");
-                    }
+                    ValidatePreOpenText(
+                        prefixToCheck,
+                        sameLineAsOpen: foundOpen,
+                        kind,
+                        name,
+                        sourceName,
+                        i + 1,
+                        strictBlocksOnly);
                 }
 
                 i++;
@@ -304,6 +318,45 @@ public static partial class ShaderNodeMerger
         }
 
         return blocks;
+    }
+
+    private static void ValidatePreOpenText(
+        string text,
+        bool sameLineAsOpen,
+        ShaderNodeBlockKind kind,
+        string name,
+        string sourceName,
+        int lineNumber,
+        bool strictBlocksOnly)
+    {
+        if (LeadingBlockHeaderRegex().IsMatch(text))
+        {
+            throw new InvalidDataException(
+                $"Shader node file '{sourceName}' line {lineNumber}: unexpected block header " +
+                $"'{text.Trim()}' before opening '{{{{' for {kind} '{name}'.");
+        }
+
+        if (!strictBlocksOnly)
+        {
+            return;
+        }
+
+        string trimmed = text.Trim();
+        if (trimmed.Length == 0)
+        {
+            return;
+        }
+
+        if (!sameLineAsOpen
+            && kind == ShaderNodeBlockKind.Fragment
+            && FragmentHeaderClauseRegex().IsMatch(trimmed))
+        {
+            return;
+        }
+
+        throw new InvalidDataException(
+            $"Shader node file '{sourceName}' line {lineNumber}: unexpected text " +
+            $"'{trimmed}' before opening '{{{{' for {kind} '{name}'.");
     }
 
     /// <summary>Extracts all <c>FRAGMENT</c> block names declared in <paramref name="ffxText"/>.</summary>

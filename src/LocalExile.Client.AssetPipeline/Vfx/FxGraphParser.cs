@@ -460,6 +460,16 @@ public static class FxGraphParser
         {
             errors.Add(".fxgraph must declare at least one entry in 'shader_group'.");
         }
+        else
+        {
+            for (int i = 0; i < doc.ShaderGroup.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(doc.ShaderGroup[i]))
+                {
+                    errors.Add($".fxgraph shader_group[{i}] must be a non-empty string.");
+                }
+            }
+        }
 
         if (doc.Nodes.Count == 0)
         {

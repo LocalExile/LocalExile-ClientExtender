@@ -1206,4 +1206,149 @@ public sealed class LiveEffectsAssetTests
         Assert.Contains("FRAGMENT my_boss_Glow", mergedText, StringComparison.Ordinal);
         Assert.Contains("DECLARATIONS my_boss_Helpers", mergedText, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ShaderNodeMergerRejectsArbitraryTextBeforeOpeningBraces()
+    {
+        const string badDirectiveBetweenHeaderAndOpen = """
+            FRAGMENT my_mod_A
+            delete StockFragment;
+            {{
+                out_color = in_color;
+            }}
+            """;
+
+        InvalidDataException ex1 = Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.ParseBlocks(badDirectiveBetweenHeaderAndOpen, "bad1.ffx", strictBlocksOnly: true));
+        Assert.Contains("unexpected text", ex1.Message);
+
+        const string badInlineBeforeOpen = """
+            FRAGMENT my_mod_A
+            delete StockFragment; {{ out_color = in_color; }}
+            """;
+
+        InvalidDataException ex2 = Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.ParseBlocks(badInlineBeforeOpen, "bad2.ffx", strictBlocksOnly: true));
+        Assert.Contains("unexpected text", ex2.Message);
+
+        const string badDeclHeaderClause = """
+            DECLARATIONS my_mod_Helpers
+                cost: cheap
+            {{
+                float3 Helper(float3 c) { return c; }
+            }}
+            """;
+
+        InvalidDataException ex3 = Assert.Throws<InvalidDataException>(() =>
+            ShaderNodeMerger.ParseBlocks(badDeclHeaderClause, "bad3.ffx", strictBlocksOnly: true));
+        Assert.Contains("unexpected text", ex3.Message);
+
+        const string validFragmentHeaderClauses = """
+            FRAGMENT my_mod_Valid
+                cost: cheap
+                in float3 in_color
+                out float3 out_color
+            {{
+                out_color = in_color;
+            }}
+            """;
+
+        IReadOnlyList<ShaderNodeBlock> validBlocks = ShaderNodeMerger.ParseBlocks(
+            validFragmentHeaderClauses,
+            "valid.ffx",
+            strictBlocksOnly: true);
+        Assert.Single(validBlocks);
+        Assert.Equal("my_mod_Valid", validBlocks[0].Name);
+    }
+
+    [Fact]
+    public void VfxAssetParserRejectsUnpairedUtf16SurrogatesAndJsonSurrogateEscapes()
+    {
+        static byte[] WithLoneSurrogate(string validAsciiPrefix)
+        {
+            byte[] encoded = ClientTextEncoding.EncodeUtf16LeBomCrlf(validAsciiPrefix);
+            byte[] withSurrogate = new byte[encoded.Length + 2];
+            Buffer.BlockCopy(encoded, 0, withSurrogate, 0, encoded.Length);
+            withSurrogate[^2] = 0x00;
+            withSurrogate[^1] = 0xD8; // U+D800 unpaired high surrogate in UTF-16LE
+            return withSurrogate;
+        }
+
+        byte[] badPet = WithLoneSurrogate("version 5\n0\n// ");
+        VfxValidationResult petVal = VfxAssetParser.ValidatePet(badPet, requireStrictEncoding: true);
+        Assert.False(petVal.IsValid);
+        Assert.Contains(petVal.Errors, e => e.Contains("invalid UTF-16LE surrogate sequence"));
+        Assert.Throws<InvalidDataException>(() => VfxAssetParser.ParsePet(badPet, requireStrictEncoding: true));
+
+        byte[] badEpk = WithLoneSurrogate("ParticleEffect \"a.pet\"\n// ");
+        VfxValidationResult epkVal = VfxAssetParser.ValidateEpk(badEpk, requireStrictEncoding: true);
+        Assert.False(epkVal.IsValid);
+        Assert.Contains(epkVal.Errors, e => e.Contains("invalid UTF-16LE surrogate sequence"));
+        Assert.Throws<InvalidDataException>(() => VfxAssetParser.ParseEpk(badEpk, requireStrictEncoding: true));
+
+        byte[] badTrl = WithLoneSurrogate("version 4\n0\n// ");
+        VfxValidationResult trlVal = VfxAssetParser.ValidateTrl(badTrl, requireStrictEncoding: true);
+        Assert.False(trlVal.IsValid);
+        Assert.Contains(trlVal.Errors, e => e.Contains("invalid UTF-16LE surrogate sequence"));
+        Assert.Throws<InvalidDataException>(() => VfxAssetParser.ParseTrl(badTrl, requireStrictEncoding: true));
+
+        const string badPropNameJson = """
+            {
+              "gpu_emitters": [
+                { "update_material": "a/u.mat", "\uD800": 1 }
+              ]
+            }
+            """;
+        Assert.Throws<InvalidDataException>(() => VfxAssetParser.ParseGpuEmitters(badPropNameJson));
+        VfxValidationResult petBadProp = VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = badPropNameJson }));
+        Assert.False(petBadProp.IsValid);
+
+        const string badStrValJson = """
+            {
+              "gpu_emitters": [
+                { "update_material": "a/u.mat", "note": "\uD800" }
+              ]
+            }
+            """;
+        Assert.Throws<InvalidDataException>(() => VfxAssetParser.ParseGpuEmitters(badStrValJson));
+        VfxValidationResult petBadStr = VfxAssetParser.ValidatePet(
+            VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = badStrValJson }));
+        Assert.False(petBadStr.IsValid);
+    }
+
+    [Fact]
+    public void FxGraphParserRejectsBlankOrWhitespaceShaderGroupEntries()
+    {
+        const string emptyEntryJson = """
+            {
+              "version": 3,
+              "shader_group": [""],
+              "nodes": [],
+              "links": []
+            }
+            """;
+        FxGraphValidationResult resEmpty = FxGraphParser.Validate(
+            ClientTextEncoding.EncodeUtf16LeBomCrlf(emptyEntryJson));
+        Assert.False(resEmpty.IsValid);
+        Assert.Contains(resEmpty.Errors, e => e.Contains("shader_group[0]"));
+
+        const string whitespaceEntryJson = """
+            {
+              "version": 3,
+              "shader_group": ["Material", "   "],
+              "nodes": [],
+              "links": []
+            }
+            """;
+        FxGraphValidationResult resWs = FxGraphParser.Validate(
+            ClientTextEncoding.EncodeUtf16LeBomCrlf(whitespaceEntryJson));
+        Assert.False(resWs.IsValid);
+        Assert.Contains(resWs.Errors, e => e.Contains("shader_group[1]"));
+
+        FxGraphValidationResult resNull = FxGraphParser.ValidateDocument(
+            new FxGraphDocument(3, [null!], [], []));
+        Assert.False(resNull.IsValid);
+        Assert.Contains(resNull.Errors, e => e.Contains("shader_group[0]"));
+    }
 }

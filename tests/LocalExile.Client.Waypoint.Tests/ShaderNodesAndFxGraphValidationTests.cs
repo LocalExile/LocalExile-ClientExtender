@@ -1173,4 +1173,63 @@ public sealed class ShaderNodesAndFxGraphValidationTests : IDisposable
         Assert.Contains(symRes.Diagnostics, d => d.Code == "PKG005");
         Assert.DoesNotContain(symRes.Conflicts, c => c.Code == "CNF016");
     }
+
+    [Fact]
+    public void LoadShaderNodesRejectsCaseInsensitiveCollisionsOnCaseSensitiveFilesystems()
+    {
+        string fileCollisionPayload = Path.Combine(_tempDir, "case-collision-file", "client");
+        string shadersDir = Path.Combine(fileCollisionPayload, "shaders");
+        Directory.CreateDirectory(shadersDir);
+        string lowerFile = Path.Combine(shadersDir, "boss.ffx");
+        string upperFile = Path.Combine(shadersDir, "Boss.ffx");
+        File.WriteAllBytes(lowerFile, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT my_mod_A\n{{\n    out_color = in_color;\n}}\n"));
+        File.WriteAllBytes(upperFile, ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT my_mod_B\n{{\n    out_color = in_color;\n}}\n"));
+
+        if (Directory.EnumerateFiles(shadersDir).Count() < 2)
+        {
+            // Case-insensitive filesystem (Windows/macOS default); exercised on Linux/ext4.
+            return;
+        }
+
+        var manifest = new DualModManifest
+        {
+            Id = "my-mod",
+            Name = "My Mod",
+            Version = "1.0.0",
+            CompatibleClientVersions = ["1.0.0"],
+            NativeClient = new NativeClientManifest
+            {
+                ShaderNodes = new Dictionary<string, IReadOnlyList<string>>
+                {
+                    ["shaders/renderer/nodes/effects.ffx"] = ["shaders/boss.ffx"],
+                },
+            },
+        };
+
+        var loadMethod = typeof(DualModPackageValidator).GetMethod(
+            "LoadShaderNodes",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+
+        var fileTie = Assert.Throws<System.Reflection.TargetInvocationException>(() =>
+            loadMethod.Invoke(null, [fileCollisionPayload, manifest]));
+        var fileEx = Assert.IsType<InvalidDataException>(fileTie.InnerException);
+        Assert.Contains("Ambiguous shader node path", fileEx.Message);
+
+        string dirCollisionPayload = Path.Combine(_tempDir, "case-collision-dir", "client");
+        string lowerDir = Path.Combine(dirCollisionPayload, "shaders");
+        string upperDir = Path.Combine(dirCollisionPayload, "Shaders");
+        Directory.CreateDirectory(lowerDir);
+        Directory.CreateDirectory(upperDir);
+        File.WriteAllBytes(Path.Combine(lowerDir, "boss.ffx"), ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT my_mod_A\n{{\n    out_color = in_color;\n}}\n"));
+        File.WriteAllBytes(Path.Combine(upperDir, "boss.ffx"), ClientTextEncoding.EncodeUtf16LeBomCrlf(
+            "FRAGMENT my_mod_B\n{{\n    out_color = in_color;\n}}\n"));
+
+        var dirTie = Assert.Throws<System.Reflection.TargetInvocationException>(() =>
+            loadMethod.Invoke(null, [dirCollisionPayload, manifest]));
+        var dirEx = Assert.IsType<InvalidDataException>(dirTie.InnerException);
+        Assert.Contains("Ambiguous shader node path", dirEx.Message);
+    }
 }

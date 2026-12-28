@@ -1257,17 +1257,20 @@ public static class DualModPackageValidator
     private static string? ResolvePhysicalRelativeFile(string rootDir, string normalizedRelativePath)
     {
         string[] segments = normalizedRelativePath.Split('/');
-        string exactPath = Path.Combine(rootDir, Path.Combine(segments));
-        if (File.Exists(exactPath))
-        {
-            return IsPhysicalPath(exactPath) ? exactPath : null;
-        }
-
         string currentDir = rootDir;
         for (int i = 0; i < segments.Length - 1; i++)
         {
-            string? nextDir = Directory.EnumerateDirectories(currentDir)
-                .FirstOrDefault(d => Path.GetFileName(d).Equals(segments[i], StringComparison.OrdinalIgnoreCase));
+            List<string> matchingDirs = Directory.EnumerateDirectories(currentDir)
+                .Where(d => Path.GetFileName(d).Equals(segments[i], StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (matchingDirs.Count > 1)
+            {
+                throw new InvalidDataException(
+                    $"Ambiguous shader node path '{normalizedRelativePath}': " +
+                    $"multiple case-insensitive directory matches for '{segments[i]}'.");
+            }
+
+            string? nextDir = matchingDirs.Count == 1 ? matchingDirs[0] : null;
             if (nextDir is null || !IsPhysicalPath(nextDir))
             {
                 return null;
@@ -1277,8 +1280,17 @@ public static class DualModPackageValidator
         }
 
         string fileName = segments[^1];
-        string? filePath = Directory.EnumerateFiles(currentDir)
-            .FirstOrDefault(f => Path.GetFileName(f).Equals(fileName, StringComparison.OrdinalIgnoreCase));
+        List<string> matchingFiles = Directory.EnumerateFiles(currentDir)
+            .Where(f => Path.GetFileName(f).Equals(fileName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (matchingFiles.Count > 1)
+        {
+            throw new InvalidDataException(
+                $"Ambiguous shader node path '{normalizedRelativePath}': " +
+                $"multiple case-insensitive file matches for '{fileName}'.");
+        }
+
+        string? filePath = matchingFiles.Count == 1 ? matchingFiles[0] : null;
         return filePath is not null && IsPhysicalPath(filePath) ? filePath : null;
     }
 
