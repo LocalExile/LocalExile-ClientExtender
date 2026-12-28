@@ -2061,6 +2061,107 @@ public sealed class LiveEffectsAssetTests
         Assert.Contains("vat_frame_count 48", matText);
     }
 
+    [Fact]
+    public void NeutralVfxBuilderRejectsCaseInsensitiveReservedAndDuplicateCustomParameters()
+    {
+        foreach (string reservedVolKey in new[] { "Volumetric_Mass", "VOLUMETRIC_TEMPERATURE", "Volumetric_Velocity" })
+        {
+            Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+            {
+                Name = "vol_case_clash",
+                NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+                Graph = new NeutralGraphSpec
+                {
+                    CustomParameters = new Dictionary<string, double[]> { [reservedVolKey] = [2.0] },
+                },
+                Volumetric = new NeutralVolumetricSpec { Mass = 1.0 },
+            }));
+        }
+
+        foreach (string reservedVatKey in new[] { "Vat_Frame_Count", "VAT_FPS", "Vat_Bounds_Min" })
+        {
+            Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+            {
+                Name = "vat_case_clash",
+                NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+                Graph = new NeutralGraphSpec
+                {
+                    CustomParameters = new Dictionary<string, double[]> { [reservedVatKey] = [60.0] },
+                },
+                Vat = new NeutralVatSpec
+                {
+                    ModId = "my-mod",
+                    PositionTexturePath = "Art/Textures/pos.dds",
+                },
+            }));
+        }
+
+        Assert.Throws<ArgumentException>(() => NeutralVfxBuilder.Build(new NeutralVfxSpec
+        {
+            Name = "dup_case_param",
+            NamespaceRoot = "Metadata/Effects/Mods/my-mod",
+            Emitters = [new NeutralEmitterSpec { Name = "main" }],
+            Graph = new NeutralGraphSpec
+            {
+                CustomParameters = new Dictionary<string, double[]>
+                {
+                    ["my_param"] = [1.0],
+                    ["MY_PARAM"] = [2.0],
+                },
+            },
+        }));
+    }
+
+    [Fact]
+    public void ShaderNodeMergerLoadStockFragmentNamesRejectsSymlinkRootAndNonRegularFiles()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-ffx-guard-").FullName;
+        try
+        {
+            string realDir = Directory.CreateDirectory(Path.Combine(tempRoot, "real")).FullName;
+            File.WriteAllBytes(
+                Path.Combine(realDir, "stock.ffx"),
+                ClientTextEncoding.EncodeUtf16LeBomCrlf("FRAGMENT StockOk\n{{\n    out_color = in_color;\n}}\n"));
+
+            string linkDir = Path.Combine(tempRoot, "link-stock");
+            if (TryCreateDirectoryLink(linkDir, realDir))
+            {
+                try
+                {
+                    Assert.Throws<InvalidDataException>(() => ShaderNodeMerger.LoadStockFragmentNames(linkDir));
+                }
+                finally
+                {
+                    if (Directory.Exists(linkDir))
+                    {
+                        Directory.Delete(linkDir, recursive: false);
+                    }
+                }
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                string fifoDir = Directory.CreateDirectory(Path.Combine(tempRoot, "fifo-stock")).FullName;
+                string fifoPath = Path.Combine(fifoDir, "hang.ffx");
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "mkfifo",
+                    ArgumentList = { fifoPath },
+                    UseShellExecute = false,
+                });
+                Assert.NotNull(proc);
+                proc.WaitForExit();
+                Assert.Equal(0, proc.ExitCode);
+
+                Assert.Throws<InvalidDataException>(() => ShaderNodeMerger.LoadStockFragmentNames(fifoDir));
+            }
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     private static bool TryCreateDirectoryLink(string linkPath, string targetDir)
     {
         try

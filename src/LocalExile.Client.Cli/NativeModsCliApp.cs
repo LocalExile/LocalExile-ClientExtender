@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LocalExile.Client.AssetPipeline.Audio;
@@ -199,20 +200,24 @@ public static class NativeModsCliApp
         }
 
         string fullSpec = Path.GetFullPath(specPath);
-        if (!File.Exists(fullSpec))
-        {
-            throw new FileNotFoundException($"VFX spec file not found: '{specPath}'.", fullSpec);
-        }
+        VfxFileGuards.EnsureRegularNonSymlinkFile(fullSpec, "VFX spec file");
 
         IReadOnlySet<string>? knownNodeTypes = null;
         if (!string.IsNullOrWhiteSpace(stockNodesDir))
         {
             string fullStockNodes = Path.GetFullPath(stockNodesDir);
+            if (VfxFileGuards.IsReparsePointOrSymlink(fullStockNodes))
+            {
+                throw new InvalidDataException(
+                    $"Stock nodes directory '{stockNodesDir}' cannot be a symbolic link or reparse point.");
+            }
+
             if (!Directory.Exists(fullStockNodes))
             {
                 throw new DirectoryNotFoundException($"Stock nodes directory not found: '{stockNodesDir}'.");
             }
 
+            VfxFileGuards.EnsureDirectoryNotSymlink(fullStockNodes, "Stock nodes directory");
             knownNodeTypes = ShaderNodeMerger.LoadStockFragmentNames(fullStockNodes);
         }
 
@@ -276,11 +281,18 @@ public static class NativeModsCliApp
         if (!string.IsNullOrWhiteSpace(stockNodesDir))
         {
             string fullStockNodes = Path.GetFullPath(stockNodesDir);
+            if (VfxFileGuards.IsReparsePointOrSymlink(fullStockNodes))
+            {
+                throw new InvalidDataException(
+                    $"Stock nodes directory '{stockNodesDir}' cannot be a symbolic link or reparse point.");
+            }
+
             if (!Directory.Exists(fullStockNodes))
             {
                 throw new DirectoryNotFoundException($"Stock nodes directory not found: '{stockNodesDir}'.");
             }
 
+            VfxFileGuards.EnsureDirectoryNotSymlink(fullStockNodes, "Stock nodes directory");
             knownNodeTypes = ShaderNodeMerger.LoadStockFragmentNames(fullStockNodes);
         }
 
@@ -289,10 +301,17 @@ public static class NativeModsCliApp
         long totalBytesRead = 0;
 
         string fullTarget = Path.GetFullPath(targetPath);
+        if (VfxFileGuards.IsReparsePointOrSymlink(fullTarget))
+        {
+            throw new InvalidDataException(
+                $"VFX input path '{targetPath}' cannot be a symbolic link or reparse point.");
+        }
+
         var filesToValidate = new List<string>();
         bool isDir = Directory.Exists(fullTarget);
         if (isDir)
         {
+            VfxFileGuards.EnsureDirectoryNotSymlink(fullTarget, "VFX directory");
             foreach (string pattern in new[] { "*.pet", "*.fxgraph", "*.trl", "*.epk" })
             {
                 filesToValidate.AddRange(EnumerateProjectFiles(fullTarget, pattern, MaxVfxDirectoryFileCount));
@@ -369,6 +388,7 @@ public static class NativeModsCliApp
         }
         else if (File.Exists(fullTarget))
         {
+            VfxFileGuards.EnsureRegularNonSymlinkFile(fullTarget, "VFX asset file");
             string ext = Path.GetExtension(fullTarget);
             if (!ext.Equals(".pet", StringComparison.OrdinalIgnoreCase)
                 && !ext.Equals(".fxgraph", StringComparison.OrdinalIgnoreCase)
@@ -1769,12 +1789,27 @@ public static class NativeModsCliApp
     private const int MaxVfxDirectoryFileCount = 4096;
     private const long MaxVfxDirectoryTotalBytes = 256L * 1024 * 1024;
 
+    private static readonly UTF8Encoding StrictUtf8 = new(
+        encoderShouldEmitUTF8Identifier: false,
+        throwOnInvalidBytes: true);
+
     private static string ReadBoundedText(string path, long maxBytes, string kind)
     {
         byte[] bytes = ReadBoundedBytes(path, maxBytes, kind);
-        using var ms = new MemoryStream(bytes, writable: false);
-        using var reader = new StreamReader(ms, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return reader.ReadToEnd();
+        ReadOnlySpan<byte> span = bytes;
+        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+        {
+            span = span[3..];
+        }
+
+        try
+        {
+            return StrictUtf8.GetString(span);
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new InvalidDataException($"{kind} '{path}' is not valid UTF-8: {ex.Message}", ex);
+        }
     }
 
     private static byte[] ReadBoundedBytes(
@@ -1784,7 +1819,9 @@ public static class NativeModsCliApp
         long? remainingTotalBytes = null,
         long? maxAggregateBytes = null)
     {
+        VfxFileGuards.EnsureRegularNonSymlinkFile(path, kind);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        VfxFileGuards.EnsureOpenedRegularFile(stream, path, kind);
         if (stream.CanSeek)
         {
             long length = stream.Length;

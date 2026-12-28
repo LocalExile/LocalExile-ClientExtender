@@ -364,4 +364,228 @@ public sealed class VfxCliTests
             Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void BuildVfxRejectsMalformedUtf8AndAcceptsUtf8Bom()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-vfx-utf8-").FullName;
+        try
+        {
+            string outDir = Path.Combine(tempRoot, "out");
+            string badUtf8Spec = Path.Combine(tempRoot, "bad_utf8.vfx.json");
+            byte[] badBytes =
+            [
+                (byte)'{', (byte)'"', (byte)'n', (byte)'a', (byte)'m', (byte)'e', (byte)'"', (byte)':',
+                (byte)'"', 0x80, 0xFF, (byte)'"', (byte)'}',
+            ];
+            File.WriteAllBytes(badUtf8Spec, badBytes);
+
+            using var errBad = new StringWriter();
+            int badCode = NativeModsCliApp.Run(["build-vfx", badUtf8Spec, "--out", outDir], TextWriter.Null, errBad);
+            Assert.Equal(NativeModsCliApp.ExitFailure, badCode);
+            Assert.Contains("not valid UTF-8", errBad.ToString());
+
+            string utf16Spec = Path.Combine(tempRoot, "utf16.vfx.json");
+            File.WriteAllBytes(
+                utf16Spec,
+                ClientTextEncoding.EncodeUtf16LeBomCrlf(
+                    "{\"name\":\"x\",\"namespaceRoot\":\"Metadata/Effects/Mods/m\",\"emitters\":[{\"name\":\"e\"}]}"));
+            using var errUtf16 = new StringWriter();
+            int utf16Code = NativeModsCliApp.Run(["build-vfx", utf16Spec, "--out", outDir], TextWriter.Null, errUtf16);
+            Assert.Equal(NativeModsCliApp.ExitFailure, utf16Code);
+            Assert.Contains("not valid UTF-8", errUtf16.ToString());
+
+            string bomSpec = Path.Combine(tempRoot, "bom.vfx.json");
+            byte[] jsonUtf8 = System.Text.Encoding.UTF8.GetBytes(
+                "{\"name\":\"bom_ok\",\"namespaceRoot\":\"Metadata/Effects/Mods/m\",\"emitters\":[{\"name\":\"e\"}]}");
+            byte[] withBom = new byte[3 + jsonUtf8.Length];
+            withBom[0] = 0xEF;
+            withBom[1] = 0xBB;
+            withBom[2] = 0xBF;
+            Buffer.BlockCopy(jsonUtf8, 0, withBom, 3, jsonUtf8.Length);
+            File.WriteAllBytes(bomSpec, withBom);
+
+            using var okOut = new StringWriter();
+            using var okErr = new StringWriter();
+            int okCode = NativeModsCliApp.Run(["build-vfx", bomSpec, "--out", outDir], okOut, okErr);
+            Assert.Equal(NativeModsCliApp.ExitSuccess, okCode);
+            Assert.Empty(okErr.ToString());
+            Assert.Contains("Built VFX 'bom_ok'", okOut.ToString());
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildAndValidateVfxRejectSymlinksAndNonRegularFiles()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("lece-vfx-guards-").FullName;
+        try
+        {
+            string realStock = Directory.CreateDirectory(Path.Combine(tempRoot, "real-stock")).FullName;
+            File.WriteAllBytes(
+                Path.Combine(realStock, "stock.ffx"),
+                ClientTextEncoding.EncodeUtf16LeBomCrlf("FRAGMENT StockA\n{{\n    out_color = in_color;\n}}\n"));
+
+            string realVfxDir = Directory.CreateDirectory(Path.Combine(tempRoot, "real-vfx")).FullName;
+            string realPet = Path.Combine(realVfxDir, "ok.pet");
+            File.WriteAllBytes(
+                realPet,
+                VfxAssetParser.WritePet(new PetDocument(5, []) { GpuJson = "{\"gpu_emitters\":[]}" }));
+
+            string realSpec = Path.Combine(tempRoot, "real.vfx.json");
+            File.WriteAllText(
+                realSpec,
+                "{\"name\":\"ok\",\"namespaceRoot\":\"Metadata/Effects/Mods/m\",\"emitters\":[{\"name\":\"e\"}]}");
+            string outDir = Path.Combine(tempRoot, "out");
+
+            string linkStock = Path.Combine(tempRoot, "link-stock");
+            if (TryCreateDirectoryLink(linkStock, realStock))
+            {
+                try
+                {
+                    using var errStockBuild = new StringWriter();
+                    Assert.Equal(
+                        NativeModsCliApp.ExitFailure,
+                        NativeModsCliApp.Run(
+                            ["build-vfx", realSpec, "--out", outDir, "--stock-nodes", linkStock],
+                            TextWriter.Null,
+                            errStockBuild));
+                    Assert.Contains("symbolic link or reparse point", errStockBuild.ToString());
+
+                    using var errStockVal = new StringWriter();
+                    Assert.Equal(
+                        NativeModsCliApp.ExitFailure,
+                        NativeModsCliApp.Run(
+                            ["validate-vfx", realVfxDir, "--stock-nodes", linkStock],
+                            TextWriter.Null,
+                            errStockVal));
+                    Assert.Contains("symbolic link or reparse point", errStockVal.ToString());
+                }
+                finally
+                {
+                    if (Directory.Exists(linkStock))
+                    {
+                        Directory.Delete(linkStock, recursive: false);
+                    }
+                }
+            }
+
+            string linkVfxDir = Path.Combine(tempRoot, "link-vfx");
+            if (TryCreateDirectoryLink(linkVfxDir, realVfxDir))
+            {
+                try
+                {
+                    using var errDir = new StringWriter();
+                    Assert.Equal(
+                        NativeModsCliApp.ExitFailure,
+                        NativeModsCliApp.Run(["validate-vfx", linkVfxDir], TextWriter.Null, errDir));
+                    Assert.Contains("symbolic link or reparse point", errDir.ToString());
+                }
+                finally
+                {
+                    if (Directory.Exists(linkVfxDir))
+                    {
+                        Directory.Delete(linkVfxDir, recursive: false);
+                    }
+                }
+            }
+
+            string linkSpec = Path.Combine(tempRoot, "link.vfx.json");
+            if (TryCreateFileSymlink(linkSpec, realSpec))
+            {
+                using var errSpec = new StringWriter();
+                Assert.Equal(
+                    NativeModsCliApp.ExitFailure,
+                    NativeModsCliApp.Run(["build-vfx", linkSpec, "--out", outDir], TextWriter.Null, errSpec));
+                Assert.Contains("symbolic link or reparse point", errSpec.ToString());
+            }
+
+            string linkPet = Path.Combine(tempRoot, "link.pet");
+            if (TryCreateFileSymlink(linkPet, realPet))
+            {
+                using var errPet = new StringWriter();
+                Assert.Equal(
+                    NativeModsCliApp.ExitFailure,
+                    NativeModsCliApp.Run(["validate-vfx", linkPet], TextWriter.Null, errPet));
+                Assert.Contains("symbolic link or reparse point", errPet.ToString());
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                string fifoSpec = Path.Combine(tempRoot, "pipe.vfx.json");
+                CreateLinuxFifo(fifoSpec);
+                using var errFifoSpec = new StringWriter();
+                Assert.Equal(
+                    NativeModsCliApp.ExitFailure,
+                    NativeModsCliApp.Run(["build-vfx", fifoSpec, "--out", outDir], TextWriter.Null, errFifoSpec));
+                Assert.Contains("regular file", errFifoSpec.ToString());
+
+                string fifoPet = Path.Combine(tempRoot, "pipe.pet");
+                CreateLinuxFifo(fifoPet);
+                using var errFifoPet = new StringWriter();
+                Assert.Equal(
+                    NativeModsCliApp.ExitFailure,
+                    NativeModsCliApp.Run(["validate-vfx", fifoPet], TextWriter.Null, errFifoPet));
+                Assert.Contains("regular file", errFifoPet.ToString());
+            }
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static bool TryCreateDirectoryLink(string linkPath, string targetDir)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetDir);
+            return true;
+        }
+        catch (Exception) when (OperatingSystem.IsWindows())
+        {
+            using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetDir}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            proc?.WaitForExit();
+            return proc?.ExitCode == 0 && Directory.Exists(linkPath);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryCreateFileSymlink(string linkPath, string targetFile)
+    {
+        try
+        {
+            File.CreateSymbolicLink(linkPath, targetFile);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static void CreateLinuxFifo(string fifoPath)
+    {
+        using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "mkfifo",
+            ArgumentList = { fifoPath },
+            UseShellExecute = false,
+        });
+        Assert.NotNull(proc);
+        proc.WaitForExit();
+        Assert.Equal(0, proc.ExitCode);
+    }
 }

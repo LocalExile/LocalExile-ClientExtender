@@ -1092,7 +1092,7 @@ public static class NeutralVfxBuilder
         Dictionary<string, JsonElement>? customParams = null;
         if (graph?.CustomParameters is { Count: > 0 })
         {
-            customParams = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            customParams = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
             foreach (var (key, value) in graph.CustomParameters)
             {
                 if (value is null || value.Any(v => !double.IsFinite(v)))
@@ -1101,13 +1101,17 @@ public static class NeutralVfxBuilder
                         $"NeutralGraphSpec.CustomParameters['{key}'] must contain only finite numbers.");
                 }
 
-                customParams[key] = JsonSerializer.SerializeToElement(NormalizeZeros(value));
+                if (!customParams.TryAdd(key, JsonSerializer.SerializeToElement(NormalizeZeros(value))))
+                {
+                    throw new ArgumentException(
+                        $"NeutralGraphSpec.CustomParameters contains duplicate key '{key}' (case-insensitive).");
+                }
             }
         }
 
         if (volumetric is not null)
         {
-            customParams ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            customParams ??= new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
             AddReservedCustomParameter(
                 customParams,
                 "volumetric_mass",
@@ -1177,7 +1181,7 @@ public static class NeutralVfxBuilder
                     new FxGraphEndpoint("Normal", 0, "Vertex", "input")));
             }
 
-            customParams ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            customParams ??= new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
             AddReservedCustomParameter(
                 customParams,
                 "vat_frame_count",

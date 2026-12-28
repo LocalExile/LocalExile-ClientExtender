@@ -449,7 +449,9 @@ public static partial class ShaderNodeMerger
 
     private static byte[] ReadBoundedFileBytes(string path, long maxFileBytes, long remainingTotalBytes)
     {
+        VfxFileGuards.EnsureRegularNonSymlinkFile(path, "Shader node file");
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        VfxFileGuards.EnsureOpenedRegularFile(stream, path, "Shader node file");
         if (stream.CanSeek)
         {
             long length = stream.Length;
@@ -509,10 +511,18 @@ public static partial class ShaderNodeMerger
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stockNodesDirectory);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (VfxFileGuards.IsReparsePointOrSymlink(stockNodesDirectory))
+        {
+            throw new InvalidDataException(
+                $"Stock shader node directory '{stockNodesDirectory}' cannot be a symbolic link or reparse point.");
+        }
+
         if (!Directory.Exists(stockNodesDirectory))
         {
             return names;
         }
+
+        VfxFileGuards.EnsureDirectoryNotSymlink(stockNodesDirectory, "Stock shader node directory");
 
         var options = new EnumerationOptions
         {
