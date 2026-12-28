@@ -14630,6 +14630,38 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     worker.join();
     releaser.join();
 
+    // Throwing callback must not escape dispatch or leak inflight counter.
+    auto throw_cb = +[](uint32_t, uint32_t, const char*, void*) {
+        throw std::runtime_error("boom");
+    };
+    CHECK(hooks.set_shader_diag_callback(throw_cb, nullptr) == NM_OK);
+    LiveEngineHooks::dispatch_shader_diag_message(
+        0x13cb2f72u, 2u, "[SHADER] Compilation error: throw test");
+    CHECK(hooks.set_shader_diag_callback(nullptr, nullptr) == NM_OK);
+
+    // LiveEngineHooks::reset(nullptr) propagates shader-diag active-call drain timeout.
+    LiveEngineHooks::enter_shader_diag_call_for_tests();
+    CHECK(!hooks.reset(nullptr));
+    LiveEngineHooks::leave_shader_diag_call_for_tests();
+    CHECK(hooks.reset(nullptr));
+
+    // Non-finite base_bounds must not be persisted on FX handle slots.
+    {
+        nativemods::Phase5Services p5;
+        const float nan_bounds[3] = {
+            std::numeric_limits<float>::quiet_NaN(), 1.0f, 1.0f
+        };
+        const nm_effect_handle_t nh = p5.register_effect_handle_for_tests(0x1000ull, 42u, nan_bounds);
+        CHECK(nh != 0u);
+        bool has_bounds = true;
+        CHECK(p5.lookup_effect_handle_for_tests(nh, nullptr, nullptr, &has_bounds));
+        CHECK(!has_bounds);
+        p5.store_effect_base_bounds_for_tests(nh, nan_bounds);
+        has_bounds = true;
+        CHECK(p5.lookup_effect_handle_for_tests(nh, nullptr, nullptr, &has_bounds));
+        CHECK(!has_bounds);
+    }
+
     // 4b. Verify all newly registered 3.29.3d symbols resolve via address_table.
     CHECK(nm_initialize_for_build(NM_BUILD_3_29_3D_328228, 0x140000000ull, 0x10000u, nullptr) == NM_OK);
     const char* kNewSymbols[] = {

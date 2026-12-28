@@ -4467,6 +4467,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
     private Action<uint, uint, string>? _instanceShaderDiagCallback;
     private bool _shaderDiagHooked;
+    private bool _shaderDiagDrainTimedOut;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void OnNativeShaderDiagCallback(
@@ -4627,8 +4628,15 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 Volatile.Write(ref _instanceShaderDiagCallback, null);
                 if (_shaderDiagHooked && _table->SetShaderDiagCallback is not null)
                 {
-                    _ = _table->SetShaderDiagCallback(null, null);
-                    _shaderDiagHooked = false;
+                    if (_table->SetShaderDiagCallback(null, null) == NmStatus.Ok)
+                    {
+                        _shaderDiagHooked = false;
+                        _shaderDiagDrainTimedOut = false;
+                    }
+                    else
+                    {
+                        _shaderDiagDrainTimedOut = true;
+                    }
                 }
             }
         }
@@ -6419,11 +6427,21 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 _affinityNativeHooked = false;
             }
 
+            bool canFreeSelfHandle = !_shaderDiagDrainTimedOut;
             Volatile.Write(ref _instanceShaderDiagCallback, null);
             if (_shaderDiagHooked && _table->SetShaderDiagCallback is not null)
             {
-                _ = _table->SetShaderDiagCallback(null, null);
-                _shaderDiagHooked = false;
+                if (_table->SetShaderDiagCallback(null, null) == NmStatus.Ok)
+                {
+                    _shaderDiagHooked = false;
+                    _shaderDiagDrainTimedOut = false;
+                    canFreeSelfHandle = true;
+                }
+                else
+                {
+                    _shaderDiagDrainTimedOut = true;
+                    canFreeSelfHandle = false;
+                }
             }
 
             DisposeAbi090Locked();
@@ -6440,7 +6458,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             _affinityRouteCallbacks.Clear();
             _affinityBitsetCallbacks.Clear();
 
-            if (_selfCallbackHandle.IsAllocated)
+            if (canFreeSelfHandle && _selfCallbackHandle.IsAllocated)
             {
                 _selfCallbackHandle.Free();
             }

@@ -256,5 +256,40 @@ public sealed class LiveEffectsRuntimeTests
             "Metadata/Effects/Beam.ao", EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f)));
         Assert.False(afterDispose.IsValid);
         Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+
+        // All ABI 0.11.0 wrappers on TrackedWorldService honor _disposed.
+        Assert.False(tracked.SetTransform(h2, new WorldPosition3D(1f, 2f, 3f), 0f, 1f));
+        Assert.False(tracked.SetParameter(h2, "Intensity", 1f));
+        tracked.Stop(h2);
+        Assert.False(tracked.PreloadEffect("Metadata/Effects/AfterDispose.ao"));
+        Assert.False(bridge.IsEffectPreloaded("Metadata/Effects/AfterDispose.ao"));
+        Assert.False(tracked.TryGetBoneWorldPosition(1, "head", out _));
+        Assert.Null(tracked.GetBoneWorldPosition(1, "head"));
+    }
+
+    [Fact]
+    public void WorldService_DisposedGuards_AndNonPositiveScaleNormalization()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        bridge.SetSimulatedBoneWorldPosition(1, "head", new WorldPosition3D(1f, 2f, 3f));
+        using var host = new ClientHostRuntime(bridge);
+
+        // Non-positive scale normalizes cleanly to 1f in SimulatedNativeBridge.PlayEffect.
+        EffectHandle h = host.World.PlayEffect(
+            "Metadata/Effects/Norm.ao",
+            EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f), scale: 0f));
+        Assert.True(h.IsValid);
+        EffectHandle hNeg = host.World.PlayEffect(
+            "Metadata/Effects/Norm.ao",
+            EffectPlacement.AtWorldPoint(new WorldPosition3D(1f, 2f, 3f), scale: -2f));
+        Assert.True(hNeg.IsValid);
+
+        host.Dispose();
+        Assert.False(host.World.SetTransform(h, new WorldPosition3D(4f, 5f, 6f), 0f, 1f));
+        Assert.False(host.World.SetParameter(h, "Intensity", 1f));
+        host.World.Stop(h);
+        Assert.False(host.World.PreloadEffect("Metadata/Effects/AfterHostDispose.ao"));
+        Assert.False(bridge.IsEffectPreloaded("Metadata/Effects/AfterHostDispose.ao"));
+        Assert.False(host.World.TryGetBoneWorldPosition(1, "head", out _));
     }
 }

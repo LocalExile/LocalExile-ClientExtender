@@ -41,13 +41,13 @@ namespace nativemods {
 namespace {
 
 #if defined(_WIN32)
+nm_hook_handle_t g_shader_diag_hook_handle = NM_HOOK_INVALID;
 void arm_shader_diag_hook(
     nm_build_id_t build_id,
     uint64_t image_base,
-    HookEngine& hooks,
-    std::vector<nm_hook_handle_t>& handles);
-void reset_shader_diag_hook() noexcept;
+    HookEngine& hooks);
 #endif
+bool reset_shader_diag_hook() noexcept;
 
 // Encodes UTF-8 string into PoE 3.29 C->S 0x0015 chat wire format (spikes/agent.js#L234-L239).
 std::vector<uint8_t> encode_poe_chat_wire(const char* text_utf8) {
@@ -1906,7 +1906,7 @@ void LiveEngineHooks::install_live_hooks(
 
     // 4. Shader & effect-graph error capture hook (runtime.log_write_message)
     if (build_id == NM_BUILD_3_29_3D_328228) {
-        arm_shader_diag_hook(build_id, image_base, hooks, installed_handles_);
+        arm_shader_diag_hook(build_id, image_base, hooks);
     }
 #else
     (void)hooks;
@@ -1949,13 +1949,32 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     if (!ok) {
         return false;
     }
+    if (!actions::reset()) return false;
+    if (set_shader_diag_callback(nullptr, nullptr) != NM_OK) {
+        return false;
+    }
+#if defined(_WIN32)
+    if (hooks) {
+        if (g_shader_diag_hook_handle != NM_HOOK_INVALID) {
+            const nm_status_t st = hooks->remove(g_shader_diag_hook_handle);
+            if (st == NM_OK || st == NM_ERR_HOOK_NOT_FOUND) {
+                g_shader_diag_hook_handle = NM_HOOK_INVALID;
+            } else {
+                return false;
+            }
+        }
+    } else {
+        g_shader_diag_hook_handle = NM_HOOK_INVALID;
+    }
+#endif
+    if (!reset_shader_diag_hook()) {
+        return false;
+    }
     filesystem_hooks_installed_ = false;
     filesystem_hooks_armed_ = false;
-    if (!actions::reset()) return false;
     hooks_ = nullptr;
     build_id_ = NM_BUILD_UNKNOWN;
     image_base_ = 0;
-    (void)set_shader_diag_callback(nullptr, nullptr);
 
 #if defined(_WIN32)
     g_live_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
@@ -1969,9 +1988,8 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     g_stat_misses.store(0, std::memory_order_relaxed);
     g_stat_serve_us.store(0, std::memory_order_relaxed);
     g_stat_logged_misses.store(0, std::memory_order_relaxed);
-    // Retained filesystem, UI and channel originals remain available to late callers.
+    // Retained filesystem, UI, channel, and shader-diag originals remain available to late callers.
     g_register_handler_group.store(nullptr, std::memory_order_release);
-    reset_shader_diag_hook();
     g_last_registered_pump.store(nullptr, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_pumps_mutex);
@@ -3819,7 +3837,75 @@ nm_status_t LiveEngineHooks::clipboard_set_text(const char* text_utf8) {
 // ABI 0.11.0: Shader & Effect Graph Compile Error Capture (Log::WriteMessage 0xdefbc0)
 // ============================================================================
 
+#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
+extern "C" {
+using NmSehFinallyFn = void (*)(void* ctx);
+
+void nm_win64_seh_finally_call(NmSehFinallyFn body, NmSehFinallyFn cleanup, void* ctx);
+EXCEPTION_DISPOSITION nm_win64_seh_finally_unwind(
+    PEXCEPTION_RECORD rec, void* establisher, PCONTEXT, void*);
+
+__asm__(
+    ".text\n"
+    ".globl nm_win64_seh_finally_call\n"
+    ".def nm_win64_seh_finally_call; .scl 2; .type 32; .endef\n"
+    ".seh_proc nm_win64_seh_finally_call\n"
+    ".seh_handler nm_win64_seh_finally_unwind, @unwind\n"
+    "nm_win64_seh_finally_call:\n"
+    "    subq $0x38, %rsp\n"
+    "    .seh_stackalloc 0x38\n"
+    "    .seh_endprologue\n"
+    "    movq %rdx, 0x20(%rsp)\n"
+    "    movq %r8,  0x28(%rsp)\n"
+    "    movq %rcx, %rax\n"
+    "    movq %r8,  %rcx\n"
+    "    callq *%rax\n"
+    "    movq 0x20(%rsp), %rax\n"
+    "    movq $0,   0x20(%rsp)\n"
+    "    movq 0x28(%rsp), %rcx\n"
+    "    testq %rax, %rax\n"
+    "    jz .Lnm_seh_finally_done\n"
+    "    callq *%rax\n"
+    ".Lnm_seh_finally_done:\n"
+    "    nop\n"
+    "    addq $0x38, %rsp\n"
+    "    retq\n"
+    ".seh_endproc\n"
+);
+
+EXCEPTION_DISPOSITION nm_win64_seh_finally_unwind(
+    PEXCEPTION_RECORD rec, void* establisher, PCONTEXT, void*) {
+    if (rec && (rec->ExceptionFlags & 0x66u) != 0 && establisher != nullptr) {
+        auto* slots = static_cast<uintptr_t*>(establisher);
+        auto cleanup = reinterpret_cast<NmSehFinallyFn>(slots[4]);
+        if (cleanup != nullptr) {
+            slots[4] = 0u;
+            cleanup(reinterpret_cast<void*>(slots[5]));
+        }
+    }
+    return ExceptionContinueSearch;
+}
+} // extern "C"
+#endif
+
 namespace {
+
+using SehFinallyFn = void (*)(void* ctx);
+
+void invoke_with_seh_finally(SehFinallyFn body, SehFinallyFn cleanup, void* ctx) {
+#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
+    nm_win64_seh_finally_call(body, cleanup, ctx);
+#else
+    struct ScopeGuard {
+        SehFinallyFn fn;
+        void*        arg;
+        ~ScopeGuard() noexcept {
+            if (fn) fn(arg);
+        }
+    } guard{cleanup, ctx};
+    body(ctx);
+#endif
+}
 
 std::mutex                              g_shader_diag_mutex;
 nm_shader_diag_callback_t               g_shader_diag_cb = nullptr;
@@ -3841,17 +3927,6 @@ bool drain_shader_diag_callbacks(uint32_t timeout_ms) noexcept {
     return true;
 }
 
-struct ShaderDiagActiveCallGuard {
-    ShaderDiagActiveCallGuard() noexcept {
-        g_shader_diag_active_calls.fetch_add(1u, std::memory_order_acq_rel);
-    }
-    ~ShaderDiagActiveCallGuard() noexcept {
-        g_shader_diag_active_calls.fetch_sub(1u, std::memory_order_release);
-    }
-    ShaderDiagActiveCallGuard(const ShaderDiagActiveCallGuard&) = delete;
-    ShaderDiagActiveCallGuard& operator=(const ShaderDiagActiveCallGuard&) = delete;
-};
-
 struct MsvcWStringDiagView {
     union {
         uint16_t        buf[8];
@@ -3862,6 +3937,7 @@ struct MsvcWStringDiagView {
 };
 
 constexpr size_t kMaxShaderDiagWChars = 4096u;
+constexpr size_t kMaxShaderDiagUtf8Bytes = kMaxShaderDiagWChars * 3u;
 
 bool matches_shader_diag_utf16(const uint16_t* msg, size_t len) noexcept {
     if (!msg || len < 6u) return false;
@@ -3941,68 +4017,113 @@ void NM_CALL detour_log_write_message(
     uint8_t     flag0,
     uint64_t    arg5,
     const void* msvc_wstring) {
-    ShaderDiagActiveCallGuard active_guard;
-    LogWriteMessageFn orig = g_orig_log_write_message.load();
-    if (!g_in_shader_diag_detour &&
-        g_has_shader_diag_cb.load(std::memory_order_acquire) &&
-        msvc_wstring) {
-        ShaderDiagGuard guard(g_in_shader_diag_detour);
-        uint16_t wide_buf[kMaxShaderDiagWChars];
-        struct ReadDiagCtx {
-            const void* msvc_wstring;
-            uint16_t*   out_buf;
-            size_t      out_cap;
-            size_t      out_len;
-        } ctx{msvc_wstring, wide_buf, kMaxShaderDiagWChars, 0u};
-        auto read_fn = [](void* raw) -> int64_t {
-            auto* c = static_cast<ReadDiagCtx*>(raw);
-            return extract_shader_diag_utf16_pod(
-                       c->msvc_wstring, c->out_buf, c->out_cap, &c->out_len)
-                       ? 1
-                       : 0;
-        };
-        int64_t rc = 0;
-        nm_exception_info_t ex{};
-        const nm_status_t st = invoke_guarded(read_fn, &ctx, &rc, &ex);
-        if (st == NM_OK && rc == 1 && ctx.out_len > 0u) {
-            const auto* wdata = reinterpret_cast<const wchar_t*>(wide_buf);
-            const int wlen = static_cast<int>(ctx.out_len);
-            const int needed = WideCharToMultiByte(
-                CP_UTF8, 0, wdata, wlen, nullptr, 0, nullptr, nullptr);
-            if (needed > 0) {
-                std::string utf8(static_cast<size_t>(needed), '\0');
-                WideCharToMultiByte(
-                    CP_UTF8, 0, wdata, wlen, utf8.data(), needed, nullptr, nullptr);
-                LiveEngineHooks::dispatch_shader_diag_message(
-                    category_hash, level, utf8.c_str());
+    struct DetourCtx {
+        uint32_t          category_hash;
+        uint64_t          timestamp;
+        uint32_t          thread_id;
+        uint32_t          level;
+        uint8_t           flag0;
+        uint64_t          arg5;
+        const void*       msvc_wstring;
+        LogWriteMessageFn orig;
+        bool              reentry_set;
+    } dctx{
+        category_hash, timestamp, thread_id, level, flag0, arg5,
+        msvc_wstring, g_orig_log_write_message.load(), false,
+    };
+
+    g_shader_diag_active_calls.fetch_add(1u, std::memory_order_acq_rel);
+    auto body = [](void* raw) {
+        auto* d = static_cast<DetourCtx*>(raw);
+        try {
+            ActiveWork work;
+            if (work.admitted() &&
+                !g_in_shader_diag_detour &&
+                g_has_shader_diag_cb.load(std::memory_order_acquire) &&
+                d->msvc_wstring) {
+                g_in_shader_diag_detour = true;
+                d->reentry_set = true;
+                uint16_t wide_buf[kMaxShaderDiagWChars];
+                struct ReadDiagCtx {
+                    const void* msvc_wstring;
+                    uint16_t*   out_buf;
+                    size_t      out_cap;
+                    size_t      out_len;
+                } rctx{d->msvc_wstring, wide_buf, kMaxShaderDiagWChars, 0u};
+                auto read_fn = [](void* rraw) -> int64_t {
+                    auto* c = static_cast<ReadDiagCtx*>(rraw);
+                    return extract_shader_diag_utf16_pod(
+                               c->msvc_wstring, c->out_buf, c->out_cap, &c->out_len)
+                               ? 1
+                               : 0;
+                };
+                int64_t rc = 0;
+                nm_exception_info_t ex{};
+                const nm_status_t st = invoke_guarded(read_fn, &rctx, &rc, &ex);
+                if (st == NM_OK && rc == 1 && rctx.out_len > 0u) {
+                    const auto* wdata = reinterpret_cast<const wchar_t*>(wide_buf);
+                    const int wlen = static_cast<int>(rctx.out_len);
+                    char utf8_buf[kMaxShaderDiagUtf8Bytes + 1u];
+                    const int written = WideCharToMultiByte(
+                        CP_UTF8, 0, wdata, wlen, utf8_buf,
+                        static_cast<int>(kMaxShaderDiagUtf8Bytes), nullptr, nullptr);
+                    if (written > 0 && static_cast<size_t>(written) <= kMaxShaderDiagUtf8Bytes) {
+                        utf8_buf[written] = '\0';
+                        LiveEngineHooks::dispatch_shader_diag_message(
+                            d->category_hash, d->level, utf8_buf);
+                    }
+                }
+                g_in_shader_diag_detour = false;
+                d->reentry_set = false;
+            }
+        } catch (...) {
+            if (d->reentry_set) {
+                g_in_shader_diag_detour = false;
+                d->reentry_set = false;
             }
         }
-    }
-    if (orig) {
-        orig(category_hash, timestamp, thread_id, level, flag0, arg5, msvc_wstring);
-    }
+        if (d->orig) {
+            d->orig(
+                d->category_hash, d->timestamp, d->thread_id, d->level,
+                d->flag0, d->arg5, d->msvc_wstring);
+        }
+    };
+    auto cleanup = [](void* raw) {
+        auto* d = static_cast<DetourCtx*>(raw);
+        if (d->reentry_set) {
+            g_in_shader_diag_detour = false;
+            d->reentry_set = false;
+        }
+        g_shader_diag_active_calls.fetch_sub(1u, std::memory_order_release);
+    };
+    invoke_with_seh_finally(body, cleanup, &dctx);
 }
 
 void arm_shader_diag_hook(
     nm_build_id_t build_id,
     uint64_t image_base,
-    HookEngine& hooks,
-    std::vector<nm_hook_handle_t>& handles) {
+    HookEngine& hooks) {
+    std::vector<nm_hook_handle_t> tmp;
     const bool ok = arm_live_hook(
         build_id,
         image_base,
         hooks,
-        handles,
+        tmp,
         "runtime.log_write_message",
         reinterpret_cast<void*>(&detour_log_write_message),
-        g_orig_log_write_message);
+        g_orig_log_write_message,
+        HookEngine::ContinuationLifetime::UntilUnload);
+    if (ok && !tmp.empty()) {
+        g_shader_diag_hook_handle = tmp.back();
+    }
     logger_logf(
         "INFO",
         "[FX] Armed Log::WriteMessage shader/graph error capture hook (%s)",
         ok ? "OK" : "SKIP");
 }
+#endif
 
-void reset_shader_diag_hook() noexcept {
+bool reset_shader_diag_hook() noexcept {
     if (!LiveEngineHooks::drain_shader_diag_calls(500u)) {
         try {
             logger_logf(
@@ -4010,11 +4131,10 @@ void reset_shader_diag_hook() noexcept {
                 "[FX] Log::WriteMessage detour still active after 500ms drain; keeping trampoline");
         } catch (...) {
         }
-        return;
+        return false;
     }
-    g_orig_log_write_message.reset();
+    return true;
 }
-#endif
 
 } // namespace
 
@@ -4028,7 +4148,9 @@ nm_status_t LiveEngineHooks::set_shader_diag_callback(
         g_has_shader_diag_cb.store(cb != nullptr, std::memory_order_release);
     }
     if (!cb && !g_in_shader_diag_cb) {
-        (void)drain_shader_diag_callbacks(500u);
+        if (!drain_shader_diag_callbacks(500u)) {
+            return NM_ERR_QUEUE_FULL;
+        }
     }
     return NM_OK;
 }
@@ -4099,17 +4221,28 @@ void LiveEngineHooks::dispatch_shader_diag_message(
         }
     }
     if (!cb) return;
-    struct InflightGuard {
-        bool prev;
-        InflightGuard() noexcept : prev(g_in_shader_diag_cb) { g_in_shader_diag_cb = true; }
-        ~InflightGuard() noexcept {
-            g_in_shader_diag_cb = prev;
-            g_shader_diag_cb_inflight.fetch_sub(1u, std::memory_order_release);
+    struct DispatchCtx {
+        nm_shader_diag_callback_t cb;
+        uint32_t                  category_hash;
+        uint32_t                  level;
+        const char*               message_utf8;
+        void*                     ud;
+        bool                      prev_in_cb;
+    } ctx{cb, category_hash, level, message_utf8, ud, g_in_shader_diag_cb};
+    g_in_shader_diag_cb = true;
+    auto body = [](void* raw) {
+        auto* c = static_cast<DispatchCtx*>(raw);
+        try {
+            c->cb(c->category_hash, c->level, c->message_utf8, c->ud);
+        } catch (...) {
         }
-        InflightGuard(const InflightGuard&) = delete;
-        InflightGuard& operator=(const InflightGuard&) = delete;
-    } guard;
-    cb(category_hash, level, message_utf8, ud);
+    };
+    auto cleanup = [](void* raw) {
+        auto* c = static_cast<DispatchCtx*>(raw);
+        g_in_shader_diag_cb = c->prev_in_cb;
+        g_shader_diag_cb_inflight.fetch_sub(1u, std::memory_order_release);
+    };
+    invoke_with_seh_finally(body, cleanup, &ctx);
 }
 
 } // namespace nativemods

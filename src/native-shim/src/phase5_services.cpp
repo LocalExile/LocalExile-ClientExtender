@@ -1727,40 +1727,49 @@ nm_effect_handle_t Phase5Services::alloc_fx_handle(
     uint32_t     entity_id,
     const float* base_bounds) {
     if (entity_ptr == 0u || entity_id == 0u) return 0u;
+    const bool valid_bounds =
+        base_bounds != nullptr &&
+        std::isfinite(base_bounds[0]) &&
+        std::isfinite(base_bounds[1]) &&
+        std::isfinite(base_bounds[2]);
     std::lock_guard<std::mutex> lock(live_fx_mutex_);
-    if (live_fx_slots_.empty()) {
-        live_fx_slots_.emplace_back(); // reserve slot 0
-    }
-    for (size_t i = 1; i < live_fx_slots_.size(); ++i) {
-        if (!live_fx_slots_[i].active) {
-            auto& s = live_fx_slots_[i];
-            s.active = true;
-            s.entity_ptr = entity_ptr;
-            s.entity_id = entity_id;
-            if (base_bounds) {
-                std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
-                s.has_base_bounds = true;
-            } else {
-                std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
-                s.has_base_bounds = false;
-            }
-            active_fx_handle_count_.fetch_add(1u, std::memory_order_release);
-            return make_fx_handle(static_cast<uint32_t>(i), s.generation);
+    try {
+        if (live_fx_slots_.empty()) {
+            live_fx_slots_.emplace_back(); // reserve slot 0
         }
+        for (size_t i = 1; i < live_fx_slots_.size(); ++i) {
+            if (!live_fx_slots_[i].active) {
+                auto& s = live_fx_slots_[i];
+                s.active = true;
+                s.entity_ptr = entity_ptr;
+                s.entity_id = entity_id;
+                if (valid_bounds) {
+                    std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
+                    s.has_base_bounds = true;
+                } else {
+                    std::memset(s.base_bounds, 0, sizeof(s.base_bounds));
+                    s.has_base_bounds = false;
+                }
+                active_fx_handle_count_.fetch_add(1u, std::memory_order_release);
+                return make_fx_handle(static_cast<uint32_t>(i), s.generation);
+            }
+        }
+        const uint32_t idx = static_cast<uint32_t>(live_fx_slots_.size());
+        EffectHandleSlot s{};
+        s.generation = 1u;
+        s.entity_ptr = entity_ptr;
+        s.entity_id = entity_id;
+        if (valid_bounds) {
+            std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
+            s.has_base_bounds = true;
+        }
+        s.active = true;
+        live_fx_slots_.push_back(s);
+        active_fx_handle_count_.fetch_add(1u, std::memory_order_release);
+        return make_fx_handle(idx, s.generation);
+    } catch (const std::bad_alloc&) {
+        return 0u;
     }
-    const uint32_t idx = static_cast<uint32_t>(live_fx_slots_.size());
-    EffectHandleSlot s{};
-    s.generation = 1u;
-    s.entity_ptr = entity_ptr;
-    s.entity_id = entity_id;
-    if (base_bounds) {
-        std::memcpy(s.base_bounds, base_bounds, sizeof(s.base_bounds));
-        s.has_base_bounds = true;
-    }
-    s.active = true;
-    live_fx_slots_.push_back(s);
-    active_fx_handle_count_.fetch_add(1u, std::memory_order_release);
-    return make_fx_handle(idx, s.generation);
 }
 
 bool Phase5Services::lookup_fx_handle(
@@ -1787,7 +1796,10 @@ bool Phase5Services::lookup_fx_handle(
 }
 
 void Phase5Services::store_fx_base_bounds(nm_effect_handle_t handle, const float bounds[3]) {
-    if (handle == 0u || !bounds) return;
+    if (handle == 0u || !bounds ||
+        !std::isfinite(bounds[0]) || !std::isfinite(bounds[1]) || !std::isfinite(bounds[2])) {
+        return;
+    }
     const uint32_t idx = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
     const uint32_t gen = static_cast<uint32_t>((handle >> 32) & 0xFFFFFFFFull);
     if (idx == 0u) return;
@@ -1857,16 +1869,24 @@ void Phase5Services::invalidate_all_effect_handles_no_destroy() {
 }
 
 nm_effect_handle_t Phase5Services::register_effect_handle_for_tests(
-    uint64_t entity_ptr,
-    uint32_t entity_id) {
-    return alloc_fx_handle(entity_ptr, entity_id);
+    uint64_t     entity_ptr,
+    uint32_t     entity_id,
+    const float* base_bounds) {
+    return alloc_fx_handle(entity_ptr, entity_id, base_bounds);
 }
 
 bool Phase5Services::lookup_effect_handle_for_tests(
     nm_effect_handle_t handle,
     uint64_t*          out_entity_ptr,
-    uint32_t*          out_entity_id) const {
-    return lookup_fx_handle(handle, out_entity_ptr, out_entity_id);
+    uint32_t*          out_entity_id,
+    bool*              out_has_base_bounds) const {
+    return lookup_fx_handle(handle, out_entity_ptr, out_entity_id, nullptr, out_has_base_bounds);
+}
+
+void Phase5Services::store_effect_base_bounds_for_tests(
+    nm_effect_handle_t handle,
+    const float        bounds[3]) {
+    store_fx_base_bounds(handle, bounds);
 }
 
 size_t Phase5Services::active_effect_handle_count_for_tests() const {
@@ -2206,17 +2226,23 @@ nm_status_t Phase5Services::world_play_effect_ex(
             const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0x12Cu);
             if (render &&
                 ptr_readable_p5(static_cast<uint8_t*>(render) + bounds_off, 3u * sizeof(float))) {
+                float candidate[3];
                 std::memcpy(
-                    c->base_bounds,
+                    candidate,
                     static_cast<uint8_t*>(render) + bounds_off,
-                    sizeof(c->base_bounds));
-                c->has_base_bounds = true;
-                if (c->scale != 1.0f &&
-                    ptr_writable(
-                        static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
-                    float b[3];
-                    if (Phase5Services::scale_bounds_finite(c->base_bounds, c->scale, b)) {
-                        std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
+                    sizeof(candidate));
+                if (std::isfinite(candidate[0]) &&
+                    std::isfinite(candidate[1]) &&
+                    std::isfinite(candidate[2])) {
+                    std::memcpy(c->base_bounds, candidate, sizeof(c->base_bounds));
+                    c->has_base_bounds = true;
+                    if (c->scale != 1.0f &&
+                        ptr_writable(
+                            static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
+                        float b[3];
+                        if (Phase5Services::scale_bounds_finite(c->base_bounds, c->scale, b)) {
+                            std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
+                        }
                     }
                 }
             }
@@ -2278,7 +2304,7 @@ nm_status_t Phase5Services::world_play_effect_ex(
         ctx.spawned_ptr, ctx.spawned_id, ctx.has_base_bounds ? ctx.base_bounds : nullptr);
     if (h == 0u) {
         (void)invoke_guarded(cleanup_orphan_fn, &ctx, &rc, &ex);
-        return NM_ERR_NOT_FOUND;
+        return NM_ERR_ALLOC_FAILED;
     }
     *out_handle = h;
     return NM_OK;
@@ -2352,6 +2378,37 @@ nm_status_t Phase5Services::world_effect_set_transform(
         }
         if (!pos || !ptr_readable_p5(pos, 0x2C0u)) return -2;
 
+        // Validate Render+0x12C base_bounds and scaled bounds BEFORE mutating any transform state.
+        void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", ent);
+        const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0x12Cu);
+        float scaled_bounds[3]{0.0f, 0.0f, 0.0f};
+        bool write_scaled_bounds = false;
+        if (render && ptr_readable_p5(static_cast<uint8_t*>(render) + bounds_off, 3u * sizeof(float))) {
+            if (!c->has_base_bounds) {
+                float candidate[3];
+                std::memcpy(
+                    candidate,
+                    static_cast<uint8_t*>(render) + bounds_off,
+                    sizeof(candidate));
+                if (std::isfinite(candidate[0]) &&
+                    std::isfinite(candidate[1]) &&
+                    std::isfinite(candidate[2])) {
+                    std::memcpy(c->base_bounds, candidate, sizeof(c->base_bounds));
+                    c->has_base_bounds = true;
+                    c->captured_base_bounds = true;
+                }
+            }
+            if (c->has_base_bounds &&
+                ptr_writable(static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
+                if (!Phase5Services::scale_bounds_finite(c->base_bounds, c->scale, scaled_bounds)) {
+                    c->captured_base_bounds = false;
+                    c->status = NM_ERR_INVALID_ARG;
+                    return 0;
+                }
+                write_scaled_bounds = true;
+            }
+        }
+
         const int32_t gxy[2] = {
             world_coord_to_grid_clamped(c->x),
             world_coord_to_grid_clamped(c->y),
@@ -2372,26 +2429,8 @@ nm_status_t Phase5Services::world_effect_set_transform(
         }
         reinterpret_cast<SetRotFn>(static_cast<uintptr_t>(fn_set_rot))(pos, c->rot);
 
-        // Apply absolute scale relative to captured baseline bounds so repeated calls do not compound.
-        void* render = call_get_component_p5_unguarded(c->bid, c->base, "components.get_render", ent);
-        const size_t bounds_off = off_or_p5(c->bid, "components.render.bounds", 0x12Cu);
-        if (render && ptr_readable_p5(static_cast<uint8_t*>(render) + bounds_off, 3u * sizeof(float))) {
-            if (!c->has_base_bounds) {
-                std::memcpy(
-                    c->base_bounds,
-                    static_cast<uint8_t*>(render) + bounds_off,
-                    sizeof(c->base_bounds));
-                c->has_base_bounds = true;
-                c->captured_base_bounds = true;
-            }
-            if (ptr_writable(static_cast<uint8_t*>(render) + bounds_off, sizeof(c->base_bounds))) {
-                float b[3];
-                if (!Phase5Services::scale_bounds_finite(c->base_bounds, c->scale, b)) {
-                    c->status = NM_ERR_INVALID_ARG;
-                    return 0;
-                }
-                std::memcpy(static_cast<uint8_t*>(render) + bounds_off, b, sizeof(b));
-            }
+        if (write_scaled_bounds) {
+            std::memcpy(static_cast<uint8_t*>(render) + bounds_off, scaled_bounds, sizeof(scaled_bounds));
         }
         c->status = NM_OK;
         return 0;
@@ -2404,7 +2443,7 @@ nm_status_t Phase5Services::world_effect_set_transform(
         (void)release_fx_handle(handle, nullptr, nullptr);
         return NM_ERR_NOT_FOUND;
     }
-    if (st == NM_OK && ctx.captured_base_bounds) {
+    if (st == NM_OK && ctx.status == NM_OK && ctx.captured_base_bounds) {
         store_fx_base_bounds(handle, ctx.base_bounds);
     }
     return (st == NM_OK) ? ctx.status : st;
@@ -2549,6 +2588,7 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
     if (rc == -2 || ctx.res_handle == 0u) return NM_ERR_NOT_FOUND;
 
     bool tracked = false;
+    bool alloc_failed = false;
     {
         std::lock_guard<std::mutex> lock(live_fx_mutex_);
         const bool already_tracked = std::find(
@@ -2556,8 +2596,12 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
             preloaded_effect_handles_.end(),
             ctx.res_handle) != preloaded_effect_handles_.end();
         if (!already_tracked && preloaded_effect_handles_.size() < kMaxPreloadedEffectHandles) {
-            preloaded_effect_handles_.push_back(ctx.res_handle);
-            tracked = true;
+            try {
+                preloaded_effect_handles_.push_back(ctx.res_handle);
+                tracked = true;
+            } catch (const std::bad_alloc&) {
+                alloc_failed = true;
+            }
         }
     }
     // EffectResMgr::GetOrLoad (3.29.3d 0xd264c0) increments ResourceHandle+0x3C at 0xd26682
@@ -2570,7 +2614,7 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
         };
         (void)invoke_guarded(release_dup_fn, &ctx.res_handle, &rc, &ex);
     }
-    return NM_OK;
+    return alloc_failed ? NM_ERR_ALLOC_FAILED : NM_OK;
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif

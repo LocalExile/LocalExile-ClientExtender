@@ -3299,11 +3299,12 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             return EffectHandle.Invalid;
         }
 
+        EffectPlacement normalized = placement.Scale > 0f ? placement : placement with { Scale = 1f };
         lock (_gate)
         {
             ulong h = _nextSimulatedEffectHandle++;
             var p = new Dictionary<string, (float, float, float, float)>(StringComparer.Ordinal);
-            _simulatedLiveEffects[h] = (effectPath, placement, p);
+            _simulatedLiveEffects[h] = (effectPath, normalized, p);
             return new EffectHandle(h);
         }
     }

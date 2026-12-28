@@ -3428,37 +3428,22 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
 
     private readonly HashSet<EffectHandle> _activeEffects = [];
     private readonly Lock _effectsGate = new();
+    private readonly Lock _areaHookGate = new();
     private Action<string>? _onAreaLeft;
-    private int _areaHookState; // 0 = unhooked, 1 = hooking, 2 = hooked, 3 = disposed
+    private bool _areaHooked;
 
     private void EnsureAreaCleanupHooked()
     {
-        if (Volatile.Read(ref _disposed)) return;
-        if (Volatile.Read(ref _areaHookState) >= 2) return;
-        if (Interlocked.CompareExchange(ref _areaHookState, 1, 0) != 0) return;
-
-        Action<string> onAreaLeft = _ => ClearActiveEffects();
-        try
+        if (Volatile.Read(ref _disposed) || Volatile.Read(ref _areaHooked)) return;
+        lock (_areaHookGate)
         {
+            if (Volatile.Read(ref _disposed) || _areaHooked) return;
+            Action<string> onAreaLeft = _ => ClearActiveEffects();
             // Clear only on AreaLeft; AreaEntered can fire frames after CurrentAreaId
             // becomes non-null and would wipe newly spawned current-area effects.
             lifecycle.AreaLeft += onAreaLeft;
             _onAreaLeft = onAreaLeft;
-            if (Interlocked.CompareExchange(ref _areaHookState, 2, 1) != 1 ||
-                Volatile.Read(ref _disposed))
-            {
-                Action<string>? toRemove = Interlocked.Exchange(ref _onAreaLeft, null);
-                if (toRemove is not null)
-                {
-                    try { lifecycle.AreaLeft -= toRemove; }
-                    catch { }
-                }
-            }
-        }
-        catch
-        {
-            Interlocked.CompareExchange(ref _areaHookState, 0, 1);
-            throw;
+            Volatile.Write(ref _areaHooked, true);
         }
     }
 
@@ -3511,21 +3496,21 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
     /// <inheritdoc/>
     public bool SetTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
     {
-        if (!effect.IsValid) return false;
+        if (Volatile.Read(ref _disposed) || !effect.IsValid) return false;
         return bridge.SetEffectTransform(effect, position, rotationRadians, scale);
     }
 
     /// <inheritdoc/>
     public bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
     {
-        if (!effect.IsValid || string.IsNullOrWhiteSpace(name)) return false;
+        if (Volatile.Read(ref _disposed) || !effect.IsValid || string.IsNullOrWhiteSpace(name)) return false;
         return bridge.SetEffectParameter(effect, name, x, y, z, w);
     }
 
     /// <inheritdoc/>
     public void Stop(EffectHandle effect, bool letParticlesFinish = true)
     {
-        if (!effect.IsValid) return;
+        if (Volatile.Read(ref _disposed) || !effect.IsValid) return;
         lock (_effectsGate) { _activeEffects.Remove(effect); }
         bridge.StopEffect(effect, letParticlesFinish);
     }
@@ -3534,6 +3519,7 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
     public bool PreloadEffect(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (Volatile.Read(ref _disposed)) return false;
         return bridge.PreloadEffect(path);
     }
 
@@ -3545,7 +3531,7 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
     public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
     {
         position = default;
-        if (string.IsNullOrWhiteSpace(boneName)) return false;
+        if (Volatile.Read(ref _disposed) || string.IsNullOrWhiteSpace(boneName)) return false;
         return bridge.TryGetBoneWorldPosition(entityId, boneName, out position);
     }
 
@@ -3765,8 +3751,14 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
             _entityRemoved = null;
         }
 
-        Interlocked.Exchange(ref _areaHookState, 3);
-        Action<string>? onAreaLeft = Interlocked.Exchange(ref _onAreaLeft, null);
+        Action<string>? onAreaLeft;
+        lock (_areaHookGate)
+        {
+            onAreaLeft = _onAreaLeft;
+            _onAreaLeft = null;
+            Volatile.Write(ref _areaHooked, false);
+        }
+
         if (onAreaLeft is not null)
         {
             try { lifecycle.AreaLeft -= onAreaLeft; }

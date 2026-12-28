@@ -3648,25 +3648,49 @@ internal sealed class ScopedGameServices : IGameServices
         }
 
         public bool SetTransform(
-            EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f) =>
-            inner.SetTransform(effect, position, rotationRadians, scale);
+            EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)
+        {
+            lock (_gate) { if (_disposed) return false; }
+            return inner.SetTransform(effect, position, rotationRadians, scale);
+        }
 
-        public bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f) =>
-            inner.SetParameter(effect, name, x, y, z, w);
+        public bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)
+        {
+            lock (_gate) { if (_disposed) return false; }
+            return inner.SetParameter(effect, name, x, y, z, w);
+        }
 
         public void Stop(EffectHandle effect, bool letParticlesFinish = true)
         {
-            lock (_gate) { _ownedEffects.Remove(effect); }
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _ownedEffects.Remove(effect);
+            }
             inner.Stop(effect, letParticlesFinish);
         }
 
-        public bool PreloadEffect(string path) => inner.PreloadEffect(path);
+        public bool PreloadEffect(string path)
+        {
+            lock (_gate) { if (_disposed) return false; }
+            return inner.PreloadEffect(path);
+        }
 
         public WorldPosition3D? GetBoneWorldPosition(uint entityId, string boneName) =>
-            inner.GetBoneWorldPosition(entityId, boneName);
+            TryGetBoneWorldPosition(entityId, boneName, out WorldPosition3D pos) ? pos : null;
 
-        public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position) =>
-            inner.TryGetBoneWorldPosition(entityId, boneName, out position);
+        public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
+        {
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    position = default;
+                    return false;
+                }
+            }
+            return inner.TryGetBoneWorldPosition(entityId, boneName, out position);
+        }
         public WorldEntitySnapshot? GetLocalPlayer() => inner.GetLocalPlayer();
         public IReadOnlyList<WorldEntitySnapshot> GetEntities(WorldEntityQuery? query = null) => inner.GetEntities(query);
         public WorldEntitySnapshot? GetEntity(uint entityId) => inner.GetEntity(entityId);

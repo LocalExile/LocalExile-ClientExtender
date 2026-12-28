@@ -96,11 +96,16 @@ public:
         float       scale,
         float       out_bounds[3]) noexcept;
     static bool     safe_decrement_res_refcount_for_tests(int32_t* refcount) noexcept;
-    nm_effect_handle_t register_effect_handle_for_tests(uint64_t entity_ptr, uint32_t entity_id);
+    nm_effect_handle_t register_effect_handle_for_tests(
+        uint64_t     entity_ptr,
+        uint32_t     entity_id,
+        const float* base_bounds = nullptr);
     bool lookup_effect_handle_for_tests(
         nm_effect_handle_t handle,
         uint64_t*          out_entity_ptr = nullptr,
-        uint32_t*          out_entity_id = nullptr) const;
+        uint32_t*          out_entity_id = nullptr,
+        bool*              out_has_base_bounds = nullptr) const;
+    void               store_effect_base_bounds_for_tests(nm_effect_handle_t handle, const float bounds[3]);
     size_t             active_effect_handle_count_for_tests() const;
     bool               has_active_effect_handles() const noexcept;
     bool               track_preloaded_effect_handle_for_tests(uint64_t handle_ptr);
