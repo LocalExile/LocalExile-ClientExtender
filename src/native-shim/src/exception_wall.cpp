@@ -1,4 +1,5 @@
 #include "exception_wall.hpp"
+#include "extreme_trace.hpp"
 #include "shim_logger.hpp"
 
 #include <atomic>
@@ -572,6 +573,61 @@ nm_status_t invoke_mingw_veh_wall(
 }
 #endif
 
+#if defined(_WIN32)
+// Trivially-destructible spinlock serializing install_unhandled_filter_once() and
+// uninstall_unhandled_filter() outside the crash path. Safe inside noexcept functions
+// and DllMain(DLL_PROCESS_DETACH) with no static destructor or loader-lock mutex hazards.
+// TraceUnhandledExceptionFilter never acquires this lock; it only reads g_prev_unhandled_filter.
+std::atomic_flag g_unhandled_filter_lock = ATOMIC_FLAG_INIT;
+std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> g_prev_unhandled_filter{nullptr};
+std::atomic<bool> g_unhandled_filter_detached{false};
+bool g_unhandled_filter_installed = false;
+
+struct UnhandledFilterSpinGuard {
+    UnhandledFilterSpinGuard() noexcept {
+        while (g_unhandled_filter_lock.test_and_set(std::memory_order_acquire)) {
+            YieldProcessor();
+        }
+    }
+    ~UnhandledFilterSpinGuard() noexcept {
+        g_unhandled_filter_lock.clear(std::memory_order_release);
+    }
+    UnhandledFilterSpinGuard(const UnhandledFilterSpinGuard&) = delete;
+    UnhandledFilterSpinGuard& operator=(const UnhandledFilterSpinGuard&) = delete;
+};
+
+LONG WINAPI TraceUnhandledExceptionFilter(PEXCEPTION_POINTERS ep) {
+    if (ep && ep->ExceptionRecord) {
+        const uint32_t code = static_cast<uint32_t>(ep->ExceptionRecord->ExceptionCode);
+        if (::nativemods::trace::is_fatal_exception_code(code)) {
+            const uintptr_t addr = reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress);
+            ::nativemods::trace::emergency_dump_on_crash(code, addr);
+        }
+    }
+    const LPTOP_LEVEL_EXCEPTION_FILTER prev =
+        g_prev_unhandled_filter.load(std::memory_order_acquire);
+    if (prev && prev != &TraceUnhandledExceptionFilter) {
+        return prev(ep);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void install_unhandled_filter_once() noexcept {
+    if (g_unhandled_filter_detached.load(std::memory_order_acquire)) {
+        return;
+    }
+    UnhandledFilterSpinGuard lock;
+    if (g_unhandled_filter_detached.load(std::memory_order_acquire) ||
+        g_unhandled_filter_installed) {
+        return;
+    }
+    const LPTOP_LEVEL_EXCEPTION_FILTER prev =
+        SetUnhandledExceptionFilter(&TraceUnhandledExceptionFilter);
+    g_prev_unhandled_filter.store(prev, std::memory_order_release);
+    g_unhandled_filter_installed = true;
+}
+#endif
+
 } // namespace
 
 #if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
@@ -584,8 +640,50 @@ extern "C" EXCEPTION_DISPOSITION nm_win64_veh_call_unwind(PEXCEPTION_RECORD rec,
 #endif
 
 void ensure_exception_wall_installed() noexcept {
+#if defined(_WIN32)
+    install_unhandled_filter_once();
+#endif
 #if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
     install_veh_once();
+#endif
+}
+
+void uninstall_unhandled_filter(bool detaching) noexcept {
+#if defined(_WIN32)
+    UnhandledFilterSpinGuard lock;
+    if (detaching) {
+        g_unhandled_filter_detached.store(true, std::memory_order_release);
+    }
+    if (!g_unhandled_filter_installed) {
+        return;
+    }
+    const LPTOP_LEVEL_EXCEPTION_FILTER prev =
+        g_prev_unhandled_filter.load(std::memory_order_acquire);
+    const LPTOP_LEVEL_EXCEPTION_FILTER cur = SetUnhandledExceptionFilter(prev);
+    if (cur == &TraceUnhandledExceptionFilter) {
+        g_prev_unhandled_filter.store(nullptr, std::memory_order_release);
+        g_unhandled_filter_installed = false;
+    } else {
+        // Another module replaced or explicitly cleared (nullptr) the filter after us;
+        // restore their value and keep g_prev_unhandled_filter intact so cur's chain
+        // through TraceUnhandledExceptionFilter back to prev remains unbroken.
+        // When not detaching, keep g_unhandled_filter_installed = true so a later
+        // ensure_exception_wall_installed() does not re-install on top of cur and
+        // form a Trace -> cur -> Trace recursion cycle.
+        SetUnhandledExceptionFilter(cur);
+        if (detaching) {
+            g_unhandled_filter_installed = false;
+        }
+    }
+#else
+    (void)detaching;
+#endif
+}
+
+void reset_unhandled_filter_detach_for_tests() noexcept {
+#if defined(_WIN32)
+    UnhandledFilterSpinGuard lock;
+    g_unhandled_filter_detached.store(false, std::memory_order_release);
 #endif
 }
 

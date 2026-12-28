@@ -6,6 +6,7 @@
 #include "atlas_widgets_patch.hpp"
 #include "coreclr_bootstrap.hpp"
 #include "exception_wall.hpp"
+#include "extreme_trace.hpp"
 #include "frame_queue.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
@@ -84,6 +85,9 @@ ShimState& state() {
 // checks the count and fails fast instead of waiting under init_mutex.
 std::atomic<uint32_t> g_active_work{0};
 thread_local uint32_t t_work_depth = 0;
+#if defined(_WIN32)
+std::atomic<bool> g_in_dll_detach{false};
+#endif
 
 } // namespace
 
@@ -472,16 +476,19 @@ extern "C" void* NM_CALL on_live_game_frame_tick() {
     bool expected_idle = false;
     if (s_frame_work_busy.compare_exchange_strong(expected_idle, true, std::memory_order_acq_rel)) {
         float dt = 1.0f / 60.0f;
+        double trace_dt_ms = static_cast<double>(dt) * 1000.0;
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         if (g_qpc_freq.QuadPart > 0 && g_last_frame_qpc.QuadPart > 0) {
             const double sec = static_cast<double>(now.QuadPart - g_last_frame_qpc.QuadPart) /
                                static_cast<double>(g_qpc_freq.QuadPart);
+            trace_dt_ms = sec * 1000.0;
             if (sec >= 0.0001 && sec <= 0.25) {
                 dt = static_cast<float>(sec);
             }
         }
         g_last_frame_qpc = now;
+        ::nativemods::trace::record_sim_frame(frame_num, trace_dt_ms);
 
         (void)nm_drain_main_thread_queue(dt, 64);
         state().audio.tick_update();
@@ -649,6 +656,13 @@ static nm_status_t transition_host(const HostInitialization* next) {
 
     if (!teardown_locked(s, actions_drained)) return NM_ERR_ALLOC_FAILED;
     if (!next) {
+#if defined(_WIN32)
+        const bool in_loader_lock = g_in_dll_detach.load(std::memory_order_acquire);
+        ::nativemods::trace::shutdown(in_loader_lock);
+#else
+        ::nativemods::trace::shutdown(false);
+#endif
+        uninstall_unhandled_filter();
         s.build_id = NM_BUILD_UNKNOWN;
         s.flags = NM_HOST_FLAG_NONE;
         s.image_base = 0;
@@ -2911,8 +2925,22 @@ NM_API void NM_CALL LocalExileClientHost_ImportAnchor(void) {
 namespace {
 
 DWORD WINAPI DeferredInitThread(LPVOID) {
+    if (g_in_dll_detach.load(std::memory_order_acquire)) {
+        return 0;
+    }
     const std::string dll_dir = wide_to_utf8(g_dll_dir_w);
     logger_init(dll_dir);
+    if (g_in_dll_detach.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    try {
+        ::nativemods::trace::init(dll_dir);
+    } catch (...) {
+        logger_logf("WARN", "[TRACE] Unexpected exception during init; trace disabled");
+    }
+    if (g_in_dll_detach.load(std::memory_order_acquire)) {
+        return 0;
+    }
     ensure_exception_wall_installed();
     QueryPerformanceFrequency(&g_qpc_freq);
 
@@ -3220,15 +3248,27 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         HANDLE th = CreateThread(nullptr, 0, DeferredInitThread, nullptr, 0, nullptr);
         if (th) CloseHandle(th);
     } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {
+        // Invariant: once Extreme Trace is active, init_with_config() permanently pins
+        // this DLL via GET_MODULE_HANDLE_EX_FLAG_PIN, so FreeLibrary cannot reach
+        // DLL_PROCESS_DETACH (reserved == nullptr) while writer_loop() is live,
+        // making logger_destroy_for_unload() safe here.
+        g_in_dll_detach.store(true, std::memory_order_release);
+        uninstall_unhandled_filter(true);
         // During process exit Windows may have terminated a worker holding the logger mutex.
         logger_logf("INFO", "DLL_PROCESS_DETACH (process_exit=0, live_frames=%llu, msvc_cxx_passthrough=%llu, coreclr_booted=%d)",
                     static_cast<unsigned long long>(g_live_frame_count.load(std::memory_order_relaxed)),
                     static_cast<unsigned long long>(get_msvc_cxx_passthrough_count()),
                     state().clr.is_booted() ? 1 : 0);
-        if (nm_shutdown() != NM_OK) return TRUE;
+        if (nm_shutdown() != NM_OK) {
+            ::nativemods::trace::detach_for_process_exit();
+            return TRUE;
+        }
         overlay::OverlayRuntime::destroy_for_unload();
         delete &state();
         logger_destroy_for_unload();
+    } else if (reason == DLL_PROCESS_DETACH && reserved != nullptr) {
+        g_in_dll_detach.store(true, std::memory_order_release);
+        ::nativemods::trace::detach_for_process_exit();
     }
     return TRUE;
 }

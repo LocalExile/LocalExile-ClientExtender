@@ -120,6 +120,7 @@ set(SHIM_SOURCES
     src/atlas_cluster_jewels.cpp
     src/atlas_widgets_patch.cpp
     src/coreclr_bootstrap.cpp
+    src/extreme_trace.cpp
     src/shim_logger.cpp
     src/client_host_shim.cpp
 )
@@ -203,6 +204,7 @@ if(BUILD_TESTING)
             src/atlas_cluster_jewels.cpp
             src/atlas_widgets_patch.cpp
             src/coreclr_bootstrap.cpp
+            src/extreme_trace.cpp
             src/shim_logger.cpp
             src/client_host_shim.cpp
         )
