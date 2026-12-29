@@ -419,7 +419,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
 
         foreach (var (start, size) in _directories)
         {
-            if (start < 0 || size <= 0 || start + size > pathTable.Length)
+            if (start < 0 || size <= 0 || (long)start + size > pathTable.Length)
             {
                 continue;
             }

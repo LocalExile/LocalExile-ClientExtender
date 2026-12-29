@@ -453,6 +453,7 @@ public static class ModBundlePacker
         {
             long totalUncompressed = 0;
             var stagedPairs = new List<(string StagedPath, string FinalPath)>(manifest.Files.Count);
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var entry in manifest.Files)
             {
@@ -460,6 +461,12 @@ public static class ModBundlePacker
                 {
                     throw new InvalidDataException(
                         $"Bundle verification failed: Unsafe virtual path in manifest: '{entry.VirtualPath}'.");
+                }
+
+                if (!seenPaths.Add(entry.VirtualPath))
+                {
+                    throw new InvalidDataException(
+                        $"Bundle verification failed: Duplicate virtual path in manifest: '{entry.VirtualPath}'.");
                 }
 
                 string relOsPath = Path.Combine(entry.VirtualPath.Split('/'));

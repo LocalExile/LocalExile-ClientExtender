@@ -116,4 +116,45 @@ public sealed class PureImageCodecHardeningTests
         BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(16, 4), 4096u);
         Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodeDds(dds, mipIndex: 1));
     }
+
+    [Fact]
+    public void DecodeBmp_HighBitColorsUsed_ClampsCleanlyWithoutOverflow()
+    {
+        // 1x1 32-bit BMP with biClrUsed = 0xFFFFFFFFu must not throw OverflowException.
+        byte[] bmp = new byte[54 + 4];
+        bmp[0] = (byte)'B';
+        bmp[1] = (byte)'M';
+        BinaryPrimitives.WriteUInt32LittleEndian(bmp.AsSpan(10, 4), 54u);
+        BinaryPrimitives.WriteUInt32LittleEndian(bmp.AsSpan(14, 4), 40u);
+        BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(18, 4), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(22, 4), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(bmp.AsSpan(28, 2), 32);
+        BinaryPrimitives.WriteUInt32LittleEndian(bmp.AsSpan(46, 4), 0xFFFFFFFFu);
+        bmp[54] = 10;
+        bmp[55] = 20;
+        bmp[56] = 30;
+        bmp[57] = 255;
+
+        RgbaImage img = PureImageCodec.DecodeBmp(bmp);
+        Assert.Equal(1, img.Width);
+        Assert.Equal(1, img.Height);
+        Assert.Equal([30, 20, 10, 255], img.Pixels);
+    }
+
+    [Fact]
+    public void DecodeTga_ZeroBitColorMapEntry_ThrowsInvalidDataException()
+    {
+        // Indexed 1x1 TGA with colorMapType=1, colorMapLength=1, colorMapEntryBits=0.
+        byte[] tga = new byte[19];
+        tga[1] = 1; // colorMapType = 1
+        tga[2] = 1; // uncompressed color-mapped
+        BinaryPrimitives.WriteUInt16LittleEndian(tga.AsSpan(5, 2), 1); // colorMapLength = 1
+        tga[7] = 0; // colorMapEntryBits = 0 (invalid)
+        BinaryPrimitives.WriteUInt16LittleEndian(tga.AsSpan(12, 2), 1); // width = 1
+        BinaryPrimitives.WriteUInt16LittleEndian(tga.AsSpan(14, 2), 1); // height = 1
+        tga[16] = 8; // bpp = 8
+        tga[18] = 0; // pixel index 0
+
+        Assert.Throws<InvalidDataException>(() => PureImageCodec.DecodeTga(tga));
+    }
 }

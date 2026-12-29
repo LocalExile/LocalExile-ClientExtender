@@ -108,6 +108,23 @@ public sealed class Bundles2ReaderSecurityTests
         }
     }
 
+    [Fact]
+    public void ListPaths_DirectoryStartPlusSizeInt32Overflow_SkipsEntryCleanly()
+    {
+        // Directory entry with start = int.MaxValue - 2 and size = 100 wraps unchecked int32 addition.
+        byte[] pathTableBundle = WrapUncompressedBundle(new byte[16]);
+        byte[] indexContent = new byte[12 + 20 + pathTableBundle.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(0, 4), 0); // bundleCount
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(4, 4), 0); // fileCount
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(8, 4), 1); // dirCount
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(12 + 8, 4), int.MaxValue - 2); // start
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(12 + 12, 4), 100); // size
+        pathTableBundle.CopyTo(indexContent, 32);
+
+        using var reader = Bundles2Reader.OpenFromLoader(WrapUncompressedBundle(indexContent), _ => null);
+        Assert.Empty(reader.ListPaths());
+    }
+
     private static byte[] WrapUncompressedBundle(byte[] payload)
     {
         // Minimal PoE Bundles2 header: 60 bytes + 1 chunk size (4 bytes) + raw chunk payload.

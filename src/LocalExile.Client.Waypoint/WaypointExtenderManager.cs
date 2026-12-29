@@ -340,11 +340,6 @@ public sealed class WaypointExtenderManager
                     return new(false, $"PE patch failed: {patchResult.Message}", status);
                 }
                 detectedBuild ??= patchResult.DetectedBuild;
-
-                // Remove proxy DLL if previously installed in proxy mode
-                string oldProxy = GetProxyDllPath(localExileRoot);
-                if (File.Exists(oldProxy))
-                    File.Delete(oldProxy);
             }
             else if (options.Mode == ExtenderInstallMode.ProxyVersionDll &&
                 options.ProxyVersionDllSourcePath is not null)
@@ -360,11 +355,17 @@ public sealed class WaypointExtenderManager
             throw;
         }
 
-        // Clean up rollback backups only after all 3 steps succeeded.
+        // Clean up rollback backups and any stale proxy DLL after all 3 steps succeeded.
         if (shimBackup is not null && File.Exists(shimBackup))
             try { File.Delete(shimBackup); } catch { }
         if (hostBackup is not null && Directory.Exists(hostBackup))
             try { Directory.Delete(hostBackup, recursive: true); } catch { }
+        if (options.Mode == ExtenderInstallMode.ImportTable)
+        {
+            string oldProxy = GetProxyDllPath(localExileRoot);
+            if (File.Exists(oldProxy))
+                try { File.Delete(oldProxy); } catch { }
+        }
 
         // 4. Write extender state record under Client/Mods/.extender-state.json
         var state = new ExtenderStateRecord(
@@ -457,16 +458,35 @@ public sealed class WaypointExtenderManager
         string path = GetStateFilePath(localExileRoot);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(state, DualModManifest.SerializerOptions), new UTF8Encoding(false));
-        File.Move(tmp, path, overwrite: true);
+        try
+        {
+            File.WriteAllText(
+                tmp,
+                JsonSerializer.Serialize(state, DualModManifest.SerializerOptions),
+                new UTF8Encoding(false));
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 
     private static void CopyFileAtomically(string sourcePath, string destPath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
         string tmp = destPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.Copy(sourcePath, tmp, overwrite: true);
-        File.Move(tmp, destPath, overwrite: true);
+        try
+        {
+            File.Copy(sourcePath, tmp, overwrite: true);
+            File.Move(tmp, destPath, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 
     private static int CopyDirectoryFiles(string sourceDir, string destDir)

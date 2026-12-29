@@ -455,4 +455,36 @@ public sealed class ModBundlePackerTests
             Directory.Delete(work, recursive: true);
         }
     }
+
+    [Fact]
+    public void Unpack_DuplicateCaseVariantVirtualPath_ThrowsWithoutPartialFiles()
+    {
+        string work = Path.Combine(Path.GetTempPath(), $"nm-bundle-dup-{Guid.NewGuid():N}");
+        string src = Path.Combine(work, "client");
+        string outDir = Path.Combine(work, "out");
+        string unpackDir = Path.Combine(work, "unpacked");
+        Directory.CreateDirectory(Path.Combine(src, "Art", "Mods", "Demo"));
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "a.bin"), [1, 2, 3, 4]);
+            var packed = ModBundlePacker.Pack("dup-mod", "1.0.0", src, outDir);
+
+            var first = packed.Manifest.Files[0];
+            var dup = first with { VirtualPath = first.VirtualPath.ToUpperInvariant() };
+            var dupManifest = packed.Manifest with { Files = [first, dup] };
+            string dupManifestPath = Path.Combine(work, "dup-manifest.json");
+            File.WriteAllText(
+                dupManifestPath,
+                JsonSerializer.Serialize(dupManifest, DualModManifest.SerializerOptions));
+
+            Assert.Throws<InvalidDataException>(
+                () => ModBundlePacker.Unpack(packed.BundlePath, dupManifestPath, unpackDir));
+            Assert.False(Directory.Exists(unpackDir));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
 }

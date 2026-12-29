@@ -182,8 +182,18 @@ public static class NativeEntryPoint
                 catch
                 {
                     // Logging must never break native host bootstrap.
-                    s_logStream?.Dispose();
-                    s_logStream = null;
+                    try
+                    {
+                        s_logStream?.Dispose();
+                    }
+                    catch
+                    {
+                        // Best-effort log stream cleanup on write failure.
+                    }
+                    finally
+                    {
+                        s_logStream = null;
+                    }
                 }
 
                 if (logToConsole)

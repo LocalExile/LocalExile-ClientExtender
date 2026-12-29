@@ -745,7 +745,7 @@ public static class PureImageCodec
         int rawHeight;
         int bpp;
         uint compression = 0;
-        int colorsUsed = 0;
+        uint colorsUsed = 0;
         uint rMask = 0, gMask = 0, bMask = 0, aMask = 0;
 
         if (dibSize == 12)
@@ -760,7 +760,7 @@ public static class PureImageCodec
             rawHeight = BinaryPrimitives.ReadInt32LittleEndian(data.Slice(22, 4));
             bpp = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(28, 2));
             compression = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(30, 4));
-            colorsUsed = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(46, 4)));
+            colorsUsed = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(46, 4));
 
             if (compression is 3 or 6) // BI_BITFIELDS / BI_ALPHABITFIELDS
             {
@@ -825,7 +825,7 @@ public static class PureImageCodec
         if (bpp == 8)
         {
             int palOffset = 14 + dibSize;
-            int palEntries = colorsUsed is > 0 and <= 256 ? colorsUsed : 256;
+            int palEntries = colorsUsed is > 0u and <= 256u ? (int)colorsUsed : 256;
             long palBytes = (long)palEntries * paletteEntrySize;
             if (palOffset + palBytes <= data.Length)
             {
@@ -1024,6 +1024,11 @@ public static class PureImageCodec
         int colorMapEntryBytes = (colorMapEntryBits + 7) / 8;
         if (colorMapType == 1 && colorMapLength > 0)
         {
+            if (colorMapEntryBytes is < 1 or > 4)
+            {
+                throw new InvalidDataException($"Unsupported TGA color map entry size {colorMapEntryBits} bits.");
+            }
+
             long cmBytesLong = (long)colorMapLength * colorMapEntryBytes;
             if (cmBytesLong > data.Length - pos)
             {
@@ -1166,9 +1171,15 @@ public static class PureImageCodec
         if (baseType == 1) // Indexed
         {
             int idx = (src.Length >= 2 ? BinaryPrimitives.ReadUInt16LittleEndian(src[..2]) : src[0]) - colorMapFirst;
-            if (colorMap is not null && idx >= 0 && (idx + 1) * colorMapEntryBytes <= colorMap.Length)
+            if (colorMap is not null &&
+                colorMapEntryBytes > 0 &&
+                idx >= 0 &&
+                (idx + 1) * colorMapEntryBytes <= colorMap.Length)
             {
-                DecodeTgaTrueColor(colorMap.AsSpan(idx * colorMapEntryBytes, colorMapEntryBytes), colorMapEntryBits, dst);
+                DecodeTgaTrueColor(
+                    colorMap.AsSpan(idx * colorMapEntryBytes, colorMapEntryBytes),
+                    colorMapEntryBits,
+                    dst);
             }
             else
             {
