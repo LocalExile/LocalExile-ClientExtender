@@ -26,6 +26,14 @@ private:
 // Ensures the Win64 VEH exception wall is registered (safe to call outside DllMain; idempotent).
 void ensure_exception_wall_installed() noexcept;
 
+// Removes the Win64 VEH handler when no guarded frames are active on any thread.
+// When guarded frames are still active and detaching is false, pins this DLL so dynamic
+// unload cannot unmap GuardVehHandler. Returns true if no VEH handler remains installed.
+bool uninstall_veh_if_safe(bool detaching = false) noexcept;
+
+// Returns true if the Win64 VEH handler is currently registered (unit-test helper).
+bool is_veh_installed_for_tests() noexcept;
+
 // Restores the previous Win32 unhandled exception filter if ours is still installed.
 // When detaching is true (DllMain DLL_PROCESS_DETACH), latches a permanent tombstone
 // so late DeferredInitThread / ensure_exception_wall_installed() calls cannot re-install it.

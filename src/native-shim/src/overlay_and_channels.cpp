@@ -437,9 +437,63 @@ void walk_dir_win32(
     }
 }
 
-// Opens an indexed file for reading. The scan skips links, so a link put in the file's place afterwards is refused
-// too (opened as the link itself it would read as an empty file).
-HANDLE open_indexed_file_win32(const std::string& path_utf8, uint64_t& size) {
+// Extracts the relative path components of `full_path` underneath `root_dir`.
+// Returns false if `full_path` is not strictly underneath `root_dir` or contains empty / "." / ".." segments.
+bool extract_relative_components(
+    const std::string&        root_dir,
+    const std::string&        full_path,
+    std::vector<std::string>& out_components) {
+    out_components.clear();
+    if (root_dir.empty() || full_path.size() <= root_dir.size()) return false;
+    size_t root_len = root_dir.size();
+    while (root_len > 0 && (root_dir[root_len - 1] == '/' || root_dir[root_len - 1] == '\\')) {
+        --root_len;
+    }
+    if (root_len == 0 || full_path.size() <= root_len) return false;
+    if (full_path.compare(0, root_len, root_dir, 0, root_len) != 0) return false;
+    const char sep = full_path[root_len];
+    if (sep != '/' && sep != '\\') return false;
+
+    size_t pos = root_len + 1;
+    while (pos < full_path.size()) {
+        while (pos < full_path.size() && (full_path[pos] == '/' || full_path[pos] == '\\')) {
+            ++pos;
+        }
+        if (pos >= full_path.size()) break;
+        size_t next = pos;
+        while (next < full_path.size() && full_path[next] != '/' && full_path[next] != '\\') {
+            ++next;
+        }
+        std::string comp = full_path.substr(pos, next - pos);
+        if (comp.empty() || comp == "." || comp == "..") return false;
+        out_components.push_back(std::move(comp));
+        pos = next;
+    }
+    return !out_components.empty();
+}
+
+// Opens an indexed file for reading. Rejects both intermediate-directory reparse points/junctions
+// swapped in after indexing (AUD-N013) and final-component reparse points.
+HANDLE open_indexed_file_win32(const std::string& root_dir, const std::string& path_utf8, uint64_t& size) {
+    std::vector<std::string> comps;
+    if (!extract_relative_components(root_dir, path_utf8, comps)) {
+        return INVALID_HANDLE_VALUE;
+    }
+    std::wstring walk = utf8_to_wide_local(root_dir);
+    while (!walk.empty() && (walk.back() == L'\\' || walk.back() == L'/')) {
+        walk.pop_back();
+    }
+    for (size_t i = 0; i + 1 < comps.size(); ++i) {
+        walk.push_back(L'\\');
+        walk += utf8_to_wide_local(comps[i]);
+        const DWORD attrs = GetFileAttributesW(walk.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES ||
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+            (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
     HANDLE h = CreateFileW(utf8_to_wide_local(path_utf8).c_str(), GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -461,12 +515,65 @@ struct ScopedFd {
     }
 };
 
-// Opens an indexed regular file atomically with O_NOFOLLOW so a symlink swapped in after the scan is refused.
-int open_indexed_file_posix(const std::string& path, uint64_t& size) {
+bool extract_relative_components(
+    const std::string&        root_dir,
+    const std::string&        full_path,
+    std::vector<std::string>& out_components) {
+    out_components.clear();
+    if (root_dir.empty() || full_path.size() <= root_dir.size()) return false;
+    size_t root_len = root_dir.size();
+    while (root_len > 1 && root_dir[root_len - 1] == '/') {
+        --root_len;
+    }
+    if (full_path.compare(0, root_len, root_dir, 0, root_len) != 0) return false;
+    size_t pos = root_len;
+    if (root_len > 1) {
+        if (pos >= full_path.size() || full_path[pos] != '/') return false;
+        ++pos;
+    } else if (root_dir == "/") {
+        if (pos >= full_path.size()) return false;
+    }
+    while (pos < full_path.size()) {
+        while (pos < full_path.size() && full_path[pos] == '/') ++pos;
+        if (pos >= full_path.size()) break;
+        size_t next = pos;
+        while (next < full_path.size() && full_path[next] != '/') ++next;
+        std::string comp = full_path.substr(pos, next - pos);
+        if (comp.empty() || comp == "." || comp == "..") return false;
+        out_components.push_back(std::move(comp));
+        pos = next;
+    }
+    return !out_components.empty();
+}
+
+// Opens an indexed regular file component-by-component with openat(..., O_NOFOLLOW) so neither
+// intermediate directory symlinks nor final-component symlinks swapped in after the scan are followed (AUD-N013).
+int open_indexed_file_posix(const std::string& root_dir, const std::string& path, uint64_t& size) {
+    std::vector<std::string> comps;
+    if (!extract_relative_components(root_dir, path, comps)) {
+        return -1;
+    }
+    int dir_fd = -1;
+    do {
+        dir_fd = ::open(root_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    } while (dir_fd < 0 && errno == EINTR);
+    if (dir_fd < 0) return -1;
+
+    for (size_t i = 0; i + 1 < comps.size(); ++i) {
+        int next_fd = -1;
+        do {
+            next_fd = ::openat(dir_fd, comps[i].c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        } while (next_fd < 0 && errno == EINTR);
+        ::close(dir_fd);
+        if (next_fd < 0) return -1;
+        dir_fd = next_fd;
+    }
+
     int fd = -1;
     do {
-        fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        fd = ::openat(dir_fd, comps.back().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     } while (fd < 0 && errno == EINTR);
+    ::close(dir_fd);
     if (fd < 0) return -1;
     struct stat st{};
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
@@ -711,7 +818,7 @@ void OverlayAndChannels::index_disk_directory(
 #endif
 }
 
-size_t OverlayAndChannels::served_size_of(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry) {
+size_t OverlayAndChannels::served_size_of(const std::string& root_dir, const std::string& normalized, const OverlayIndex::DiskFileEntry& entry) {
     size_t size = entry.served_size.load(std::memory_order_relaxed);
     if (size == OverlayIndex::kServedSizeUnavailable) {
         return OverlayIndex::kServedSizeUnavailable;
@@ -721,7 +828,7 @@ size_t OverlayAndChannels::served_size_of(const std::string& normalized, const O
     }
     // First size query of a text file: its served size is the size after normalization (racing threads compute the same).
     std::vector<uint8_t> bytes;
-    if (!read_disk_file(normalized, entry, bytes)) {
+    if (!read_disk_file(root_dir, normalized, entry, bytes)) {
         return entry.served_size.load(std::memory_order_relaxed);
     }
     return bytes.size();  // read_disk_file stored it
@@ -735,6 +842,7 @@ OverlayAndChannels::ScopedOverlayIndex OverlayAndChannels::rebuild_index_locked(
     for (auto it = overlay_dirs_.rbegin(); it != overlay_dirs_.rend(); ++it) {
         if (!it->files || it->files->empty()) continue;
         next->disk_dirs.push_back(it->files);
+        next->disk_roots.push_back(it->root_dir);
         next->disk_filters.push_back(it->hashes);
     }
 
@@ -758,7 +866,7 @@ OverlayAndChannels::ScopedOverlayIndex OverlayAndChannels::rebuild_index_locked(
     return active_index_.exchange(std::move(next));
 }
 
-bool OverlayAndChannels::read_disk_file(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry,
+bool OverlayAndChannels::read_disk_file(const std::string& root_dir, const std::string& normalized, const OverlayIndex::DiskFileEntry& entry,
                                         std::vector<uint8_t>& out_bytes, size_t max_bytes) try {
     if (entry.startup_bytes) {
         out_bytes = *entry.startup_bytes;
@@ -771,7 +879,7 @@ bool OverlayAndChannels::read_disk_file(const std::string& normalized, const Ove
     out_bytes.clear();
 #if defined(_WIN32)
     uint64_t file_size = 0;
-    HANDLE h = open_indexed_file_win32(resolved_path, file_size);
+    HANDLE h = open_indexed_file_win32(root_dir, resolved_path, file_size);
     if (h == INVALID_HANDLE_VALUE) {
         mark_disk_entry_unavailable(entry);
         return false;
@@ -796,7 +904,7 @@ bool OverlayAndChannels::read_disk_file(const std::string& normalized, const Ove
 
 #else
     uint64_t file_size = 0;
-    ScopedFd fd{open_indexed_file_posix(resolved_path, file_size)};
+    ScopedFd fd{open_indexed_file_posix(root_dir, resolved_path, file_size)};
     if (fd.fd < 0) {
         mark_disk_entry_unavailable(entry);
         return false;
@@ -928,7 +1036,7 @@ OverlayAndChannels::OverlayDirEntry OverlayAndChannels::scan_dir(const std::stri
         if (area != files->end()) {
             auto bytes = std::make_unique<std::vector<uint8_t>>();
             constexpr size_t max_table = 16u << 20;
-            if (read_disk_file(area->first, area->second, *bytes, std::min(max_table, *area_budget))) {
+            if (read_disk_file(root, area->first, area->second, *bytes, std::min(max_table, *area_budget))) {
                 *area_budget -= bytes->size();
                 // Report the frozen snapshot's size even if the file changed between indexing and this read.
                 area->second.served_size.store(bytes->size(), std::memory_order_relaxed);
@@ -961,7 +1069,7 @@ OverlayAndChannels::OverlayDirEntry OverlayAndChannels::scan_dir(const std::stri
         while ((*hashes)[slot] && (*hashes)[slot] != h) slot = (slot + 1) & mask;
         (*hashes)[slot] = h;
     }
-    return {0, std::move(files), std::move(hashes)};
+    return {0, root, std::move(files), std::move(hashes)};
 }
 
 nm_status_t OverlayAndChannels::register_file_overlay_dir(
@@ -1090,18 +1198,20 @@ void OverlayAndChannels::invalidate_disk_path(const char* virtual_path_utf8) try
     if (!idx) {
         return;
     }
-    for (const auto& dir : idx->disk_dirs) {
+    for (size_t di = 0; di < idx->disk_dirs.size(); ++di) {
+        const auto& dir = idx->disk_dirs[di];
+        const auto& root_dir = idx->disk_roots[di];
         const auto it = dir->find(normalized);
         if (it == dir->end()) continue;
         const auto& entry = it->second;
         if (entry.startup_bytes) continue;
         uint64_t raw_size = 0;
 #if defined(_WIN32)
-        HANDLE h = open_indexed_file_win32(entry.resolved_path, raw_size);
+        HANDLE h = open_indexed_file_win32(root_dir, entry.resolved_path, raw_size);
         const bool ok = (h != INVALID_HANDLE_VALUE);
         if (ok) CloseHandle(h);
 #else
-        const int fd = open_indexed_file_posix(entry.resolved_path, raw_size);
+        const int fd = open_indexed_file_posix(root_dir, entry.resolved_path, raw_size);
         const bool ok = (fd >= 0);
         if (ok) ::close(fd);
 #endif
@@ -1188,7 +1298,9 @@ nm_status_t OverlayAndChannels::has_file_overlay(const char* virtual_path_utf8, 
     }
 
     // 2. Pre-indexed native disk overlay directories (LIFO). Only the first text size query needs disk I/O.
-    for (const auto& dir : idx->disk_dirs) {
+    for (size_t di = 0; di < idx->disk_dirs.size(); ++di) {
+        const auto& dir = idx->disk_dirs[di];
+        const auto& root_dir = idx->disk_roots[di];
         const auto it = dir->find(normalized);
         if (it == dir->end()) continue;
         const auto& disk = it->second;
@@ -1196,7 +1308,7 @@ nm_status_t OverlayAndChannels::has_file_overlay(const char* virtual_path_utf8, 
             continue;
         }
         if (out_size) {
-            const size_t size = served_size_of(normalized, disk);
+            const size_t size = served_size_of(root_dir, normalized, disk);
             if (size == OverlayIndex::kServedSizeUnavailable) {
                 continue;
             }
@@ -1276,14 +1388,16 @@ bool OverlayAndChannels::resolve_file_overlay_owned(const char* virtual_path_utf
     }
 
     // 2. Pre-indexed native disk overlay directories (LIFO).
-    for (const auto& dir : idx->disk_dirs) {
+    for (size_t di = 0; di < idx->disk_dirs.size(); ++di) {
+        const auto& dir = idx->disk_dirs[di];
+        const auto& root_dir = idx->disk_roots[di];
         const auto it = dir->find(normalized);
         if (it == dir->end()) continue;
         const auto& disk = it->second;
         if (disk.served_size.load(std::memory_order_relaxed) == OverlayIndex::kServedSizeUnavailable) {
             continue;
         }
-        if (read_disk_file(normalized, disk, out_bytes)) {
+        if (read_disk_file(root_dir, normalized, disk, out_bytes)) {
             return true;
         }
         if (disk.served_size.load(std::memory_order_relaxed) != OverlayIndex::kServedSizeUnavailable) {
@@ -1339,7 +1453,9 @@ bool OverlayAndChannels::read_disk_overlay_range(
         }
         prev_idx_guard.reset();
     }
-    for (const auto& dir : idx->disk_dirs) {
+    for (size_t di = 0; di < idx->disk_dirs.size(); ++di) {
+        const auto& dir = idx->disk_dirs[di];
+        const auto& root_dir = idx->disk_roots[di];
         const auto it = dir->find(normalized);
         if (it == dir->end()) continue;
         const auto& disk = it->second;
@@ -1368,7 +1484,7 @@ bool OverlayAndChannels::read_disk_overlay_range(
         }
 #if defined(_WIN32)
         uint64_t size = 0;
-        HANDLE h = open_indexed_file_win32(disk.resolved_path, size);
+        HANDLE h = open_indexed_file_win32(root_dir, disk.resolved_path, size);
         if (h == INVALID_HANDLE_VALUE) {
             mark_disk_entry_unavailable(disk);
             continue;
@@ -1397,7 +1513,7 @@ bool OverlayAndChannels::read_disk_overlay_range(
         return ok;
 #else
         uint64_t size = 0;
-        ScopedFd fd{open_indexed_file_posix(disk.resolved_path, size)};
+        ScopedFd fd{open_indexed_file_posix(root_dir, disk.resolved_path, size)};
         if (fd.fd < 0) {
             mark_disk_entry_unavailable(disk);
             continue;
@@ -1505,7 +1621,9 @@ nm_status_t OverlayAndChannels::resolve_file_overlay(const char* virtual_path_ut
     }
 
     // Fallback to pre-indexed native disk overlay directories (LIFO).
-    for (const auto& dir : idx->disk_dirs) {
+    for (size_t di = 0; di < idx->disk_dirs.size(); ++di) {
+        const auto& dir = idx->disk_dirs[di];
+        const auto& root_dir = idx->disk_roots[di];
         const auto it = dir->find(normalized);
         if (it == dir->end()) continue;
         const auto& disk = it->second;
@@ -1513,7 +1631,7 @@ nm_status_t OverlayAndChannels::resolve_file_overlay(const char* virtual_path_ut
             continue;
         }
         std::vector<uint8_t> bytes;
-        if (read_disk_file(normalized, disk, bytes)) {
+        if (read_disk_file(root_dir, normalized, disk, bytes)) {
             *out_data = allocate_owned_buffer_copy(bytes.data(), bytes.size());
             *out_size = bytes.size();
             return NM_OK;

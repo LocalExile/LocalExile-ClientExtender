@@ -319,6 +319,24 @@ void logger_logf(const char* level, const char* fmt, ...) {
 #endif
 }
 
+void logger_try_write_raw_noalloc(const char* data, size_t len) noexcept {
+    if (!data || len == 0) return;
+    auto& st = log_state();
+    std::unique_lock<std::mutex> lock(st.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+#if defined(_WIN32)
+    if (st.file_handle != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(st.file_handle, data, static_cast<DWORD>(len), &written, nullptr);
+    }
+#else
+    if (st.file_ptr != nullptr) {
+        std::fwrite(data, 1, len, st.file_ptr);
+        std::fflush(st.file_ptr);
+    }
+#endif
+}
+
 size_t logger_read_since(
     uint64_t  since_seq,
     char*     out_buf,

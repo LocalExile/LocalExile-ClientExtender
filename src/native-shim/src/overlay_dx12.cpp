@@ -273,9 +273,9 @@ void record_direct_queue(ID3D12CommandQueue* queue, uintptr_t sc_id = 0) noexcep
         const uintptr_t dev_id = com_identity(dev);
         {
             std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
-            // Ignore late ExecuteCommandLists from the retiring device. An explicit queue from
-            // a successful factory call is authoritative even when the device is reused.
-            if (sc_id || dev_id != g_dx12.retiring_device_id) {
+            // Re-check stopping under queue_mutex so dx12_shutdown()'s clear_queue_map cannot leak COM refs.
+            if (!g_dx12_stopping.load(std::memory_order_acquire) &&
+                (sc_id || dev_id != g_dx12.retiring_device_id)) {
                 store_queue_ref(g_dx12.direct_queues, dev_id, queue);
                 if (sc_id) store_queue_ref(g_dx12.swapchain_queues, sc_id, queue);
             }
@@ -1144,12 +1144,14 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers1(
             }
             {
                 std::lock_guard<std::mutex> ql(g_dx12.queue_mutex);
-                if (first_q && !multi_queue) {
-                    store_queue_ref(g_dx12.swapchain_queues, sc_id, first_q);
-                } else if (multi_queue) {
-                    if (auto sit = g_dx12.swapchain_queues.find(sc_id); sit != g_dx12.swapchain_queues.end()) {
-                        if (sit->second) sit->second->Release();
-                        g_dx12.swapchain_queues.erase(sit);
+                if (!g_dx12_stopping.load(std::memory_order_acquire)) {
+                    if (first_q && !multi_queue) {
+                        store_queue_ref(g_dx12.swapchain_queues, sc_id, first_q);
+                    } else if (multi_queue) {
+                        if (auto sit = g_dx12.swapchain_queues.find(sc_id); sit != g_dx12.swapchain_queues.end()) {
+                            if (sit->second) sit->second->Release();
+                            g_dx12.swapchain_queues.erase(sit);
+                        }
                     }
                 }
             }
@@ -1265,13 +1267,15 @@ bool install_com_hook(
     const auto addr = reinterpret_cast<uint64_t>(vtable[slot]);
     // The detours call out_orig unchecked on the game's render thread, which can enter them as soon as the hook is
     // linked: the engine release-stores the original into out_orig before that, and the detours acquire-load it.
-    nm_status_t st = hooks->install_inline(addr, nullptr, detour, out_orig.slot(), &out_handle);
+    nm_status_t st = hooks->install_inline(
+        addr, nullptr, detour, out_orig.slot(), &out_handle, nullptr, HookEngine::ContinuationLifetime::UntilUnload);
     if (st == NM_OK && out_orig.load() != nullptr) {
         logger_logf("INFO", "[OVERLAY] DX12 inline hook '%s' installed at 0x%llX", label, static_cast<unsigned long long>(addr));
         return true;
     }
     // Fallback to vtable slot patch when a Windows COM wrapper stub is <14 bytes.
-    st = hooks->install_vtable(vtable, slot, detour, out_orig.slot(), &out_handle);
+    st = hooks->install_vtable(
+        vtable, slot, detour, out_orig.slot(), &out_handle, HookEngine::ContinuationLifetime::UntilUnload);
     if (st == NM_OK && out_orig.load() != nullptr) {
         logger_logf("INFO", "[OVERLAY] DX12 vtable hook '%s' slot=%u installed", label, slot);
         return true;
@@ -1383,6 +1387,15 @@ void dx12_shutdown(HookEngine* hooks) {
     }
     for (int i = 0; i < 200 && g_dx12_inflight.load(std::memory_order_acquire) > 0; ++i) {
         Sleep(1);
+    }
+    if (g_dx12_inflight.load(std::memory_order_acquire) > 0) {
+        // A detour is still executing inside orig_present/orig_resize; pin this DLL so dynamic
+        // FreeLibrary cannot unmap its return address (AUD-N007).
+        HMODULE pinned = nullptr;
+        (void)GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCSTR>(&hook_present),
+            &pinned);
     }
     RenderLock lock;
     teardown_device_locked();

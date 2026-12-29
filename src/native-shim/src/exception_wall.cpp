@@ -11,6 +11,7 @@
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
+#  include <malloc.h>
 #  ifdef exception_code
 #    undef exception_code
 #  endif
@@ -282,8 +283,14 @@ nm_status_t invoke_seh_wall(
         captured_code = GetExceptionCode(),
         captured_addr = reinterpret_cast<uint64_t>(GetExceptionInformation()->ExceptionRecord->ExceptionAddress),
         EXCEPTION_EXECUTE_HANDLER) {
-        char buf[128];
-        if (captured_code == NM_MSVC_CXX_EXCEPTION_CODE) {
+        char buf[160];
+        if (captured_code == EXCEPTION_STACK_OVERFLOW) {
+            if (_resetstkoflw() == 0) {
+                std::snprintf(buf, sizeof(buf), "Caught Win32 STACK_OVERFLOW (0x%08lX); _resetstkoflw failed", static_cast<unsigned long>(captured_code));
+            } else {
+                std::snprintf(buf, sizeof(buf), "Caught Win32 STACK_OVERFLOW (0x%08lX)", static_cast<unsigned long>(captured_code));
+            }
+        } else if (captured_code == NM_MSVC_CXX_EXCEPTION_CODE) {
             std::snprintf(buf, sizeof(buf), "Caught game MSVC C++ exception (0x%08lX)", static_cast<unsigned long>(captured_code));
         } else {
             std::snprintf(buf, sizeof(buf), "Caught Win32 SEH exception (0x%08lX)", static_cast<unsigned long>(captured_code));
@@ -356,72 +363,55 @@ bool thrown_by_game(const EXCEPTION_RECORD* rec) noexcept {
            rec->ExceptionInformation[3] == reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
 }
 
+// Minimal stack-bounded, zero-allocation, lock-free formatter for VEH crash paths.
+// Never invokes snprintf, heap allocation, or blocking logger mutexes inside GuardVehHandler.
+struct VehRawBuf {
+    char   data[224];
+    size_t len = 0;
+
+    void append_char(char c) noexcept {
+        if (len + 1 < sizeof(data)) data[len++] = c;
+    }
+    void append_str(const char* s) noexcept {
+        if (!s) return;
+        while (*s && len + 1 < sizeof(data)) data[len++] = *s++;
+    }
+    void append_hex(uint64_t v, int min_digits = 1) noexcept {
+        static constexpr char kHex[] = "0123456789ABCDEF";
+        char tmp[16];
+        int n = 0;
+        do {
+            tmp[n++] = kHex[v & 0xFu];
+            v >>= 4;
+        } while (v != 0 || n < min_digits);
+        while (n > 0) append_char(tmp[--n]);
+    }
+    void append_u64(uint64_t v) noexcept {
+        char tmp[20];
+        int n = 0;
+        do {
+            tmp[n++] = static_cast<char>('0' + (v % 10u));
+            v /= 10u;
+        } while (v != 0);
+        while (n > 0) append_char(tmp[--n]);
+    }
+    void flush() noexcept {
+        append_char('\n');
+        logger_try_write_raw_noalloc(data, len);
+    }
+};
+
 void log_passed_on(const EXCEPTION_RECORD* rec) noexcept {
     static std::atomic<int> logs{0};
     if (logs.fetch_add(1, std::memory_order_relaxed) >= 10) {
         return;
     }
-    // The base alone: looking the module up takes the loader lock, and the thrower may hold locks of its own.
-    logger_logf("INFO", "[GUARD] Left a C++ exception to its own handlers: thrower_base=0x%llX tid=%lu",
-                static_cast<unsigned long long>(rec->NumberParameters >= 4 ? rec->ExceptionInformation[3] : 0ull),
-                static_cast<unsigned long>(GetCurrentThreadId()));
-}
-
-// Text of a game C++ exception, for the log: the type's decorated name and, when it derives from std::exception,
-// its message (MSVC keeps the message pointer right after the vtable pointer). Only reads memory it has checked.
-bool readable_range(const void* p, size_t len) noexcept {
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (p == nullptr || VirtualQuery(p, &mbi, sizeof(mbi)) == 0) return false;
-    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
-    const auto* end = static_cast<const uint8_t*>(mbi.BaseAddress) + mbi.RegionSize;
-    return static_cast<const uint8_t*>(p) + len <= end;
-}
-
-void describe_cxx_exception(const EXCEPTION_RECORD* rec, char* out, size_t out_size) noexcept {
-    out[0] = '\0';
-    if (rec->NumberParameters < 4) return;
-    const auto* object = reinterpret_cast<const uint8_t*>(rec->ExceptionInformation[1]);
-    const auto* throw_info = reinterpret_cast<const uint8_t*>(rec->ExceptionInformation[2]);
-    const auto* base = reinterpret_cast<const uint8_t*>(rec->ExceptionInformation[3]);
-    if (!readable_range(throw_info, 16)) return;
-    const int32_t array_rva = *reinterpret_cast<const int32_t*>(throw_info + 12);
-    const uint8_t* array = base + array_rva;
-    if (!readable_range(array, 8)) return;
-    const int32_t count = *reinterpret_cast<const int32_t*>(array);
-    const char* first_name = nullptr;
-    bool is_std = false;
-    int32_t std_offset = 0;
-    for (int32_t i = 0; i < count && i < 8; ++i) {
-        if (!readable_range(array + 4 + i * 4, 4)) break;
-        const uint8_t* type = base + *reinterpret_cast<const int32_t*>(array + 4 + i * 4);
-        if (!readable_range(type, 28)) break;
-        const uint8_t* descriptor = base + *reinterpret_cast<const int32_t*>(type + 4);
-        if (!readable_range(descriptor, 16 + 64)) break;
-        const char* name = reinterpret_cast<const char*>(descriptor + 16);
-        if (first_name == nullptr) first_name = name;
-        if (std::strncmp(name, ".?AVexception@std@@", 19) == 0) {
-            is_std = true;
-            std_offset = *reinterpret_cast<const int32_t*>(type + 8);
-        }
-    }
-    char name_buf[96] = "?";
-    if (first_name != nullptr) {
-        std::snprintf(name_buf, sizeof(name_buf), "%.63s", first_name);
-    }
-    char what_buf[400] = "";
-    if (is_std && readable_range(object + std_offset, 16)) {
-        const char* what = *reinterpret_cast<const char* const*>(object + std_offset + 8);
-        if (readable_range(what, 1)) {
-            size_t n = 0;
-            while (n < sizeof(what_buf) - 1 && readable_range(what + n, 1) && what[n] != '\0') {
-                const char c = what[n];
-                what_buf[n] = (c >= 32 && c < 127) ? c : ' ';
-                ++n;
-            }
-            what_buf[n] = '\0';
-        }
-    }
-    std::snprintf(out, out_size, " type=%s what='%s'", name_buf, what_buf);
+    VehRawBuf b;
+    b.append_str("[INFO] [GUARD] Left C++ exception to own handlers: thrower_base=0x");
+    b.append_hex(rec->NumberParameters >= 4 ? static_cast<uint64_t>(rec->ExceptionInformation[3]) : 0ull);
+    b.append_str(" tid=");
+    b.append_u64(static_cast<uint64_t>(GetCurrentThreadId()));
+    b.flush();
 }
 
 LONG CALLBACK GuardVehHandler(PEXCEPTION_POINTERS ep) {
@@ -433,10 +423,11 @@ LONG CALLBACK GuardVehHandler(PEXCEPTION_POINTERS ep) {
     VehGuardFrame* frame = tls_guard_top;
 
     // Outside nm_call_guarded: never interfere with game C++ exceptions or CoreCLR!
+    // Never touch stack-heavy diagnostics on EXCEPTION_STACK_OVERFLOW so TraceUnhandledExceptionFilter can run.
     if (frame == nullptr) {
         if (code == NM_MSVC_CXX_EXCEPTION_CODE) {
             g_msvc_cxx_passthrough_count.fetch_add(1, std::memory_order_relaxed);
-        } else if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION || code == EXCEPTION_STACK_OVERFLOW) {
+        } else if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION) {
             static std::atomic<int> diag_count{0};
             if (diag_count.fetch_add(1, std::memory_order_relaxed) < 5) {
                 const uint64_t mod_base = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
@@ -444,14 +435,16 @@ LONG CALLBACK GuardVehHandler(PEXCEPTION_POINTERS ep) {
                 const uint64_t fault_addr = (ep->ExceptionRecord->NumberParameters >= 2)
                                                 ? static_cast<uint64_t>(ep->ExceptionRecord->ExceptionInformation[1])
                                                 : 0ull;
-                logger_logf("ERROR",
-                            "[VEH-DIAG] Native exception outside guard: code=0x%08lX rip=0x%llX (exe_rva=0x%llX) fault_addr=0x%llX rcx=0x%llX rdx=0x%llX",
-                            static_cast<unsigned long>(code),
-                            static_cast<unsigned long long>(rip),
-                            static_cast<unsigned long long>(rip >= mod_base ? (rip - mod_base) : 0ull),
-                            static_cast<unsigned long long>(fault_addr),
-                            static_cast<unsigned long long>(ep->ContextRecord->Rcx),
-                            static_cast<unsigned long long>(ep->ContextRecord->Rdx));
+                VehRawBuf b;
+                b.append_str("[ERROR] [VEH-DIAG] code=0x");
+                b.append_hex(static_cast<uint64_t>(code), 8);
+                b.append_str(" rip=0x");
+                b.append_hex(rip);
+                b.append_str(" rva=0x");
+                b.append_hex(rip >= mod_base ? (rip - mod_base) : 0ull);
+                b.append_str(" fault=0x");
+                b.append_hex(fault_addr);
+                b.flush();
             }
         }
         return EXCEPTION_CONTINUE_SEARCH;
@@ -472,19 +465,21 @@ LONG CALLBACK GuardVehHandler(PEXCEPTION_POINTERS ep) {
         if (caught_logs.fetch_add(1, std::memory_order_relaxed) < 20) {
             const uint64_t mod_base = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
             const uint64_t rip = reinterpret_cast<uint64_t>(ep->ExceptionRecord->ExceptionAddress);
-            char detail[560] = "";
-            if (code == NM_MSVC_CXX_EXCEPTION_CODE) {
-                describe_cxx_exception(ep->ExceptionRecord, detail, sizeof(detail));
-            }
-            logger_logf("WARN",
-                        "[GUARD] Caught native exception inside a guarded call: code=0x%08lX rip=0x%llX (exe_rva=0x%llX) thrower_base=0x%llX tid=%lu%s",
-                        static_cast<unsigned long>(code),
-                        static_cast<unsigned long long>(rip),
-                        static_cast<unsigned long long>(rip >= mod_base ? (rip - mod_base) : 0ull),
-                        static_cast<unsigned long long>(
-                            code == NM_MSVC_CXX_EXCEPTION_CODE && ep->ExceptionRecord->NumberParameters >= 4
-                                ? ep->ExceptionRecord->ExceptionInformation[3] : 0ull),
-                        static_cast<unsigned long>(GetCurrentThreadId()), detail);
+            const uint64_t thrower = (code == NM_MSVC_CXX_EXCEPTION_CODE && ep->ExceptionRecord->NumberParameters >= 4)
+                                         ? static_cast<uint64_t>(ep->ExceptionRecord->ExceptionInformation[3])
+                                         : 0ull;
+            VehRawBuf b;
+            b.append_str("[WARN] [GUARD] Caught native exception: code=0x");
+            b.append_hex(static_cast<uint64_t>(code), 8);
+            b.append_str(" rip=0x");
+            b.append_hex(rip);
+            b.append_str(" rva=0x");
+            b.append_hex(rip >= mod_base ? (rip - mod_base) : 0ull);
+            b.append_str(" base=0x");
+            b.append_hex(thrower);
+            b.append_str(" tid=");
+            b.append_u64(static_cast<uint64_t>(GetCurrentThreadId()));
+            b.flush();
         }
     }
 
@@ -511,15 +506,17 @@ LONG CALLBACK GuardVehHandler(PEXCEPTION_POINTERS ep) {
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+std::atomic<void*>    g_veh_handle{nullptr};
+std::atomic<uint32_t> g_active_veh_frames{0};
+
 // The guard's frame is gone: without this the next fault on the thread would resume on a dead stack frame. The
 // establisher frame is the stack pointer nm_win64_veh_call saved.
 void pop_unwound_guards(uint64_t establisher) noexcept {
     while (tls_guard_top != nullptr && tls_guard_top->regs.rsp <= establisher) {
         tls_guard_top = tls_guard_top->prev;
+        g_active_veh_frames.fetch_sub(1, std::memory_order_acq_rel);
     }
 }
-
-std::atomic<void*> g_veh_handle{nullptr};
 
 void install_veh_once() noexcept {
     if (g_veh_handle.load(std::memory_order_acquire) != nullptr) {
@@ -546,12 +543,14 @@ nm_status_t invoke_mingw_veh_wall(
 
     VehGuardFrame frame{};
     frame.prev = tls_guard_top;
+    g_active_veh_frames.fetch_add(1, std::memory_order_acq_rel);
     tls_guard_top = &frame;
 
     GuardCallCtx call_ctx{fn, context, out_result, out_exception};
     const int32_t rc = nm_win64_veh_call(&frame.regs, &run_guarded_cpp_inner, &call_ctx);
 
     tls_guard_top = frame.prev;
+    g_active_veh_frames.fetch_sub(1, std::memory_order_acq_rel);
 
     if (rc == 0) {
         return NM_OK;
@@ -560,8 +559,23 @@ nm_status_t invoke_mingw_veh_wall(
         return NM_ERR_GAME_EXCEPTION;
     }
 
-    char buf[160];
-    if (frame.caught_code == NM_MSVC_CXX_EXCEPTION_CODE) {
+    bool stkoflw_reset_failed = false;
+    if (frame.caught_code == EXCEPTION_STACK_OVERFLOW) {
+        // Restore PAGE_GUARD on this thread's stack now that Rsp is back in the outer frame.
+        if (_resetstkoflw() == 0) {
+            stkoflw_reset_failed = true;
+            logger_logf("ERROR", "[GUARD] _resetstkoflw() failed after guarded STACK_OVERFLOW recovery");
+        }
+    }
+
+    char buf[192];
+    if (frame.caught_code == EXCEPTION_STACK_OVERFLOW) {
+        std::snprintf(buf, sizeof(buf),
+                      stkoflw_reset_failed
+                          ? "Caught Win64 STACK_OVERFLOW (0x%08X) via VEH; _resetstkoflw failed"
+                          : "Caught Win64 STACK_OVERFLOW (0x%08X) via VEH",
+                      frame.caught_code);
+    } else if (frame.caught_code == NM_MSVC_CXX_EXCEPTION_CODE) {
         std::snprintf(buf, sizeof(buf), "Caught game MSVC C++ exception (0x%08X) via Win64 VEH", frame.caught_code);
     } else if (frame.caught_code == EXCEPTION_ACCESS_VIOLATION) {
         std::snprintf(buf, sizeof(buf), "Caught Win64 ACCESS_VIOLATION (0x%08X) via VEH", frame.caught_code);
@@ -645,6 +659,37 @@ void ensure_exception_wall_installed() noexcept {
 #endif
 #if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
     install_veh_once();
+#endif
+}
+
+bool uninstall_veh_if_safe(bool detaching) noexcept {
+#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
+    if (g_active_veh_frames.load(std::memory_order_acquire) != 0) {
+        if (!detaching) {
+            HMODULE pinned = nullptr;
+            (void)GetModuleHandleExA(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCSTR>(&GuardVehHandler),
+                &pinned);
+        }
+        return false;
+    }
+    void* handle = g_veh_handle.exchange(nullptr, std::memory_order_acq_rel);
+    if (handle != nullptr) {
+        RemoveVectoredExceptionHandler(handle);
+    }
+    return true;
+#else
+    (void)detaching;
+    return true;
+#endif
+}
+
+bool is_veh_installed_for_tests() noexcept {
+#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
+    return g_veh_handle.load(std::memory_order_acquire) != nullptr;
+#else
+    return false;
 #endif
 }
 

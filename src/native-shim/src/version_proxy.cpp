@@ -7,13 +7,14 @@
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
+#  include <atomic>
 #  include <cstdint>
 
 namespace {
 
-HMODULE volatile g_real_version = nullptr;
-HMODULE          g_client_host  = nullptr;
-wchar_t          g_proxy_dir[MAX_PATH] = {};
+HMODULE volatile     g_real_version = nullptr;
+std::atomic<HMODULE> g_client_host{nullptr};
+wchar_t              g_proxy_dir[MAX_PATH] = {};
 
 // Load the real System32\version.dll without holding a lock across LoadLibraryW:
 // an injected DLL (such as endpoint security or an overlay) can inspect the newly
@@ -52,14 +53,21 @@ Fn resolve_real_export(const char* name) {
 }
 
 DWORD WINAPI LoadHostThread(LPVOID) {
+    HMODULE loaded = nullptr;
     if (g_proxy_dir[0] != L'\0') {
         wchar_t host_path[MAX_PATH * 2] = {};
         lstrcpynW(host_path, g_proxy_dir, MAX_PATH);
         lstrcatW(host_path, L"\\LocalExile.ClientHost.dll");
-        g_client_host = LoadLibraryW(host_path);
+        loaded = LoadLibraryW(host_path);
     }
-    if (!g_client_host) {
-        g_client_host = LoadLibraryW(L"LocalExile.ClientHost.dll");
+    if (!loaded) {
+        loaded = LoadLibraryW(L"LocalExile.ClientHost.dll");
+    }
+    if (loaded) {
+        HMODULE expected = nullptr;
+        if (!g_client_host.compare_exchange_strong(expected, loaded, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            FreeLibrary(loaded);
+        }
     }
     return 0;
 }
@@ -236,16 +244,10 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         }
         HANDLE th = CreateThread(nullptr, 0, LoadHostThread, nullptr, 0, nullptr);
         if (th) CloseHandle(th);
-    } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {
-        // Only FreeLibrary on explicit dynamic unload; never during process termination.
-        if (g_client_host) {
-            FreeLibrary(g_client_host);
-            g_client_host = nullptr;
-        }
-        if (HMODULE real_version = static_cast<HMODULE>(InterlockedExchangePointer(
-                reinterpret_cast<PVOID volatile*>(&g_real_version), nullptr))) {
-            FreeLibrary(real_version);
-        }
+    } else if (reason == DLL_PROCESS_DETACH) {
+        // Never call FreeLibrary under LdrpLoaderLock (deadlock/reentrancy hazard on dynamic unload,
+        // and unsafe during process termination). The OS loader releases remaining references on exit.
+        (void)reserved;
     }
     return TRUE;
 }

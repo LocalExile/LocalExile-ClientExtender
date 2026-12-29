@@ -129,7 +129,7 @@ public:
 
     // Backend lifecycle & rendering (called exclusively on the backend render thread)
     void start_live_hooks(HookEngine* hooks);
-    void shutdown();
+    void shutdown(bool in_loader_lock = false);
     void reset_for_tests();
 
     void ensure_imgui_context();

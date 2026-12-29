@@ -1220,19 +1220,35 @@ void OverlayRuntime::start_live_hooks(HookEngine* hooks) {
 #endif
 }
 
-void OverlayRuntime::shutdown() {
+void OverlayRuntime::shutdown(bool in_loader_lock) {
     stop_hook_thread_.store(true, std::memory_order_release);
     enabled_.store(false, std::memory_order_release);
 #if defined(_WIN32)
+    if (in_loader_lock) {
+        // Under LdrpLoaderLock (DllMain DLL_PROCESS_DETACH), never wait on worker threads,
+        // call SendMessageW/SetWindowLongPtrW, or run hook teardown (SuspendThread).
+        backend_.store(NM_OVERLAY_BACKEND_NONE, std::memory_order_release);
+        initialized_.store(false, std::memory_order_release);
+        return;
+    }
     if (hook_thread_ != nullptr) {
         HANDLE h = static_cast<HANDLE>(hook_thread_);
-        WaitForSingleObject(h, 5000);
+        const DWORD wait_rc = WaitForSingleObject(h, 5000);
+        if (wait_rc != WAIT_OBJECT_0) {
+            HMODULE pinned = nullptr;
+            (void)GetModuleHandleExA(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCSTR>(&overlay_hook_discovery_thread),
+                &pinned);
+        }
         CloseHandle(h);
         hook_thread_ = nullptr;
     }
     detach_window();
     dx12_shutdown(hooks_ref_);
     vulkan_shutdown();
+#else
+    (void)in_loader_lock;
 #endif
     hooks_ref_ = nullptr;
     destroy_imgui_context();
@@ -4121,23 +4137,35 @@ void OverlayRuntime::attach_window(void* hwnd_ptr) {
 }
 
 void OverlayRuntime::detach_window() {
-    std::lock_guard<std::mutex> input_lock(send_input_mutex_);  // whole detach, see attach_window
-    release_synthetic_mods_locked();
-    std::lock_guard<std::mutex> lock(g_wndproc_mutex);
-    // Without our subclass nothing could turn it off again or keep real deactivations from the game.
-    virtual_focus_wanted_.store(false, std::memory_order_release);
-    g_vf_window = nullptr; // also after shutdown, when a third-party subclass keeps our entry in the chain
-    end_virtual_focus(static_cast<HWND>(virtual_focus_window()), "off (window detached)");
-    for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
-        if (!IsWindow(it->first)) {
-            it = g_subclassed_wndprocs.erase(it);
-        } else if (GetWindowLongPtrW(it->first, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(overlay_wndproc)) {
-            SetWindowLongPtrW(it->first, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(it->second));
-            it = g_subclassed_wndprocs.erase(it);
-        } else {
-            // Keep chain entry when a third-party overlay subclass sits above ours.
-            ++it;
+    bool still_chained = false;
+    {
+        std::lock_guard<std::mutex> input_lock(send_input_mutex_);  // whole detach, see attach_window
+        release_synthetic_mods_locked();
+        std::lock_guard<std::mutex> lock(g_wndproc_mutex);
+        // Without our subclass nothing could turn it off again or keep real deactivations from the game.
+        virtual_focus_wanted_.store(false, std::memory_order_release);
+        g_vf_window = nullptr; // also after shutdown, when a third-party subclass keeps our entry in the chain
+        end_virtual_focus(static_cast<HWND>(virtual_focus_window()), "off (window detached)");
+        for (auto it = g_subclassed_wndprocs.begin(); it != g_subclassed_wndprocs.end(); ) {
+            if (!IsWindow(it->first)) {
+                it = g_subclassed_wndprocs.erase(it);
+            } else if (GetWindowLongPtrW(it->first, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(overlay_wndproc)) {
+                SetWindowLongPtrW(it->first, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(it->second));
+                it = g_subclassed_wndprocs.erase(it);
+            } else {
+                // Keep chain entry when a third-party overlay subclass sits above ours.
+                still_chained = true;
+                ++it;
+            }
         }
+    }
+    if (still_chained) {
+        // Pin DLL outside our locks so dynamic FreeLibrary cannot unmap overlay_wndproc while chained.
+        HMODULE pinned = nullptr;
+        (void)GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCSTR>(&overlay_wndproc),
+            &pinned);
     }
 }
 

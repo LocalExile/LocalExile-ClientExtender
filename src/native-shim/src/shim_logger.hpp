@@ -19,6 +19,10 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen = false)
 // Appends one timestamped line "[+<ms>ms] [<level>] <msg>\n" and flushes immediately.
 void logger_logf(const char* level, const char* fmt, ...);
 
+// Best-effort crash/VEH-safe raw write: never allocates, never blocks on the logger mutex.
+// Uses try_lock() and writes directly to the log file handle if unlocked; drops silently if busy.
+void logger_try_write_raw_noalloc(const char* data, size_t len) noexcept;
+
 // Copies native shim log lines with seq > since_seq as UTF-8 '\n'-delimited bytes.
 // Always sets *out_next_seq (if non-null) to the highest sequence copied (or current head when empty).
 size_t logger_read_since(

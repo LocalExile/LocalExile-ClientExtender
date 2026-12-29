@@ -38,6 +38,7 @@ struct OverlayIndex {
     std::unordered_set<uint64_t> callback_hashes;
     // Highest precedence first. Each root is scanned once on registration.
     std::vector<std::shared_ptr<const DiskFileMap>> disk_dirs;
+    std::vector<std::string>                        disk_roots;
 
     size_t disk_file_count() const noexcept {
         size_t n = 0;
@@ -178,6 +179,7 @@ private:
     };
     struct OverlayDirEntry {
         uint64_t                                         token;
+        std::string                                      root_dir;
         std::shared_ptr<const OverlayIndex::DiskFileMap> files;
         std::shared_ptr<const OverlayIndex::DiskFilter>  hashes;
     };
@@ -212,8 +214,8 @@ private:
         size_t&                                                       skipped_links,
         size_t&                                                       skipped_oversized_text,
         size_t&                                                       skipped_too_deep);
-    static bool read_disk_file(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry, std::vector<uint8_t>& out_bytes, size_t max_bytes = SIZE_MAX);
-    static size_t served_size_of(const std::string& normalized, const OverlayIndex::DiskFileEntry& entry);
+    static bool read_disk_file(const std::string& root_dir, const std::string& normalized, const OverlayIndex::DiskFileEntry& entry, std::vector<uint8_t>& out_bytes, size_t max_bytes = SIZE_MAX);
+    static size_t served_size_of(const std::string& root_dir, const std::string& normalized, const OverlayIndex::DiskFileEntry& entry);
     bool any_callback_matches_locked(const std::string& normalized) const;
 
     // Publishes a new immutable OverlayIndex and returns the previous snapshot so callers release it outside mutex_.
