@@ -1874,43 +1874,63 @@ bool vulkan_try_install_hooks() {
     return g_vk.exports_patched;
 }
 
-static bool is_module_slot_still_mapped(HMODULE expected_mod, const void* slot, size_t size) noexcept {
-    if (!slot || size == 0) return false;
-    HMODULE cur_mod = nullptr;
-    if (!GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(slot),
-            &cur_mod) ||
-        cur_mod == nullptr) {
-        return false;
+struct ScopedModuleSlotPin {
+    HMODULE mod = nullptr;
+    bool    valid = false;
+
+    ScopedModuleSlotPin(HMODULE expected_mod, const void* slot, size_t size) noexcept {
+        if (!slot || size == 0) return;
+        HMODULE cur_mod = nullptr;
+        // Acquire a real temporary module reference (without UNCHANGED_REFCOUNT) so the target
+        // DLL cannot be unmapped between validation and VirtualProtect/slot restore (AUD-N012).
+        if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                reinterpret_cast<LPCWSTR>(slot),
+                &cur_mod) ||
+            cur_mod == nullptr) {
+            return;
+        }
+        mod = cur_mod;
+        if (expected_mod != nullptr && cur_mod != expected_mod) {
+            return;
+        }
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(slot, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT) {
+            return;
+        }
+        const auto base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const auto addr = reinterpret_cast<uintptr_t>(slot);
+        valid = (addr >= base && (addr - base) + size <= mbi.RegionSize);
     }
-    if (expected_mod != nullptr && cur_mod != expected_mod) {
-        return false;
+
+    ~ScopedModuleSlotPin() noexcept {
+        if (mod != nullptr) {
+            FreeLibrary(mod);
+        }
     }
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (VirtualQuery(slot, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT) {
-        return false;
-    }
-    const auto base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
-    const auto addr = reinterpret_cast<uintptr_t>(slot);
-    return addr >= base && (addr - base) + size <= mbi.RegionSize;
-}
+
+    ScopedModuleSlotPin(const ScopedModuleSlotPin&) = delete;
+    ScopedModuleSlotPin& operator=(const ScopedModuleSlotPin&) = delete;
+};
 
 void vulkan_shutdown() {
-    g_vk_stopping.store(true, std::memory_order_release);
-    // Drain any in-flight vkQueuePresentKHR that holds our chained wait semaphore before
-    // tearing down swapchain semaphores (AUD-N008).
-    for (int i = 0; i < 200 && g_vk_present_inflight.load(std::memory_order_acquire) > 0; ++i) {
-        Sleep(1);
-    }
-    const bool present_still_inflight = g_vk_present_inflight.load(std::memory_order_acquire) > 0;
-    if (present_still_inflight) {
-        pin_self_module_once();
+    std::vector<PatchedIat> iats_to_restore;
+    std::vector<PatchedExport> exports_to_restore;
+    {
+        // Set g_vk_stopping under g_vk.mutex first so any wrap_queue_present() currently
+        // inside g_vk.mutex finishes and increments g_vk_present_inflight before we drain,
+        // and no later wrap_queue_present() can enter the render path (AUD-N008).
+        std::lock_guard<std::mutex> lock(g_vk.mutex);
+        g_vk_stopping.store(true, std::memory_order_release);
+        iats_to_restore.swap(g_vk.patched_iat);
+        exports_to_restore.swap(g_vk.patched_exports);
     }
 
-    std::lock_guard<std::mutex> lock(g_vk.mutex);
-    for (const auto& iat : g_vk.patched_iat) {
-        if (is_module_slot_still_mapped(iat.module, iat.slot, sizeof(void*))) {
+    // Restore patched IAT/export slots outside g_vk.mutex (and never under LdrpLoaderLock)
+    // while holding a real temporary module reference across VirtualProtect + write.
+    for (const auto& iat : iats_to_restore) {
+        ScopedModuleSlotPin pin(iat.module, iat.slot, sizeof(void*));
+        if (pin.valid) {
             DWORD old_prot = 0;
             if (VirtualProtect(iat.slot, sizeof(void*), PAGE_READWRITE, &old_prot)) {
                 *iat.slot = iat.orig;
@@ -1919,9 +1939,9 @@ void vulkan_shutdown() {
             }
         }
     }
-    g_vk.patched_iat.clear();
-    for (const auto& pe : g_vk.patched_exports) {
-        if (is_module_slot_still_mapped(pe.module, pe.slot, sizeof(uint32_t))) {
+    for (const auto& pe : exports_to_restore) {
+        ScopedModuleSlotPin pin(pe.module, pe.slot, sizeof(uint32_t));
+        if (pin.valid) {
             DWORD old_prot = 0;
             if (VirtualProtect(pe.slot, sizeof(uint32_t), PAGE_READWRITE, &old_prot)) {
                 *pe.slot = pe.orig_rva;
@@ -1931,28 +1951,44 @@ void vulkan_shutdown() {
         }
         // Keep stub pages alive: callers that already resolved GetProcAddress may still jump through them.
     }
-    g_vk.patched_exports.clear();
-    g_vk.exports_patched = false;
-    g_vk.winevulkan_exports_patched = false;
-    g_vk.exe_iat_patched = false;
-    g_vk.streamline_iat_patched = false;
-    g_vk.logged_unknown_queue = false;
-    g_vk.logged_init_wait = false;
-    g_vk_logged_gipa.store(false, std::memory_order_release);
-    g_vk_logged_create_inst.store(false, std::memory_order_release);
-    g_vk_logged_create_dev.store(false, std::memory_order_release);
-    g_vk_logged_queue.store(false, std::memory_order_release);
-    g_vk_logged_surface.store(false, std::memory_order_release);
-    g_vk_logged_swapchain.store(false, std::memory_order_release);
-    g_vk_logged_present.store(false, std::memory_order_release);
-    // If vkQueuePresentKHR is still in flight after the drain window, treat as device_lost so we
-    // never vkDestroySemaphore while the driver is still consuming our wait semaphore.
-    teardown_device_locked(present_still_inflight);
-    g_vk.device = VK_NULL_HANDLE;
-    g_vk.phys_dev = VK_NULL_HANDLE;
-    g_vk.swapchain = VK_NULL_HANDLE;
-    g_vk.instance = VK_NULL_HANDLE;
-    g_vk.failed = false;
+
+    // Drain any in-flight vkQueuePresentKHR that holds our chained wait semaphore before
+    // tearing down swapchain semaphores (AUD-N008).
+    for (int i = 0; i < 200 && g_vk_present_inflight.load(std::memory_order_acquire) > 0; ++i) {
+        Sleep(1);
+    }
+
+    bool present_still_inflight = false;
+    {
+        std::lock_guard<std::mutex> lock(g_vk.mutex);
+        // Re-check g_vk_present_inflight after re-acquiring g_vk.mutex so we never act on a stale snapshot.
+        present_still_inflight = g_vk_present_inflight.load(std::memory_order_acquire) > 0;
+        g_vk.exports_patched = false;
+        g_vk.winevulkan_exports_patched = false;
+        g_vk.exe_iat_patched = false;
+        g_vk.streamline_iat_patched = false;
+        g_vk.logged_unknown_queue = false;
+        g_vk.logged_init_wait = false;
+        g_vk_logged_gipa.store(false, std::memory_order_release);
+        g_vk_logged_create_inst.store(false, std::memory_order_release);
+        g_vk_logged_create_dev.store(false, std::memory_order_release);
+        g_vk_logged_queue.store(false, std::memory_order_release);
+        g_vk_logged_surface.store(false, std::memory_order_release);
+        g_vk_logged_swapchain.store(false, std::memory_order_release);
+        g_vk_logged_present.store(false, std::memory_order_release);
+        // If vkQueuePresentKHR is still in flight after the drain window, treat as device_lost so we
+        // never vkDestroySemaphore while the driver is still consuming our wait semaphore.
+        teardown_device_locked(present_still_inflight);
+        g_vk.device = VK_NULL_HANDLE;
+        g_vk.phys_dev = VK_NULL_HANDLE;
+        g_vk.swapchain = VK_NULL_HANDLE;
+        g_vk.instance = VK_NULL_HANDLE;
+        g_vk.failed = false;
+    }
+
+    if (present_still_inflight) {
+        pin_self_module_once();
+    }
 }
 
 bool vulkan_is_active() noexcept {

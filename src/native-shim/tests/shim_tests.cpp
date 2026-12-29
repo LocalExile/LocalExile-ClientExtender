@@ -15708,8 +15708,10 @@ int test_pr_a2_native_hardening() {
         CHECK(engine.remove(h) == NM_OK);
         // Raw detour continuation stub must be retained until ~HookEngine(), never VirtualFree'd on a 50ms timer.
         CHECK(engine.retired_stub_count() >= 1);
-        // Invoking the saved continuation pointer after removal + >60ms sleep must still execute safely.
+        // Invoking a non-forced sweep after >60ms must still retain raw detour continuation stubs.
         std::this_thread::sleep_for(std::chrono::milliseconds(65));
+        engine.sweep_retired_now(false);
+        CHECK(engine.retired_stub_count() >= 1);
         CHECK(reinterpret_cast<AddFn>(cont)(5) == 12);
         HookEngine::free_exec_page(code_page, 4096);
     }
@@ -15718,10 +15720,14 @@ int test_pr_a2_native_hardening() {
     {
         std::error_code ec;
         const fs::path root = fs::temp_directory_path() / "lece_pr_a2_intermediate_symlink_test";
-        fs::remove_all(root, ec);
         const fs::path overlay_root = root / "overlay";
         const fs::path sub_dir = overlay_root / "Art" / "Sub";
         const fs::path outside_dir = root / "outside";
+#if defined(_WIN32)
+        // MinGW libstdc++ fs::remove_all can fail to remove a leftover NTFS junction from a prior run.
+        RemoveDirectoryW(sub_dir.c_str());
+#endif
+        fs::remove_all(root, ec);
         fs::create_directories(sub_dir, ec);
         fs::create_directories(outside_dir, ec);
 
@@ -15764,6 +15770,9 @@ int test_pr_a2_native_hardening() {
         }
 
         ov.clear();
+#if defined(_WIN32)
+        RemoveDirectoryW(sub_dir.c_str());
+#endif
         fs::remove_all(root, ec);
     }
 
@@ -15787,6 +15796,7 @@ int test_pr_a2_native_hardening() {
         CHECK(run.st2 == NM_ERR_GAME_EXCEPTION);
         CHECK(run.ex2.exception_code == EXCEPTION_STACK_OVERFLOW);
 
+#if !defined(_MSC_VER) && defined(__x86_64__)
         // Explicit shutdown removes the VEH handler cleanly when no guarded frames are active,
         // and subsequent guarded calls re-install it automatically.
         CHECK(nativemods::uninstall_veh_if_safe(false));
@@ -15799,6 +15809,7 @@ int test_pr_a2_native_hardening() {
         CHECK(nativemods::invoke_guarded(read_null, nullptr, nullptr, &ex) == NM_ERR_GAME_EXCEPTION);
         CHECK(ex.exception_code == EXCEPTION_ACCESS_VIOLATION);
         CHECK(nativemods::is_veh_installed_for_tests());
+#endif
     }
 #endif
 

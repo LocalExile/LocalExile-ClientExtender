@@ -363,13 +363,6 @@ size_t logger_read_since(
     return written;
 }
 
-#if defined(_WIN32)
-void logger_destroy_for_unload() {
-    logger_close();
-    delete &log_state();
-}
-#endif
-
 void logger_close() {
     auto& st = log_state();
     std::lock_guard<std::mutex> lock(st.mutex);

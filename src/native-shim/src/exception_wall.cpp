@@ -506,8 +506,25 @@ LONG CALLBACK GuardVehHandler(PEXCEPTION_POINTERS ep) {
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+// Trivially-destructible spinlock serializing install_veh_once() and uninstall_veh_if_safe()
+// outside the exception handler path. GuardVehHandler never acquires this lock.
+std::atomic_flag      g_veh_lock = ATOMIC_FLAG_INIT;
 std::atomic<void*>    g_veh_handle{nullptr};
+std::atomic<bool>     g_veh_detached{false};
 std::atomic<uint32_t> g_active_veh_frames{0};
+
+struct VehSpinGuard {
+    VehSpinGuard() noexcept {
+        while (g_veh_lock.test_and_set(std::memory_order_acquire)) {
+            YieldProcessor();
+        }
+    }
+    ~VehSpinGuard() noexcept {
+        g_veh_lock.clear(std::memory_order_release);
+    }
+    VehSpinGuard(const VehSpinGuard&) = delete;
+    VehSpinGuard& operator=(const VehSpinGuard&) = delete;
+};
 
 // The guard's frame is gone: without this the next fault on the thread would resume on a dead stack frame. The
 // establisher frame is the stack pointer nm_win64_veh_call saved.
@@ -519,18 +536,21 @@ void pop_unwound_guards(uint64_t establisher) noexcept {
 }
 
 void install_veh_once() noexcept {
-    if (g_veh_handle.load(std::memory_order_acquire) != nullptr) {
+    if (g_veh_detached.load(std::memory_order_acquire) ||
+        g_veh_handle.load(std::memory_order_seq_cst) != nullptr) {
+        return;
+    }
+    VehSpinGuard lock;
+    if (g_veh_detached.load(std::memory_order_acquire) ||
+        g_veh_handle.load(std::memory_order_acquire) != nullptr) {
         return;
     }
     // Register with First=0 so CoreCLR's First=1 VEH handles JIT/GC faults first,
     // while native MSVC C++ exceptions (0xE06D7363) and native AVs inside guarded
     // calls reach our handler cleanly.
     PVOID handle = AddVectoredExceptionHandler(0, &GuardVehHandler);
-    void* expected = nullptr;
-    if (!g_veh_handle.compare_exchange_strong(expected, handle, std::memory_order_acq_rel)) {
-        if (handle) {
-            RemoveVectoredExceptionHandler(handle);
-        }
+    if (handle != nullptr) {
+        g_veh_handle.store(handle, std::memory_order_release);
     }
 }
 
@@ -539,11 +559,13 @@ nm_status_t invoke_mingw_veh_wall(
     void*                context,
     int64_t*             out_result,
     nm_exception_info_t* out_exception) {
+    // Publish active frame count with seq_cst BEFORE checking/installing VEH so
+    // uninstall_veh_if_safe() cannot remove the handler while this call is entering (AUD-N002).
+    g_active_veh_frames.fetch_add(1, std::memory_order_seq_cst);
     install_veh_once();
 
     VehGuardFrame frame{};
     frame.prev = tls_guard_top;
-    g_active_veh_frames.fetch_add(1, std::memory_order_acq_rel);
     tls_guard_top = &frame;
 
     GuardCallCtx call_ctx{fn, context, out_result, out_exception};
@@ -664,21 +686,42 @@ void ensure_exception_wall_installed() noexcept {
 
 bool uninstall_veh_if_safe(bool detaching) noexcept {
 #if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
-    if (g_active_veh_frames.load(std::memory_order_acquire) != 0) {
-        if (!detaching) {
-            HMODULE pinned = nullptr;
-            (void)GetModuleHandleExA(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                reinterpret_cast<LPCSTR>(&GuardVehHandler),
-                &pinned);
+    bool should_pin = false;
+    bool removed = false;
+    {
+        VehSpinGuard lock;
+        if (detaching) {
+            g_veh_detached.store(true, std::memory_order_release);
         }
-        return false;
+        void* handle = g_veh_handle.load(std::memory_order_relaxed);
+        if (handle != nullptr) {
+            // Unpublish handle with seq_cst before checking g_active_veh_frames (Dekker) so any
+            // entering invoke_mingw_veh_wall() either triggers our non-zero check or misses the
+            // fast path and serializes on VehSpinGuard.
+            g_veh_handle.store(nullptr, std::memory_order_seq_cst);
+            if (g_active_veh_frames.load(std::memory_order_seq_cst) != 0) {
+                g_veh_handle.store(handle, std::memory_order_release);
+                should_pin = !detaching;
+                removed = false;
+            } else {
+                RemoveVectoredExceptionHandler(handle);
+                removed = true;
+            }
+        } else if (g_active_veh_frames.load(std::memory_order_seq_cst) != 0) {
+            should_pin = !detaching;
+            removed = false;
+        } else {
+            removed = true;
+        }
     }
-    void* handle = g_veh_handle.exchange(nullptr, std::memory_order_acq_rel);
-    if (handle != nullptr) {
-        RemoveVectoredExceptionHandler(handle);
+    if (should_pin) {
+        HMODULE pinned = nullptr;
+        (void)GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCSTR>(&GuardVehHandler),
+            &pinned);
     }
-    return true;
+    return removed;
 #else
     (void)detaching;
     return true;

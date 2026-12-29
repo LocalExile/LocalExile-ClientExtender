@@ -578,8 +578,10 @@ static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_l
     s.audio.set_accepting(false);
     if (in_loader_lock) {
         // Under LdrpLoaderLock (DllMain DLL_PROCESS_DETACH): never wait on worker threads or
-        // suspend threads via HookEngine::remove/remove_all. Signal stop flags only.
-        overlay::OverlayRuntime::instance().shutdown(true);
+        // suspend threads via HookEngine::remove/remove_all, and never construct OverlayRuntime.
+        if (auto* rt = overlay::OverlayRuntime::try_instance()) {
+            rt->shutdown(true);
+        }
         return false;
     }
     if (!actions_drained || g_active_work.load() != 0 || s.clr.is_booting()) return false;
@@ -594,7 +596,9 @@ static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_l
     LiveAudioManager::stop_game_studio_capture();
     if (!s.phase6.reset(&s.hooks)) teardown_ok = false;
     if (!s.phase5.reset(&s.hooks)) teardown_ok = false;
-    overlay::OverlayRuntime::instance().shutdown(false);
+    if (auto* rt = overlay::OverlayRuntime::try_instance()) {
+        rt->shutdown(false);
+    }
     if (!s.phase4.reset(&s.hooks)) teardown_ok = false;
     // Reset phase2 BEFORE uninstall_atlas_cluster_hooks so frame.area_loading_enter stops calling
     // atlas_cluster_on_area_loading_enter() before Atlas cluster hooks tear down.
@@ -3266,7 +3270,9 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         g_in_dll_detach.store(true, std::memory_order_release);
         uninstall_unhandled_filter(true);
         (void)uninstall_veh_if_safe(true);
-        overlay::OverlayRuntime::instance().shutdown(true);
+        if (auto* rt = overlay::OverlayRuntime::try_instance()) {
+            rt->shutdown(true);
+        }
         ::nativemods::trace::detach_for_process_exit();
     } else if (reason == DLL_PROCESS_DETACH && reserved != nullptr) {
         g_in_dll_detach.store(true, std::memory_order_release);

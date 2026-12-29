@@ -826,22 +826,29 @@ int32_t map_win32_vk_to_imgui_key(uint32_t vk, bool is_extended) noexcept {
     return ImGuiKey_None;
 }
 
+namespace {
+std::atomic<OverlayRuntime*> g_overlay_runtime_inst{nullptr};
+}
+
 // Heap-held for the same reason as the shim state: no destructor at process exit.
 OverlayRuntime& OverlayRuntime::instance() {
 #if defined(_WIN32)
-    static OverlayRuntime* const inst = new OverlayRuntime;
+    static OverlayRuntime* const inst = []() {
+        auto* p = new OverlayRuntime;
+        g_overlay_runtime_inst.store(p, std::memory_order_release);
+        return p;
+    }();
     return *inst;
 #else
     static OverlayRuntime inst;
+    g_overlay_runtime_inst.store(&inst, std::memory_order_release);
     return inst;
 #endif
 }
 
-#if defined(_WIN32)
-void OverlayRuntime::destroy_for_unload() {
-    delete &instance();
+OverlayRuntime* OverlayRuntime::try_instance() noexcept {
+    return g_overlay_runtime_inst.load(std::memory_order_acquire);
 }
-#endif
 
 OverlayRuntime::~OverlayRuntime() {
     shutdown();

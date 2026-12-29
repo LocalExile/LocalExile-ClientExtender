@@ -472,17 +472,36 @@ bool extract_relative_components(
     return !out_components.empty();
 }
 
+std::wstring final_path_for_handle_win32(HANDLE h) {
+    if (h == INVALID_HANDLE_VALUE) return {};
+    std::wstring buf(260, L'\0');
+    for (;;) {
+        const DWORD len = GetFinalPathNameByHandleW(
+            h, buf.data(), static_cast<DWORD>(buf.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+        if (len == 0) {
+            return {};
+        }
+        if (len < buf.size()) {
+            buf.resize(len);
+            return buf;
+        }
+        buf.resize(static_cast<size_t>(len) + 1);
+    }
+}
+
 // Opens an indexed file for reading. Rejects both intermediate-directory reparse points/junctions
-// swapped in after indexing (AUD-N013) and final-component reparse points.
+// swapped in after indexing (AUD-N013) and final-component reparse points, and validates the
+// opened handle's canonical NT path against root_dir to close the CreateFileW TOCTOU window.
 HANDLE open_indexed_file_win32(const std::string& root_dir, const std::string& path_utf8, uint64_t& size) {
     std::vector<std::string> comps;
     if (!extract_relative_components(root_dir, path_utf8, comps)) {
         return INVALID_HANDLE_VALUE;
     }
-    std::wstring walk = utf8_to_wide_local(root_dir);
-    while (!walk.empty() && (walk.back() == L'\\' || walk.back() == L'/')) {
-        walk.pop_back();
+    std::wstring root_w = utf8_to_wide_local(root_dir);
+    while (!root_w.empty() && (root_w.back() == L'\\' || root_w.back() == L'/')) {
+        root_w.pop_back();
     }
+    std::wstring walk = root_w;
     for (size_t i = 0; i + 1 < comps.size(); ++i) {
         walk.push_back(L'\\');
         walk += utf8_to_wide_local(comps[i]);
@@ -504,6 +523,32 @@ HANDLE open_indexed_file_win32(const std::string& root_dir, const std::string& p
         CloseHandle(h);
         return INVALID_HANDLE_VALUE;
     }
+
+    // Verify the opened handle's final normalized NT path stays strictly inside root_dir
+    // so an intermediate-directory junction swap between GetFileAttributesW and CreateFileW
+    // cannot escape root_dir.
+    HANDLE root_h = CreateFileW(root_w.c_str(), 0,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (root_h == INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    std::wstring root_final = final_path_for_handle_win32(root_h);
+    CloseHandle(root_h);
+    const std::wstring file_final = final_path_for_handle_win32(h);
+    while (root_final.size() > 1 && root_final.back() == L'\\') {
+        root_final.pop_back();
+    }
+    if (root_final.empty() || file_final.size() <= root_final.size() + 1 ||
+        file_final[root_final.size()] != L'\\' ||
+        CompareStringOrdinal(
+            file_final.c_str(), static_cast<int>(root_final.size()),
+            root_final.c_str(), static_cast<int>(root_final.size()), TRUE) != CSTR_EQUAL) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+
     size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
     return h;
 }
