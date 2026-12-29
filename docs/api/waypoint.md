@@ -600,6 +600,7 @@ public sealed record BridgeRequest
 | `public string? PackageDirectory { get; init; }` | — |
 | `public IReadOnlyList<string>? EnabledModIds { get; init; }` | — |
 | `public bool IncludeStandaloneMods { get; init; }` | — |
+| `public string? PreferredPrimaryLocale { get; init; }` | — |
 
 ---
 

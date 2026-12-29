@@ -2068,28 +2068,36 @@ public sealed class WaypointModInstaller
             string clientModDir = !string.IsNullOrWhiteSpace(installed.ClientDir)
                 ? Path.Combine(localExileRoot, Path.Combine(installed.ClientDir.Replace('\\', '/').Split('/')))
                 : Path.Combine(GetClientModsRoot(localExileRoot), installed.Id);
+            EnsureWithinDirectory(clientModDir, GetClientModsRoot(localExileRoot));
             string filesDir = Path.Combine(clientModDir, "files");
-            if (!Directory.Exists(filesDir) ||
-                !DualModPackageValidator.IsPhysicalPath(clientModDir) ||
-                !DualModPackageValidator.IsPhysicalPath(filesDir))
+            if (!Directory.Exists(filesDir))
             {
                 continue;
             }
 
+            if (!DualModPackageValidator.IsPhysicalPath(clientModDir) ||
+                !DualModPackageValidator.IsPhysicalPath(filesDir))
+            {
+                throw new InvalidDataException(
+                    $"Mod '{installed.Id}' UISettings.xml override directory must not be or traverse a symlink or reparse point.");
+            }
+
             string? candidate = DualModPackageValidator.ResolvePhysicalRelativeFile(
-                filesDir, UiFontSettingsPatcher.UiSettingsVirtualPath);
+                filesDir, UiFontSettingsPatcher.UiSettingsVirtualPath, out bool rejectedAsSymlink);
+            if (rejectedAsSymlink)
+            {
+                throw new InvalidDataException(
+                    $"Mod '{installed.Id}' UISettings.xml override must not be or traverse a symlink or reparse point.");
+            }
+
             if (candidate is not null)
             {
                 EnsureWithinDirectory(candidate, filesDir);
-                if (new FileInfo(candidate).Length > LeceCacheBridge.MaxUiSettingsOverrideBytes)
-                {
-                    throw new InvalidDataException(
-                        $"Mod '{installed.Id}' UISettings.xml override exceeds maximum size " +
-                        $"({LeceCacheBridge.MaxUiSettingsOverrideBytes} bytes).");
-                }
-
                 ownerModId = installed.Id;
-                return File.ReadAllBytes(candidate);
+                return LeceCacheBridge.ReadBoundedFileBytes(
+                    candidate,
+                    LeceCacheBridge.MaxUiSettingsOverrideBytes,
+                    $"Mod '{installed.Id}' UISettings.xml override");
             }
         }
 

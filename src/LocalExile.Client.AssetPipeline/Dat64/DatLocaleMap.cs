@@ -81,6 +81,8 @@ public static class DatLocaleMap
     /// <summary>
     /// Attempts to identify an in-place localized primary <c>BaseItemTypes.datc64</c> from the exact stock
     /// <c>CurrencyRerollRare</c> (<c>Chaos Orb</c>) display name.
+    /// <see cref="Thai"/> is intentionally omitted from stock probing and must be selected explicitly via
+    /// <c>LECE_LANGUAGE</c> or <c>PreferredPrimaryLocale</c> (<c>"Thai"</c> / <c>"th"</c>).
     /// </summary>
     public static bool TryDetectLocaleFromCurrencyName(string? chaosOrbName, out string canonicalLocale)
     {
@@ -203,6 +205,15 @@ public static class DatLocaleMap
                 continue;
             }
 
+            if (canonicalLocale.Equals(English, StringComparison.OrdinalIgnoreCase))
+            {
+                onError(
+                    InvalidLocaleDiagnosticCode,
+                    $"Locale '{rawLocale}' ('{English}') is not valid in localizedFields for {entryContext} " +
+                    $"on '{schema.Name}' in mod '{modId}'; put canonical English display text in 'fields' instead.");
+                continue;
+            }
+
             if (seenRawLocaleByCanonical.TryGetValue(canonicalLocale, out string? priorRaw))
             {
                 onError(
@@ -317,6 +328,7 @@ public static class DatLocaleMap
         return map.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 
+    // Thai is intentionally omitted from stock Chaos Orb probing; select Thai explicitly via LECE_LANGUAGE / PreferredPrimaryLocale.
     private static FrozenDictionary<string, string> BuildChaosOrbProbeMap() =>
         new Dictionary<string, string>(StringComparer.Ordinal)
         {

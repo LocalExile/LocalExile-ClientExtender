@@ -132,7 +132,19 @@ public static partial class DatPatchMerger
                 : null;
             // Preserve translated stock cells unless the patch explicitly edits them. Rebase all new variable data.
             var edited = state.Edits.ToLookup(e => e.RowIndex);
-            foreach (int index in state.ModifiedRows
+            var siblingTouchedRows = new HashSet<int>(state.ModifiedRows);
+            if (siblingLocale is not null)
+            {
+                foreach (var (rowIndex, byLocale) in state.LocalizedRowOverrides)
+                {
+                    if (rowIndex < sibling.RowCount && byLocale.ContainsKey(siblingLocale))
+                    {
+                        siblingTouchedRows.Add(rowIndex);
+                    }
+                }
+            }
+
+            foreach (int index in siblingTouchedRows
                 .Concat(Enumerable.Range(state.StockTable.RowCount, merged.RowCount - state.StockTable.RowCount))
                 .Distinct().Order())
             {
@@ -186,7 +198,7 @@ public static partial class DatPatchMerger
                 else patcher.UpdateRow(index, row);
             }
             var result = patcher.BuildAndVerify();
-            VerifyNoPointerArrayAliasing(state.Schema, result, sibling.RowCount, state.ModifiedRows);
+            VerifyNoPointerArrayAliasing(state.Schema, result, sibling.RowCount, siblingTouchedRows);
             if (!overlays.TryAdd(path, result.Serialize()))
             {
                 throw new InvalidDataException($"Duplicate localized sibling path '{path}' for table '{name}'.");

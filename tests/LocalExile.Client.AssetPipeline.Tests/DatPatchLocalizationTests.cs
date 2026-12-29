@@ -202,6 +202,8 @@ public sealed class DatPatchLocalizationTests
     [Theory]
     [InlineData("Klingon", "Name", "\"x\"", "Invalid or unsupported locale")]
     [InlineData("../Evil", "Name", "\"x\"", "Invalid or unsupported locale")]
+    [InlineData("English", "Name", "\"x\"", "not valid in localizedFields")]
+    [InlineData("en", "Name", "\"x\"", "not valid in localizedFields")]
     [InlineData("zh-TW", "Id", "\"Metadata/Other\"", "primary ID")]
     [InlineData("zh-TW", "InheritsFrom", "\"Metadata/Other\"", "allowlisted display-text")]
     [InlineData("zh-TW", "Width", "\"2\"", "not a scalar string")]
@@ -322,19 +324,90 @@ public sealed class DatPatchLocalizationTests
         Assert.Contains(errors, e => e.Code == "DAT040");
         Assert.Contains(errors, e => e.Code == "DAT041" && e.Message.Contains("unnamed", StringComparison.Ordinal));
 
-        // Mathematical GameplayDigest invariance: every allowed localized column across 3.29 is cosmetic-only.
+        // Pin the exact allowlist of display-text columns allowed in localizedFields so accidental
+        // additions to LocalizedDisplayColumns fail this test instead of passing tautologically.
+        var pinnedLocalizedDisplayAllowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Name", "Description", "Directions", "Text", "FlavourText",
+            "DisplayedName", "ShortName", "XBoxDirections", "XBoxText", "XBoxText2",
+            "PlaystationText", "DescriptionHardmode", "Description1", "Description2",
+            "NameHardmode", "Text2", "DisplayString", "BuffName", "BuffDescription",
+            "DialogueOption", "DialogueOption2", "RestrictedAreaText", "SupportText",
+            "SupportName", "Inflection", "ReturnMessage", "FormatText",
+            "WebsiteDescription", "Name1", "Name2", "GodName1", "GodName2",
+            "GodName3", "GodName4",
+        };
+        var nonDisplayCosmeticColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Icon_DDSFile", "AOFile", "DDSFile", "AnimatedObject", "NodeIcon",
+        };
+
         foreach (Dat64TableSchema table in registry.Tables.Values)
         {
             foreach (Dat64ColumnSchema col in table.Columns)
             {
-                if (!DatLocaleMap.IsForbiddenLocalizedColumn(table, col, out _))
+                bool allowed = !DatLocaleMap.IsForbiddenLocalizedColumn(table, col, out _);
+                if (allowed)
                 {
-                    Assert.True(
-                        Dat64TableClassification.IsCosmeticOnlyModification(table.Name, [col.Name]),
-                        $"Allowed localized column '{table.Name}.{col.Name}' must be cosmetic-only.");
+                    Assert.Contains(col.Name, pinnedLocalizedDisplayAllowlist);
+                    Assert.DoesNotContain(col.Name, nonDisplayCosmeticColumns);
+                    Assert.Equal(Dat64ColumnType.String, col.Type);
+                    Assert.False(col.IsArray);
+                }
+                else if (nonDisplayCosmeticColumns.Contains(col.Name))
+                {
+                    Assert.True(DatLocaleMap.IsForbiddenLocalizedColumn(table, col, out _));
                 }
             }
         }
+    }
+
+    [Fact]
+    public void LocalizedFieldsOnlyModify_DoesNotPollutePrimaryModifiedRowsOrEmitPrimaryEdits()
+    {
+        Dat64TableSchema schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("BaseItemTypes");
+        int nameOff = ColumnOffset(schema, "Name");
+
+        byte[] stockEn = BuildBaseItemTypes(schema, (DatLocaleMap.ChaosOrbStockId, "Chaos Orb"));
+        byte[] stockJa = BuildBaseItemTypes(schema, (DatLocaleMap.ChaosOrbStockId, "カオスのオーブ"));
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["Data/BaseItemTypes.datc64"] = stockEn,
+            ["Data/Japanese/BaseItemTypes.datc64"] = stockJa,
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "modId": "loc-only-mod",
+          "tables": {
+            "BaseItemTypes": {
+              "modify": [
+                {
+                  "rowIndex": 0,
+                  "localizedFields": {
+                    "ja": { "Name": "カオス改" }
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(source, [patch]);
+
+        // Primary table has zero primary-row edits and keeps stock bytes.
+        Assert.Empty(result.RowMap.Tables["BaseItemTypes"].ModifiedRows!);
+        Assert.Equal("Chaos Orb", Dat64Table.Parse(result.MergedTables["BaseItemTypes"]).ReadString(0, nameOff));
+
+        // Japanese sibling still receives the localizedFields-only modify.
+        Dat64Table ja = Dat64Table.Parse(result.GeneratedOverlays["Data/Japanese/BaseItemTypes.datc64"]);
+        Assert.Equal("カオス改", ja.ReadString(0, nameOff));
+
+        // Thai alias normalizes cleanly for explicit selection; stock Chaos Orb probe returns false for unknown text.
+        Assert.True(DatLocaleMap.TryNormalizeLocale("th", out string thaiCanonical));
+        Assert.Equal(DatLocaleMap.Thai, thaiCanonical);
+        Assert.False(DatLocaleMap.TryDetectLocaleFromCurrencyName("Unknown Orb", out _));
     }
 
     private static Dictionary<string, IReadOnlyDictionary<string, System.Text.Json.JsonElement>>

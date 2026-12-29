@@ -456,14 +456,10 @@ public static class LeceCacheBridge
                 if (TryFindDeclaredUiSettingsOverride(
                         activeMods, out string? uiSettingsOwner, out string? overridePath))
                 {
-                    if (new FileInfo(overridePath!).Length > MaxUiSettingsOverrideBytes)
-                    {
-                        throw new InvalidDataException(
-                            $"Mod '{uiSettingsOwner}' UISettings.xml override exceeds maximum size " +
-                            $"({MaxUiSettingsOverrideBytes} bytes).");
-                    }
-
-                    baseUiSettings = File.ReadAllBytes(overridePath!);
+                    baseUiSettings = ReadBoundedFileBytes(
+                        overridePath!,
+                        MaxUiSettingsOverrideBytes,
+                        $"Mod '{uiSettingsOwner}' UISettings.xml override");
                     if (!string.IsNullOrEmpty(uiSettingsOwner))
                     {
                         includedOverlayMods.Add(uiSettingsOwner);
@@ -1299,15 +1295,33 @@ public static class LeceCacheBridge
             ];
             foreach (string root in roots)
             {
-                if (!Directory.Exists(root) || !IsPhysicalUnderRoot(mod.DirectoryPath, root))
+                if (!Directory.Exists(root))
                 {
                     continue;
                 }
 
-                string? candidate = DualModPackageValidator.ResolvePhysicalRelativeFile(
-                    root, UiFontSettingsPatcher.UiSettingsVirtualPath);
-                if (candidate is not null && IsPhysicalUnderRoot(mod.DirectoryPath, candidate))
+                if (!IsPhysicalUnderRoot(mod.DirectoryPath, root))
                 {
+                    throw new InvalidDataException(
+                        $"Mod '{mod.ModId}' UISettings.xml override directory must not be or traverse a symlink or reparse point.");
+                }
+
+                string? candidate = DualModPackageValidator.ResolvePhysicalRelativeFile(
+                    root, UiFontSettingsPatcher.UiSettingsVirtualPath, out bool rejectedAsSymlink);
+                if (rejectedAsSymlink)
+                {
+                    throw new InvalidDataException(
+                        $"Mod '{mod.ModId}' UISettings.xml override must not be or traverse a symlink or reparse point.");
+                }
+
+                if (candidate is not null)
+                {
+                    if (!IsPhysicalUnderRoot(mod.DirectoryPath, candidate))
+                    {
+                        throw new InvalidDataException(
+                            $"Mod '{mod.ModId}' UISettings.xml override escapes the mod directory or traverses a reparse point.");
+                    }
+
                     ownerModId = mod.ModId;
                     fullPath = candidate;
                     return true;
@@ -1316,6 +1330,39 @@ public static class LeceCacheBridge
         }
 
         return false;
+    }
+
+    internal static byte[] ReadBoundedFileBytes(string path, long maxBytes, string description)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (fs.CanSeek && fs.Length > maxBytes)
+        {
+            throw new InvalidDataException($"{description} exceeds maximum size ({maxBytes} bytes).");
+        }
+
+        using var ms = new MemoryStream(fs.CanSeek ? (int)Math.Min(fs.Length, maxBytes) : 0);
+        byte[] buffer = new byte[81920];
+        long totalRead = 0;
+        while (true)
+        {
+            long remaining = maxBytes - totalRead;
+            int toRead = (int)Math.Min(buffer.Length, remaining + 1);
+            int read = fs.Read(buffer, 0, toRead);
+            if (read == 0)
+            {
+                break;
+            }
+
+            totalRead += read;
+            if (totalRead > maxBytes)
+            {
+                throw new InvalidDataException($"{description} exceeds maximum size ({maxBytes} bytes).");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return ms.ToArray();
     }
 
     private static string ComputeInputFingerprint(

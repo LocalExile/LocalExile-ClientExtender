@@ -131,6 +131,61 @@ public sealed class EarlyBootLocaleDiagnosticTests
     }
 
     [Fact]
+    public void LoadingMod_NormalizesDotAndDoubleSlashInDeclaredReplacesAndSkipsNonEarlyBootReplaces()
+    {
+        string root = NewRoot();
+        try
+        {
+            var warnings = new List<(string Source, string Message)>();
+            using var bridge = new SimulatedNativeBridge();
+            using var host = NewHost(bridge, root, (level, source, message) =>
+            {
+                if (level == "WARN") warnings.Add((source, message));
+            });
+
+            string mergedUiDir = Path.Combine(root, ".merged-cache", "Metadata", "UI");
+            Directory.CreateDirectory(mergedUiDir);
+            File.WriteAllText(Path.Combine(mergedUiDir, "UISettings.xml"), "<Props id=\"PathOfExile\"/>");
+
+            // 1. Declared replaces with './' and '//' segments must normalize to metadata/ui/uisettings.xml (no shadowing warning).
+            string normDir = Path.Combine(root, "locale-norm");
+            Directory.CreateDirectory(Path.Combine(normDir, "files", "Metadata", "UI"));
+            File.WriteAllText(
+                Path.Combine(normDir, "files", "Metadata", "UI", "UISettings.xml"),
+                "<Props id=\"PathOfExile\"/>");
+            File.WriteAllText(Path.Combine(normDir, "mod.json"), """
+                {
+                  "id": "locale-norm",
+                  "version": "1.0.0",
+                  "nativeClient": { "replaces": ["./Metadata//UI/./UISettings.xml"] }
+                }
+                """, new UTF8Encoding(false));
+
+            // 2. Non-startup payloadDir with non-early-boot replaces (e.g. Art/Textures/*.dds) must NOT emit t=0 warning.
+            string nonEarlyDir = Path.Combine(root, "art-custom-dir");
+            Directory.CreateDirectory(Path.Combine(nonEarlyDir, "custom_assets", "Art", "Textures"));
+            File.WriteAllBytes(Path.Combine(nonEarlyDir, "custom_assets", "Art", "Textures", "foo.dds"), [1, 2, 3, 4]);
+            File.WriteAllText(Path.Combine(nonEarlyDir, "mod.json"), """
+                {
+                  "id": "art-custom-dir",
+                  "version": "1.0.0",
+                  "payloadDir": "custom_assets",
+                  "nativeClient": { "replaces": ["Art/Textures/foo.dds"] }
+                }
+                """, new UTF8Encoding(false));
+
+            host.Loader.LoadModsFromDirectory(root);
+
+            Assert.DoesNotContain(warnings, w => w.Source == "locale-norm" && w.Message.Contains("shadows it", StringComparison.Ordinal));
+            Assert.DoesNotContain(warnings, w => w.Source == "art-custom-dir" && w.Message.Contains("t=0", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void RuntimeVirtualFileRegistration_WarnsForLateEarlyBootLocalePathsOnly()
     {
         string root = NewRoot();

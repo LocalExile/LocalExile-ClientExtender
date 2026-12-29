@@ -1090,7 +1090,6 @@ public static partial class DatPatchMerger
                     if (localizedOverrides.Count > 0)
                     {
                         state.RecordLocalizedOverrides(targetRow, localizedOverrides);
-                        state.ModifiedRows.Add(targetRow);
                     }
                     if (schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
                     {

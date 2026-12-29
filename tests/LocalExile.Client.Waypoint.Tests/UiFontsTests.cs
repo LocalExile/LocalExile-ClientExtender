@@ -10,6 +10,10 @@ using Xunit;
 
 namespace LocalExile.Client.Waypoint.Tests;
 
+[CollectionDefinition("LeceCacheBridgeSerial", DisableParallelization = true)]
+public sealed class LeceCacheBridgeSerialCollection;
+
+[Collection("LeceCacheBridgeSerial")]
 public sealed class UiFontsTests
 {
     private const string SampleUiSettings = """
@@ -1039,6 +1043,176 @@ public sealed class UiFontsTests
         {
             Environment.SetEnvironmentVariable("LECE_LANGUAGE", priorLang);
             DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void WaypointInstaller_UiSettingsOverride_RejectsClientDirTraversal()
+    {
+        string tempRoot = CreateTempDir("uisettings-traversal");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string stockClient = Path.Combine(tempRoot, "stock-client");
+        string fontPkgDir = Path.Combine(tempRoot, "font-pkg");
+        string localePkgDir = Path.Combine(tempRoot, "locale-pkg");
+        try
+        {
+            WriteStockUiSettings(stockClient);
+            WriteModPackage(fontPkgDir, "mod-font", """
+                "uiFonts": [
+                  { "id": "FontA", "typeface": "Font A", "file": "Art/2DArt/Fonts/Mods/mod-font/A.ttf", "size": 32 }
+                ]
+                """);
+            WritePayloadFont(fontPkgDir, "Art/2DArt/Fonts/Mods/mod-font/A.ttf");
+
+            WriteModPackage(localePkgDir, "mod-locale", """
+                "replaces": ["Metadata/UI/UISettings.xml"]
+                """);
+            string localeUiDir = Path.Combine(localePkgDir, "client", "Metadata", "UI");
+            Directory.CreateDirectory(localeUiDir);
+            File.WriteAllBytes(
+                Path.Combine(localeUiDir, "UISettings.xml"),
+                ModBundlePacker.EncodeClientText("<Props id=\"PathOfExile\"/>"));
+
+            var installer = new WaypointModInstaller();
+            var options = new InstallOptions
+            {
+                CurrentSdkVersion = new SemVer(1, 7, 2),
+                StockClientDirectory = stockClient,
+            };
+            Assert.True(installer.Install(fontPkgDir, localExileRoot, options).Succeeded);
+            Assert.True(installer.Install(localePkgDir, localExileRoot, options).Succeeded);
+
+            // Plant an outside UISettings.xml and tamper the ledger's clientDir to escape Client/Mods/.
+            string outsideUiDir = Path.Combine(localExileRoot, "outside-mod", "files", "Metadata", "UI");
+            Directory.CreateDirectory(outsideUiDir);
+            File.WriteAllBytes(
+                Path.Combine(outsideUiDir, "UISettings.xml"),
+                ModBundlePacker.EncodeClientText("<Props id=\"PathOfExile\"/>"));
+
+            string ledgerPath = WaypointModInstaller.GetLedgerPath(localExileRoot);
+            string ledgerJson = File.ReadAllText(ledgerPath)
+                .Replace("Client/Mods/mod-locale", "Client/Mods/../../outside-mod", StringComparison.Ordinal);
+            Assert.Contains("Client/Mods/../../outside-mod", ledgerJson, StringComparison.Ordinal);
+            File.WriteAllText(ledgerPath, ledgerJson, new UTF8Encoding(false));
+
+            InvalidDataException ex = Assert.Throws<InvalidDataException>(() =>
+                installer.RebuildMergedCache(localExileRoot, stockClient));
+            Assert.Contains("escapes", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void UiSettingsOverride_RejectsOversizedAndReparsePointInBridgeAndInstaller()
+    {
+        string tempRoot = CreateTempDir("uisettings-bounds-symlink");
+        string clientDir = Path.Combine(tempRoot, "Client");
+        string modsDir = Path.Combine(clientDir, "Mods");
+        string outsideTarget = Path.Combine(tempRoot, "outside-ui");
+        try
+        {
+            WriteStockUiSettings(clientDir);
+            Directory.CreateDirectory(outsideTarget);
+            File.WriteAllBytes(
+                Path.Combine(outsideTarget, "UISettings.xml"),
+                ModBundlePacker.EncodeClientText("<Props id=\"PathOfExile\"/>"));
+
+            string fontModDir = Path.Combine(modsDir, "font-mod");
+            WriteModPackage(fontModDir, "font-mod", """
+                "uiFonts": [
+                  { "id": "CustomUiFont", "typeface": "Custom Face", "file": "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf" }
+                ]
+                """);
+            WritePayloadFont(fontModDir, "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf");
+
+            string localeModDir = Path.Combine(modsDir, "locale-mod");
+            Directory.CreateDirectory(Path.Combine(localeModDir, "files", "Metadata", "UI"));
+            File.WriteAllText(Path.Combine(localeModDir, "mod.json"), """
+                {
+                  "id": "locale-mod",
+                  "name": "Locale Mod",
+                  "version": "1.0.0",
+                  "compatibleClientVersions": ["0.5.2-beta"],
+                  "kind": "feature",
+                  "nativeClient": {
+                    "required": true,
+                    "sdkVersionRange": ">=1.0.0 <2.0.0",
+                    "supportedBuilds": ["3.29.3d"],
+                    "payloadDir": "client",
+                    "replaces": ["Metadata/UI/UISettings.xml"]
+                  }
+                }
+                """, new UTF8Encoding(false));
+
+            // 1. Oversized UISettings.xml (> 4 MiB) is rejected via bounded stream read.
+            string localeUiPath = Path.Combine(localeModDir, "files", "Metadata", "UI", "UISettings.xml");
+            File.WriteAllBytes(localeUiPath, new byte[(4 * 1024 * 1024) + 1]);
+
+            LeceCacheBridge.BridgeResponse oversized = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.False(oversized.Ok);
+            Assert.Contains("exceeds maximum size", oversized.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+            // 2. Reparse point (Windows directory junction / symlink) for Metadata/UI must fail, not fall back to stock.
+            Directory.Delete(Path.Combine(localeModDir, "files", "Metadata", "UI"), recursive: true);
+            string linkUiDir = Path.Combine(localeModDir, "files", "Metadata", "UI");
+            bool createdLink = TryCreateDirectoryLink(linkUiDir, outsideTarget);
+            if (createdLink)
+            {
+                LeceCacheBridge.BridgeResponse symlinkBridge = LeceCacheBridge.RebuildCache(
+                    new LeceCacheBridge.BridgeRequest
+                    {
+                        Action = "rebuild-cache",
+                        ClientDirectory = clientDir,
+                        ModsDirectory = modsDir,
+                    });
+                Assert.False(symlinkBridge.Ok);
+                Assert.Contains("reparse", symlinkBridge.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        finally
+        {
+            string linkUiDir = Path.Combine(modsDir, "locale-mod", "files", "Metadata", "UI");
+            if (Directory.Exists(linkUiDir))
+            {
+                try { Directory.Delete(linkUiDir, recursive: false); } catch { }
+            }
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                });
+                proc?.WaitForExit(5000);
+                return proc?.ExitCode == 0;
+            }
+
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 

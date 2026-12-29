@@ -999,7 +999,8 @@ public sealed class ClientModLoader : IDisposable
                 bool isStartupFolder = relPayload.Equals("files", StringComparison.OrdinalIgnoreCase) ||
                     relPayload.Equals("client", StringComparison.OrdinalIgnoreCase);
 
-                if (!isStartupFolder && (declaredReplaces.Count > 0 || HasEarlyBootLocaleFiles(fullPayloadDir)))
+                if (!isStartupFolder &&
+                    (declaredReplaces.Any(IsEarlyBootLocaleVirtualPath) || HasEarlyBootLocaleFiles(fullPayloadDir)))
                 {
                     _runtime.Log(
                         "WARN",
@@ -1072,7 +1073,11 @@ public sealed class ClientModLoader : IDisposable
         {
             if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s && !string.IsNullOrWhiteSpace(s))
             {
-                result.Add(s.Trim().Replace('\\', '/').TrimStart('/').ToLowerInvariant());
+                string norm = NormalizeDeclaredVirtualPath(s);
+                if (norm.Length > 0)
+                {
+                    result.Add(norm);
+                }
             }
         }
 
@@ -1232,6 +1237,24 @@ public sealed class ClientModLoader : IDisposable
         }
     }
 
+    internal static string NormalizeDeclaredVirtualPath(string virtualPath)
+    {
+        string trimmed = virtualPath.Trim().Replace('\\', '/');
+        string[] parts = trimmed.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var normalized = new List<string>(parts.Length);
+        foreach (string part in parts)
+        {
+            if (part == ".")
+            {
+                continue;
+            }
+
+            normalized.Add(part);
+        }
+
+        return string.Join('/', normalized).ToLowerInvariant();
+    }
+
     internal static bool IsEarlyBootLocaleVirtualPath(string? virtualPath)
     {
         if (string.IsNullOrWhiteSpace(virtualPath))
@@ -1239,7 +1262,7 @@ public sealed class ClientModLoader : IDisposable
             return false;
         }
 
-        string norm = virtualPath.Trim().Replace('\\', '/').TrimStart('/').ToLowerInvariant();
+        string norm = NormalizeDeclaredVirtualPath(virtualPath);
         if (norm == "metadata/ui/uisettings.xml" || norm == "data/languages.dat")
         {
             return true;

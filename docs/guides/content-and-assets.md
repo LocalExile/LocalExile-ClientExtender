@@ -62,7 +62,8 @@ Both `append` and `modify` entries in `.datpatch.json` accept an optional
 
 - Only allowlisted scalar display-text columns are permitted (a strict subset of
   cosmetic columns such as `Name`, `Description`, `Directions`, `Text`, `FlavourText`;
-  invalid locale keys fail with `DAT040` and disallowed/non-string columns such as
+  invalid locale keys — including `"English"` / `"en"`, since canonical English text
+  belongs in `fields` — fail with `DAT040`, and disallowed/non-string columns such as
   `Id`, hash sources, unique keys, `ScriptCommand`, `AISFile`, `InheritsFrom`, or
   `__col*` fail with `DAT041`). Cross-mod `modify` collisions on `(Table, Row/Id,
   Locale, Column)` are reported as `CNF010` / `DPF006`.
@@ -74,7 +75,11 @@ Both `append` and `modify` entries in `.datpatch.json` accept an optional
   `MergeOptions.PreferredPrimaryLocale`) is set to a non-English locale, matching
   `localizedFields` are also applied to the primary `Data/<Table>.datc64` *after*
   `GameplayDigest` is computed on canonical base values, and
-  `primary-locale:<canonical>` is included in `.merge-fingerprint.json`.
+  `primary-locale:<canonical>` is included in `.merge-fingerprint.json`. Stock
+  auto-detection (`MergeOptions.DetectPrimaryLocaleFromStock`) covers English,
+  Simplified/Traditional Chinese, Japanese, Russian, Korean, German, French, Spanish,
+  and Portuguese; Thai uses explicit `LECE_LANGUAGE` / `PreferredPrimaryLocale`
+  (`"Thai"` / `"th"`).
 
 > **Diagnostic Env Vars:** Set `LECE_TRACE_FILES=1` (legacy `NATIVEMODS_TRACE_FILES=1`) to trace `mods/` and `.dat` lookups and the first `[OVERLAY] Found` / `Size` / `Served` line of each overlay path in `nativemods-shim.log`, `LECE_OVERLAY_STATS=1` (legacy `NATIVEMODS_OVERLAY_STATS=1`) to log periodic `[OVERLAY-STATS]` totals (every 2,000 nonempty overlay reads) and up to 300 uncached miss paths, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
 
