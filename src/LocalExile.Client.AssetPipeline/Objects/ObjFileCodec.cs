@@ -103,14 +103,8 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
             }
             else if (reader.Kind() == TokenKind.Word && v == "extends" && reader.NextNonCommentKind(1) != TokenKind.Operator)
             {
-                if (reader.Kind(1) is not (TokenKind.String or TokenKind.Word))
-                {
-                    throw new InvalidDataException("Expected parent path after 'extends'.");
-                }
-
-                string target = reader.Value(1)!;
+                string target = reader.ReadExtendsTarget(entries);
                 extends.Add(target.Trim('"', '\''));
-                reader.Advance(2);
             }
             else
             {
@@ -506,6 +500,20 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
         {
             int j = NextNonCommentIndex(_index + offset);
             return j < _tokens.Count ? _tokens[j].Kind : null;
+        }
+
+        public string ReadExtendsTarget(List<ObjEntry> output)
+        {
+            int targetIdx = NextNonCommentIndex(_index + 1);
+            if (targetIdx >= _tokens.Count || _tokens[targetIdx].Kind is not (TokenKind.String or TokenKind.Word))
+            {
+                throw new InvalidDataException("Expected parent path after 'extends'.");
+            }
+
+            CollectComments(_index + 1, targetIdx, output);
+            string target = _tokens[targetIdx].Value;
+            _index = targetIdx + 1;
+            return target;
         }
 
         private int NextNonCommentIndex(int start)

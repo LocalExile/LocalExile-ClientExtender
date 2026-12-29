@@ -244,6 +244,17 @@ public sealed class ObjFileGealCodecTests
         Assert.Throws<InvalidDataException>(() => ObjFileCodec.ParseText("extends\n"));
         Assert.Throws<InvalidDataException>(() => ObjFileCodec.ParseText("extends // comment\n"));
 
+        // ObjFileCodec: comments between 'extends' and its parent path must be preserved and the target parsed.
+        ObjFileDocument extendsBlockComment = ObjFileCodec.ParseText("extends /* comment */ \"Metadata/Base\"\n");
+        Assert.Equal(["Metadata/Base"], extendsBlockComment.Extends);
+        ObjCommentEntry blockCommentEntry = Assert.IsType<ObjCommentEntry>(Assert.Single(extendsBlockComment.Entries));
+        Assert.Equal("/* comment */", blockCommentEntry.Text);
+
+        ObjFileDocument extendsLineComment = ObjFileCodec.ParseText("extends // comment\n\"Metadata/Base\"\n");
+        Assert.Equal(["Metadata/Base"], extendsLineComment.Extends);
+        ObjCommentEntry lineCommentEntry = Assert.IsType<ObjCommentEntry>(Assert.Single(extendsLineComment.Entries));
+        Assert.Equal("// comment", lineCommentEntry.Text);
+
         // GealAstCodec: MaxNestingDepth inside call arguments must throw instead of falling back to GealRawTokensExpression.
         string deepArg = "foo(" + new string('(', 200) + "1" + new string(')', 200) + ");";
         Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepArg));
