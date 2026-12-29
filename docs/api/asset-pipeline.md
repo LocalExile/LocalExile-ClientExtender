@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `238`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `313`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -39,6 +39,10 @@
 | [`FmodFsb5Info`](#fmodfsb5info) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Parsed `FSB5` embedded sample bank header inside an FMOD `.bank` `SND` chunk. |
 | [`FmodBankInfo`](#fmodbankinfo) | `record` | `LocalExile.Client.AssetPipeline.Audio` | Read-only inspection summary of an FMOD Studio `.bank` or `.strings.bank` file (RIFF `FEV` header, bank GUID, event GUIDs, string-table metadata, and embedded `FSB5` header). |
 | [`FmodBankInspector`](#fmodbankinspector) | `class` | `LocalExile.Client.AssetPipeline.Audio` | Pure-C# read-only inspector for FMOD Studio `.bank` and `.strings.bank` files (matching Path of Exile 3.29.3d `FMOD/Desktop/*.bank` RIFF `FEV` containers). |
+| [`AssetDiagnosticSeverity`](#assetdiagnosticseverity) | `enum` | `LocalExile.Client.AssetPipeline.Codecs` | Severity level for codec validation diagnostics. |
+| [`AssetDiagnostic`](#assetdiagnostic) | `record` | `LocalExile.Client.AssetPipeline.Codecs` | Structured validation diagnostic produced by an `IAssetCodec<TModel>`. |
+| [`IAssetCodec<TModel>`](#iassetcodectmodel) | `interface` | `LocalExile.Client.AssetPipeline.Codecs` | Shared lossless editor codec contract for Path of Exile 3.29 assets. |
+| [`AssetTextEncoding`](#assettextencoding) | `class` | `LocalExile.Client.AssetPipeline.Codecs` | Path of Exile 3.29 text encoding helpers enforcing strict UTF-16LE BOM+CRLF vs UTF-16LE No-BOM+CRLF contracts. |
 | [`ActionCatalog`](#actioncatalog) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | 3.29 factory names from constant registrations at Game.exe RVA 1947300. ActionTypes IDs with no constant registration are reserved against collisions. Animation names are indexed in Animation.datc64 row order. |
 | [`AnimationDatReader`](#animationdatreader) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Reads valid `.act` animation action keys from Path of Exile's `Data/Animation.datc64` table. |
 | [`AreaRow`](#arearow) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | One appended `WorldAreas` row as the area digest sees it. |
@@ -103,6 +107,10 @@
 | [`ImageContainerFormat`](#imagecontainerformat) | `enum` | `LocalExile.Client.AssetPipeline.Dds` | Supported image container formats decoded natively by `PureImageCodec` without external CLI dependencies. |
 | [`PureImageCodec`](#pureimagecodec) | `class` | `LocalExile.Client.AssetPipeline.Dds` | Pure-C# image decoder and PNG encoder supporting PNG (RFC 2083 incl. Adam7 & all color/bit-depth modes), BMP (8/16/24/32-bit, BI_RGB & BI_BITFIELDS), TGA (uncompressed & RLE, 8/15/16/24/32-bit), and DDS (legacy & DX10: RGBA8, BGRA8, BC1/DXT1, BC2/DXT3, BC3/DXT5, BC4, BC5, and full 8-mode BC7). |
 | [`RgbaImage`](#rgbaimage) | `class` | `LocalExile.Client.AssetPipeline.Dds` | Row-major RGBA8 image (straight alpha, top-left origin). |
+| [`PassiveSkillGraphNode`](#passiveskillgraphnode) | `record` | `LocalExile.Client.AssetPipeline.Graphs` | A single node in a packed version-3 Path of Exile passive skill graph (`.psg`). |
+| [`PassiveSkillGraphGroup`](#passiveskillgraphgroup) | `record` | `LocalExile.Client.AssetPipeline.Graphs` | A positioned node group in a packed version-3 Path of Exile passive skill graph (`.psg`). |
+| [`PassiveSkillGraphDocument`](#passiveskillgraphdocument) | `record` | `LocalExile.Client.AssetPipeline.Graphs` | Structured in-memory representation of a Path of Exile version-3 `.psg` file. |
+| [`PassiveSkillGraphCodec`](#passiveskillgraphcodec) | `class` | `LocalExile.Client.AssetPipeline.Graphs` | Lossless binary version-3 `.psg` (PassiveSkillGraph) reader, writer, and validator. |
 | [`GlbClipSettingsJson`](#glbclipsettingsjson) | `class` | `LocalExile.Client.AssetPipeline.Mesh` | Reads the `--clips` file of `convert-glb-smd`: an object keyed by glTF animation name, for example `{"attack": {"playback": "once", "events": [{"name": "contact", "ms": 420, "position": [0, 1, 0.5]}]}}`. `playback` is `once` or `loop` (optional); each event needs `name` and `ms`, and `position` (glTF coordinates) is optional: without it the event holds `0 0 0` in the `.amd`, as stock events without a place do. Unknown properties are errors. |
 | [`GlbMaterial`](#glbmaterial) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
 | [`GlbImage`](#glbimage) | `record` | `LocalExile.Client.AssetPipeline.Mesh` | — |
@@ -175,6 +183,41 @@
 | [`MinimapAtlasBuilder`](#minimapatlasbuilder) | `class` | `LocalExile.Client.AssetPipeline.Minimap` | Packs the minimap images of new tiles into the files the client's minimap geometry layer reads: one `.mtp` per tile directory plus its pages, laid out as stock packs are (1 pixel of clear border around each image, power-of-two pages without mipmaps, at most `MaxPageSide` pixels a side). |
 | [`MinimapTileEntry`](#minimaptileentry) | `record` | `LocalExile.Client.AssetPipeline.Minimap` | One image of a tile in a minimap tile pack: the rectangle on page `ImageIndex` that the minimap draws for tile `TdtPath` placed at rotation `Rotation`. The rectangle is `40 * Size` pixels wide and `Height` pixels tall, with the tile's ground diamond at its bottom. |
 | [`MinimapTilePack`](#minimaptilepack) | `class` | `LocalExile.Client.AssetPipeline.Minimap` | A Path of Exile 3.29 minimap tile pack (`Minimap/<tile directory>.mtp`): the pages (`Minimap/*.dds`) and, per tile file of one `.tdt` directory and rotation, the rectangle the minimap's geometry layer draws. Layout (little-endian): `u32 version`; `u32 imageCount` and that many `u32` character offsets of the page names; `u32 entryCount` and that many 20-byte entries (`u32` tdt name offset, `u8` rotation, `u8` page, `u16` height, size, top, left, right, bottom, reserved); then `u32` character count and the UTF-16LE string table of NUL-terminated names. |
+| [`GealTokenKind`](#gealtokenkind) | `enum` | `LocalExile.Client.AssetPipeline.Objects` | Token kind produced by `Tokenize`. |
+| [`GealToken`](#gealtoken) | `record struct` | `LocalExile.Client.AssetPipeline.Objects` | A lexical token in a GEAL script. |
+| [`GealStatement`](#gealstatement) | `record` | `LocalExile.Client.AssetPipeline.Objects` | Base record for GEAL statements. |
+| [`GealBlockStatement`](#gealblockstatement) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealEmptyStatement`](#gealemptystatement) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealIfStatement`](#gealifstatement) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealLocalStatement`](#geallocalstatement) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealReturnStatement`](#gealreturnstatement) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealAssignStatement`](#gealassignstatement) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealExprStatement`](#gealexprstatement) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealExpression`](#gealexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | Base record for GEAL expressions. |
+| [`GealIntLiteral`](#gealintliteral) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealFloatLiteral`](#gealfloatliteral) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealStringLiteral`](#gealstringliteral) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealNameExpression`](#gealnameexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealRawTokensExpression`](#gealrawtokensexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealParenExpression`](#gealparenexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealBinaryExpression`](#gealbinaryexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealUnaryExpression`](#gealunaryexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealMemberExpression`](#gealmemberexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealIndexExpression`](#gealindexexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealLocationExpression`](#geallocationexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealCallExpression`](#gealcallexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealLambdaExpression`](#geallambdaexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealBlockExpression`](#gealblockexpression) | `record` | `LocalExile.Client.AssetPipeline.Objects` | — |
+| [`GealScript`](#gealscript) | `record` | `LocalExile.Client.AssetPipeline.Objects` | Parsed GEAL script body (from an `on_* = { ... }` block in `.ot`/`.ao`/`.aoc`/`.it`). |
+| [`GealAstCodec`](#gealastcodec) | `class` | `LocalExile.Client.AssetPipeline.Objects` | Lossless AST parser, canonical writer, and validator for Path of Exile's GEAL event scripting language (matching the 3.29.3d client compiler grammar and binary operator precedence table at `0x142fc8558`). |
+| [`ObjEntry`](#objentry) | `record` | `LocalExile.Client.AssetPipeline.Objects` | Base record for entries inside a PoE object file (`.ot`, `.otc`, `.ao`, `.aoc`, `.it`, `.itc`). |
+| [`ObjSectionEntry`](#objsectionentry) | `record` | `LocalExile.Client.AssetPipeline.Objects` | A named brace-delimited section such as `Base { ... }`, `Animated { ... }`, or `GEAL { ... }`. |
+| [`ObjKeyValueEntry`](#objkeyvalueentry) | `record` | `LocalExile.Client.AssetPipeline.Objects` | A `key = value` assignment. |
+| [`ObjScriptEntry`](#objscriptentry) | `record` | `LocalExile.Client.AssetPipeline.Objects` | An embedded GEAL event script assignment `on_* = { ... }`. |
+| [`ObjWordEntry`](#objwordentry) | `record` | `LocalExile.Client.AssetPipeline.Objects` | A bare keyword/token entry inside a section or root. |
+| [`ObjCommentEntry`](#objcommententry) | `record` | `LocalExile.Client.AssetPipeline.Objects` | A preserved line or block comment (`// ...` or `/* ... */`). |
+| [`ObjFileDocument`](#objfiledocument) | `record` | `LocalExile.Client.AssetPipeline.Objects` | Structured AST representation of a PoE object definition file (`.ot`/`.ao`/`.aoc`/`.it`). |
+| [`ObjFileCodec`](#objfilecodec) | `class` | `LocalExile.Client.AssetPipeline.Objects` | Lossless AST parser, canonical writer, validator, and inheritance resolver for PoE `.ot`, `.otc`, `.ao`, `.aoc`, `.it`, and `.itc` files. Always emits UTF-16LE with BOM (`FF FE`) and CRLF line endings. |
 | [`SkillLevelCurveBuilder`](#skilllevelcurvebuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | — |
 | [`ActiveSkillBuilder`](#activeskillbuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | — |
 | [`SkillGemBuilder`](#skillgembuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | — |
@@ -194,6 +237,28 @@
 | [`CustomBuffSpec`](#custombuffspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
 | [`CustomProjectileSpec`](#customprojectilespec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
 | [`SkillStatFilterSpec`](#skillstatfilterspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | — |
+| [`EnvFileDocument`](#envfiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Structured in-memory representation of a Path of Exile JSON environment (`.env`) file. |
+| [`EnvFileCodec`](#envfilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless UTF-16LE BOM + CRLF JSON codec and validator for Path of Exile `.env` environment files. |
+| [`TerrainToken`](#terraintoken) | `record struct` | `LocalExile.Client.AssetPipeline.Terrain` | A single space-delimited token in a PoE text terrain file, preserving whether it was quoted. |
+| [`TerrainTextTokenizer`](#terraintexttokenizer) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Shared tokenizer and formatter helpers for PoE line-based text terrain files. |
+| [`TerrainGraphHeaderEntry`](#terraingraphheaderentry) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A header key/value entry in a `.dgr`/`.tgr` terrain graph (e.g. `Size: 4 4`). |
+| [`TerrainGraphNode`](#terraingraphnode) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A node row in a `.dgr`/`.tgr` terrain graph. |
+| [`TerrainGraphEdge`](#terraingraphedge) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | An edge row in a `.dgr`/`.tgr` terrain graph. |
+| [`TerrainGraphDocument`](#terraingraphdocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Structured representation of a PoE `.dgr` or `.tgr` terrain graph file (preserves data tokens and structure; strips `//` comment and blank lines). |
+| [`TerrainGraphCodec`](#terraingraphcodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.dgr` and `.tgr` terrain graphs (preserves all data tokens and structure; strips `//` comment and blank lines). |
+| [`RoomSlotCell`](#roomslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Base record for a single slot cell in an `.arm` room grid row. |
+| [`RoomKeySlotCell`](#roomkeyslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A tile key slot (`k width height ...values...`). |
+| [`RoomFillSlotCell`](#roomfillslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A fill tag slot (`f tagIndex`). |
+| [`RoomSimpleSlotCell`](#roomsimpleslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A simple single-letter slot (`n`, `s`, or `o`). |
+| [`RoomSlotRow`](#roomslotrow) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A single row of slot cells in an `.arm` room file. |
+| [`RoomFileDocument`](#roomfiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Structured representation of a PoE `.arm` room layout file (preserves data tokens and structure; strips `//` comment and blank lines). |
+| [`RoomFileCodec`](#roomfilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.arm` room files (preserves all data tokens and structure; strips `//` comment and blank lines). |
+| [`TsiEntry`](#tsientry) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A single key-value entry in a PoE `.tsi` terrain settings file. |
+| [`TsiFileDocument`](#tsifiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Structured representation of a PoE `.tsi` file (preserves data tokens and structure; strips `//` comment and blank lines). |
+| [`TsiFileCodec`](#tsifilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.tsi` files (preserves all data tokens and structure; strips `//` comment and blank lines). |
+| [`TerrainLine`](#terrainline) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A single line in a general PoE text terrain file (blank line, comment, or tokenized row). |
+| [`TerrainLineDocument`](#terrainlinedocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless structured representation for PoE line-based terrain text formats (`.rs`, `.tst`, `.gft`, `.et`, `.gt`, `.ddt`, `.cht`, `.ecf`, `.dct`, `.clt`, `.tmo`, `.tgt`). |
+| [`TerrainLineCodec`](#terrainlinecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless parser, writer, and validator for PoE line-based text terrain files (`.rs`, `.tst`, `.gft`, `.et`, `.gt`, `.ddt`, `.cht`, `.ecf`, `.dct`, `.clt`, `.tmo`, `.tgt`). Automatically emits UTF-16LE no-BOM + CRLF for `.tgt` and UTF-16LE BOM + CRLF for all others. |
 | [`SpriteSheetEntry`](#spritesheetentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | A single sprite definition row in Path of Exile 3.29's `art/uiimages1.txt`: `"<Name>" "<TexturePath>" <X1> <Y1> <X2> <Y2>`. |
 | [`ModSpriteSheetPatch`](#modspritesheetpatch) | `record` | `LocalExile.Client.AssetPipeline.Text` | Declarative sprite sheet additions contributed by a single mod. |
 | [`SpriteSheetConflict`](#spritesheetconflict) | `record` | `LocalExile.Client.AssetPipeline.Text` | A duplicate sprite name collision detected across mods or against stock `art/uiimages1.txt`. |
@@ -208,6 +273,16 @@
 | [`UiFontSettingsEntry`](#uifontsettingsentry) | `record` | `LocalExile.Client.AssetPipeline.Text` | One declarative UI font contribution merged into `Metadata/UI/UISettings.xml`: an `<InstalledFont id="..." typeface="..." value="..."/>` binding and a named `<Font id="..." typeface="..." size="..."/>` referenced as `Fonts.<id>`. |
 | [`UiFontSettingsMergeResult`](#uifontsettingsmergeresult) | `record` | `LocalExile.Client.AssetPipeline.Text` | Deterministic result of merging mod UI font declarations into stock `Metadata/UI/UISettings.xml`. |
 | [`UiFontSettingsPatcher`](#uifontsettingspatcher) | `class` | `LocalExile.Client.AssetPipeline.Text` | Multi-mod declarative UI font merger for Path of Exile 3.29's `Metadata/UI/UISettings.xml`. Preserves the stock XML document, inserts deterministic `<InstalledFont/>` and `<Font/>` entries inside the root `<Props id="PathOfExile">` element, and always emits UTF-16LE with BOM (`0xFF 0xFE`) + CRLF line endings. |
+| [`UiNode`](#uinode) | `record` | `LocalExile.Client.AssetPipeline.UI` | Base record for AST nodes inside a Path of Exile `.ui` layout file. |
+| [`UiSectionNode`](#uisectionnode) | `record` | `LocalExile.Client.AssetPipeline.UI` | A section header such as `<DEFINITIONS>` or `<LAYOUT>`. |
+| [`UiIncludeNode`](#uiincludenode) | `record` | `LocalExile.Client.AssetPipeline.UI` | An `include "path"` directive. |
+| [`UiConstNode`](#uiconstnode) | `record` | `LocalExile.Client.AssetPipeline.UI` | A `const $Name = value;` declaration. |
+| [`UiBlockNode`](#uiblocknode) | `record` | `LocalExile.Client.AssetPipeline.UI` | A `begin Type [based on Base] ... end` or `template Name [based on Base] ... end` block. |
+| [`UiPropertyNode`](#uipropertynode) | `record` | `LocalExile.Client.AssetPipeline.UI` | A `key = value;` property assignment. |
+| [`UiStatementNode`](#uistatementnode) | `record` | `LocalExile.Client.AssetPipeline.UI` | Any other semicolon-terminated statement. |
+| [`UiCommentNode`](#uicommentnode) | `record` | `LocalExile.Client.AssetPipeline.UI` | A preserved line or block comment (`// ...` or `/* ... */`). |
+| [`UiLayoutDocument`](#uilayoutdocument) | `record` | `LocalExile.Client.AssetPipeline.UI` | Structured AST representation of a Path of Exile `.ui` layout document. |
+| [`UiLayoutCodec`](#uilayoutcodec) | `class` | `LocalExile.Client.AssetPipeline.UI` | Lossless AST parser, canonical writer, and validator for Path of Exile 3.29 `.ui` layout files, aligned with `UiLayoutLinter`'s registered control types and scanner property table. Always emits UTF-16LE with BOM (`FF FE`) and CRLF line endings. |
 | [`UiSpritePatchEntry`](#uispritepatchentry) | `record` | `LocalExile.Client.AssetPipeline.UI` | One `nativeClient.spritePatches` entry serialized for a mod's `mod.json`: `"<name>" "<texture>" <x1> <y1> <x2> <y2>`. |
 | [`UiSpriteBuildResult`](#uispritebuildresult) | `record` | `LocalExile.Client.AssetPipeline.UI` | Result of converting one UI image into a PoE 3.29 `.dds` + `.dds.header` pair and sprite entry. |
 | [`UiBorderBuildResult`](#uiborderbuildresult) | `record` | `LocalExile.Client.AssetPipeline.UI` | Result of building an eight-sprite 9-slice border atlas for PoE 3.29 UI `border = normal, ...;`. |
@@ -820,6 +895,97 @@ public static class FmodBankInspector
 | `public static FmodBankInfo InspectFile(string bankPath)` | Inspects an FMOD Studio `.bank` file on disk without modifying it. |
 | `public static FmodBankInfo Inspect(ReadOnlySpan<byte> data)` | Inspects raw FMOD Studio `.bank` bytes (RIFF `FEV` container). |
 | `public static string GetFsb5ModeName(uint mode)` | Maps an FMOD `FSB5` audio codec mode code to a readable name. |
+
+---
+
+## Namespace `LocalExile.Client.AssetPipeline.Codecs`
+
+### `AssetDiagnosticSeverity`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.AssetPipeline.Codecs` · **Source:** `LocalExile.Client.AssetPipeline/Codecs/AssetCodecContracts.cs`
+
+Severity level for codec validation diagnostics.
+
+```csharp
+public enum AssetDiagnosticSeverity
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Info = 0` | — |
+| `Warning = 1` | — |
+| `Error = 2` | — |
+
+---
+
+### `AssetDiagnostic`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Codecs` · **Source:** `LocalExile.Client.AssetPipeline/Codecs/AssetCodecContracts.cs`
+
+Structured validation diagnostic produced by an `IAssetCodec<TModel>`.
+
+```csharp
+public sealed record AssetDiagnostic(AssetDiagnosticSeverity Severity, string Code, string Message, string? AssetPath = null, string? Location = null, string? SuggestedFix = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `AssetDiagnosticSeverity Severity` | — |
+| `string Code` | — |
+| `string Message` | — |
+| `string? AssetPath = null` | — |
+| `string? Location = null` | — |
+| `string? SuggestedFix = null` | — |
+
+---
+
+### `IAssetCodec<TModel>`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.AssetPipeline.Codecs` · **Source:** `LocalExile.Client.AssetPipeline/Codecs/AssetCodecContracts.cs`
+
+Shared lossless editor codec contract for Path of Exile 3.29 assets.
+
+```csharp
+public interface IAssetCodec<TModel>
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `TModel Parse(ReadOnlyMemory<byte> bytes, string path)` | Parses raw asset bytes into a structured `TModel`. |
+| `byte[] Write(TModel model)` | Serializes `model` back to wire bytes using PoE 3.29's exact format and encoding rules. |
+| `IReadOnlyList<AssetDiagnostic> Validate(TModel model, string? path = null)` | Validates `model` and returns structured diagnostics. |
+
+---
+
+### `AssetTextEncoding`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Codecs` · **Source:** `LocalExile.Client.AssetPipeline/Codecs/AssetCodecContracts.cs`
+
+Path of Exile 3.29 text encoding helpers enforcing strict UTF-16LE BOM+CRLF vs UTF-16LE No-BOM+CRLF contracts.
+
+```csharp
+public static class AssetTextEncoding
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool RequiresUtf16LeBom(string virtualPath)` | Returns `true` when PoE 3.29 expects UTF-16LE with BOM (`FF FE`) for `virtualPath`, or `false` for BOM-less UTF-16LE formats (`.tgt`, `.sm`, `.amd`, `.mat`, `art/uiimages1.txt`). |
+| `public static string Decode(ReadOnlySpan<byte> bytes, out bool hadUtf16LeBom)` | Decodes a PoE text asset buffer (UTF-16LE BOM, UTF-16BE BOM, UTF-8 BOM, BOM-less UTF-16LE, or UTF-8). |
+| `public static string Decode(ReadOnlySpan<byte> bytes)` | Decodes a PoE text asset buffer without returning BOM metadata. |
+| `public static string DecodeForPath(ReadOnlySpan<byte> bytes, string virtualPath)` | Decodes a PoE text asset buffer using the expected encoding for `virtualPath` (honoring any explicit BOM, and decoding even-length buffers as UTF-16LE for known BOM-less formats). |
+| `public static string NormalizeToLf(string text)` | Normalizes any line-ending style (`\r\n`, `\r`, `\n`) to LF (`\n`). |
+| `public static string NormalizeToCrlf(string text)` | Normalizes any line-ending style to CRLF (`\r\n`). |
+| `public static byte[] EncodeUtf16LeCrlf(string text, bool includeBom)` | Encodes `text` as UTF-16LE with CRLF line endings and optional `FF FE` BOM. |
+| `public static byte[] EncodeForPath(string virtualPath, string text)` | Encodes `text` using the PoE 3.29 BOM/No-BOM rule for `virtualPath`. |
+| `public static IReadOnlyList<AssetDiagnostic> ValidateUtf16LeCrlf(ReadOnlySpan<byte> bytes, bool expectBom, string? path = null)` | Validates raw bytes against PoE 3.29's UTF-16LE BOM/No-BOM + CRLF contract. |
 
 ---
 
@@ -2808,6 +2974,116 @@ public sealed class RgbaImage
 
 ---
 
+## Namespace `LocalExile.Client.AssetPipeline.Graphs`
+
+### `PassiveSkillGraphNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Graphs` · **Source:** `LocalExile.Client.AssetPipeline/Graphs/PassiveSkillGraphCodec.cs`
+
+A single node in a packed version-3 Path of Exile passive skill graph (`.psg`).
+
+```csharp
+public sealed record PassiveSkillGraphNode(uint Id, uint Orbit, uint OrbitIndex, IReadOnlyList<uint> Connections)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint Id` | — |
+| `uint Orbit` | — |
+| `uint OrbitIndex` | — |
+| `IReadOnlyList<uint> Connections` | — |
+
+---
+
+### `PassiveSkillGraphGroup`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Graphs` · **Source:** `LocalExile.Client.AssetPipeline/Graphs/PassiveSkillGraphCodec.cs`
+
+A positioned node group in a packed version-3 Path of Exile passive skill graph (`.psg`).
+
+```csharp
+public sealed record PassiveSkillGraphGroup(float X, float Y, uint Association, uint BackgroundOverride, byte JewelPositionReference, IReadOnlyList<PassiveSkillGraphNode> Nodes)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `float X` | — |
+| `float Y` | — |
+| `uint Association` | — |
+| `uint BackgroundOverride` | — |
+| `byte JewelPositionReference` | — |
+| `IReadOnlyList<PassiveSkillGraphNode> Nodes` | — |
+
+---
+
+### `PassiveSkillGraphDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Graphs` · **Source:** `LocalExile.Client.AssetPipeline/Graphs/PassiveSkillGraphCodec.cs`
+
+Structured in-memory representation of a Path of Exile version-3 `.psg` file.
+
+```csharp
+public sealed record PassiveSkillGraphDocument(byte Version, byte Kind, IReadOnlyList<byte> Orbits, IReadOnlyList<uint> Roots, IReadOnlyList<PassiveSkillGraphGroup> Groups)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `byte Version` | — |
+| `byte Kind` | — |
+| `IReadOnlyList<byte> Orbits` | — |
+| `IReadOnlyList<uint> Roots` | — |
+| `IReadOnlyList<PassiveSkillGraphGroup> Groups` | — |
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const byte ExpectedVersion = 3` | Expected binary format version for PoE 1 / 3.29 `.psg` files. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IReadOnlyDictionary<uint, PassiveSkillGraphNode> BuildNodeIndex()` | Builds a lookup dictionary of all nodes by `Id`. |
+| `public IReadOnlyDictionary<uint, uint[]> BuildAdjacency()` | Builds each node's sorted undirected adjacency list (combining outgoing and incoming drawing edges). |
+
+---
+
+### `PassiveSkillGraphCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Graphs` · **Source:** `LocalExile.Client.AssetPipeline/Graphs/PassiveSkillGraphCodec.cs`
+
+Lossless binary version-3 `.psg` (PassiveSkillGraph) reader, writer, and validator.
+
+> Binary layout (all multi-byte integers and floats little-endian, matching `GameServer.Data.PassiveSkillGraph`): `u8 version` (3), `u8 kind`, `u8 orbitCount`, `u8[orbitCount] orbits`. `u32 rootCount`, `u32[rootCount] roots`. `u32 groupCount`, followed by groups: `f32 x`, `f32 y`, `u32 association`, `u32 backgroundOverride`, `u8 jewelPositionReference`, `u32 nodeCount`. Each node: `u32 id`, `u32 orbit`, `u32 orbitIndex`, `u32 connectionCount`, `u32[connectionCount] connections`.
+
+```csharp
+public sealed class PassiveSkillGraphCodec: IAssetCodec<PassiveSkillGraphDocument>
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static PassiveSkillGraphCodec Instance { get; }` | Shared stateless singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public PassiveSkillGraphDocument Parse(ReadOnlyMemory<byte> bytes, string path)` | — |
+| `public static PassiveSkillGraphDocument Parse(ReadOnlySpan<byte> bytes)` | Parses a version-3 `.psg` binary payload. |
+| `public byte[] Write(PassiveSkillGraphDocument model)` | — |
+| `public IReadOnlyList<AssetDiagnostic> Validate(PassiveSkillGraphDocument model, string? path = null)` | — |
+
+---
+
 ## Namespace `LocalExile.Client.AssetPipeline.Mesh`
 
 ### `GlbClipSettingsJson`
@@ -4543,6 +4819,625 @@ public sealed class MinimapTilePack
 
 ---
 
+## Namespace `LocalExile.Client.AssetPipeline.Objects`
+
+### `GealTokenKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+Token kind produced by `Tokenize`.
+
+```csharp
+public enum GealTokenKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `String` | — |
+| `Number` | — |
+| `Identifier` | — |
+| `Operator` | — |
+
+---
+
+### `GealToken`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+A lexical token in a GEAL script.
+
+```csharp
+public readonly record struct GealToken(GealTokenKind Kind, string Value, int Start, int Length)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealTokenKind Kind` | — |
+| `string Value` | — |
+| `int Start` | — |
+| `int Length` | — |
+
+---
+
+### `GealStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+Base record for GEAL statements.
+
+```csharp
+public abstract record GealStatement
+```
+
+---
+
+### `GealBlockStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealBlockStatement(IReadOnlyList<GealStatement> Body): GealStatement
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<GealStatement> Body` | — |
+
+---
+
+### `GealEmptyStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealEmptyStatement(): GealStatement
+```
+
+---
+
+### `GealIfStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealIfStatement(GealExpression Condition, GealStatement Then, GealStatement? Else = null): GealStatement
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealExpression Condition` | — |
+| `GealStatement Then` | — |
+| `GealStatement? Else = null` | — |
+
+---
+
+### `GealLocalStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealLocalStatement(string Name, string? Op = null, GealExpression? Value = null): GealStatement
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+| `string? Op = null` | — |
+| `GealExpression? Value = null` | — |
+
+---
+
+### `GealReturnStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealReturnStatement(GealExpression? Value = null): GealStatement
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealExpression? Value = null` | — |
+
+---
+
+### `GealAssignStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealAssignStatement(GealExpression Target, string Op, GealExpression Value): GealStatement
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealExpression Target` | — |
+| `string Op` | — |
+| `GealExpression Value` | — |
+
+---
+
+### `GealExprStatement`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealExprStatement(GealExpression Value): GealStatement
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealExpression Value` | — |
+
+---
+
+### `GealExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+Base record for GEAL expressions.
+
+```csharp
+public abstract record GealExpression
+```
+
+---
+
+### `GealIntLiteral`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealIntLiteral(string Raw): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Raw` | — |
+
+---
+
+### `GealFloatLiteral`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealFloatLiteral(string Raw): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Raw` | — |
+
+---
+
+### `GealStringLiteral`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealStringLiteral(string Raw): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Raw` | — |
+
+---
+
+### `GealNameExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealNameExpression(string Name): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+
+---
+
+### `GealRawTokensExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealRawTokensExpression(IReadOnlyList<string> Tokens): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<string> Tokens` | — |
+
+---
+
+### `GealParenExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealParenExpression(GealExpression Inner): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealExpression Inner` | — |
+
+---
+
+### `GealBinaryExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealBinaryExpression(string Op, GealExpression Left, GealExpression Right): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Op` | — |
+| `GealExpression Left` | — |
+| `GealExpression Right` | — |
+
+---
+
+### `GealUnaryExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealUnaryExpression(string Op, GealExpression Operand): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Op` | — |
+| `GealExpression Operand` | — |
+
+---
+
+### `GealMemberExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealMemberExpression(GealExpression Target, string Member): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealExpression Target` | — |
+| `string Member` | — |
+
+---
+
+### `GealIndexExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealIndexExpression(GealExpression Target, GealExpression Index): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealExpression Target` | — |
+| `GealExpression Index` | — |
+
+---
+
+### `GealLocationExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealLocationExpression(GealExpression X, GealExpression Y): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealExpression X` | — |
+| `GealExpression Y` | — |
+
+---
+
+### `GealCallExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealCallExpression(GealExpression Callee, IReadOnlyList<GealExpression> Arguments, GealBlockStatement? TrailingBlock = null): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealExpression Callee` | — |
+| `IReadOnlyList<GealExpression> Arguments` | — |
+| `GealBlockStatement? TrailingBlock = null` | — |
+
+---
+
+### `GealLambdaExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealLambdaExpression(IReadOnlyList<string> Parameters, GealBlockStatement Body): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<string> Parameters` | — |
+| `GealBlockStatement Body` | — |
+
+---
+
+### `GealBlockExpression`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+```csharp
+public sealed record GealBlockExpression(GealBlockStatement Block): GealExpression
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `GealBlockStatement Block` | — |
+
+---
+
+### `GealScript`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+Parsed GEAL script body (from an `on_* = { ... }` block in `.ot`/`.ao`/`.aoc`/`.it`).
+
+```csharp
+public sealed record GealScript(IReadOnlyList<GealStatement> Statements)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<GealStatement> Statements` | — |
+
+---
+
+### `GealAstCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/GealAstCodec.cs`
+
+Lossless AST parser, canonical writer, and validator for Path of Exile's GEAL event scripting language (matching the 3.29.3d client compiler grammar and binary operator precedence table at `0x142fc8558`).
+
+```csharp
+public static partial class GealAstCodec
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int MaxNestingDepth = 128` | Maximum allowed AST/parser nesting depth to prevent stack overflow on hostile inputs. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static IReadOnlyList<GealToken> Tokenize(string source)` | Tokenizes GEAL source code, stripping whitespace and comments. |
+| `public static GealScript Parse(string source)` | Parses a GEAL script body (without outer braces) into a `GealScript` AST. |
+| `public static string Format(GealScript script, int baseIndent = 0)` | Formats a `GealScript` back into canonical GEAL source whose tokens round-trip identically. |
+| `public static IReadOnlyList<AssetDiagnostic> Validate(GealScript script, string? path = null)` | Validates a `GealScript` AST and returns structured diagnostics. |
+
+---
+
+### `ObjEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/ObjFileCodec.cs`
+
+Base record for entries inside a PoE object file (`.ot`, `.otc`, `.ao`, `.aoc`, `.it`, `.itc`).
+
+```csharp
+public abstract record ObjEntry
+```
+
+---
+
+### `ObjSectionEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/ObjFileCodec.cs`
+
+A named brace-delimited section such as `Base { ... }`, `Animated { ... }`, or `GEAL { ... }`.
+
+```csharp
+public sealed record ObjSectionEntry(string Name, IReadOnlyList<ObjEntry> Entries): ObjEntry
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+| `IReadOnlyList<ObjEntry> Entries` | — |
+
+---
+
+### `ObjKeyValueEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/ObjFileCodec.cs`
+
+A `key = value` assignment.
+
+```csharp
+public sealed record ObjKeyValueEntry(string Key, string Value): ObjEntry
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Key` | — |
+| `string Value` | — |
+
+---
+
+### `ObjScriptEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/ObjFileCodec.cs`
+
+An embedded GEAL event script assignment `on_* = { ... }`.
+
+```csharp
+public sealed record ObjScriptEntry(string Key, GealScript Script): ObjEntry
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Key` | — |
+| `GealScript Script` | — |
+
+---
+
+### `ObjWordEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/ObjFileCodec.cs`
+
+A bare keyword/token entry inside a section or root.
+
+```csharp
+public sealed record ObjWordEntry(string Word): ObjEntry
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Word` | — |
+
+---
+
+### `ObjCommentEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/ObjFileCodec.cs`
+
+A preserved line or block comment (`// ...` or `/* ... */`).
+
+```csharp
+public sealed record ObjCommentEntry(string Text): ObjEntry
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Text` | — |
+
+---
+
+### `ObjFileDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/ObjFileCodec.cs`
+
+Structured AST representation of a PoE object definition file (`.ot`/`.ao`/`.aoc`/`.it`).
+
+```csharp
+public sealed record ObjFileDocument(int? Version, bool IsAbstract, IReadOnlyList<string> Extends, IReadOnlyList<ObjEntry> Entries)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int? Version` | — |
+| `bool IsAbstract` | — |
+| `IReadOnlyList<string> Extends` | — |
+| `IReadOnlyList<ObjEntry> Entries` | — |
+
+---
+
+### `ObjFileCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Objects` · **Source:** `LocalExile.Client.AssetPipeline/Objects/ObjFileCodec.cs`
+
+Lossless AST parser, canonical writer, validator, and inheritance resolver for PoE `.ot`, `.otc`, `.ao`, `.aoc`, `.it`, and `.itc` files. Always emits UTF-16LE with BOM (`FF FE`) and CRLF line endings.
+
+```csharp
+public sealed partial class ObjFileCodec: IAssetCodec<ObjFileDocument>
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int MaxNestingDepth = 128` | Maximum allowed section/inheritance nesting depth to prevent stack overflow on hostile inputs. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static ObjFileCodec Instance { get; }` | Shared stateless singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public ObjFileDocument Parse(ReadOnlyMemory<byte> bytes, string path)` | — |
+| `public static ObjFileDocument ParseText(string text)` | Parses decoded text of an object file into an `ObjFileDocument` AST. |
+| `public static string Format(ObjFileDocument model)` | Formats an `ObjFileDocument` to canonical object file text (LF newlines). |
+| `public byte[] Write(ObjFileDocument model)` | — |
+| `public IReadOnlyList<AssetDiagnostic> Validate(ObjFileDocument model, string? path = null)` | — |
+| `public static ObjFileDocument? ResolveInheritance(string virtualPath, Func<string, ObjFileDocument?> loader, out IReadOnlyList<AssetDiagnostic> diagnostics)` | Resolves `extends` inheritance for `virtualPath`, detecting cycles (`OBJ002`) and missing parents (`OBJ003`), and returns a merged effective `ObjFileDocument`. |
+
+---
+
 ## Namespace `LocalExile.Client.AssetPipeline.Skills`
 
 ### `SkillLevelCurveBuilder`
@@ -5059,6 +5954,509 @@ public sealed record SkillStatFilterSpec(string SkillId)
 
 ---
 
+## Namespace `LocalExile.Client.AssetPipeline.Terrain`
+
+### `EnvFileDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/EnvFileCodec.cs`
+
+Structured in-memory representation of a Path of Exile JSON environment (`.env`) file.
+
+```csharp
+public sealed record EnvFileDocument(JsonObject Root)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `JsonObject Root` | — |
+
+---
+
+### `EnvFileCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/EnvFileCodec.cs`
+
+Lossless UTF-16LE BOM + CRLF JSON codec and validator for Path of Exile `.env` environment files.
+
+```csharp
+public sealed class EnvFileCodec: IAssetCodec<EnvFileDocument>
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static EnvFileCodec Instance { get; }` | Shared stateless singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public EnvFileDocument Parse(ReadOnlyMemory<byte> bytes, string path)` | — |
+| `public static EnvFileDocument ParseText(string text)` | Parses decoded `.env` JSON text into an `EnvFileDocument`. |
+| `public static string Format(EnvFileDocument model)` | Formats an `EnvFileDocument` to indented JSON (LF newlines). |
+| `public byte[] Write(EnvFileDocument model)` | — |
+| `public IReadOnlyList<AssetDiagnostic> Validate(EnvFileDocument model, string? path = null)` | — |
+
+---
+
+### `TerrainToken`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+A single space-delimited token in a PoE text terrain file, preserving whether it was quoted.
+
+```csharp
+public readonly record struct TerrainToken(string Value, bool Quoted)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Value` | — |
+| `bool Quoted` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsNumber { get; }` | Returns `true` when this unquoted token parses as an invariant floating-point number. |
+| `public bool IsInt { get; }` | Returns `true` when this unquoted token parses as an invariant 32-bit integer. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public int AsInt()` | Parses this token as an invariant 32-bit integer. |
+| `public string ToWireString()` | Formats this token back to wire syntax. |
+
+---
+
+### `TerrainTextTokenizer`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Shared tokenizer and formatter helpers for PoE line-based text terrain files.
+
+```csharp
+public static class TerrainTextTokenizer
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string[] SplitLines(string text)` | Splits decoded text into LF-normalized lines. |
+| `public static List<TerrainToken> TokenizeLine(string line, bool throwOnUnclosedQuote = true)` | Tokenizes a single line into space-separated quoted/unquoted `TerrainToken` values. |
+| `public static string FormatLine(IReadOnlyList<TerrainToken> tokens)` | Formats a list of tokens back into a single space-separated line. |
+
+---
+
+### `TerrainGraphHeaderEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+A header key/value entry in a `.dgr`/`.tgr` terrain graph (e.g. `Size: 4 4`).
+
+```csharp
+public sealed record TerrainGraphHeaderEntry(string Key, IReadOnlyList<TerrainToken> Values)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Key` | — |
+| `IReadOnlyList<TerrainToken> Values` | — |
+
+---
+
+### `TerrainGraphNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+A node row in a `.dgr`/`.tgr` terrain graph.
+
+```csharp
+public sealed record TerrainGraphNode(int X, int Y, IReadOnlyList<int> EdgeTargets, string Tag, IReadOnlyList<TerrainToken> Rest)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int X` | — |
+| `int Y` | — |
+| `IReadOnlyList<int> EdgeTargets` | — |
+| `string Tag` | — |
+| `IReadOnlyList<TerrainToken> Rest` | — |
+
+---
+
+### `TerrainGraphEdge`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+An edge row in a `.dgr`/`.tgr` terrain graph.
+
+```csharp
+public sealed record TerrainGraphEdge(IReadOnlyList<TerrainToken> Tokens)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<TerrainToken> Tokens` | — |
+
+---
+
+### `TerrainGraphDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Structured representation of a PoE `.dgr` or `.tgr` terrain graph file (preserves data tokens and structure; strips `//` comment and blank lines).
+
+```csharp
+public sealed record TerrainGraphDocument(int? Version, IReadOnlyList<TerrainGraphHeaderEntry> Headers, IReadOnlyList<IReadOnlyList<TerrainToken>> StringLines, IReadOnlyList<IReadOnlyList<TerrainToken>> DefaultLines, IReadOnlyList<TerrainGraphNode> Nodes, IReadOnlyList<TerrainGraphEdge> Edges, IReadOnlyList<IReadOnlyList<TerrainToken>> TrailingLines)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int? Version` | — |
+| `IReadOnlyList<TerrainGraphHeaderEntry> Headers` | — |
+| `IReadOnlyList<IReadOnlyList<TerrainToken>> StringLines` | — |
+| `IReadOnlyList<IReadOnlyList<TerrainToken>> DefaultLines` | — |
+| `IReadOnlyList<TerrainGraphNode> Nodes` | — |
+| `IReadOnlyList<TerrainGraphEdge> Edges` | — |
+| `IReadOnlyList<IReadOnlyList<TerrainToken>> TrailingLines` | — |
+
+---
+
+### `TerrainGraphCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.dgr` and `.tgr` terrain graphs (preserves all data tokens and structure; strips `//` comment and blank lines).
+
+```csharp
+public sealed class TerrainGraphCodec: IAssetCodec<TerrainGraphDocument>
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static TerrainGraphCodec Instance { get; }` | Shared stateless singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public TerrainGraphDocument Parse(ReadOnlyMemory<byte> bytes, string path)` | — |
+| `public static TerrainGraphDocument ParseText(string text)` | Parses decoded `.dgr`/`.tgr` text into a `TerrainGraphDocument`. |
+| `public static string Format(TerrainGraphDocument model)` | Formats a `TerrainGraphDocument` back to canonical `.dgr`/`.tgr` text (LF newlines). |
+| `public byte[] Write(TerrainGraphDocument model)` | — |
+| `public IReadOnlyList<AssetDiagnostic> Validate(TerrainGraphDocument model, string? path = null)` | — |
+
+---
+
+### `RoomSlotCell`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Base record for a single slot cell in an `.arm` room grid row.
+
+```csharp
+public abstract record RoomSlotCell
+```
+
+---
+
+### `RoomKeySlotCell`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+A tile key slot (`k width height ...values...`).
+
+```csharp
+public sealed record RoomKeySlotCell(IReadOnlyList<int> Values): RoomSlotCell
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<int> Values` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int Width { get; }` | — |
+| `public int Height { get; }` | — |
+
+---
+
+### `RoomFillSlotCell`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+A fill tag slot (`f tagIndex`).
+
+```csharp
+public sealed record RoomFillSlotCell(int TagIndex): RoomSlotCell
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int TagIndex` | — |
+
+---
+
+### `RoomSimpleSlotCell`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+A simple single-letter slot (`n`, `s`, or `o`).
+
+```csharp
+public sealed record RoomSimpleSlotCell(string Kind): RoomSlotCell
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Kind` | — |
+
+---
+
+### `RoomSlotRow`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+A single row of slot cells in an `.arm` room file.
+
+```csharp
+public sealed record RoomSlotRow(IReadOnlyList<RoomSlotCell> Cells)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<RoomSlotCell> Cells` | — |
+
+---
+
+### `RoomFileDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Structured representation of a PoE `.arm` room layout file (preserves data tokens and structure; strips `//` comment and blank lines).
+
+```csharp
+public sealed record RoomFileDocument(int? Version, IReadOnlyList<string> Dictionary, IReadOnlyList<IReadOnlyList<TerrainToken>> PreGridLines, RoomSlotCell? RoomKey, IReadOnlyList<RoomSlotRow> GridRows, IReadOnlyList<IReadOnlyList<TerrainToken>> PostGridLines, IReadOnlyList<IReadOnlyList<TerrainToken>>? PostKeyPreGridLines = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int? Version` | — |
+| `IReadOnlyList<string> Dictionary` | — |
+| `IReadOnlyList<IReadOnlyList<TerrainToken>> PreGridLines` | — |
+| `RoomSlotCell? RoomKey` | — |
+| `IReadOnlyList<RoomSlotRow> GridRows` | — |
+| `IReadOnlyList<IReadOnlyList<TerrainToken>> PostGridLines` | — |
+| `IReadOnlyList<IReadOnlyList<TerrainToken>>? PostKeyPreGridLines = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public int ExpectedWidth { get; }` | Expected room grid width derived from `RoomKey`. |
+| `public int ExpectedHeight { get; }` | Expected room grid height derived from `RoomKey`. |
+
+---
+
+### `RoomFileCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.arm` room files (preserves all data tokens and structure; strips `//` comment and blank lines).
+
+```csharp
+public sealed class RoomFileCodec: IAssetCodec<RoomFileDocument>
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static RoomFileCodec Instance { get; }` | Shared stateless singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public RoomFileDocument Parse(ReadOnlyMemory<byte> bytes, string path)` | — |
+| `public static RoomFileDocument ParseText(string text)` | Parses decoded `.arm` text into a `RoomFileDocument`. |
+| `public static string Format(RoomFileDocument model)` | Formats a `RoomFileDocument` back to canonical `.arm` text (LF newlines). |
+| `public byte[] Write(RoomFileDocument model)` | — |
+| `public IReadOnlyList<AssetDiagnostic> Validate(RoomFileDocument model, string? path = null)` | — |
+
+---
+
+### `TsiEntry`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+A single key-value entry in a PoE `.tsi` terrain settings file.
+
+```csharp
+public sealed record TsiEntry(string Key, IReadOnlyList<TerrainToken> Values)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Key` | — |
+| `IReadOnlyList<TerrainToken> Values` | — |
+
+---
+
+### `TsiFileDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Structured representation of a PoE `.tsi` file (preserves data tokens and structure; strips `//` comment and blank lines).
+
+```csharp
+public sealed record TsiFileDocument(int? Version, IReadOnlyList<TsiEntry> Entries)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int? Version` | — |
+| `IReadOnlyList<TsiEntry> Entries` | — |
+
+---
+
+### `TsiFileCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.tsi` files (preserves all data tokens and structure; strips `//` comment and blank lines).
+
+```csharp
+public sealed class TsiFileCodec: IAssetCodec<TsiFileDocument>
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static TsiFileCodec Instance { get; }` | Shared stateless singleton instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public TsiFileDocument Parse(ReadOnlyMemory<byte> bytes, string path)` | — |
+| `public static TsiFileDocument ParseText(string text)` | Parses decoded `.tsi` text into a `TsiFileDocument`. |
+| `public static string Format(TsiFileDocument model)` | Formats a `TsiFileDocument` back to canonical `.tsi` text (LF newlines). |
+| `public byte[] Write(TsiFileDocument model)` | — |
+| `public IReadOnlyList<AssetDiagnostic> Validate(TsiFileDocument model, string? path = null)` | — |
+
+---
+
+### `TerrainLine`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+A single line in a general PoE text terrain file (blank line, comment, or tokenized row).
+
+```csharp
+public sealed record TerrainLine(IReadOnlyList<TerrainToken> Tokens, string? Comment = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<TerrainToken> Tokens` | — |
+| `string? Comment = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsBlank { get; }` | — |
+
+---
+
+### `TerrainLineDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Lossless structured representation for PoE line-based terrain text formats (`.rs`, `.tst`, `.gft`, `.et`, `.gt`, `.ddt`, `.cht`, `.ecf`, `.dct`, `.clt`, `.tmo`, `.tgt`).
+
+```csharp
+public sealed record TerrainLineDocument(string VirtualPath, int? Version, IReadOnlyList<TerrainLine> Lines, IReadOnlyList<string>? LeadingComments = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string VirtualPath` | — |
+| `int? Version` | — |
+| `IReadOnlyList<TerrainLine> Lines` | — |
+| `IReadOnlyList<string>? LeadingComments = null` | — |
+
+---
+
+### `TerrainLineCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
+
+Lossless parser, writer, and validator for PoE line-based text terrain files (`.rs`, `.tst`, `.gft`, `.et`, `.gt`, `.ddt`, `.cht`, `.ecf`, `.dct`, `.clt`, `.tmo`, `.tgt`). Automatically emits UTF-16LE no-BOM + CRLF for `.tgt` and UTF-16LE BOM + CRLF for all others.
+
+```csharp
+public sealed class TerrainLineCodec: IAssetCodec<TerrainLineDocument>
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static TerrainLineCodec Instance { get; }` | Shared stateless singleton instance. |
+| `public static readonly IReadOnlySet<string> SupportedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Extensions handled by `TerrainLineCodec`. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public TerrainLineDocument Parse(ReadOnlyMemory<byte> bytes, string path)` | — |
+| `public static TerrainLineDocument ParseText(string text, string path)` | Parses decoded text into a lossless `TerrainLineDocument`. |
+| `public static string Format(TerrainLineDocument model)` | Formats a `TerrainLineDocument` back to canonical text (LF newlines). |
+| `public byte[] Write(TerrainLineDocument model)` | — |
+| `public IReadOnlyList<AssetDiagnostic> Validate(TerrainLineDocument model, string? path = null)` | — |
+
+---
+
 ## Namespace `LocalExile.Client.AssetPipeline.Text`
 
 ### `SpriteSheetEntry`
@@ -5403,6 +6801,206 @@ public static class UiFontSettingsPatcher
 ---
 
 ## Namespace `LocalExile.Client.AssetPipeline.UI`
+
+### `UiNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+Base record for AST nodes inside a Path of Exile `.ui` layout file.
+
+```csharp
+public abstract record UiNode
+```
+
+---
+
+### `UiSectionNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+A section header such as `<DEFINITIONS>` or `<LAYOUT>`.
+
+```csharp
+public sealed record UiSectionNode(string Name): UiNode
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+
+---
+
+### `UiIncludeNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+An `include "path"` directive.
+
+```csharp
+public sealed record UiIncludeNode(string Path, bool HasSemicolon = false): UiNode
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Path` | — |
+| `bool HasSemicolon = false` | — |
+
+---
+
+### `UiConstNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+A `const $Name = value;` declaration.
+
+```csharp
+public sealed record UiConstNode(string Name, string Value): UiNode
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Name` | — |
+| `string Value` | — |
+
+---
+
+### `UiBlockNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+A `begin Type [based on Base] ... end` or `template Name [based on Base] ... end` block.
+
+```csharp
+public sealed record UiBlockNode(string Keyword, string TypeName, string? BasedOn, IReadOnlyList<UiNode> Items, bool HasBasedOnKeyword = true): UiNode
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Keyword` | — |
+| `string TypeName` | — |
+| `string? BasedOn` | — |
+| `IReadOnlyList<UiNode> Items` | — |
+| `bool HasBasedOnKeyword = true` | — |
+
+---
+
+### `UiPropertyNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+A `key = value;` property assignment.
+
+```csharp
+public sealed record UiPropertyNode(string Key, string Value): UiNode
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Key` | — |
+| `string Value` | — |
+
+---
+
+### `UiStatementNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+Any other semicolon-terminated statement.
+
+```csharp
+public sealed record UiStatementNode(string Statement): UiNode
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Statement` | — |
+
+---
+
+### `UiCommentNode`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+A preserved line or block comment (`// ...` or `/* ... */`).
+
+```csharp
+public sealed record UiCommentNode(string Text): UiNode
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Text` | — |
+
+---
+
+### `UiLayoutDocument`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+Structured AST representation of a Path of Exile `.ui` layout document.
+
+```csharp
+public sealed record UiLayoutDocument(IReadOnlyList<UiNode> Items)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `IReadOnlyList<UiNode> Items` | — |
+
+---
+
+### `UiLayoutCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.UI` · **Source:** `LocalExile.Client.AssetPipeline/UI/UiLayoutCodec.cs`
+
+Lossless AST parser, canonical writer, and validator for Path of Exile 3.29 `.ui` layout files, aligned with `UiLayoutLinter`'s registered control types and scanner property table. Always emits UTF-16LE with BOM (`FF FE`) and CRLF line endings.
+
+```csharp
+public sealed partial class UiLayoutCodec: IAssetCodec<UiLayoutDocument>
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int MaxNestingDepth = 128` | Maximum allowed block nesting depth to prevent stack overflow on hostile inputs. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static UiLayoutCodec Instance { get; }` | Shared stateless singleton instance. |
+| `public static readonly IReadOnlySet<string> KnownControlTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)` | Verified 47 built-in control types registered in the 3.29.3d client (both qualified and short names), matching `LocalExile.Client.Waypoint.UiLayoutLinter.KnownControlTypes`. |
+| `public static readonly IReadOnlySet<string> KnownProperties = new HashSet<string>(StringComparer.Ordinal)` | Case-sensitive property keywords recognized by the 3.29.3d `.ui` parser, matching `LocalExile.Client.Waypoint.UiLayoutLinter.KnownProperties`. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public UiLayoutDocument Parse(ReadOnlyMemory<byte> bytes, string path)` | — |
+| `public static UiLayoutDocument ParseText(string text)` | Parses decoded `.ui` layout text into a `UiLayoutDocument` AST. |
+| `public static string Format(UiLayoutDocument model)` | Formats a `UiLayoutDocument` to canonical `.ui` text (LF newlines). |
+| `public byte[] Write(UiLayoutDocument model)` | — |
+| `public IReadOnlyList<AssetDiagnostic> Validate(UiLayoutDocument model, string? path = null)` | — |
+| `public static IReadOnlyList<AssetDiagnostic> Validate(UiLayoutDocument model, string? path, IEnumerable<string>? customControls)` | Validates a `UiLayoutDocument` against PoE 3.29.3d control types, scanner property keywords, duplicate sibling IDs, color functions, and `$const` references. |
+
+---
 
 ### `UiSpritePatchEntry`
 
