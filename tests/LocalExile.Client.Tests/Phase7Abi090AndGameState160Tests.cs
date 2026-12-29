@@ -34,8 +34,8 @@ public sealed class Phase7Abi090AndGameState160Tests
     [Fact]
     public unsafe void Abi090StructsAndTableMatchNativeHeaderLayoutByteForByte()
     {
-        Assert.Equal(0x00000B00u, NativeShimConstants.AbiVersion);
-        Assert.Equal(1928, sizeof(NmAbiTable));
+        Assert.Equal(0x00000C00u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1936, sizeof(NmAbiTable));
 
         // Verify zero-hidden-padding sizes of every ABI 0.9.0 Stage 1 & Stage 2 struct
         Assert.Equal(24, sizeof(NmInventoryInfo));

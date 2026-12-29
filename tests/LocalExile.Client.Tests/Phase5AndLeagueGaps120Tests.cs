@@ -167,8 +167,8 @@ public sealed class Phase5AndLeagueGaps120Tests
     {
         Assert.Equal("1.9.0", SdkVersion.Current);
         Assert.Equal(new Version(1, 9, 0), SdkVersion.Parsed);
-        Assert.Equal(0x00000B00u, NativeShimConstants.AbiVersion);
-        Assert.Equal(1928, sizeof(NmAbiTable));
+        Assert.Equal(0x00000C00u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1936, sizeof(NmAbiTable));
 
         Assert.Equal(1120, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.StackSetU32WireEnabled)));
         Assert.Equal(1128, (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.StackSetFormatMillionsEnabled)));

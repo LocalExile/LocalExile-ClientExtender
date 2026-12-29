@@ -1383,6 +1383,8 @@ public sealed class ClientHostRuntime : IDisposable
         }
     }
 
+    internal event Action<uint, uint, string>? ShaderDiagnosticReceived;
+
     private void HandleShaderDiagnostic(uint categoryHash, uint level, string message)
     {
         if (Volatile.Read(ref _disposed) || string.IsNullOrWhiteSpace(message))
@@ -1392,6 +1394,15 @@ public sealed class ClientHostRuntime : IDisposable
 
         string hostLevel = level >= 2u ? "ERROR" : "WARN";
         Log(hostLevel, $"shader:0x{categoryHash:X8}", message);
+
+        try
+        {
+            ShaderDiagnosticReceived?.Invoke(categoryHash, level, message);
+        }
+        catch
+        {
+            // Diagnostic subscribers (e.g. SSE stream) must never break the native callback path.
+        }
 
         foreach (LoadedClientMod mod in Loader.LoadedMods)
         {

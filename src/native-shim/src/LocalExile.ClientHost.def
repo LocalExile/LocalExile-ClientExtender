@@ -298,3 +298,4 @@ EXPORTS
     nm_world_preload_effect
     nm_set_shader_diag_callback
     nm_world_get_bone_world_position
+    nm_files_hot_reload_all

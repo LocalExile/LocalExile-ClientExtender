@@ -162,6 +162,16 @@ public interface INativeBridge : IDisposable
     /// <summary>Notifies the engine's asset invalidator (<c>0x141010560</c>) that a virtual path changed.</summary>
     void InvalidateCachedAsset(string virtualPath);
 
+    /// <summary>Notifies the engine's asset invalidator (<c>0x141010560</c>) that a virtual path changed and returns the native <see cref="NmStatus"/>.</summary>
+    NmStatus InvalidateCachedAssetWithStatus(string virtualPath)
+    {
+        InvalidateCachedAsset(virtualPath);
+        return NmStatus.Ok;
+    }
+
+    /// <summary>Invokes the engine's full asset hot-reload routine (<c>files.hot_reload_all</c>, <c>0x1011270</c>; ABI 0.12.0).</summary>
+    NmStatus HotReloadAllAssets() => NmStatus.ErrNotSupportedOnPlatform;
+
     /// <summary>Registers a host ruleset receiver for S→C <c>0x2c9</c> updates.</summary>
     IDisposable RegisterRulesetReceiver(byte rulesetId, Action<ReadOnlyMemory<byte>> onPayload);
 
@@ -2342,20 +2352,44 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     }
 
     /// <inheritdoc/>
-    public void InvalidateCachedAsset(string virtualPath)
+    public void InvalidateCachedAsset(string virtualPath) => _ = InvalidateCachedAssetWithStatus(virtualPath);
+
+    /// <inheritdoc/>
+    public NmStatus InvalidateCachedAssetWithStatus(string virtualPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(virtualPath);
+        if (Volatile.Read(ref _disposed))
+        {
+            return NmStatus.ErrNotInitialized;
+        }
+
         if (_table->FilesInvalidate is null)
         {
-            return;
+            return NmStatus.ErrNotSupportedOnPlatform;
         }
 
         string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
         byte[] utf8 = ToNullTerminatedUtf8(normalized);
         fixed (byte* pPath = utf8)
         {
-            _table->FilesInvalidate(pPath);
+            return _table->FilesInvalidate(pPath);
         }
+    }
+
+    /// <inheritdoc/>
+    public NmStatus HotReloadAllAssets()
+    {
+        if (Volatile.Read(ref _disposed))
+        {
+            return NmStatus.ErrNotInitialized;
+        }
+
+        if (_table->FilesHotReloadAll is null)
+        {
+            return NmStatus.ErrNotSupportedOnPlatform;
+        }
+
+        return _table->FilesHotReloadAll();
     }
 
     /// <inheritdoc/>

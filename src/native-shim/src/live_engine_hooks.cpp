@@ -2463,8 +2463,126 @@ nm_status_t LiveEngineHooks::files_oodle_decompress(
 #endif
 }
 
+namespace {
+thread_local bool g_in_pass_a_frame_tick = false;
+
+bool ends_with_sv(std::string_view s, std::string_view suffix) noexcept {
+    return s.size() >= suffix.size() &&
+           s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool starts_with_sv(std::string_view s, std::string_view prefix) noexcept {
+    return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
+}
+bool is_ascii_ws(unsigned char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
+} // namespace
+
+void LiveEngineHooks::set_in_pass_a_frame_tick(bool active) noexcept {
+    g_in_pass_a_frame_tick = active;
+}
+
+bool LiveEngineHooks::in_pass_a_frame_tick() noexcept {
+    return g_in_pass_a_frame_tick;
+}
+
+bool LiveEngineHooks::path_triggers_hot_reload_all(std::string_view normalized_path) noexcept {
+    // Disassembly of files.hot_reload_invalidate_ext (0x1010560) calls files.hot_reload_all (0x1011270) at:
+    //   0x141010e92 (.ffx), 0x141010ef2 (.inc), and 0x141010f6e (Shaders/Include/*.hlsl).
+    // Fail closed by checking BOTH the trimmed/lowercased/slash-folded non-collapsed path (matching raw
+    // prefix/suffix checks in 0x1010560) AND the '..'-collapsed canonical path so direct nm_files_invalidate
+    // callers cannot bypass the pass_a deadlock guard with '..' segments.
+    try {
+        size_t start = 0;
+        size_t end = normalized_path.size();
+        while (start < end && is_ascii_ws(static_cast<unsigned char>(normalized_path[start]))) {
+            ++start;
+        }
+        while (end > start && is_ascii_ws(static_cast<unsigned char>(normalized_path[end - 1]))) {
+            --end;
+        }
+
+        std::string folded;
+        folded.reserve(end - start);
+        std::vector<std::string> segments;
+        size_t pos = start;
+        while (pos < end) {
+            while (pos < end && (normalized_path[pos] == '/' || normalized_path[pos] == '\\')) {
+                ++pos;
+            }
+            if (pos >= end) break;
+            size_t seg_end = pos;
+            while (seg_end < end && normalized_path[seg_end] != '/' && normalized_path[seg_end] != '\\') {
+                ++seg_end;
+            }
+
+            std::string seg;
+            seg.reserve(seg_end - pos);
+            for (size_t i = pos; i < seg_end; ++i) {
+                unsigned char ch = static_cast<unsigned char>(normalized_path[i]);
+                if (ch >= 'A' && ch <= 'Z') {
+                    ch = static_cast<unsigned char>(ch + ('a' - 'A'));
+                }
+                seg.push_back(static_cast<char>(ch));
+            }
+
+            if (!folded.empty()) folded.push_back('/');
+            folded.append(seg);
+
+            if (seg == ".") {
+                // Skip no-op current-directory segment.
+            } else if (seg == "..") {
+                if (!segments.empty()) {
+                    segments.pop_back();
+                }
+            } else if (!seg.empty()) {
+                segments.push_back(std::move(seg));
+            }
+            pos = seg_end;
+        }
+
+        auto matches_trigger = [](std::string_view p) noexcept -> bool {
+            if (ends_with_sv(p, ".ffx") || ends_with_sv(p, ".inc")) {
+                return true;
+            }
+            if (ends_with_sv(p, ".hlsl") && starts_with_sv(p, "shaders/include/")) {
+                return true;
+            }
+            return false;
+        };
+
+        if (matches_trigger(folded)) {
+            return true;
+        }
+        if (segments.empty()) {
+            return false;
+        }
+
+        std::string canonical;
+        canonical.reserve(folded.size());
+        for (size_t i = 0; i < segments.size(); ++i) {
+            if (i > 0) canonical.push_back('/');
+            canonical.append(segments[i]);
+        }
+
+        return matches_trigger(canonical);
+    } catch (...) {
+        // Fail closed under OOM so pass_a cannot enter a JobSystem self-deadlock.
+        return true;
+    }
+}
+
 nm_status_t LiveEngineHooks::files_invalidate(const char* virtual_path_utf8) {
     if (!virtual_path_utf8 || virtual_path_utf8[0] == '\0') return NM_ERR_INVALID_ARG;
+    const std::string norm = OverlayAndChannels::normalize_virtual_path(virtual_path_utf8);
+    if (in_pass_a_frame_tick() && path_triggers_hot_reload_all(norm)) {
+        logger_logf("WARN",
+                    "[FILES] Refusing files_invalidate('%s') inside pass_a frame job: "
+                    "0x1010560 dispatches to files.hot_reload_all (0x1011270), which spins on JobSystem::in_flight_jobs == 0",
+                    norm.c_str());
+        return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    }
 #if defined(_WIN32)
     if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     const EmbeddedSymbol* sym_mgr = find_symbol(build_id_, "files.hot_reload_singleton");
@@ -2473,7 +2591,6 @@ nm_status_t LiveEngineHooks::files_invalidate(const char* virtual_path_utf8) {
         return NM_ERR_SYMBOL_NOT_FOUND;
     }
 
-    const std::string norm = OverlayAndChannels::normalize_virtual_path(virtual_path_utf8);
     struct InvCtx {
         uint64_t     mgr_addr;
         uint64_t     inv_addr;
@@ -2499,6 +2616,47 @@ nm_status_t LiveEngineHooks::files_invalidate(const char* virtual_path_utf8) {
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
     if (st != NM_OK) return st;
+    return (rc == 0) ? NM_OK : NM_ERR_GAME_EXCEPTION;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
+nm_status_t LiveEngineHooks::files_hot_reload_all() {
+    if (in_pass_a_frame_tick()) {
+        logger_logf("WARN",
+                    "[FILES] Refusing files_hot_reload_all (0x1011270) inside pass_a frame job: "
+                    "0x1011270 spins on JobSystem::in_flight_jobs (+0x5f8) == 0, which self-deadlocks inside a JobSystem job");
+        return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    }
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const EmbeddedSymbol* sym_all = find_symbol(build_id_, "files.hot_reload_all");
+    if (!sym_all || sym_all->rva == 0) {
+        return NM_ERR_SYMBOL_NOT_FOUND;
+    }
+
+    struct ReloadAllCtx {
+        uint64_t    all_addr;
+        const char* all_bytes;
+    } ctx{image_base_ + sym_all->rva, sym_all->expected_bytes_hex};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<ReloadAllCtx*>(raw);
+        if (c->all_bytes && verify_memory_bytes(c->all_addr, c->all_bytes) != NM_OK) {
+            return -2;
+        }
+        // Disassembly of 0x141011270 confirms 0 arguments (callers at 0x141010e92/ef2/f6e do not pass rcx).
+        using ReloadAllFn = void(NM_CALL*)();
+        reinterpret_cast<ReloadAllFn>(static_cast<uintptr_t>(c->all_addr))();
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc == -2) return NM_ERR_BYTE_MISMATCH;
     return (rc == 0) ? NM_OK : NM_ERR_GAME_EXCEPTION;
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;

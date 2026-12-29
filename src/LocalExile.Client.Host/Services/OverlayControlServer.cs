@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -23,8 +24,13 @@ public sealed class OverlayControlServer : IDisposable
 {
     private const int MaxHeaderBytes = 16 * 1024;
     private const int MaxBodyBytes = 1024 * 1024;
+    private const int MaxMemoryFileBodyBytes = 12 * 1024 * 1024;
     private const int MaxConcurrentConnections = 8;
+    private const int MaxSseConnections = 4;
+    private const int MaxHotReloadPaths = 256;
     private const int IoTimeoutMs = 5000;
+    private static readonly TimeSpan DefaultSseKeepaliveInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan DefaultSseWriteTimeout = TimeSpan.FromSeconds(10);
     private const int MinExplicitTokenLength = 32;
     private const int ChatLogCapacity = 500;
     private const int ChatLineMaxChars = 4096;
@@ -38,6 +44,7 @@ public sealed class OverlayControlServer : IDisposable
     private readonly Action<string, string, string> _log;
     private readonly TcpListener _listener;
     private readonly SemaphoreSlim _connGate = new(MaxConcurrentConnections, MaxConcurrentConnections);
+    private readonly SemaphoreSlim _sseGate = new(MaxSseConnections, MaxSseConnections);
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _acceptTask;
     private readonly byte[] _tokenUtf8;
@@ -46,8 +53,26 @@ public sealed class OverlayControlServer : IDisposable
     private readonly IDisposable _chatSubscription = NoopDisposable.Instance;
     private readonly Queue<ChatLogEntry> _chatLog = new();
     private readonly ControlEventRecorder _events;
+    private readonly OverlayEventStream _eventStream = new();
+    private TimeSpan _sseKeepaliveInterval = DefaultSseKeepaliveInterval;
+    private TimeSpan _sseWriteTimeout = DefaultSseWriteTimeout;
 
     internal ControlEventRecorder EventRecorder => _events;
+
+    /// <summary>Bounded SSE event stream hub exposed on <c>GET /events/stream</c>.</summary>
+    public OverlayEventStream EventStream => _eventStream;
+
+    internal TimeSpan SseKeepaliveInterval
+    {
+        get => _sseKeepaliveInterval;
+        set => _sseKeepaliveInterval = value > TimeSpan.Zero ? value : DefaultSseKeepaliveInterval;
+    }
+
+    internal TimeSpan SseWriteTimeout
+    {
+        get => _sseWriteTimeout;
+        set => _sseWriteTimeout = value > TimeSpan.Zero ? value : DefaultSseWriteTimeout;
+    }
     private long _chatSeq;
     private int _activeWorkers;
     private int _disposed;
@@ -120,6 +145,7 @@ public sealed class OverlayControlServer : IDisposable
         _acceptTask = Task.Run(AcceptLoopAsync);
 
         // Last, so nothing after it can throw and strand the subscription; losing /chat must not stop the server.
+        _runtime.ShaderDiagnosticReceived += OnShaderDiagnostic;
         try
         {
             _chatSubscription = _runtime.Bridge.RegisterChatInterceptor(OnIncomingChat);
@@ -128,6 +154,16 @@ public sealed class OverlayControlServer : IDisposable
         {
             _log("WARN", "ctl", $"Could not register the chat interceptor; GET /chat stays empty: {ex.Message}");
         }
+    }
+
+    private void OnShaderDiagnostic(uint categoryHash, uint level, string message)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        _eventStream.PublishShaderDiagnostic(categoryHash, level, message, _runtime.FrameCount);
     }
 
     /// <summary>Starts the control server on <c>127.0.0.1:&lt;port&gt;</c> (use <c>port = 0</c> for ephemeral test ports).</summary>
@@ -166,14 +202,25 @@ public sealed class OverlayControlServer : IDisposable
                 Interlocked.Increment(ref _activeWorkers);
                 _ = Task.Run(async () =>
                 {
+                    bool connGateHeld = true;
                     try
                     {
-                        await HandleClientAsync(accepted).ConfigureAwait(false);
+                        await HandleClientAsync(accepted, () =>
+                        {
+                            if (connGateHeld)
+                            {
+                                connGateHeld = false;
+                                try { _connGate.Release(); } catch (ObjectDisposedException) { }
+                            }
+                        }).ConfigureAwait(false);
                     }
                     finally
                     {
                         Interlocked.Decrement(ref _activeWorkers);
-                        try { _connGate.Release(); } catch (ObjectDisposedException) { }
+                        if (connGateHeld)
+                        {
+                            try { _connGate.Release(); } catch (ObjectDisposedException) { }
+                        }
                     }
                 });
             }
@@ -198,7 +245,7 @@ public sealed class OverlayControlServer : IDisposable
         }
     }
 
-    private async Task HandleClientAsync(TcpClient client)
+    private async Task HandleClientAsync(TcpClient client, Action releaseConnGate)
     {
         using (client)
         {
@@ -244,14 +291,55 @@ public sealed class OverlayControlServer : IDisposable
                     return;
                 }
 
-                if (string.Equals(head.Method, "POST", StringComparison.OrdinalIgnoreCase) &&
+                string routePath = StripQuery(head.Path, out string routeQuery);
+                if (string.Equals(head.Method, "GET", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(routePath, "/events/stream", StringComparison.Ordinal))
+                {
+                    if (!_sseGate.Wait(0))
+                    {
+                        await WriteJsonAsync(stream, 503, "Service Unavailable", """{"error":"sse_limit_reached"}""", ioCts.Token).ConfigureAwait(false);
+                        return;
+                    }
+
+                    // Move this long-lived SSE connection off the regular HTTP worker gate.
+                    releaseConnGate();
+                    try
+                    {
+                        await HandleEventsStreamAsync(client, stream, routeQuery, head.Headers).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        try { _sseGate.Release(); } catch (ObjectDisposedException) { }
+                    }
+
+                    return;
+                }
+
+                bool hasNonZeroContentLength = head.Headers.TryGetValue("content-length", out string? rawCl) &&
+                    int.TryParse(rawCl, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedCl) &&
+                    parsedCl > 0;
+                if ((string.Equals(head.Method, "POST", StringComparison.OrdinalIgnoreCase) ||
+                     (string.Equals(head.Method, "DELETE", StringComparison.OrdinalIgnoreCase) && hasNonZeroContentLength)) &&
                     (!head.Headers.TryGetValue("content-type", out string? ct) || !IsJsonContentType(ct)))
                 {
                     await WriteJsonAsync(stream, 415, "Unsupported Media Type", """{"error":"json_required"}""", ioCts.Token).ConfigureAwait(false);
                     return;
                 }
 
-                string? bodyText = await ReadBodyAsync(stream, head, ioCts.Token).ConfigureAwait(false);
+                bool isMemoryFilePost = string.Equals(head.Method, "POST", StringComparison.OrdinalIgnoreCase) &&
+                                        string.Equals(routePath, "/overlay/memory-file", StringComparison.Ordinal);
+                int maxBodyBytes = isMemoryFilePost ? MaxMemoryFileBodyBytes : MaxBodyBytes;
+
+                (string? bodyText, bool bodyTooLarge) = await ReadBodyAsync(stream, head, maxBodyBytes, ioCts.Token).ConfigureAwait(false);
+                if (bodyTooLarge)
+                {
+                    string tooLargeJson = isMemoryFilePost
+                        ? """{"ok":false,"error":"file_too_large"}"""
+                        : """{"error":"body_too_large"}""";
+                    await WriteJsonAsync(stream, 413, "Payload Too Large", tooLargeJson, ioCts.Token).ConfigureAwait(false);
+                    return;
+                }
+
                 if (bodyText is null)
                 {
                     await WriteJsonAsync(stream, 400, "Bad Request", """{"error":"malformed_body"}""", ioCts.Token).ConfigureAwait(false);
@@ -378,12 +466,23 @@ public sealed class OverlayControlServer : IDisposable
             return path switch
             {
                 "/overlay" => await HandleOverlayPostAsync(req.Body, ct).ConfigureAwait(false),
+                "/overlay/memory-file" => await HandleMemoryFilePostAsync(req.Body, ct).ConfigureAwait(false),
+                "/overlay/hot-reload" => await HandleHotReloadPostAsync(req.Body, ct).ConfigureAwait(false),
                 "/cmd" => await HandleCmdPostAsync(req.Body, ct).ConfigureAwait(false),
                 "/input" => HandleInputPost(req.Body),
                 "/window" => HandleWindowPost(req.Body),
                 "/screenshot" => await HandleScreenshotPostAsync(req.Body, ct).ConfigureAwait(false),
                 "/wait" => await HandleWaitPostAsync(req.Body, ct).ConfigureAwait(false),
                 "/events" => HandleEventsPost(req.Body),
+                _ => (404, "Not Found", """{"error":"not_found"}"""),
+            };
+        }
+
+        if (string.Equals(req.Method, "DELETE", StringComparison.OrdinalIgnoreCase))
+        {
+            return path switch
+            {
+                "/overlay/memory-file" => await HandleMemoryFileDeleteAsync(query, req.Body, ct).ConfigureAwait(false),
                 _ => (404, "Not Found", """{"error":"not_found"}"""),
             };
         }
@@ -1375,6 +1474,479 @@ public sealed class OverlayControlServer : IDisposable
         }));
     }
 
+    private static string StripQuery(string rawPath, out string query)
+    {
+        int q = rawPath.IndexOf('?');
+        if (q < 0)
+        {
+            query = string.Empty;
+            return rawPath;
+        }
+
+        query = rawPath[(q + 1)..];
+        return rawPath[..q];
+    }
+
+    private async Task HandleEventsStreamAsync(
+        TcpClient client,
+        NetworkStream stream,
+        string query,
+        Dictionary<string, string> headers)
+    {
+        client.ReceiveTimeout = 0;
+        client.SendTimeout = 10000;
+
+        HashSet<string>? topics = null;
+        string? rawTopics = GetQueryString(query, "topics");
+        if (!string.IsNullOrWhiteSpace(rawTopics))
+        {
+            topics = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string part in rawTopics.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string trimmed = part.Trim();
+                if (trimmed.Length > 0 && trimmed != "*")
+                {
+                    topics.Add(trimmed);
+                }
+            }
+
+            if (topics.Count == 0)
+            {
+                topics = null;
+            }
+        }
+
+        long afterSeq = ParseLongQuery(query, "after", 0);
+        if (afterSeq <= 0 &&
+            headers.TryGetValue("last-event-id", out string? lastIdRaw) &&
+            long.TryParse(lastIdRaw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedLastId) &&
+            parsedLastId > 0)
+        {
+            afterSeq = parsedLastId;
+        }
+
+        using OverlayEventStream.Subscription sub = _eventStream.Subscribe(topics, afterSeq);
+        using var disconnectCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        CancellationToken sseToken = disconnectCts.Token;
+
+        byte[] headerBytes = Encoding.ASCII.GetBytes(
+            "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/event-stream; charset=utf-8\r\n" +
+            "Cache-Control: no-cache, no-store\r\n" +
+            "Connection: keep-alive\r\n" +
+            "X-Accel-Buffering: no\r\n" +
+            "\r\n" +
+            ": connected\n\n");
+
+        async Task WriteSseChunkAsync(ReadOnlyMemory<byte> chunk)
+        {
+            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(sseToken);
+            writeCts.CancelAfter(_sseWriteTimeout);
+            await stream.WriteAsync(chunk, writeCts.Token).ConfigureAwait(false);
+            await stream.FlushAsync(writeCts.Token).ConfigureAwait(false);
+        }
+
+        Task? disconnectProbe = null;
+        byte[] pingBytes = Encoding.ASCII.GetBytes(": ping\n\n");
+        try
+        {
+            await WriteSseChunkAsync(headerBytes).ConfigureAwait(false);
+
+            // Background read probe detects peer disconnect promptly without waiting for the 15s keepalive.
+            disconnectProbe = Task.Run(async () =>
+            {
+                byte[] probe = new byte[1];
+                try
+                {
+                    while (!sseToken.IsCancellationRequested)
+                    {
+                        int n = await stream.ReadAsync(probe, sseToken).ConfigureAwait(false);
+                        if (n <= 0)
+                        {
+                            break;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    try { disconnectCts.Cancel(); } catch (ObjectDisposedException) { }
+                }
+            });
+
+            while (!sseToken.IsCancellationRequested)
+            {
+                bool hasData;
+                using (var keepaliveCts = CancellationTokenSource.CreateLinkedTokenSource(sseToken))
+                {
+                    keepaliveCts.CancelAfter(_sseKeepaliveInterval);
+                    try
+                    {
+                        hasData = await sub.Reader.WaitToReadAsync(keepaliveCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!sseToken.IsCancellationRequested)
+                    {
+                        await WriteSseChunkAsync(pingBytes).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
+                if (!hasData)
+                {
+                    break;
+                }
+
+                while (sub.Reader.TryRead(out OverlayStreamEvent? ev))
+                {
+                    byte[] frameBytes = Encoding.UTF8.GetBytes(OverlayEventStream.FormatSseFrame(ev));
+                    await WriteSseChunkAsync(frameBytes).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (IOException)
+        {
+        }
+        catch (SocketException)
+        {
+        }
+        finally
+        {
+            try { disconnectCts.Cancel(); } catch (ObjectDisposedException) { }
+            try { client.Client.Shutdown(SocketShutdown.Both); } catch { }
+            if (disconnectProbe is not null)
+            {
+                try { await disconnectProbe.WaitAsync(TimeSpan.FromMilliseconds(200)).ConfigureAwait(false); } catch { }
+            }
+        }
+    }
+
+    private async Task<(int, string, string)> HandleMemoryFilePostAsync(string body, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        string? rawPath;
+        bool invalidate;
+        bool clear;
+        bool hasContentBase64;
+        string b64 = string.Empty;
+        try
+        {
+            using JsonDocument doc = ParseJsonBody(body);
+            JsonElement r = doc.RootElement;
+
+            rawPath = r.TryGetProperty("virtualPath", out JsonElement pe) && pe.ValueKind == JsonValueKind.String
+                ? pe.GetString()
+                : null;
+            invalidate = !r.TryGetProperty("invalidate", out JsonElement ie) || ie.ValueKind != JsonValueKind.False;
+            clear = r.TryGetProperty("clear", out JsonElement ce) && ce.ValueKind == JsonValueKind.True;
+            hasContentBase64 = r.TryGetProperty("contentBase64", out JsonElement be) && be.ValueKind == JsonValueKind.String;
+            if (hasContentBase64)
+            {
+                b64 = be.GetString() ?? string.Empty;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or EncoderFallbackException)
+        {
+            return (400, "Bad Request", """{"ok":false,"error":"malformed_body"}""");
+        }
+
+        if (!FileOverlayService.TryValidateMemoryOverlayPath(rawPath, out string normalizedPath, out string pathErr))
+        {
+            return (400, "Bad Request", WriteJson(w =>
+            {
+                w.WriteStartObject();
+                w.WriteBoolean("ok", false);
+                w.WriteString("error", pathErr);
+                w.WriteEndObject();
+            }));
+        }
+
+        if (clear)
+        {
+            return await ClearMemoryFileCoreAsync(normalizedPath, invalidate, sw, ct).ConfigureAwait(false);
+        }
+
+        if (!hasContentBase64)
+        {
+            return (400, "Bad Request", """{"ok":false,"error":"missing_content_base64"}""");
+        }
+
+        byte[] decoded;
+        try
+        {
+            decoded = b64.Length == 0 ? [] : Convert.FromBase64String(b64);
+        }
+        catch (FormatException)
+        {
+            return (400, "Bad Request", """{"ok":false,"error":"invalid_base64"}""");
+        }
+
+        if (decoded.Length > FileOverlayService.MaxMemoryOverlayFileBytes)
+        {
+            return (413, "Payload Too Large", """{"ok":false,"error":"file_too_large"}""");
+        }
+
+        try
+        {
+            normalizedPath = _runtime.FileOverlayService.SetMemoryOverlayFile(normalizedPath, decoded);
+        }
+        catch (InvalidOperationException)
+        {
+            return (413, "Payload Too Large", """{"ok":false,"error":"memory_overlay_budget_exceeded"}""");
+        }
+
+        NmStatus invalidateStatus = NmStatus.Ok;
+        bool invalidated = false;
+        if (invalidate)
+        {
+            invalidateStatus = await OnGameThreadAsync(
+                () => _runtime.FileOverlayService.InvalidateOverlayPath(normalizedPath),
+                ct).ConfigureAwait(false);
+            invalidated = invalidateStatus == NmStatus.Ok;
+        }
+
+        string? invalidateStatusStr = invalidate ? invalidateStatus.ToString() : null;
+        sw.Stop();
+        _eventStream.PublishMemoryFile(normalizedPath, decoded.Length, cleared: false, invalidated, sw.ElapsedMilliseconds, invalidateStatusStr);
+
+        return (200, "OK", WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", true);
+            w.WriteString("virtualPath", normalizedPath);
+            w.WriteNumber("bytes", decoded.Length);
+            w.WriteBoolean("invalidated", invalidated);
+            if (!string.IsNullOrEmpty(invalidateStatusStr))
+            {
+                w.WriteString("invalidateStatus", invalidateStatusStr);
+            }
+
+            w.WriteNumber("elapsedMs", sw.ElapsedMilliseconds);
+            w.WriteEndObject();
+        }));
+    }
+
+    private async Task<(int, string, string)> HandleMemoryFileDeleteAsync(string query, string body, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        string? rawPath = GetQueryString(query, "virtualPath") ?? GetQueryString(query, "path");
+        bool invalidate = !string.Equals(GetQueryString(query, "invalidate"), "false", StringComparison.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(body))
+        {
+            try
+            {
+                using JsonDocument doc = ParseJsonBody(body);
+                JsonElement r = doc.RootElement;
+                if (string.IsNullOrWhiteSpace(rawPath) &&
+                    r.TryGetProperty("virtualPath", out JsonElement pe) &&
+                    pe.ValueKind == JsonValueKind.String)
+                {
+                    rawPath = pe.GetString();
+                }
+
+                if (r.TryGetProperty("invalidate", out JsonElement ie) && ie.ValueKind == JsonValueKind.False)
+                {
+                    invalidate = false;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or EncoderFallbackException)
+            {
+                return (400, "Bad Request", """{"ok":false,"error":"malformed_body"}""");
+            }
+        }
+
+        if (!FileOverlayService.TryValidateMemoryOverlayPath(rawPath, out string normalizedPath, out string pathErr))
+        {
+            return (400, "Bad Request", WriteJson(w =>
+            {
+                w.WriteStartObject();
+                w.WriteBoolean("ok", false);
+                w.WriteString("error", pathErr);
+                w.WriteEndObject();
+            }));
+        }
+
+        return await ClearMemoryFileCoreAsync(normalizedPath, invalidate, sw, ct).ConfigureAwait(false);
+    }
+
+    private async Task<(int, string, string)> ClearMemoryFileCoreAsync(
+        string normalizedPath,
+        bool invalidate,
+        Stopwatch sw,
+        CancellationToken ct)
+    {
+        bool existed = _runtime.FileOverlayService.RemoveMemoryOverlayFile(normalizedPath, out string canonicalPath);
+        NmStatus invalidateStatus = NmStatus.Ok;
+        bool invalidated = false;
+        if (invalidate)
+        {
+            invalidateStatus = await OnGameThreadAsync(
+                () => _runtime.FileOverlayService.InvalidateOverlayPath(canonicalPath),
+                ct).ConfigureAwait(false);
+            invalidated = invalidateStatus == NmStatus.Ok;
+        }
+
+        string? invalidateStatusStr = invalidate ? invalidateStatus.ToString() : null;
+        sw.Stop();
+        _eventStream.PublishMemoryFile(canonicalPath, 0, cleared: true, invalidated, sw.ElapsedMilliseconds, invalidateStatusStr);
+
+        return (200, "OK", WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", true);
+            w.WriteString("virtualPath", canonicalPath);
+            w.WriteNumber("bytes", 0);
+            w.WriteBoolean("cleared", true);
+            w.WriteBoolean("existed", existed);
+            w.WriteBoolean("invalidated", invalidated);
+            if (!string.IsNullOrEmpty(invalidateStatusStr))
+            {
+                w.WriteString("invalidateStatus", invalidateStatusStr);
+            }
+
+            w.WriteNumber("elapsedMs", sw.ElapsedMilliseconds);
+            w.WriteEndObject();
+        }));
+    }
+
+    private async Task<(int, string, string)> HandleHotReloadPostAsync(string body, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        string scope;
+        List<string> validatedPaths = [];
+        try
+        {
+            using JsonDocument doc = ParseJsonBody(body);
+            JsonElement r = doc.RootElement;
+
+            bool hasPathsProp = r.TryGetProperty("paths", out JsonElement pathsEl);
+            if (r.TryGetProperty("scope", out JsonElement se))
+            {
+                if (se.ValueKind != JsonValueKind.String)
+                {
+                    return (400, "Bad Request", """{"ok":false,"error":"invalid_scope"}""");
+                }
+
+                scope = (se.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+            }
+            else
+            {
+                scope = hasPathsProp && pathsEl.ValueKind == JsonValueKind.Array && pathsEl.GetArrayLength() > 0
+                    ? "paths"
+                    : "all";
+            }
+
+            if (scope is not ("all" or "paths"))
+            {
+                return (400, "Bad Request", """{"ok":false,"error":"invalid_scope"}""");
+            }
+
+            if (scope == "paths")
+            {
+                if (!hasPathsProp || pathsEl.ValueKind != JsonValueKind.Array)
+                {
+                    return (400, "Bad Request", """{"ok":false,"error":"missing_paths"}""");
+                }
+
+                int count = pathsEl.GetArrayLength();
+                if (count == 0 || count > MaxHotReloadPaths)
+                {
+                    return (400, "Bad Request", """{"ok":false,"error":"invalid_paths_count"}""");
+                }
+
+                foreach (JsonElement item in pathsEl.EnumerateArray())
+                {
+                    string? raw = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+                    if (!FileOverlayService.TryValidateMemoryOverlayPath(raw, out string norm, out string err))
+                    {
+                        return (400, "Bad Request", WriteJson(w =>
+                        {
+                            w.WriteStartObject();
+                            w.WriteBoolean("ok", false);
+                            w.WriteString("error", err);
+                            w.WriteEndObject();
+                        }));
+                    }
+
+                    validatedPaths.Add(norm);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or EncoderFallbackException)
+        {
+            return (400, "Bad Request", """{"ok":false,"error":"malformed_body"}""");
+        }
+
+        long diagSeqBefore = _eventStream.CurrentSequence;
+        FileOverlayService.OverlayInvalidationBatchResult batch;
+
+        if (scope == "all")
+        {
+            // files.hot_reload_all (0x1011270) spins on JobSystem::in_flight_jobs (+0x5f8) == 0, which
+            // self-deadlocks when invoked inside the frame.state_stack_pass_a JobSystem job. Invalidate
+            // every registered + in-memory overlay path via the proven nm_files_invalidate (0x1010560) path.
+            batch = await OnGameThreadAsync(() => _runtime.FileOverlayService.InvalidateAllOverlays(), ct).ConfigureAwait(false);
+        }
+        else
+        {
+            batch = await OnGameThreadAsync(() => _runtime.FileOverlayService.InvalidateOverlayPaths(validatedPaths), ct).ConfigureAwait(false);
+        }
+
+        bool ok = batch.AllSucceeded;
+        int reloadedCount = batch.ReloadedCount;
+        string statusStr = batch.AggregateStatus.ToString();
+
+        sw.Stop();
+        IReadOnlyList<ShaderDiagnosticSnapshot> shaderErrors = _eventStream.GetShaderErrorsAfter(diagSeqBefore);
+        _eventStream.PublishReloadDone(scope, reloadedCount, ok, sw.ElapsedMilliseconds, statusStr, validatedPaths, batch.RefusedPaths);
+
+        return (200, "OK", WriteJson(w =>
+        {
+            w.WriteStartObject();
+            w.WriteBoolean("ok", ok);
+            w.WriteString("scope", scope);
+            w.WriteNumber("reloadedCount", reloadedCount);
+            w.WriteNumber("elapsedMs", sw.ElapsedMilliseconds);
+            w.WriteString("status", statusStr);
+            if (batch.RefusedPaths.Count > 0)
+            {
+                w.WritePropertyName("refusedPaths");
+                w.WriteStartArray();
+                foreach (FileOverlayService.OverlayPathInvalidationResult refused in batch.RefusedPaths)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("virtualPath", refused.VirtualPath);
+                    w.WriteString("status", refused.Status.ToString());
+                    w.WriteEndObject();
+                }
+
+                w.WriteEndArray();
+            }
+
+            w.WritePropertyName("shaderErrors");
+            w.WriteStartArray();
+            foreach (ShaderDiagnosticSnapshot err in shaderErrors)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("seq", err.Sequence);
+                w.WriteString("categoryHash", string.Create(CultureInfo.InvariantCulture, $"0x{err.CategoryHash:X8}"));
+                w.WriteNumber("level", err.Level);
+                w.WriteString("severity", err.Severity);
+                w.WriteString("message", err.Message);
+                w.WriteNumber("frame", err.Frame);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }));
+    }
+
     private async Task<(int, string, string)> HandleCmdPostAsync(string body, CancellationToken ct)
     {
         using JsonDocument doc = ParseJsonBody(body);
@@ -1839,21 +2411,25 @@ public sealed class OverlayControlServer : IDisposable
         return new ParsedHeaders(parts[0], parts[1], headers, buf, total, headerEnd);
     }
 
-    private static async Task<string?> ReadBodyAsync(NetworkStream stream, ParsedHeaders head, CancellationToken ct)
+    private static async Task<(string? Body, bool TooLarge)> ReadBodyAsync(NetworkStream stream, ParsedHeaders head, int maxBodyBytes, CancellationToken ct)
     {
         int contentLen = 0;
         if (head.Headers.TryGetValue("content-length", out string? clRaw))
         {
-            if (!int.TryParse(clRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out contentLen) ||
-                contentLen < 0 || contentLen > MaxBodyBytes)
+            if (!int.TryParse(clRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out contentLen) || contentLen < 0)
             {
-                return null;
+                return (null, false);
+            }
+
+            if (contentLen > maxBodyBytes)
+            {
+                return (null, true);
             }
         }
 
         if (contentLen == 0)
         {
-            return string.Empty;
+            return (string.Empty, false);
         }
 
         int bodyStart = head.HeaderEnd + 4;
@@ -1867,11 +2443,11 @@ public sealed class OverlayControlServer : IDisposable
         while (copied < contentLen)
         {
             int n = await stream.ReadAsync(bodyBuf.AsMemory(copied, contentLen - copied), ct).ConfigureAwait(false);
-            if (n <= 0) return null;
+            if (n <= 0) return (null, false);
             copied += n;
         }
 
-        return Encoding.UTF8.GetString(bodyBuf);
+        return (Encoding.UTF8.GetString(bodyBuf), false);
     }
 
     private static int FindHeaderEnd(ReadOnlySpan<byte> span)
@@ -2101,8 +2677,10 @@ public sealed class OverlayControlServer : IDisposable
         }
 
         _runtime.Overlay.SetControlPort(0);
+        _runtime.ShaderDiagnosticReceived -= OnShaderDiagnostic;
         try { _chatSubscription.Dispose(); } catch { }
         try { _events.Dispose(); } catch { }
+        try { _eventStream.Dispose(); } catch { }
         _cts.Cancel();
         try { _listener.Stop(); } catch { }
         try { _acceptTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
@@ -2116,6 +2694,7 @@ public sealed class OverlayControlServer : IDisposable
         {
             _cts.Dispose();
             _connGate.Dispose();
+            _sseGate.Dispose();
         }
         if (!string.IsNullOrEmpty(_tokenFilePath))
         {

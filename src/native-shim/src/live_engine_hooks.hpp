@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nativemods {
@@ -115,6 +116,15 @@ public:
         uint8_t**           out_data,
         size_t*             out_size);
     nm_status_t files_invalidate(const char* virtual_path_utf8);
+    nm_status_t files_hot_reload_all();
+
+    // Thread-local re-entrancy flag set while executing inside frame.state_stack_pass_a (a JobSystem job).
+    // files.hot_reload_all (0x1011270) spins on JobSystem::in_flight_jobs == 0, which self-deadlocks inside pass_a.
+    static void set_in_pass_a_frame_tick(bool active) noexcept;
+    static bool in_pass_a_frame_tick() noexcept;
+    // True for extensions (.ffx, .inc, shaders/include/*.hlsl) that files.hot_reload_invalidate_ext (0x1010560)
+    // dispatches to files.hot_reload_all (0x1011270).
+    static bool path_triggers_hot_reload_all(std::string_view normalized_path) noexcept;
     nm_status_t files_oodle_decompress(
         const uint8_t* compressed,
         size_t         compressed_len,

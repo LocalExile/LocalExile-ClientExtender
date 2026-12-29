@@ -42,6 +42,9 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 {
     private sealed record VirtualFileLayer(long Id, string NormalizedPath, byte[] Bytes, string OwnerModId, int Priority);
     internal const int MaxAreaTableBytes = 16 << 20;
+    internal const int MaxMemoryOverlayFileBytes = 8 * 1024 * 1024;
+    internal const long MaxTotalMemoryOverlayBytes = 64L * 1024 * 1024;
+    private const int MaxVirtualPathChars = 512;
     private const int MaxAreaSnapshotBytes = 64 << 20;
     private const string WorldAreasPath = "data/worldareas.datc64";
     private sealed record DirectoryLayer(long Id, string RootDirectory, string OwnerModId, int Priority, Dictionary<string, string> IndexedFiles,
@@ -68,6 +71,8 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     private readonly List<BundleLayer> _bundles = [];
     private readonly List<SpriteRegistration> _sprites = [];
     private readonly List<TextPatchRegistration> _textPatches = [];
+    private readonly Dictionary<string, byte[]> _memoryOverrides = new(StringComparer.Ordinal);
+    private long _totalMemoryOverrideBytes;
     private readonly Lock _gate = new();
     private readonly Lock _publicationGate = new();
     private Dictionary<string, Func<byte[]?>> _resolvedIndex = new(StringComparer.Ordinal);
@@ -640,24 +645,243 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         return bytes is null ? null : ClientTextEncoding.DecodeText(bytes);
     }
 
-    /// <inheritdoc/>
-    public void Invalidate(string virtualPath)
+    /// <summary>
+    /// Validates and canonicalizes a virtual overlay path, rejecting traversal segments, leading slashes,
+    /// leading/trailing whitespace, drive letters/colons, NUL/control characters, and empty segments.
+    /// </summary>
+    public static bool TryValidateMemoryOverlayPath(string? virtualPath, out string normalizedPath, out string error)
     {
-        string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
-        bool refreshed = false;
+        normalizedPath = string.Empty;
+        error = string.Empty;
+        if (string.IsNullOrWhiteSpace(virtualPath))
+        {
+            error = "missing_virtual_path";
+            return false;
+        }
+
+        if (virtualPath.Length > MaxVirtualPathChars)
+        {
+            error = "virtual_path_too_long";
+            return false;
+        }
+
+        if (char.IsWhiteSpace(virtualPath[0]) || char.IsWhiteSpace(virtualPath[^1]))
+        {
+            error = "invalid_virtual_path";
+            return false;
+        }
+
+        foreach (char c in virtualPath)
+        {
+            if (c == '\0' || c < 0x20 || c == 0x7F || char.IsControl(c) || c == ':')
+            {
+                error = "invalid_virtual_path";
+                return false;
+            }
+        }
+
+        if (virtualPath[0] is '/' or '\\')
+        {
+            error = "invalid_virtual_path";
+            return false;
+        }
+
+        string replaced = virtualPath.Replace('\\', '/');
+        if (!ValidateVirtualPathSegments(replaced))
+        {
+            error = "invalid_virtual_path";
+            return false;
+        }
+
+        string candidate = ClientTextEncoding.NormalizeVirtualPath(replaced);
+        if (string.IsNullOrEmpty(candidate) ||
+            char.IsWhiteSpace(candidate[0]) ||
+            char.IsWhiteSpace(candidate[^1]) ||
+            candidate[0] is '/' or '\\')
+        {
+            error = "invalid_virtual_path";
+            return false;
+        }
+
+        foreach (char c in candidate)
+        {
+            if (c == '\0' || c < 0x20 || c == 0x7F || char.IsControl(c) || c == ':')
+            {
+                error = "invalid_virtual_path";
+                return false;
+            }
+        }
+
+        if (!ValidateVirtualPathSegments(candidate))
+        {
+            error = "invalid_virtual_path";
+            return false;
+        }
+
+        normalizedPath = candidate;
+        return true;
+    }
+
+    private static bool ValidateVirtualPathSegments(string path)
+    {
+        string[] segments = path.Split('/');
+        if (segments.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (string seg in segments)
+        {
+            string trimmed = seg.Trim();
+            if (seg.Length == 0 || trimmed.Length == 0 || trimmed is "." or "..")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Stores or replaces an in-memory live overlay file with highest precedence over <c>.merged-cache/</c>,
+    /// mod virtual files, and stock bundles. Enforces per-file and total memory caps.
+    /// </summary>
+    public string SetMemoryOverlayFile(string virtualPath, byte[] bytes)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        if (!TryValidateMemoryOverlayPath(virtualPath, out string normalized, out string err))
+        {
+            throw new ArgumentException($"Invalid virtual path '{virtualPath}' ({err}).", nameof(virtualPath));
+        }
+
+        if (bytes.Length > MaxMemoryOverlayFileBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(bytes), $"Memory overlay file exceeds {MaxMemoryOverlayFileBytes} byte limit.");
+        }
+
+        byte[] copy = (byte[])bytes.Clone();
         lock (_gate)
         {
-            if (_directories.Count > 0)
+            long prevLen = _memoryOverrides.TryGetValue(normalized, out byte[]? existing) ? existing.Length : 0L;
+            long nextTotal = _totalMemoryOverrideBytes - prevLen + copy.Length;
+            if (nextTotal > MaxTotalMemoryOverlayBytes)
             {
-                for (int i = 0; i < _directories.Count; i++)
-                {
-                    DirectoryLayer d = _directories[i];
-                    _directories[i] = d with { IndexedFiles = IndexDirectory(d.RootDirectory, d.ExcludedNormalizedPaths) };
-                }
-
-                RebuildResolvedIndexLocked();
-                refreshed = true;
+                throw new InvalidOperationException($"Total memory overlay budget ({MaxTotalMemoryOverlayBytes} bytes) exceeded.");
             }
+
+            _memoryOverrides[normalized] = copy;
+            _totalMemoryOverrideBytes = nextTotal;
+            RebuildResolvedIndexLocked();
+        }
+
+        PublishKnownPaths();
+        return normalized;
+    }
+
+    /// <summary>Removes an in-memory live overlay file if present. Returns <c>true</c> if an entry was removed.</summary>
+    public bool RemoveMemoryOverlayFile(string virtualPath, out string normalizedPath)
+    {
+        if (!TryValidateMemoryOverlayPath(virtualPath, out normalizedPath, out string err))
+        {
+            throw new ArgumentException($"Invalid virtual path '{virtualPath}' ({err}).", nameof(virtualPath));
+        }
+
+        bool removed;
+        lock (_gate)
+        {
+            if (_memoryOverrides.Remove(normalizedPath, out byte[]? existing))
+            {
+                _totalMemoryOverrideBytes = Math.Max(0L, _totalMemoryOverrideBytes - existing.Length);
+                RebuildResolvedIndexLocked();
+                removed = true;
+            }
+            else
+            {
+                removed = false;
+            }
+        }
+
+        if (removed)
+        {
+            PublishKnownPaths();
+        }
+
+        return removed;
+    }
+
+    /// <summary>Per-path refusal record returned when <c>nm_files_invalidate</c> returns a non-OK <see cref="NmStatus"/>.</summary>
+    public readonly record struct OverlayPathInvalidationResult(string VirtualPath, NmStatus Status);
+
+    /// <summary>Aggregate result of invalidating one or more virtual overlay paths via <c>nm_files_invalidate</c>.</summary>
+    public sealed record OverlayInvalidationBatchResult(
+        int ReloadedCount,
+        IReadOnlyList<OverlayPathInvalidationResult> RefusedPaths)
+    {
+        /// <summary><c>true</c> when every requested path invalidated cleanly with <see cref="NmStatus.Ok"/>.</summary>
+        public bool AllSucceeded => RefusedPaths.Count == 0;
+
+        /// <summary>First non-OK status encountered, or <see cref="NmStatus.Ok"/> when all paths succeeded.</summary>
+        public NmStatus AggregateStatus => RefusedPaths.Count == 0 ? NmStatus.Ok : RefusedPaths[0].Status;
+    }
+
+    /// <summary>Invalidates a single virtual overlay path in both the file overlay cache and native engine (<c>nm_files_invalidate</c>).</summary>
+    public NmStatus InvalidateOverlayPath(string virtualPath)
+    {
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+        RefreshDirectoryIndexesIfNeeded();
+        NmStatus status = _bridge.InvalidateCachedAssetWithStatus(normalized);
+        if (status == NmStatus.Ok)
+        {
+            AssetInvalidated?.Invoke(normalized);
+        }
+
+        return status;
+    }
+
+    /// <summary>Refreshes loose-directory overlay indexes once, then invalidates each listed virtual path via <c>nm_files_invalidate</c>.</summary>
+    public OverlayInvalidationBatchResult InvalidateOverlayPaths(IReadOnlyList<string> virtualPaths)
+    {
+        ArgumentNullException.ThrowIfNull(virtualPaths);
+        RefreshDirectoryIndexesIfNeeded();
+
+        int reloadedCount = 0;
+        List<OverlayPathInvalidationResult>? refused = null;
+        foreach (string virtualPath in virtualPaths)
+        {
+            string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+            NmStatus status = _bridge.InvalidateCachedAssetWithStatus(normalized);
+            if (status == NmStatus.Ok)
+            {
+                reloadedCount++;
+                AssetInvalidated?.Invoke(normalized);
+            }
+            else
+            {
+                refused ??= [];
+                refused.Add(new OverlayPathInvalidationResult(normalized, status));
+            }
+        }
+
+        return new OverlayInvalidationBatchResult(
+            reloadedCount,
+            refused is null ? Array.Empty<OverlayPathInvalidationResult>() : refused);
+    }
+
+    /// <summary>
+    /// Refreshes loose-directory overlay indexes once and invalidates every active overlay path
+    /// (in-memory overrides, virtual files, loose-directory files, and bundle overlays) via <c>nm_files_invalidate</c>
+    /// (<c>0x1010560</c>), avoiding <c>files.hot_reload_all</c> (<c>0x1011270</c>) which self-deadlocks inside <c>pass_a</c>.
+    /// </summary>
+    public OverlayInvalidationBatchResult InvalidateAllOverlays()
+    {
+        bool refreshed;
+        string[] paths;
+        lock (_gate)
+        {
+            refreshed = RefreshDirectoryIndexesLocked();
+            Dictionary<string, Func<byte[]?>> index = Volatile.Read(ref _resolvedIndex);
+            paths = new string[index.Count];
+            index.Keys.CopyTo(paths, 0);
         }
 
         if (refreshed)
@@ -665,8 +889,63 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             PublishKnownPaths();
         }
 
-        _bridge.InvalidateCachedAsset(normalized);
-        AssetInvalidated?.Invoke(normalized);
+        int reloadedCount = 0;
+        List<OverlayPathInvalidationResult>? refused = null;
+        foreach (string path in paths)
+        {
+            NmStatus status = _bridge.InvalidateCachedAssetWithStatus(path);
+            if (status == NmStatus.Ok)
+            {
+                reloadedCount++;
+                AssetInvalidated?.Invoke(path);
+            }
+            else
+            {
+                refused ??= [];
+                refused.Add(new OverlayPathInvalidationResult(path, status));
+            }
+        }
+
+        return new OverlayInvalidationBatchResult(
+            reloadedCount,
+            refused is null ? Array.Empty<OverlayPathInvalidationResult>() : refused);
+    }
+
+    /// <summary>Invokes the native engine's full hot-reload routine (<c>nm_files_hot_reload_all</c>, <c>0x1011270</c>).</summary>
+    public NmStatus HotReloadAll() => _bridge.HotReloadAllAssets();
+
+    /// <inheritdoc/>
+    public void Invalidate(string virtualPath) => _ = InvalidateOverlayPath(virtualPath);
+
+    private void RefreshDirectoryIndexesIfNeeded()
+    {
+        bool refreshed;
+        lock (_gate)
+        {
+            refreshed = RefreshDirectoryIndexesLocked();
+        }
+
+        if (refreshed)
+        {
+            PublishKnownPaths();
+        }
+    }
+
+    private bool RefreshDirectoryIndexesLocked()
+    {
+        if (_directories.Count == 0)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < _directories.Count; i++)
+        {
+            DirectoryLayer d = _directories[i];
+            _directories[i] = d with { IndexedFiles = IndexDirectory(d.RootDirectory, d.ExcludedNormalizedPaths) };
+        }
+
+        RebuildResolvedIndexLocked();
+        return true;
     }
 
     /// <inheritdoc/>
@@ -797,6 +1076,16 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
                 Func<byte[]?> patchedReader = () => ApplyTextPatches(targetPath, baseReader, orderedPatches);
                 Func<bool> patchedExists = () => (baseExists is not null && baseExists()) || _bridge.HasStockGameFile(targetPath);
                 winners[targetPath] = (int.MaxValue, 5, long.MaxValue, patchedReader, patchedExists);
+            }
+        }
+
+        // Live editor in-memory overrides take highest precedence over all disk, bundle, virtual, and patch layers.
+        if (_memoryOverrides.Count > 0)
+        {
+            foreach (KeyValuePair<string, byte[]> kv in _memoryOverrides)
+            {
+                byte[] captured = kv.Value;
+                winners[kv.Key] = (int.MaxValue, 6, long.MaxValue, () => (byte[])captured.Clone(), static () => true);
             }
         }
 
