@@ -112,7 +112,10 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
     Mods should register Atlas cluster rules through `context.AtlasExtensions` (`IAtlasExtensionService`)
     instead of `unsafe` `NativeLibrary.TryLoad` P/Invoke. Each call returns an `IAtlasExtensionHandle`
     (`IDisposable`) tracked per mod; disposing a handle or unloading a mod removes only that mod's entries
-    and deterministically replays all remaining active mods' registrations.
+    and deterministically replays all remaining active mods' registrations. For `SetMarkerStatId`, disposing
+    a handle restores the previous active marker stat ID when another registration remains, while clearing
+    the very last marker stat handle is session-sticky in native until process restart (the C ABI exposes no
+    clear-marker export).
 
 ```csharp
 using LocalExile.Client.Sdk;

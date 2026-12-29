@@ -32,6 +32,8 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
     public IAtlasExtensionHandle RegisterAlsoGrant(AtlasAlsoGrantRegistration registration)
     {
         NullAtlasExtensionService.ValidateAlsoGrant(registration);
+        IAtlasExtensionHandle result;
+        string? warning = null;
         lock (_gate)
         {
             if (_disposed || !_bridge.SupportsAtlasClusterRegistration)
@@ -44,18 +46,21 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
                 registration.TargetStatId);
             if (status != NmStatus.Ok)
             {
-                _log?.Invoke(
-                    "WARN",
-                    "AtlasExtensions",
+                warning =
                     $"RegisterAlsoGrant({registration.ReusedStatId} -> {registration.TargetStatId}) " +
-                    $"failed with {status}.");
-                return NullAtlasExtensionService.Instance.RegisterAlsoGrant(registration);
+                    $"failed with {status}.";
+                result = NullAtlasExtensionService.Instance.RegisterAlsoGrant(registration);
             }
-
-            var handle = new AlsoGrantHandle(this, registration);
-            _alsoGrants.Add(handle);
-            return handle;
+            else
+            {
+                var handle = new AlsoGrantHandle(this, registration);
+                _alsoGrants.Add(handle);
+                result = handle;
+            }
         }
+
+        EmitWarning(warning);
+        return result;
     }
 
     /// <inheritdoc />
@@ -66,6 +71,8 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
     public IAtlasExtensionHandle RegisterEmptyNodeRewrite(AtlasEmptyNodeRewriteRegistration registration)
     {
         NullAtlasExtensionService.ValidateEmptyNodeRewrite(registration);
+        IAtlasExtensionHandle result;
+        string? warning = null;
         lock (_gate)
         {
             if (_disposed || !_bridge.SupportsAtlasClusterRegistration)
@@ -78,18 +85,21 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
                 registration.TargetNodeId);
             if (status != NmStatus.Ok)
             {
-                _log?.Invoke(
-                    "WARN",
-                    "AtlasExtensions",
+                warning =
                     $"RegisterEmptyNodeRewrite('{registration.SourcePrefix}' -> '{registration.TargetNodeId}') " +
-                    $"failed with {status}.");
-                return NullAtlasExtensionService.Instance.RegisterEmptyNodeRewrite(registration);
+                    $"failed with {status}.";
+                result = NullAtlasExtensionService.Instance.RegisterEmptyNodeRewrite(registration);
             }
-
-            var handle = new EmptyNodeRewriteHandle(this, registration);
-            _emptyNodeRewrites.Add(handle);
-            return handle;
+            else
+            {
+                var handle = new EmptyNodeRewriteHandle(this, registration);
+                _emptyNodeRewrites.Add(handle);
+                result = handle;
+            }
         }
+
+        EmitWarning(warning);
+        return result;
     }
 
     /// <inheritdoc />
@@ -100,6 +110,8 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
     public IAtlasExtensionHandle SetMarkerStatId(uint statId)
     {
         NullAtlasExtensionService.ValidateMarkerStatId(statId);
+        IAtlasExtensionHandle result;
+        string? warning = null;
         lock (_gate)
         {
             if (_disposed || !_bridge.SupportsAtlasClusterRegistration)
@@ -110,17 +122,19 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
             NmStatus status = _bridge.SetAtlasClusterMarkerStatId(statId);
             if (status != NmStatus.Ok)
             {
-                _log?.Invoke(
-                    "WARN",
-                    "AtlasExtensions",
-                    $"SetMarkerStatId({statId}) failed with {status}.");
-                return NullAtlasExtensionService.Instance.SetMarkerStatId(statId);
+                warning = $"SetMarkerStatId({statId}) failed with {status}.";
+                result = NullAtlasExtensionService.Instance.SetMarkerStatId(statId);
             }
-
-            var handle = new MarkerStatHandle(this, statId);
-            _markerStats.Add(handle);
-            return handle;
+            else
+            {
+                var handle = new MarkerStatHandle(this, statId);
+                _markerStats.Add(handle);
+                result = handle;
+            }
         }
+
+        EmitWarning(warning);
+        return result;
     }
 
     /// <inheritdoc />
@@ -153,6 +167,7 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
             return;
         }
 
+        List<string>? warnings = null;
         lock (_gate)
         {
             bool replayAlsoGrants = false;
@@ -185,23 +200,26 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
 
             if (replayAlsoGrants)
             {
-                ReplayAlsoGrantsLocked();
+                ReplayAlsoGrantsLocked(ref warnings);
             }
 
             if (replayEmptyRewrites)
             {
-                ReplayEmptyNodeRewritesLocked();
+                ReplayEmptyNodeRewritesLocked(ref warnings);
             }
 
             if (replayMarkerStat)
             {
-                ReplayMarkerStatLocked();
+                ReplayMarkerStatLocked(ref warnings);
             }
         }
+
+        EmitWarnings(warnings);
     }
 
     private void UnregisterAlsoGrant(AlsoGrantHandle handle)
     {
+        List<string>? warnings = null;
         lock (_gate)
         {
             if (!_alsoGrants.Remove(handle))
@@ -212,13 +230,16 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
             handle.MarkUnregistered();
             if (!_disposed && _bridge.SupportsAtlasClusterRegistration)
             {
-                ReplayAlsoGrantsLocked();
+                ReplayAlsoGrantsLocked(ref warnings);
             }
         }
+
+        EmitWarnings(warnings);
     }
 
     private void UnregisterEmptyNodeRewrite(EmptyNodeRewriteHandle handle)
     {
+        List<string>? warnings = null;
         lock (_gate)
         {
             if (!_emptyNodeRewrites.Remove(handle))
@@ -229,13 +250,16 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
             handle.MarkUnregistered();
             if (!_disposed && _bridge.SupportsAtlasClusterRegistration)
             {
-                ReplayEmptyNodeRewritesLocked();
+                ReplayEmptyNodeRewritesLocked(ref warnings);
             }
         }
+
+        EmitWarnings(warnings);
     }
 
     private void UnregisterMarkerStat(MarkerStatHandle handle)
     {
+        List<string>? warnings = null;
         lock (_gate)
         {
             if (!_markerStats.Remove(handle))
@@ -246,83 +270,130 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
             handle.MarkUnregistered();
             if (!_disposed && _bridge.SupportsAtlasClusterRegistration)
             {
-                ReplayMarkerStatLocked();
+                ReplayMarkerStatLocked(ref warnings);
             }
         }
+
+        EmitWarnings(warnings);
     }
 
-    private void ReplayAlsoGrantsLocked()
+    private void ReplayAlsoGrantsLocked(ref List<string>? warnings)
     {
         NmStatus clearStatus = _bridge.ClearAtlasClusterAlsoGrants();
         if (clearStatus != NmStatus.Ok)
         {
-            _log?.Invoke(
-                "WARN",
-                "AtlasExtensions",
-                $"ClearAtlasClusterAlsoGrants during replay failed with {clearStatus}.");
+            AddWarning(
+                ref warnings,
+                $"ClearAtlasClusterAlsoGrants during replay failed with {clearStatus}; " +
+                "skipping also-grant replay.");
+            return;
         }
 
         for (int i = 0; i < _alsoGrants.Count; i++)
         {
-            AtlasAlsoGrantRegistration reg = _alsoGrants[i].Registration;
+            AlsoGrantHandle handle = _alsoGrants[i];
+            AtlasAlsoGrantRegistration reg = handle.Registration;
             NmStatus status = _bridge.RegisterAtlasClusterAlsoGrant(reg.ReusedStatId, reg.TargetStatId);
             if (status != NmStatus.Ok)
             {
-                _log?.Invoke(
-                    "WARN",
-                    "AtlasExtensions",
-                    $"Replay RegisterAlsoGrant({reg.ReusedStatId} -> {reg.TargetStatId}) failed with {status}.");
+                handle.MarkUnregistered();
+                _alsoGrants.RemoveAt(i);
+                i--;
+                AddWarning(
+                    ref warnings,
+                    $"Replay RegisterAlsoGrant({reg.ReusedStatId} -> {reg.TargetStatId}) " +
+                    $"failed with {status}; handle marked unregistered.");
             }
         }
     }
 
-    private void ReplayEmptyNodeRewritesLocked()
+    private void ReplayEmptyNodeRewritesLocked(ref List<string>? warnings)
     {
         NmStatus clearStatus = _bridge.ClearAtlasClusterEmptyNodeRewrites();
         if (clearStatus != NmStatus.Ok)
         {
-            _log?.Invoke(
-                "WARN",
-                "AtlasExtensions",
-                $"ClearAtlasClusterEmptyNodeRewrites during replay failed with {clearStatus}.");
+            AddWarning(
+                ref warnings,
+                $"ClearAtlasClusterEmptyNodeRewrites during replay failed with {clearStatus}; " +
+                "skipping empty-node rewrite replay.");
+            return;
         }
 
         for (int i = 0; i < _emptyNodeRewrites.Count; i++)
         {
-            AtlasEmptyNodeRewriteRegistration reg = _emptyNodeRewrites[i].Registration;
+            EmptyNodeRewriteHandle handle = _emptyNodeRewrites[i];
+            AtlasEmptyNodeRewriteRegistration reg = handle.Registration;
             NmStatus status = _bridge.RegisterAtlasClusterEmptyNodeRewrite(reg.SourcePrefix, reg.TargetNodeId);
             if (status != NmStatus.Ok)
             {
-                _log?.Invoke(
-                    "WARN",
-                    "AtlasExtensions",
+                handle.MarkUnregistered();
+                _emptyNodeRewrites.RemoveAt(i);
+                i--;
+                AddWarning(
+                    ref warnings,
                     $"Replay RegisterEmptyNodeRewrite('{reg.SourcePrefix}' -> '{reg.TargetNodeId}') " +
-                    $"failed with {status}.");
+                    $"failed with {status}; handle marked unregistered.");
             }
         }
     }
 
-    private void ReplayMarkerStatLocked()
+    private void ReplayMarkerStatLocked(ref List<string>? warnings)
     {
-        if (_markerStats.Count == 0)
+        while (_markerStats.Count > 0)
+        {
+            int lastIndex = _markerStats.Count - 1;
+            MarkerStatHandle top = _markerStats[lastIndex];
+            NmStatus status = _bridge.SetAtlasClusterMarkerStatId(top.StatId);
+            if (status == NmStatus.Ok)
+            {
+                return;
+            }
+
+            top.MarkUnregistered();
+            _markerStats.RemoveAt(lastIndex);
+            AddWarning(
+                ref warnings,
+                $"Replay SetMarkerStatId({top.StatId}) failed with {status}; handle marked unregistered.");
+        }
+    }
+
+    private static void AddWarning(ref List<string>? warnings, string message) =>
+        (warnings ??= []).Add(message);
+
+    private void EmitWarning(string? warning)
+    {
+        if (warning is null || _log is null)
         {
             return;
         }
 
-        uint activeStatId = _markerStats[^1].StatId;
-        NmStatus status = _bridge.SetAtlasClusterMarkerStatId(activeStatId);
-        if (status != NmStatus.Ok)
+        try
         {
-            _log?.Invoke(
-                "WARN",
-                "AtlasExtensions",
-                $"Replay SetMarkerStatId({activeStatId}) failed with {status}.");
+            _log("WARN", "AtlasExtensions", warning);
+        }
+        catch
+        {
+            // Best-effort logging: never break callers or hide completed state transitions.
+        }
+    }
+
+    private void EmitWarnings(List<string>? warnings)
+    {
+        if (warnings is null || _log is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < warnings.Count; i++)
+        {
+            EmitWarning(warnings[i]);
         }
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
+        List<string>? warnings = null;
         lock (_gate)
         {
             if (_disposed)
@@ -352,10 +423,25 @@ public sealed class AtlasExtensionService : IAtlasExtensionService, IDisposable
 
             if (_bridge.SupportsAtlasClusterRegistration)
             {
-                _bridge.ClearAtlasClusterAlsoGrants();
-                _bridge.ClearAtlasClusterEmptyNodeRewrites();
+                NmStatus clearAlso = _bridge.ClearAtlasClusterAlsoGrants();
+                if (clearAlso != NmStatus.Ok)
+                {
+                    AddWarning(
+                        ref warnings,
+                        $"ClearAtlasClusterAlsoGrants during Dispose failed with {clearAlso}.");
+                }
+
+                NmStatus clearRewrites = _bridge.ClearAtlasClusterEmptyNodeRewrites();
+                if (clearRewrites != NmStatus.Ok)
+                {
+                    AddWarning(
+                        ref warnings,
+                        $"ClearAtlasClusterEmptyNodeRewrites during Dispose failed with {clearRewrites}.");
+                }
             }
         }
+
+        EmitWarnings(warnings);
     }
 
     private sealed class AlsoGrantHandle(

@@ -2,6 +2,9 @@ using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
+using LocalExile.Client.Sdk.Addresses;
+using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.Sdk.Extend;
 using Xunit;
 
 namespace LocalExile.Client.Host.Tests;
@@ -320,5 +323,394 @@ public sealed class AtlasExtensionServiceTests
 
         Assert.Empty(bridge.GetSimulatedAtlasAlsoGrants());
         Assert.Empty(bridge.GetSimulatedAtlasEmptyNodeRewrites());
+    }
+
+    [Fact]
+    public void SimulatedBridgeDisabledFlagGatesAllSixAtlasClusterMethods()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        Assert.Equal(NmStatus.Ok, bridge.RegisterAtlasClusterAlsoGrant(10u, 20u));
+        Assert.Equal(NmStatus.Ok, bridge.RegisterAtlasClusterEmptyNodeRewrite("p_", "t_"));
+        Assert.Equal(NmStatus.Ok, bridge.SetAtlasClusterMarkerStatId(7777u));
+
+        bridge.EnableSimulatedAtlasClusterRegistration = false;
+
+        Assert.False(bridge.SupportsAtlasClusterRegistration);
+        Assert.Equal(NmStatus.ErrNotInitialized, bridge.RegisterAtlasClusterAlsoGrant(0u, 0u));
+        Assert.Equal(NmStatus.ErrNotInitialized, bridge.RegisterAtlasClusterAlsoGrant(30u, 40u));
+        Assert.Equal(NmStatus.ErrNotInitialized, bridge.ClearAtlasClusterAlsoGrants());
+        Assert.Equal(NmStatus.ErrNotInitialized, bridge.RegisterAtlasClusterEmptyNodeRewrite("", ""));
+        Assert.Equal(NmStatus.ErrNotInitialized, bridge.RegisterAtlasClusterEmptyNodeRewrite("a_", "b_"));
+        Assert.Equal(NmStatus.ErrNotInitialized, bridge.ClearAtlasClusterEmptyNodeRewrites());
+        Assert.Equal(NmStatus.ErrNotInitialized, bridge.SetAtlasClusterMarkerStatId(0u));
+        Assert.Equal(NmStatus.ErrNotInitialized, bridge.SetAtlasClusterMarkerStatId(8888u));
+        Assert.Equal(0u, bridge.GetAtlasClusterMarkerStatId());
+
+        // Existing simulated state was not mutated while disabled.
+        Assert.Equal([(10u, 20u)], bridge.GetSimulatedAtlasAlsoGrants());
+        Assert.Equal([("p_", "t_")], bridge.GetSimulatedAtlasEmptyNodeRewrites());
+        bridge.EnableSimulatedAtlasClusterRegistration = true;
+        Assert.Equal(7777u, bridge.GetAtlasClusterMarkerStatId());
+    }
+
+    [Fact]
+    public void LastMarkerStatHandleDisposeAndUnloadIsSessionStickyInNative()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var service = new AtlasExtensionService(bridge);
+
+        IAtlasExtensionHandle m1 = service.SetMarkerStatId(7001u);
+        IAtlasExtensionHandle m2 = service.SetMarkerStatId(7002u);
+        Assert.Equal(7002u, service.GetMarkerStatId());
+
+        // Disposing newer marker restores previous active marker.
+        m2.Dispose();
+        Assert.False(m2.IsRegistered);
+        Assert.True(m1.IsRegistered);
+        Assert.Equal(7001u, service.GetMarkerStatId());
+        Assert.Equal(7001u, bridge.GetAtlasClusterMarkerStatId());
+
+        // Disposing the very last marker handle leaves native session-sticky (no C ABI clear-marker export).
+        m1.Dispose();
+        Assert.False(m1.IsRegistered);
+        Assert.Equal(7001u, service.GetMarkerStatId());
+        Assert.Equal(7001u, bridge.GetAtlasClusterMarkerStatId());
+
+        // A subsequent active registration overwrites the sticky native marker.
+        using IAtlasExtensionHandle m3 = service.SetMarkerStatId(7003u);
+        Assert.True(m3.IsRegistered);
+        Assert.Equal(7003u, service.GetMarkerStatId());
+    }
+
+    [Fact]
+    public void ReplaySkipsRegisterLoopWhenClearFails()
+    {
+        using var sim = new SimulatedNativeBridge();
+        using var bridge = new FaultInjectingAtlasBridge(sim);
+        var warnings = new List<string>();
+        using var service = new AtlasExtensionService(
+            bridge,
+            (level, _, msg) =>
+            {
+                if (level == "WARN")
+                {
+                    warnings.Add(msg);
+                }
+            });
+
+        using IAtlasExtensionHandle g1 = service.RegisterAlsoGrant(1u, 10u);
+        IAtlasExtensionHandle g2 = service.RegisterAlsoGrant(2u, 20u);
+        using IAtlasExtensionHandle r1 = service.RegisterEmptyNodeRewrite("p1_", "t1");
+        IAtlasExtensionHandle r2 = service.RegisterEmptyNodeRewrite("p2_", "t2");
+
+        int replayAlsoRegisterCalls = 0;
+        int replayRewriteRegisterCalls = 0;
+        bridge.ClearAlsoGrantsHook = () => NmStatus.ErrNotInitialized;
+        bridge.ClearEmptyNodeRewritesHook = () => NmStatus.ErrNotInitialized;
+        bridge.RegisterAlsoGrantHook = (_, _) =>
+        {
+            replayAlsoRegisterCalls++;
+            return NmStatus.Ok;
+        };
+        bridge.RegisterEmptyNodeRewriteHook = (_, _) =>
+        {
+            replayRewriteRegisterCalls++;
+            return NmStatus.Ok;
+        };
+
+        g2.Dispose();
+        r2.Dispose();
+
+        Assert.False(g2.IsRegistered);
+        Assert.False(r2.IsRegistered);
+        Assert.Equal(0, replayAlsoRegisterCalls);
+        Assert.Equal(0, replayRewriteRegisterCalls);
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains(warnings, w => w.Contains("ClearAtlasClusterAlsoGrants", StringComparison.Ordinal));
+        Assert.Contains(warnings, w => w.Contains("ClearAtlasClusterEmptyNodeRewrites", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MidReplayRegisterFailureMarksFailedHandleUnregisteredAndPreservesOthers()
+    {
+        using var sim = new SimulatedNativeBridge();
+        using var bridge = new FaultInjectingAtlasBridge(sim);
+        var warnings = new List<string>();
+        using var service = new AtlasExtensionService(
+            bridge,
+            (level, _, msg) =>
+            {
+                if (level == "WARN")
+                {
+                    warnings.Add(msg);
+                }
+            });
+
+        using IAtlasExtensionHandle g1 = service.RegisterAlsoGrant(1u, 10u);
+        IAtlasExtensionHandle g2 = service.RegisterAlsoGrant(2u, 20u);
+        IAtlasExtensionHandle g3 = service.RegisterAlsoGrant(3u, 30u);
+
+        using IAtlasExtensionHandle r1 = service.RegisterEmptyNodeRewrite("p1_", "t1");
+        IAtlasExtensionHandle r2 = service.RegisterEmptyNodeRewrite("p2_", "t2");
+        IAtlasExtensionHandle r3 = service.RegisterEmptyNodeRewrite("p3_", "t3");
+
+        using IAtlasExtensionHandle m1 = service.SetMarkerStatId(6001u);
+        IAtlasExtensionHandle m2 = service.SetMarkerStatId(6002u);
+        IAtlasExtensionHandle m3 = service.SetMarkerStatId(6003u);
+
+        bridge.RegisterAlsoGrantHook = (reused, target) =>
+            reused == 2u ? NmStatus.ErrAllocFailed : sim.RegisterAtlasClusterAlsoGrant(reused, target);
+        bridge.RegisterEmptyNodeRewriteHook = (prefix, target) =>
+            prefix == "p2_" ? NmStatus.ErrAllocFailed : sim.RegisterAtlasClusterEmptyNodeRewrite(prefix, target);
+        bridge.SetMarkerStatIdHook = statId =>
+            statId == 6002u ? NmStatus.ErrNotInitialized : sim.SetAtlasClusterMarkerStatId(statId);
+
+        g3.Dispose();
+        r3.Dispose();
+        m3.Dispose();
+
+        Assert.True(g1.IsRegistered);
+        Assert.False(g2.IsRegistered);
+        Assert.False(g3.IsRegistered);
+        Assert.Equal([(1u, 10u)], sim.GetSimulatedAtlasAlsoGrants());
+
+        Assert.True(r1.IsRegistered);
+        Assert.False(r2.IsRegistered);
+        Assert.False(r3.IsRegistered);
+        Assert.Equal([("p1_", "t1")], sim.GetSimulatedAtlasEmptyNodeRewrites());
+
+        Assert.True(m1.IsRegistered);
+        Assert.False(m2.IsRegistered);
+        Assert.False(m3.IsRegistered);
+        Assert.Equal(6001u, service.GetMarkerStatId());
+        Assert.Equal(3, warnings.Count);
+    }
+
+    [Fact]
+    public void DisposeLogsNonOkClearStatus()
+    {
+        using var sim = new SimulatedNativeBridge();
+        using var bridge = new FaultInjectingAtlasBridge(sim);
+        var warnings = new List<string>();
+        var service = new AtlasExtensionService(
+            bridge,
+            (level, _, msg) =>
+            {
+                if (level == "WARN")
+                {
+                    warnings.Add(msg);
+                }
+            });
+
+        _ = service.RegisterAlsoGrant(1u, 2u);
+        _ = service.RegisterEmptyNodeRewrite("p_", "t_");
+
+        bridge.ClearAlsoGrantsHook = () => NmStatus.ErrNotInitialized;
+        bridge.ClearEmptyNodeRewritesHook = () => NmStatus.ErrNotInitialized;
+
+        service.Dispose();
+
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains(warnings, w => w.Contains("ClearAtlasClusterAlsoGrants", StringComparison.Ordinal));
+        Assert.Contains(warnings, w => w.Contains("ClearAtlasClusterEmptyNodeRewrites", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void LogCallbackInvokedOutsideLockSurvivesReentrancyAndExceptions()
+    {
+        using var sim = new SimulatedNativeBridge();
+        using var bridge = new FaultInjectingAtlasBridge(sim);
+        IAtlasExtensionHandle? reentrantTarget = null;
+        int logCalls = 0;
+
+        using var service = new AtlasExtensionService(
+            bridge,
+            (_, _, _) =>
+            {
+                logCalls++;
+                if (logCalls == 1)
+                {
+                    reentrantTarget?.Dispose();
+                    throw new InvalidOperationException("Simulated sink failure");
+                }
+            });
+
+        using IAtlasExtensionHandle g1 = service.RegisterAlsoGrant(1u, 10u);
+        IAtlasExtensionHandle g2 = service.RegisterAlsoGrant(2u, 20u);
+        IAtlasExtensionHandle g3 = service.RegisterAlsoGrant(3u, 30u);
+        IAtlasExtensionHandle gDrop = service.RegisterAlsoGrant(4u, 40u);
+        using IAtlasExtensionHandle r1 = service.RegisterEmptyNodeRewrite("p1_", "t1");
+        IAtlasExtensionHandle rDrop = service.RegisterEmptyNodeRewrite("p2_", "t2");
+        reentrantTarget = g3;
+
+        bridge.RegisterAlsoGrantHook = (reused, target) =>
+            reused == 2u ? NmStatus.ErrAllocFailed : sim.RegisterAtlasClusterAlsoGrant(reused, target);
+
+        // Batch unregister removes gDrop + rDrop; g2 fails replay and triggers re-entrant g3.Dispose() + throw.
+        service.UnregisterBatch([gDrop, rDrop]);
+
+        Assert.True(logCalls >= 1);
+        Assert.True(g1.IsRegistered);
+        Assert.False(g2.IsRegistered);
+        Assert.False(g3.IsRegistered);
+        Assert.Equal([(1u, 10u)], sim.GetSimulatedAtlasAlsoGrants());
+        Assert.True(r1.IsRegistered);
+        Assert.Equal([("p1_", "t1")], sim.GetSimulatedAtlasEmptyNodeRewrites());
+    }
+
+    [Fact]
+    public void TrackedAtlasExtensionServiceDisposeRaceUnregistersLateHandleWithoutDeadlock()
+    {
+        using var sim = new SimulatedNativeBridge();
+        using var bridge = new FaultInjectingAtlasBridge(sim);
+        using var host = new ClientHostRuntime(bridge);
+        host.Start();
+
+        var mod = new AtlasTestMod();
+        host.Loader.LoadInProcessMod(new ClientModManifest("mod.race", "Race Mod", "1.0.0"), mod);
+
+        bool unloadTriggered = false;
+        bridge.RegisterAlsoGrantHook = (reused, target) =>
+        {
+            NmStatus status = sim.RegisterAtlasClusterAlsoGrant(reused, target);
+            if (!unloadTriggered)
+            {
+                unloadTriggered = true;
+                // Simulate mod unload racing right after inner.RegisterAlsoGrant succeeds and before Track() locks.
+                host.Loader.UnloadModAsync("mod.race").GetAwaiter().GetResult();
+            }
+
+            return status;
+        };
+
+        IAtlasExtensionHandle lateHandle = mod.Extensions.RegisterAlsoGrant(77u, 88u);
+
+        Assert.True(unloadTriggered);
+        Assert.False(lateHandle.IsRegistered);
+        Assert.Empty(sim.GetSimulatedAtlasAlsoGrants());
+    }
+
+    private sealed class FaultInjectingAtlasBridge(SimulatedNativeBridge inner) : INativeBridge
+    {
+        public Func<uint, uint, NmStatus>? RegisterAlsoGrantHook { get; set; }
+        public Func<NmStatus>? ClearAlsoGrantsHook { get; set; }
+        public Func<string, string, NmStatus>? RegisterEmptyNodeRewriteHook { get; set; }
+        public Func<NmStatus>? ClearEmptyNodeRewritesHook { get; set; }
+        public Func<uint, NmStatus>? SetMarkerStatIdHook { get; set; }
+
+        public bool SupportsAtlasClusterRegistration => inner.SupportsAtlasClusterRegistration;
+
+        public NmStatus RegisterAtlasClusterAlsoGrant(uint reusedStatId, uint targetStatId) =>
+            RegisterAlsoGrantHook is not null
+                ? RegisterAlsoGrantHook(reusedStatId, targetStatId)
+                : inner.RegisterAtlasClusterAlsoGrant(reusedStatId, targetStatId);
+
+        public NmStatus ClearAtlasClusterAlsoGrants() =>
+            ClearAlsoGrantsHook is not null
+                ? ClearAlsoGrantsHook()
+                : inner.ClearAtlasClusterAlsoGrants();
+
+        public NmStatus RegisterAtlasClusterEmptyNodeRewrite(string sourcePrefix, string targetNodeId) =>
+            RegisterEmptyNodeRewriteHook is not null
+                ? RegisterEmptyNodeRewriteHook(sourcePrefix, targetNodeId)
+                : inner.RegisterAtlasClusterEmptyNodeRewrite(sourcePrefix, targetNodeId);
+
+        public NmStatus ClearAtlasClusterEmptyNodeRewrites() =>
+            ClearEmptyNodeRewritesHook is not null
+                ? ClearEmptyNodeRewritesHook()
+                : inner.ClearAtlasClusterEmptyNodeRewrites();
+
+        public NmStatus SetAtlasClusterMarkerStatId(uint statId) =>
+            SetMarkerStatIdHook is not null
+                ? SetMarkerStatIdHook(statId)
+                : inner.SetAtlasClusterMarkerStatId(statId);
+
+        public uint GetAtlasClusterMarkerStatId() => inner.GetAtlasClusterMarkerStatId();
+
+        public ClientBuildId DetectedBuild => inner.DetectedBuild;
+        public string BuildVersion => inner.BuildVersion;
+        public string? ExecutableSha256 => inner.ExecutableSha256;
+        public nint ImageBase => inner.ImageBase;
+        public bool IsOnGameThread => inner.IsOnGameThread;
+        public IReadOnlyCollection<AddressEntry> EnumerateSymbols() => inner.EnumerateSymbols();
+
+        public bool ResolveSymbol(string name, out ulong rva, out nint address) =>
+            inner.ResolveSymbol(name, out rva, out address);
+
+        public bool VerifyExpectedBytes(nint address, string expectedBytesHex) =>
+            inner.VerifyExpectedBytes(address, expectedBytesHex);
+
+        public ulong InstallInlineHook(string symbolName, nint detourTarget, out nint trampoline) =>
+            inner.InstallInlineHook(symbolName, detourTarget, out trampoline);
+
+        public ulong InstallVtableHook(
+            nint vtableAddress,
+            uint slotIndex,
+            nint detourTarget,
+            out nint originalSlot) =>
+            inner.InstallVtableHook(vtableAddress, slotIndex, detourTarget, out originalSlot);
+
+        public bool RemoveHook(ulong hookHandle) => inner.RemoveHook(hookHandle);
+        public void ReadMemory(nint address, Span<byte> destination) => inner.ReadMemory(address, destination);
+        public void WriteMemory(nint address, ReadOnlySpan<byte> data) => inner.WriteMemory(address, data);
+
+        public nint InvokeNative(string symbolName, ReadOnlySpan<nint> args) =>
+            inner.InvokeNative(symbolName, args);
+
+        public IDisposable RegisterFrameCallback(Action<float> onFrame) => inner.RegisterFrameCallback(onFrame);
+        public bool EnqueueGameThread(Action action) => inner.EnqueueGameThread(action);
+
+        public int DrainGameThreadQueue(float deltaSeconds = 0f, int maxItems = 256) =>
+            inner.DrainGameThreadQueue(deltaSeconds, maxItems);
+
+        public IDisposable RegisterFileOverlayResolver(Func<string, byte[]?> resolver) =>
+            inner.RegisterFileOverlayResolver(resolver);
+
+        public byte[]? ReadStockGameFile(string virtualPath) => inner.ReadStockGameFile(virtualPath);
+        public void InvalidateCachedAsset(string virtualPath) => inner.InvalidateCachedAsset(virtualPath);
+
+        public IDisposable RegisterRulesetReceiver(byte rulesetId, Action<ReadOnlyMemory<byte>> onPayload) =>
+            inner.RegisterRulesetReceiver(rulesetId, onPayload);
+
+        public void SendRulesetPacket(byte rulesetId, ReadOnlySpan<byte> payload) =>
+            inner.SendRulesetPacket(rulesetId, payload);
+
+        public IDisposable RegisterChatInterceptor(Func<string, string, bool> onIncomingChat) =>
+            inner.RegisterChatInterceptor(onIncomingChat);
+
+        public void SendChatLine(string text) => inner.SendChatLine(text);
+
+        public IDisposable RegisterRawOpcodeReceiver(ushort opcode, Action<ReadOnlyMemory<byte>> onPayload) =>
+            inner.RegisterRawOpcodeReceiver(opcode, onPayload);
+
+        public void SendRawPacket(ushort opcode, ReadOnlySpan<byte> payload) =>
+            inner.SendRawPacket(opcode, payload);
+
+        public GealInvocationResult InvokeGeal(
+            uint objectId,
+            string entryName,
+            bool isEvent,
+            ReadOnlySpan<GealValue> args) =>
+            inner.InvokeGeal(objectId, entryName, isEvent, args);
+
+        public int PlayAudio(string pathOrEvent, bool isFmodEvent, float volume) =>
+            inner.PlayAudio(pathOrEvent, isFmodEvent, volume);
+
+        public void StopAudio(int channelHandle) => inner.StopAudio(channelHandle);
+        public int ReadStat(string statKey, int defaultValue) => inner.ReadStat(statKey, defaultValue);
+        public void WriteLocalStat(string statKey, int value) => inner.WriteLocalStat(statKey, value);
+        public IReadOnlyCollection<WorldObjectInfo> GetWorldObjects() => inner.GetWorldObjects();
+
+        public uint SpawnClientObject(string metadataPath, float x, float y, float z) =>
+            inner.SpawnClientObject(metadataPath, x, y, z);
+
+        public bool RemoveClientObject(uint objectId) => inner.RemoveClientObject(objectId);
+        public void PlayEffect(uint targetObjectId, string effectPath) => inner.PlayEffect(targetObjectId, effectPath);
+        public IDisposable RegisterKeyCallback(Func<KeyEventArgs, bool> onKey) => inner.RegisterKeyCallback(onKey);
+
+        public IDisposable RegisterMouseCallback(Func<MouseEventArgs, bool> onMouse) =>
+            inner.RegisterMouseCallback(onMouse);
+
+        public void Dispose() => inner.Dispose();
     }
 }

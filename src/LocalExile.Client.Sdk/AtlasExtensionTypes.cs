@@ -26,7 +26,8 @@ public sealed record AtlasEmptyNodeRewriteRegistration(string SourcePrefix, stri
 /// <summary>
 /// Live handle to an Atlas cluster extension registration (also-grant pair, empty-node rewrite, or marker stat).
 /// Disposing or calling <see cref="Unregister"/> removes only this registration and replays remaining active
-/// registrations from other handles/mods.
+/// registrations from other handles/mods. For marker stat registrations, disposing the final active handle leaves
+/// the last marker stat ID session-sticky in native until process restart (no native clear-marker export exists).
 /// </summary>
 public interface IAtlasExtensionHandle : IDisposable
 {
@@ -110,7 +111,9 @@ public interface IAtlasExtensionService
     /// <summary>
     /// Registers the active custom Atlas cluster jewel marker stat ID (1-based <c>Stats.dat</c> row ID).
     /// When multiple mods register a marker stat, the most recent active registration applies; disposing it
-    /// restores the previous active mod's marker stat ID.
+    /// restores the previous active mod's marker stat ID if one remains. Because the native C ABI has no
+    /// clear-marker export, disposing or unloading the very last active marker handle leaves that marker stat ID
+    /// session-sticky in native until process restart.
     /// </summary>
     /// <param name="statId">Non-zero 1-based <c>Stats.dat</c> row ID marking Atlas cluster jewels.</param>
     /// <returns>
@@ -120,7 +123,9 @@ public interface IAtlasExtensionService
     IAtlasExtensionHandle SetMarkerStatId(uint statId);
 
     /// <summary>
-    /// Returns the currently active Atlas cluster jewel marker stat ID, or <c>0</c> if unset or unsupported.
+    /// Returns the currently active Atlas cluster jewel marker stat ID, or <c>0</c> if never set or unsupported.
+    /// Once a marker stat ID has been set in native, it remains session-sticky until overwritten by another
+    /// active registration or process restart, even after the last marker handle is disposed.
     /// </summary>
     uint GetMarkerStatId();
 }

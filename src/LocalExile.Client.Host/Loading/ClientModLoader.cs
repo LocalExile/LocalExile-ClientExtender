@@ -2812,15 +2812,15 @@ internal sealed class ScopedGameServices : IGameServices
 
             lock (_gate)
             {
-                if (_disposed)
+                if (!_disposed)
                 {
-                    innerHandle.Unregister();
-                    return inert;
+                    _handles.Add(innerHandle);
+                    return new TrackedExtensionHandle(this, innerHandle);
                 }
-
-                _handles.Add(innerHandle);
-                return new TrackedExtensionHandle(this, innerHandle);
             }
+
+            innerHandle.Unregister();
+            return inert;
         }
 
         private void RemoveAndUnregister(IAtlasExtensionHandle innerHandle)

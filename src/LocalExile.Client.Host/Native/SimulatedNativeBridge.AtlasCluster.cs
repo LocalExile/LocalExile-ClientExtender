@@ -80,7 +80,7 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public NmStatus RegisterAtlasClusterAlsoGrant(uint reusedStatId, uint targetStatId)
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
@@ -92,7 +92,7 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
@@ -111,14 +111,14 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public NmStatus ClearAtlasClusterAlsoGrants()
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
@@ -131,7 +131,7 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public NmStatus RegisterAtlasClusterEmptyNodeRewrite(string sourcePrefix, string targetNodeId)
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
@@ -143,12 +143,13 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
 
-            int existing = _simAtlasEmptyNodeRewrites.FindIndex(r => string.Equals(r.SourcePrefix, sourcePrefix, StringComparison.Ordinal));
+            int existing = _simAtlasEmptyNodeRewrites.FindIndex(
+                r => string.Equals(r.SourcePrefix, sourcePrefix, StringComparison.Ordinal));
             if (existing < 0 && _simAtlasEmptyNodeRewrites.Count >= MaxSimAtlasEmptyNodeRewrites)
             {
                 return NmStatus.ErrQueueFull;
@@ -168,14 +169,14 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public NmStatus ClearAtlasClusterEmptyNodeRewrites()
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
@@ -188,7 +189,7 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public NmStatus SetAtlasClusterMarkerStatId(uint statId)
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
@@ -200,7 +201,7 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
@@ -236,14 +237,14 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public uint GetAtlasClusterMarkerStatId()
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return 0;
         }
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return 0;
             }
