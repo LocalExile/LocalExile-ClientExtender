@@ -414,7 +414,7 @@ Use `nativemods rebuild-cache --root <localExileDir>` (or `--check` / `--server-
 
 ### Action aliases and client prediction
 
-C ABI 0.10.0+ (current: 0.11.0) adds action slots 224–232 and preserves slots 0–223. Deploy the matching host and shim together. The SDK stays on its 1.x version line. Mods can use `IActionRegistry` and `IActionPresentationService` through `IClientContext.Actions` and `IClientContext.ActionPresentation` without requesting raw access.
+C ABI 0.10.0+ (current: 0.12.0) adds action slots 224–232 and preserves slots 0–223. Deploy the matching host and shim together. The SDK stays on its 1.x version line. Mods can use `IActionRegistry` and `IActionPresentationService` through `IClientContext.Actions` and `IClientContext.ActionPresentation` without requesting raw access.
 
 Pair every new `ActionTypes.Id` with an `actionAliases` declaration. This example reuses Burning Arrow's native factory and gives the appended row the symbolic key `arrow`.
 
