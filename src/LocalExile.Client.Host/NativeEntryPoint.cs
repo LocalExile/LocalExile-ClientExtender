@@ -155,15 +155,46 @@ public static class NativeEntryPoint
         string logPath = ResolveLogPath(hostDir);
         bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
 
-        void WriteLog(string level, string source, string message)
-        {
-            string line = string.Format(
+        static string FormatLogLine(string level, string source, string message) =>
+            string.Format(
                 CultureInfo.InvariantCulture,
                 "[MANAGED] [{0}] [{1}] {2}{3}",
                 level,
                 source,
                 message,
                 Environment.NewLine);
+
+        void WriteBootstrapRejectionLog(string message)
+        {
+            string line = FormatLogLine("ERROR", "bootstrap", message);
+            lock (LogGate)
+            {
+                try
+                {
+                    using var stream = new FileStream(
+                        logPath,
+                        FileMode.Append,
+                        FileAccess.Write,
+                        FileShare.ReadWrite,
+                        bufferSize: 1);
+                    byte[] utf8 = Encoding.UTF8.GetBytes(line);
+                    stream.Write(utf8, 0, utf8.Length);
+                }
+                catch
+                {
+                    // Logging must never break native host bootstrap.
+                }
+
+                if (logToConsole)
+                {
+                    Console.Write(line);
+                }
+            }
+        }
+
+        void WriteLog(string level, string source, string message)
+        {
+            string line = FormatLogLine(level, source, message);
 
             lock (LogGate)
             {
@@ -218,7 +249,7 @@ public static class NativeEntryPoint
 
         if (abiTablePtr == nint.Zero)
         {
-            WriteLog("ERROR", "bootstrap", "NativeEntryPoint.Initialize received null abiTablePtr.");
+            WriteBootstrapRejectionLog("NativeEntryPoint.Initialize received null abiTablePtr.");
             return (int)NmStatus.ErrInvalidArg;
         }
 
@@ -229,7 +260,7 @@ public static class NativeEntryPoint
                 NmAbiTable* table = (NmAbiTable*)abiTablePtr;
                 if (table->StructSize < (uint)sizeof(NmAbiTable) || table->AbiVersion != NativeShimConstants.AbiVersion)
                 {
-                    WriteLog("ERROR", "bootstrap", $"ABI mismatch: structSize={table->StructSize}, abiVersion=0x{table->AbiVersion:X8}.");
+                    WriteBootstrapRejectionLog($"ABI mismatch: structSize={table->StructSize}, abiVersion=0x{table->AbiVersion:X8}.");
                     return (int)NmStatus.ErrInvalidArg;
                 }
             }

@@ -866,6 +866,12 @@ public sealed class EnvelopeChunkReassembler
             buf.LastUpdatedTicks = now;
             if (!buf.Chunks.ContainsKey(chunkIndex))
             {
+                if (chunkData.Length > buf.TotalBytes - buf.ReceivedBytes)
+                {
+                    RemoveTransferLocked(transferId);
+                    return false;
+                }
+
                 while (chunkData.Length > _maxTotalBufferedBytes - _totalBufferedBytes && _inFlight.Count > 1)
                 {
                     if (!EvictOldestLocked(excludeTransferId: transferId))
@@ -883,11 +889,6 @@ public sealed class EnvelopeChunkReassembler
                 buf.Chunks[chunkIndex] = chunkData;
                 buf.ReceivedBytes += chunkData.Length;
                 _totalBufferedBytes += chunkData.Length;
-                if (buf.ReceivedBytes > buf.TotalBytes)
-                {
-                    RemoveTransferLocked(transferId);
-                    return false;
-                }
             }
 
             if (buf.Chunks.Count == buf.TotalChunks)

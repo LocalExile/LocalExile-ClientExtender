@@ -631,4 +631,74 @@ public sealed class ModBundlePackerTests
             }
         }
     }
+
+    [Fact]
+    public void EnsurePhysicalDestinationDirectory_RejectsSymlinkParentBeforeCreatingSubdirectories()
+    {
+        string work = Path.Combine(Path.GetTempPath(), $"nm-bundle-precheck-{Guid.NewGuid():N}");
+        string unpackDir = Path.Combine(work, "unpacked");
+        string outsideDir = Path.Combine(work, "outside");
+        Directory.CreateDirectory(unpackDir);
+        Directory.CreateDirectory(outsideDir);
+
+        string linkDir = Path.Combine(unpackDir, "art");
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{linkDir}\" \"{outsideDir}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                })!;
+                proc.WaitForExit();
+                Assert.Equal(0, proc.ExitCode);
+            }
+            else
+            {
+                Directory.CreateSymbolicLink(linkDir, outsideDir);
+            }
+
+            string nestedParent = Path.Combine(linkDir, "mods", "demo");
+            string dest = Path.Combine(nestedParent, "a.bin");
+
+            var ex = Assert.Throws<InvalidDataException>(() =>
+                ModBundlePacker.EnsurePhysicalDestinationDirectory(nestedParent, dest, "art/mods/demo/a.bin"));
+            Assert.Contains("symbolic link or reparse point", ex.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(outsideDir));
+        }
+        finally
+        {
+            if (Directory.Exists(linkDir))
+            {
+                try { Directory.Delete(linkDir, recursive: false); } catch { }
+            }
+            if (Directory.Exists(work))
+            {
+                Directory.Delete(work, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void NormalizeUnpackRoot_PreservesDriveRootAndTrimsNonRootTrailingSeparator()
+    {
+        string root = Path.GetPathRoot(Path.GetTempPath())!;
+        Assert.Equal(root, ModBundlePacker.NormalizeUnpackRoot(root));
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(@"C:\", ModBundlePacker.NormalizeUnpackRoot(@"C:\"));
+            Assert.Equal(@"C:\Mods\Pack", ModBundlePacker.NormalizeUnpackRoot(@"C:\Mods\Pack\"));
+        }
+        else
+        {
+            Assert.Equal("/", ModBundlePacker.NormalizeUnpackRoot("/"));
+            Assert.Equal("/tmp/mods", ModBundlePacker.NormalizeUnpackRoot("/tmp/mods/"));
+        }
+    }
 }

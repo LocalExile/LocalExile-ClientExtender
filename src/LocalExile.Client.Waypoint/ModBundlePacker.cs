@@ -443,9 +443,7 @@ public static class ModBundlePacker
         }
 
         string fullRoot = Path.GetFullPath(targetDir);
-        string trimmedRoot = fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        if (string.IsNullOrEmpty(trimmedRoot))
-            trimmedRoot = fullRoot;
+        string trimmedRoot = NormalizeUnpackRoot(fullRoot);
 
         if (!DualModPackageValidator.IsPhysicalPath(trimmedRoot))
             throw new InvalidDataException($"Bundle target directory '{targetDir}' traverses a symbolic link or reparse point.");
@@ -519,6 +517,9 @@ public static class ModBundlePacker
                 string? targetParent = Path.GetDirectoryName(trimmedRoot);
                 if (!string.IsNullOrEmpty(targetParent))
                 {
+                    if (!DualModPackageValidator.IsPhysicalPath(targetParent))
+                        throw new InvalidDataException(
+                            $"Bundle target directory '{targetDir}' traverses a symbolic link or reparse point.");
                     Directory.CreateDirectory(targetParent);
                     if (!DualModPackageValidator.IsPhysicalPath(targetParent))
                         throw new InvalidDataException(
@@ -537,10 +538,7 @@ public static class ModBundlePacker
                 foreach (var (relOsPath, staged, dest) in stagedPairs)
                 {
                     string destParent = Path.GetDirectoryName(dest)!;
-                    Directory.CreateDirectory(destParent);
-                    if (!DualModPackageValidator.IsPhysicalPath(dest))
-                        throw new InvalidDataException(
-                            $"Bundle entry '{relOsPath}' targets a symbolic link or reparse point.");
+                    EnsurePhysicalDestinationDirectory(destParent, dest, relOsPath);
 
                     if (File.Exists(dest))
                     {
@@ -585,6 +583,22 @@ public static class ModBundlePacker
             if (backupDir is not null && Directory.Exists(backupDir))
                 try { Directory.Delete(backupDir, recursive: true); } catch { }
         }
+    }
+
+    internal static string NormalizeUnpackRoot(string fullRoot)
+    {
+        return Path.TrimEndingDirectorySeparator(fullRoot);
+    }
+
+    internal static void EnsurePhysicalDestinationDirectory(string destParent, string dest, string relOsPath)
+    {
+        if (!DualModPackageValidator.IsPhysicalPath(destParent))
+            throw new InvalidDataException(
+                $"Bundle entry '{relOsPath}' targets a symbolic link or reparse point.");
+        Directory.CreateDirectory(destParent);
+        if (!DualModPackageValidator.IsPhysicalPath(dest))
+            throw new InvalidDataException(
+                $"Bundle entry '{relOsPath}' targets a symbolic link or reparse point.");
     }
 
     private static string? FindNearestExistingDirectory(string? startDir)

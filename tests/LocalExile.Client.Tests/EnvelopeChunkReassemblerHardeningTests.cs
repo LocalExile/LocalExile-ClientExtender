@@ -138,6 +138,56 @@ public sealed class EnvelopeChunkReassemblerHardeningTests
         Assert.Equal(0, reassembler.PendingTransferCount);
     }
 
+    [Fact]
+    public void TryProcessFrame_MalformedTransferExceedingDeclaredTotalBytes_DoesNotEvictValidConcurrentTransfer()
+    {
+        var reassembler = new EnvelopeChunkReassembler(
+            maxConcurrentTransfers: 64,
+            staleTransferTimeout: TimeSpan.FromSeconds(30),
+            maxTotalBufferedBytes: 512);
+
+        // Start a valid multi-chunk transfer and buffer its first chunk (~120 bytes).
+        var original = new ModEnvelope("valid-mod", "ping", new string('v', 180));
+        IReadOnlyList<byte[]> validChunks = MessageCodec.EncodeChunkedFrames(
+            original,
+            maxSingleFrameBytes: 120,
+            maxChunkSliceBytes: 120,
+            transferId: 1);
+        Assert.True(validChunks.Count >= 2);
+        Assert.False(reassembler.TryProcessFrame(validChunks[0], out _));
+        Assert.Equal(1, reassembler.PendingTransferCount);
+
+        // Buffer chunk 0 of a malformed transfer (declares totalBytes=250, sends 200 bytes first).
+        byte[] badChunk0 = BuildRawChunk(
+            transferId: 2, chunkIndex: 0, totalChunks: 2, totalBytes: 250, payloadLen: 200);
+        Assert.False(reassembler.TryProcessFrame(badChunk0, out _));
+        Assert.Equal(2, reassembler.PendingTransferCount);
+
+        // Chunk 1 sends 200 bytes (exceeds remaining declared totalBytes=50 AND exceeds remaining 512-byte global budget).
+        // Must be rejected and removed BEFORE the eviction loop so transfer 1 is preserved.
+        byte[] badChunk1 = BuildRawChunk(
+            transferId: 2, chunkIndex: 1, totalChunks: 2, totalBytes: 250, payloadLen: 200);
+        Assert.False(reassembler.TryProcessFrame(badChunk1, out ModEnvelope? badEnv));
+        Assert.Null(badEnv);
+        Assert.Equal(1, reassembler.PendingTransferCount);
+
+        // Complete the valid concurrent transfer and verify it was never evicted.
+        ModEnvelope? reassembled = null;
+        for (int i = 1; i < validChunks.Count; i++)
+        {
+            if (reassembler.TryProcessFrame(validChunks[i], out ModEnvelope? env))
+            {
+                reassembled = env;
+            }
+        }
+
+        Assert.NotNull(reassembled);
+        Assert.Equal(original.Channel, reassembled!.Channel);
+        Assert.Equal(original.MessageType, reassembled.MessageType);
+        Assert.Equal(original.PayloadJson, reassembled.PayloadJson);
+        Assert.Equal(0, reassembler.PendingTransferCount);
+    }
+
     private static byte[] BuildRawChunk(
         uint transferId,
         ushort chunkIndex,

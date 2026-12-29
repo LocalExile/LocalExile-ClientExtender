@@ -135,4 +135,69 @@ public sealed class NativeEntryPointLogDisposeTests
             }
         }
     }
+
+    [Fact]
+    public unsafe void InitializeForNativeHost_RejectedCallWithDifferentLogPath_DoesNotCloseOrRotateActiveLogStream()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"lece-log-norotate-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string activeLogPath = Path.Combine(tempDir, "active.log");
+        string rejectedLogPath = Path.Combine(tempDir, "rejected.log");
+        string? priorLogPath = Environment.GetEnvironmentVariable("LECE_MANAGED_LOG_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", activeLogPath);
+
+            NmAbiTable validTable = default;
+            validTable.StructSize = (uint)sizeof(NmAbiTable);
+            validTable.AbiVersion = NativeShimConstants.AbiVersion;
+
+            int bootStatus = NativeEntryPoint.InitializeForNativeHost((nint)(&validTable));
+            Assert.Equal((int)NmStatus.Ok, bootStatus);
+            var active = NativeEntryPoint.ActiveRuntime;
+            Assert.NotNull(active);
+            Assert.True(File.Exists(activeLogPath));
+
+            // Point LECE_MANAGED_LOG_PATH elsewhere and issue rejected calls (null pointer and ABI mismatch).
+            Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", rejectedLogPath);
+
+            Assert.Equal((int)NmStatus.ErrInvalidArg, NativeEntryPoint.InitializeForNativeHost(nint.Zero));
+
+            NmAbiTable badTable = default;
+            badTable.StructSize = (uint)sizeof(NmAbiTable);
+            badTable.AbiVersion = NativeShimConstants.AbiVersion ^ 0xFFu;
+            Assert.Equal((int)NmStatus.ErrInvalidArg, NativeEntryPoint.InitializeForNativeHost((nint)(&badTable)));
+
+            Assert.Same(active, NativeEntryPoint.ActiveRuntime);
+
+            // Active runtime's log stream must still be open on activeLogPath.
+            Assert.Throws<IOException>(() =>
+            {
+                using var _ = new FileStream(activeLogPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            });
+
+            // Rejected call wrote to rejectedLogPath without retaining or rotating s_logStream to it.
+            using (var exclusiveRejected = new FileStream(rejectedLogPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.True(exclusiveRejected.Length > 0);
+            }
+
+            NativeEntryPoint.Shutdown();
+            Assert.Null(NativeEntryPoint.ActiveRuntime);
+
+            using (var exclusiveActive = new FileStream(activeLogPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.True(exclusiveActive.Length > 0);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", priorLogPath);
+            NativeEntryPoint.Shutdown();
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }
