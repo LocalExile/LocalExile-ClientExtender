@@ -3,7 +3,7 @@
 
 # Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `67`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `68`
 >
 > Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`).
 
@@ -58,6 +58,7 @@
 | [`ItemFilterReloadedEventArgs`](#itemfilterreloadedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload delivered on the game thread when the client finishes loading, reloading, or clearing an item filter. |
 | [`IItemFilterService`](#iitemfilterservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Exposes the client's active item-filter state, ground-loot visibility and styling, on-demand item evaluation, and reload notifications. |
 | [`ItemFilterEntry`](#itemfilterentry) | `record` | `LocalExile.Client.Sdk.Engine` | Metadata describing an installed local or online item filter matching `nm_item_filter_entry_t` (SDK 1.6.0+). |
+| [`OverlayWorldDrawExtensions`](#overlayworlddrawextensions) | `class` | `LocalExile.Client.Sdk.Engine` | Pure-managed world-space 2D overlay drawing extensions built on top of `BeginScreenDraw` and `ICameraService.TryWorldToScreen(WorldPosition3D, out float, out float)`. Intended to be invoked inside a `BeginScreenDraw(OverlayDrawLayer.Background)` / `EndScreenDraw()` scope with automatic behind-camera rejection and viewport-bounds culling. |
 | [`AudioChannelHandle`](#audiochannelhandle) | `record struct` | `LocalExile.Client.Sdk.Engine` | Strongly typed handle identifying an active audio channel returned by `IAudioService`. Implicitly converts to and from `int` for seamless interoperability with existing `int` channel APIs. |
 | [`IAudioService`](#iaudioservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Plays FMOD Studio events and loose/overlaid `.ogg` audio files through the client's audio manager, including 3D world-positioned audio with live camera-distance attenuation. |
 | [`IStatsService`](#istatsservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Reads client stats and sets display-only local stats (synchronously notifying client listeners). Local stat writes are invisible to the server and overwritten on the next server sync. |
@@ -1207,6 +1208,30 @@ public sealed record ItemFilterEntry(uint Index, string Name, string Path, uint 
 | `uint FilterKind` | — |
 | `bool IsActive` | — |
 | `bool IsOnline` | — |
+
+---
+
+### `OverlayWorldDrawExtensions`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayWorldDrawExtensions.cs`
+
+Pure-managed world-space 2D overlay drawing extensions built on top of `BeginScreenDraw` and `ICameraService.TryWorldToScreen(WorldPosition3D, out float, out float)`. Intended to be invoked inside a `BeginScreenDraw(OverlayDrawLayer.Background)` / `EndScreenDraw()` scope with automatic behind-camera rejection and viewport-bounds culling.
+
+```csharp
+public static class OverlayWorldDrawExtensions
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool TryProjectToOverlayScreen(IOverlayDraw draw, ICameraService camera, WorldPosition3D worldPosition, out float screenX, out float screenY, float cullMarginPixels = 0f)` | Projects a 3D world point to overlay swapchain coordinates, rejecting points behind the camera or outside the viewport expanded by `cullMarginPixels`. |
+| `public static bool DrawWorldLine(this IOverlayDraw draw, ICameraService camera, WorldPosition3D start, WorldPosition3D end, uint abgr, float thickness = 1.5f)` | Projects both endpoints of a 3D line segment and draws it if both endpoints lie in front of the camera and the segment's bounding box intersects the viewport. |
+| `public static bool DrawWorldCircle(this IOverlayDraw draw, ICameraService camera, WorldPosition3D center, float screenRadius, uint abgr, bool filled = true, float thickness = 1.5f, int segments = 0)` | Draws a 2D screen-space circle/marker centered at the projected 3D world position. |
+| `public static bool DrawWorldRing3D(this IOverlayDraw draw, ICameraService camera, WorldPosition3D center, float worldRadius, uint abgr, float thickness = 1.5f, int segments = 32)` | Draws a 3D horizontal ground-plane ring (sweeping X/Y at constant Z) projected onto the screen. Segments whose endpoints fall behind the camera are skipped cleanly. |
+| `public static bool DrawWorldText(this IOverlayDraw draw, ICameraService camera, WorldPosition3D worldPosition, uint abgr, string text, float offsetX = 0f, float offsetY = 0f, float fontScale = 1f)` | Draws a screen-space text label anchored at the projected 3D world position. |
+| `public static bool DrawWorldBox(this IOverlayDraw draw, ICameraService camera, WorldPosition3D min, WorldPosition3D max, uint abgr, float thickness = 1.5f)` | Draws a 3D wireframe axis-aligned bounding box (12 edges) projected onto the screen. |
+| `public static bool DrawWorldImage(this IOverlayDraw draw, ICameraService camera, WorldPosition3D worldPosition, OverlayTextureHandle texture, float width, float height, uint tintAbgr = 0xFFFFFFFFu, float offsetX = 0f, float offsetY = 0f)` | Draws a screen-space image billboard centered at the projected 3D world position. |
 
 ---
 

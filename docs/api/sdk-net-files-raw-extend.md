@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `192`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `193`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -57,6 +57,7 @@
 | [`ModInfo`](#modinfo) | `record` | `LocalExile.Client.Sdk` | Structured diagnostic, health, dependency, and profiling snapshot for a loaded client mod. |
 | [`IModRegistryService`](#imodregistryservice) | `interface` | `LocalExile.Client.Sdk` | Host registry exposing structured metadata, health/fault diagnostics, per-mod profiler stats, and live settings access for all loaded LECE client mods. |
 | [`NullModRegistryService`](#nullmodregistryservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback `IModRegistryService` used only as a default interface fallback. |
+| [`DdsCodec`](#ddscodec) | `class` | `LocalExile.Client.Sdk.Assets` | Pure-managed DDS texture codec supporting RGBA8, BGRA8, BGRX8, R8, A8, bitmask, BC1 (DXT1), BC2 (DXT2/3), BC3 (DXT4/5), BC4, BC5, and BC7 (Modes 0..7) decoding, plus Path of Exile 3.29 DX10 RGBA8 `.dds` + `.dds.header` encoding. |
 | [`DatColumnType`](#datcolumntype) | `enum` | `LocalExile.Client.Sdk.Engine` | Logical column value types supported by Path of Exile 3.29 `.datc64` tables. |
 | [`DatColumnInfo`](#datcolumninfo) | `record` | `LocalExile.Client.Sdk.Engine` | Schema description of a single column inside a `.datc64` table. |
 | [`DatTableSchemaInfo`](#dattableschemainfo) | `record` | `LocalExile.Client.Sdk.Engine` | Schema layout metadata for a Path of Exile 3.29 `.datc64` table. |
@@ -1408,6 +1409,33 @@ public sealed class NullModRegistryService: IModRegistryService
 | `public ModInfo? GetMod(string modId)` | — |
 | `public bool IsModLoaded(string modId)` | — |
 | `public IModSettingsService? GetModSettings(string modId)` | — |
+
+---
+
+## Namespace `LocalExile.Client.Sdk.Assets`
+
+### `DdsCodec`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Assets` · **Source:** `LocalExile.Client.Sdk/Assets/DdsCodec.cs`
+
+Pure-managed DDS texture codec supporting RGBA8, BGRA8, BGRX8, R8, A8, bitmask, BC1 (DXT1), BC2 (DXT2/3), BC3 (DXT4/5), BC4, BC5, and BC7 (Modes 0..7) decoding, plus Path of Exile 3.29 DX10 RGBA8 `.dds` + `.dds.header` encoding.
+
+```csharp
+public static class DdsCodec
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int MaxTextureDimension = 8192` | Maximum allowed texture width or height (in pixels) for decoding and encoding. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool TryDecodeRgba32(ReadOnlySpan<byte> ddsBytes, out int width, out int height, [NotNullWhen(true)] out byte[]? rgba32, int maxDimension = MaxTextureDimension)` | Decodes the top mip level of a DDS image into tightly packed 32-bit RGBA pixels (`width * height * 4` bytes, R, G, B, A byte order). Returns: `true` if the DDS header and payload were valid and decoded; otherwise `false`. |
+| `public static void EncodePoeRgba8Dds(ReadOnlySpan<byte> rgba32, int width, int height, out byte[] ddsBytes, out byte[] ddsHeaderBytes, bool srgb = false, bool generateMipmaps = true)` | Encodes tightly packed RGBA8 pixel data into a Path of Exile 3.29 DX10 RGBA8 `.dds` + `.dds.header` streaming pair (including mipmap chain and embedded mip tail). |
 
 ---
 

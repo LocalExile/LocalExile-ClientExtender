@@ -432,6 +432,7 @@ public class UiControlNode : IUiControl
     private bool _enabled = true;
     private UiRect _rect;
     private bool _destroyed;
+    private bool _nativeInvalidated;
     private bool _customDestroyed;
     private ManagedInitialization _managedInitialization;
 
@@ -441,8 +442,23 @@ public class UiControlNode : IUiControl
     internal UiService? OwningUiService { get; set; }
     internal bool IsNativeStockControl { get; set; }
     internal bool IsDestroyed => _destroyed;
+    internal bool IsNativeInvalidated => _nativeInvalidated;
     internal bool IsCustomDestroyed => _customDestroyed;
     internal UiControlRegistry? CustomRegistry { get; init; }
+
+    /// <inheritdoc/>
+    public virtual bool IsValid =>
+        !_destroyed && !_nativeInvalidated && OwningWindow is not { IsOpen: false };
+
+    internal void InvalidateNativeHandlesRecursive()
+    {
+        _nativeInvalidated = true;
+        NativeControlHandle = nint.Zero;
+        foreach (UiControlNode child in _children)
+        {
+            child.InvalidateNativeHandlesRecursive();
+        }
+    }
 
     private ICustomUiControl? PropertyDispatchableBehavior =>
         _customBehavior is not null && !_customDestroyed && CustomRegistry?.CanDeliverProperty(this) != false
@@ -523,6 +539,11 @@ public class UiControlNode : IUiControl
         get
         {
             ThrowIfDestroyed();
+            if (_nativeInvalidated)
+            {
+                return false;
+            }
+
             if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
                 NativeBridge.TryGetNativeUiVisible(NativeControlHandle, out bool nativeVisible))
             {
@@ -535,6 +556,11 @@ public class UiControlNode : IUiControl
         set
         {
             ThrowIfDestroyed();
+            if (_nativeInvalidated)
+            {
+                return;
+            }
+
             _visible = value;
             _properties["visible"] = value ? "true" : "false";
             if (NativeControlHandle != nint.Zero && NativeBridge is not null)
@@ -552,6 +578,11 @@ public class UiControlNode : IUiControl
         get
         {
             ThrowIfDestroyed();
+            if (_nativeInvalidated)
+            {
+                return string.Empty;
+            }
+
             if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
                 (IsNativeStockControl || SupportsNativeButtonCaption(ControlType) || string.Equals(ControlType, "Label", StringComparison.OrdinalIgnoreCase)))
             {
@@ -569,6 +600,11 @@ public class UiControlNode : IUiControl
         set
         {
             ThrowIfDestroyed();
+            if (_nativeInvalidated)
+            {
+                return;
+            }
+
             string normalized = value ?? string.Empty;
             if (string.Equals(_text, normalized, StringComparison.Ordinal))
             {
@@ -606,6 +642,11 @@ public class UiControlNode : IUiControl
         get
         {
             ThrowIfDestroyed();
+            if (_nativeInvalidated)
+            {
+                return default;
+            }
+
             if (NativeControlHandle != nint.Zero && NativeBridge is not null)
             {
                 if (NativeBridge.TryGetNativeUiRect(NativeControlHandle, out UiRect nativeRect))
@@ -627,6 +668,11 @@ public class UiControlNode : IUiControl
         get
         {
             ThrowIfDestroyed();
+            if (_nativeInvalidated)
+            {
+                return false;
+            }
+
             if (NativeControlHandle != nint.Zero && NativeBridge is not null)
             {
                 if (NativeBridge.TryGetNativeUiEnabled(NativeControlHandle, out bool nativeEnabled))
@@ -644,6 +690,11 @@ public class UiControlNode : IUiControl
         set
         {
             ThrowIfDestroyed();
+            if (_nativeInvalidated)
+            {
+                return;
+            }
+
             _enabled = value;
             _properties["enabled"] = value ? "true" : "false";
             if (NativeControlHandle != nint.Zero && NativeBridge is not null)
@@ -659,6 +710,11 @@ public class UiControlNode : IUiControl
     public void SetPosition(float x, float y)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return;
+        }
+
         _rect = _rect with { X = x, Y = y };
         _properties["location"] = string.Create(CultureInfo.InvariantCulture, $"{x}, {y}");
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
@@ -671,6 +727,11 @@ public class UiControlNode : IUiControl
     public void SetSize(float width, float height)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return;
+        }
+
         _rect = _rect with { Width = width, Height = height };
         _properties["size"] = string.Create(CultureInfo.InvariantCulture, $"{width}, {height}");
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
@@ -683,6 +744,11 @@ public class UiControlNode : IUiControl
     public void SetWidth(float width)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return;
+        }
+
         _rect = _rect with { Width = width };
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
@@ -694,6 +760,11 @@ public class UiControlNode : IUiControl
     public void SetHeight(float height)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return;
+        }
+
         _rect = _rect with { Height = height };
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
@@ -707,6 +778,11 @@ public class UiControlNode : IUiControl
         ThrowIfDestroyed();
         ArgumentException.ThrowIfNullOrWhiteSpace(fontId);
         uint rounded = NormalizeFontSize(fontSize, allowZero: true);
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         string normalized = fontId.Trim();
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiFont(NativeControlHandle, normalized, rounded))
@@ -732,6 +808,11 @@ public class UiControlNode : IUiControl
     {
         ThrowIfDestroyed();
         uint rounded = NormalizeFontSize(fontSize, allowZero: false);
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiFont(NativeControlHandle, string.Empty, rounded))
         {
@@ -779,6 +860,11 @@ public class UiControlNode : IUiControl
     private bool SetStyleColor(string propertyName, int nativeSlot, uint rgba)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
             bool applied = nativeSlot switch
@@ -809,6 +895,11 @@ public class UiControlNode : IUiControl
     public bool SetBackgroundTexture(string texturePath)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         string normalized = (texturePath ?? string.Empty).Trim();
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiBackgroundTexture(NativeControlHandle, normalized))
@@ -837,6 +928,11 @@ public class UiControlNode : IUiControl
         if (count is not (0 or 1 or 8))
         {
             throw new ArgumentException("Pass zero, one, or eight border sprite paths.", nameof(texturePaths));
+        }
+
+        if (_nativeInvalidated)
+        {
+            return false;
         }
 
         string[] normalized = new string[count];
@@ -870,6 +966,11 @@ public class UiControlNode : IUiControl
     public bool SetAutoSize(bool autoWidth, bool autoHeight)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiAutoSize(NativeControlHandle, autoWidth, autoHeight))
         {
@@ -900,6 +1001,11 @@ public class UiControlNode : IUiControl
             throw new ArgumentOutOfRangeException(nameof(align), align, "Unknown text alignment.");
         }
 
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiTextAlign(NativeControlHandle, align))
         {
@@ -915,6 +1021,11 @@ public class UiControlNode : IUiControl
     {
         ThrowIfDestroyed();
         ArgumentNullException.ThrowIfNull(texturePath);
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         string normalized = texturePath.Trim();
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiButtonImage(NativeControlHandle, state, normalized))
@@ -1098,6 +1209,11 @@ public class UiControlNode : IUiControl
     {
         ThrowIfDestroyed();
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (_nativeInvalidated)
+        {
+            return;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
             if (string.Equals(name, "text", StringComparison.OrdinalIgnoreCase))
@@ -1182,7 +1298,7 @@ public class UiControlNode : IUiControl
         int steps = 0;
         while (cur is not null && steps++ < 256)
         {
-            if (cur._destroyed)
+            if (cur._destroyed || cur._nativeInvalidated)
             {
                 return false;
             }
@@ -1743,6 +1859,11 @@ public sealed class UiTextBoxNode(string id, UiControlNode? parent) : UiControlN
         set
         {
             ThrowIfDestroyed();
+            if (IsNativeInvalidated)
+            {
+                return;
+            }
+
             string normalized = value ?? string.Empty;
             if (string.Equals(_placeholder, normalized, StringComparison.Ordinal))
             {
@@ -1786,6 +1907,11 @@ public sealed class UiTextBoxNode(string id, UiControlNode? parent) : UiControlN
         set
         {
             ThrowIfDestroyed();
+            if (IsNativeInvalidated)
+            {
+                return;
+            }
+
             string next = ClampText(value ?? string.Empty);
             string current = RawBaseText;
             if (string.Equals(current, next, StringComparison.Ordinal))
@@ -1815,6 +1941,11 @@ public sealed class UiTextBoxNode(string id, UiControlNode? parent) : UiControlN
     public void Submit()
     {
         ThrowIfDestroyed();
+        if (IsNativeInvalidated)
+        {
+            return;
+        }
+
         Submitted?.Invoke(Text);
     }
 
@@ -1893,6 +2024,11 @@ public sealed class UiCheckBoxNode(string id, UiControlNode? parent) : UiControl
         get
         {
             ThrowIfDestroyed();
+            if (IsNativeInvalidated)
+            {
+                return false;
+            }
+
             if (NativeControlHandle != nint.Zero && NativeBridge is not null)
             {
                 bool? nativeChecked = NativeBridge.GetNativeUiCheckBoxChecked(NativeControlHandle);
@@ -1907,6 +2043,11 @@ public sealed class UiCheckBoxNode(string id, UiControlNode? parent) : UiControl
         set
         {
             ThrowIfDestroyed();
+            if (IsNativeInvalidated)
+            {
+                return;
+            }
+
             if (_isChecked != value)
             {
                 _isChecked = value;
@@ -2045,6 +2186,9 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
     public bool IsOpen { get; internal set; } = true;
 
     /// <inheritdoc/>
+    public override bool IsValid => base.IsValid && IsOpen;
+
+    /// <inheritdoc/>
     public event Action? Closed;
 
     /// <inheritdoc/>
@@ -2114,6 +2258,7 @@ public sealed class UiService : IUiService
     private IDatTableService? _datTables;
     private UiPointerRouter? _pointerRouter;
     private long _nextDynamicControlId;
+    private long _freshPanelSeq;
 
     internal event Action<string>? WindowTreeInvalidated;
     internal event Action<string, string>? ControlSubtreeRemoved;
@@ -2391,6 +2536,270 @@ public sealed class UiService : IUiService
 
         window.InitializeCustomRecursive(_controlRegistry);
         return window;
+    }
+
+    /// <inheritdoc/>
+    public IUiWindow? TryCreateWindowInto(IUiControl parent, string virtualPath, string? windowId = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        if (string.IsNullOrWhiteSpace(virtualPath)
+            || parent is not UiControlNode parentNode
+            || parentNode.IsDestroyed
+            || !parentNode.IsValid)
+        {
+            return null;
+        }
+
+        SyncInGameUi?.Invoke();
+        if (parentNode.IsDestroyed || !parentNode.IsValid)
+        {
+            return null;
+        }
+
+        string? source = _files.ReadAllText(virtualPath);
+        if (source is null)
+        {
+            return null;
+        }
+
+        UiControlNode parsedRoot = ParseUiDocument(source, virtualPath, out string? rootIds);
+        bool expectNative = _bridge is not null && parentNode.NativeControlHandle != nint.Zero;
+        nint nativeChildWindow = nint.Zero;
+        if (expectNative)
+        {
+            nativeChildWindow = _bridge!.CreateNativeUiWindowInto(
+                parentNode.NativeControlHandle, virtualPath, rootIds);
+            if (nativeChildWindow == nint.Zero)
+            {
+                return null;
+            }
+        }
+
+        string resolvedId = !string.IsNullOrWhiteSpace(windowId)
+            ? windowId.Trim()
+            : !string.IsNullOrEmpty(parsedRoot.Id)
+                ? parsedRoot.Id
+                : Path.GetFileNameWithoutExtension(virtualPath);
+
+        var window = new UiWindowNode(
+            resolvedId, virtualPath, ReloadInternal, CloseInternal, OnControlSubtreeRemoved,
+            isEmbeddedChildWindow: true);
+        AttachParsedTree(window, parsedRoot);
+        parentNode.AddChild(window);
+
+        if (nativeChildWindow != nint.Zero && _bridge is not null)
+        {
+            window.NativeBridge = _bridge;
+            window.NativeControlHandle = nativeChildWindow;
+            _bridge.SetNativeUiVisible(nativeChildWindow, window.RawVisible);
+            BindChildrenRecursive(window, nativeChildWindow, window);
+        }
+
+        nint inGameUi = window.NativeControlHandle != nint.Zero
+            ? InGameUiAncestor(parentNode.NativeControlHandle)
+            : nint.Zero;
+        if (inGameUi != nint.Zero)
+        {
+            window.BeforeTeardown = () => SyncInGameUi?.Invoke();
+        }
+
+        UiWindowNode? replaced = null;
+        lock (_gate)
+        {
+            if (!string.IsNullOrWhiteSpace(windowId)
+                && _windows.TryGetValue(resolvedId, out UiWindowNode? existing))
+            {
+                replaced = existing;
+                existing.IsOpen = false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(windowId))
+            {
+                _windows[resolvedId] = window;
+            }
+            else
+            {
+                _unnamedEmbeddedWindows.RemoveAll(static w => w.IsDestroyed || !w.IsOpen);
+                _unnamedEmbeddedWindows.Add(window);
+            }
+
+            if (inGameUi != nint.Zero)
+            {
+                _inGameUiWindows[window] = inGameUi;
+            }
+        }
+
+        if (replaced is not null)
+        {
+            replaced.ReleaseNativeSubscriptions();
+            if (replaced.NativeControlHandle != nint.Zero && _bridge is not null)
+            {
+                _bridge.SetNativeUiVisible(replaced.NativeControlHandle, false);
+            }
+
+            replaced.DestroyCustomRecursive();
+            FinalizeReplacedWindow(replaced, resolvedId);
+        }
+
+        window.InitializeCustomRecursive(_controlRegistry);
+        return window;
+    }
+
+    /// <inheritdoc/>
+    public IUiWindow? CreateFreshPanel(
+        IUiControl parent,
+        string uiMarkup,
+        string? virtualPathPrefix = null,
+        string? windowId = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        ArgumentException.ThrowIfNullOrWhiteSpace(uiMarkup);
+
+        long seq = Interlocked.Increment(ref _freshPanelSeq);
+        string prefix = string.IsNullOrWhiteSpace(virtualPathPrefix)
+            ? "Metadata/UI/Mods/_fresh/panel"
+            : virtualPathPrefix.Replace('\\', '/').Trim().TrimStart('/');
+        if (prefix.EndsWith(".ui", StringComparison.OrdinalIgnoreCase))
+        {
+            prefix = prefix[..^3];
+        }
+
+        string saltedPath = string.Create(CultureInfo.InvariantCulture, $"{prefix}_{seq}.ui");
+        string saltedMarkup = SaltRootControlId(uiMarkup, seq);
+
+        IDisposable virtualReg = _files.RegisterVirtualTextFile(saltedPath, saltedMarkup);
+        IUiWindow? window;
+        try
+        {
+            window = TryCreateWindowInto(parent, saltedPath, windowId);
+        }
+        catch
+        {
+            virtualReg.Dispose();
+            throw;
+        }
+
+        if (window is null)
+        {
+            virtualReg.Dispose();
+            return null;
+        }
+
+        int disposed = 0;
+        void DisposeVirtualReg()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+            {
+                virtualReg.Dispose();
+            }
+        }
+
+        window.Closed += DisposeVirtualReg;
+        if (!window.IsOpen || (window is UiControlNode node && node.IsDestroyed))
+        {
+            DisposeVirtualReg();
+        }
+
+        return window;
+    }
+
+    /// <inheritdoc/>
+    public float VirtualScreenWidth
+    {
+        get
+        {
+            CameraState? cam = _camera?.GetState();
+            if (cam is { ViewportWidth: > 0f, ViewportHeight: > 0f }
+                && float.IsFinite(cam.ViewportWidth)
+                && float.IsFinite(cam.ViewportHeight))
+            {
+                return CameraState.VirtualUiHeight * (cam.ViewportWidth / cam.ViewportHeight);
+            }
+
+            return 2560f;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool SetPanelTopLeftPosition(IUiControl panel, float x, float y)
+    {
+        ArgumentNullException.ThrowIfNull(panel);
+        if (!panel.IsValid || !float.IsFinite(x) || !float.IsFinite(y))
+        {
+            return false;
+        }
+
+        if (panel.NativeHandle == nint.Zero)
+        {
+            panel.SetPosition(x, y);
+            return true;
+        }
+
+        return panel.MoveTo(x, y);
+    }
+
+    internal static string SaltRootControlId(string uiMarkup, long seq)
+    {
+        string normalized = uiMarkup.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("\r", "\n", StringComparison.Ordinal);
+        string[] lines = normalized.Split('\n');
+        int rootBeginIdx = -1;
+        int depth = 0;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string trimmed = lines[i].Trim();
+            if (trimmed.StartsWith("begin ", StringComparison.OrdinalIgnoreCase))
+            {
+                if (depth == 0 && rootBeginIdx < 0)
+                {
+                    rootBeginIdx = i;
+                }
+
+                depth++;
+                continue;
+            }
+
+            if (string.Equals(trimmed, "end", StringComparison.OrdinalIgnoreCase))
+            {
+                depth = Math.Max(0, depth - 1);
+                if (depth == 0 && rootBeginIdx >= 0)
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            if (depth == 1 && rootBeginIdx >= 0)
+            {
+                Match m = PropRegex.Match(trimmed);
+                if (m.Success && string.Equals(m.Groups[1].Value, "id", StringComparison.OrdinalIgnoreCase))
+                {
+                    string rawVal = m.Groups[2].Value.Trim().Trim('"');
+                    string indent = lines[i][..^lines[i].TrimStart().Length];
+                    lines[i] = string.Create(
+                        CultureInfo.InvariantCulture, $"{indent}id = {rawVal}_{seq}");
+                    return string.Join("\n", lines);
+                }
+            }
+        }
+
+        if (rootBeginIdx >= 0)
+        {
+            var result = new List<string>(lines.Length + 1);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                result.Add(lines[i]);
+                if (i == rootBeginIdx)
+                {
+                    result.Add(string.Create(CultureInfo.InvariantCulture, $"    id = fresh_panel_{seq}"));
+                }
+            }
+
+            return string.Join("\n", result);
+        }
+
+        return uiMarkup;
     }
 
     /// <inheritdoc/>

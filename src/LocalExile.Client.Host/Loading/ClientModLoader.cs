@@ -3350,6 +3350,25 @@ internal sealed class ScopedGameServices : IGameServices
         public IUiControl? WrapControl(nint nativeHandle) => inner.WrapControl(nativeHandle);
         public IUiWindow Load(string virtualPath, string? windowId = null) { IUiWindow w = inner.Load(virtualPath, windowId); track(w); return w; }
         public IUiWindow CreateWindowInto(IUiControl parent, string virtualPath, string? windowId = null) { IUiWindow w = inner.CreateWindowInto(parent, virtualPath, windowId); track(w); return w; }
+        public IUiWindow? TryCreateWindowInto(IUiControl parent, string virtualPath, string? windowId = null)
+        {
+            IUiWindow? w = inner.TryCreateWindowInto(parent, virtualPath, windowId);
+            if (w is not null) track(w);
+            return w;
+        }
+        public IUiWindow? CreateFreshPanel(
+            IUiControl parent,
+            string uiMarkup,
+            string? virtualPathPrefix = null,
+            string? windowId = null)
+        {
+            IUiWindow? w = inner.CreateFreshPanel(parent, uiMarkup, virtualPathPrefix, windowId);
+            if (w is not null) track(w);
+            return w;
+        }
+        public float VirtualScreenWidth => inner.VirtualScreenWidth;
+        public bool SetPanelTopLeftPosition(IUiControl panel, float x, float y) =>
+            inner.SetPanelTopLeftPosition(panel, x, y);
         public IUiWindow? GetWindow(string windowId) => inner.GetWindow(windowId);
         public bool CloseWindow(string windowId) => inner.CloseWindow(windowId);
         public void ReloadWindow(string windowId) => inner.ReloadWindow(windowId);

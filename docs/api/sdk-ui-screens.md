@@ -1744,6 +1744,7 @@ public interface IUiControl
 |---|---|
 | `string Id { get; }` | The control's `id` attribute (may be empty for anonymous layout controls). |
 | `nint NativeHandle { get; }` | Underlying native `UI::Control*` pointer, or `Zero` when managed-only. |
+| `bool IsValid { get; }` | Gets whether this control wrapper is still live (not destroyed and not invalidated by a HUD/InGameUI rebuild). Mutators safely no-op when `false` due to native invalidation. |
 | `ulong VtableAddress { get; }` | Native primary vtable address (`*(uint64_t*)NativeHandle`), or `0` if unavailable. |
 | `uint Tag { get; }` | Native numeric tag at `Control+0x1d8` (for example `0xdc35` on `LeagueCard` or `0xc004` on `InventoryItemView`). |
 | `string ControlType { get; }` | The control type name (for example `Frame`, `Label`, `Button`, `TextBox`, `CheckBox`). |
@@ -1990,6 +1991,7 @@ public interface IUiService
 | Property | Summary |
 |---|---|
 | `IReadOnlyCollection<IUiWindow> OpenWindows { get; }` | Currently open mod windows. |
+| `float VirtualScreenWidth { get; }` | Actual width of the active viewport in Path of Exile's 1600-high virtual UI coordinate space (`1600 * (ViewportWidth / ViewportHeight)`, e.g. `2844.44` at 16:9), or `2560` when unavailable. |
 | `IUiShapeService Shapes { get; }` | Runtime shape and generated-texture service for rendering rounded rectangles, diamonds, lines, gradients, and soft shadows through native `Picture` controls. |
 | `bool IsCompactSocketsEnabled { get; }` | Gets whether 6-socket compact icon scaling on small items (such as 2×2 helmets/gloves/boots or 1×3 weapons with 5–6 sockets) is currently enabled. Defaults to `false` and resets automatically when owning mods unload or disconnect. |
 
@@ -2001,6 +2003,9 @@ public interface IUiService
 | `IUiControl? WrapControl(nint nativeHandle)` | Wraps a raw native `UI::Control*` handle into a live `IUiControl` node, or returns `null` for `Zero`. |
 | `IUiWindow Load(string virtualPath, string? windowId = null)` | Loads a `.ui` file through the file overlay and attaches a new isolated window to the active UI root. Returns: The loaded window handle. |
 | `IUiWindow CreateWindowInto(IUiControl parent, string virtualPath, string? windowId = null)` | Loads a `.ui` layout and attaches it directly as a child of `parent`. Returns: The loaded child window handle. |
+| `IUiWindow? TryCreateWindowInto(IUiControl parent, string virtualPath, string? windowId = null)` | Loads a `.ui` layout and attaches it as a child of `parent`, returning `null` if the parent is invalid, the layout file is missing, or native window creation fails (`NativeHandle` is `Zero` when a native parent was supplied). Returns: The loaded child window handle, or `null` if creation failed. |
+| `IUiWindow? CreateFreshPanel(IUiControl parent, string uiMarkup, string? virtualPathPrefix = null, string? windowId = null)` | Registers `uiMarkup` under a unique monotonically-salted virtual `.ui` path with a unique root `id`, attaches the resulting panel under `parent`, and automatically unregisters the temporary virtual file when the panel closes or fails to build. Returns: The created panel window handle, or `null` if native creation failed. |
+| `bool SetPanelTopLeftPosition(IUiControl panel, float x, float y)` | Positions `panel` so its top-left corner lands at `(x, y)` in 1600-high virtual UI coordinates (accounting for center-relative panel anchoring). Returns: `true` if the panel is valid and was positioned; otherwise `false`. |
 | `IUiWindow? GetWindow(string windowId)` | Retrieves an open window by its identifier, or `null` if not open. |
 | `bool CloseWindow(string windowId)` | Closes an open window by its identifier. Returns: `true` if the window existed and was closed. |
 | `void ReloadWindow(string windowId)` | Reloads an open window from disk/overlay by its identifier. |
