@@ -105,6 +105,22 @@ public sealed class PassiveSkillGraphCodecTests
     }
 
     [Fact]
+    public void WriteAndValidate_GuardNullCollections()
+    {
+        var nullOrbits = new PassiveSkillGraphDocument(3, 0, null!, [], []);
+        Assert.Throws<ArgumentNullException>(() => Codec.Write(nullOrbits));
+        Assert.Contains(Codec.Validate(nullOrbits, "null.psg"), d => d.Code == "PSG008" && d.Severity == AssetDiagnosticSeverity.Error);
+
+        var nullRoots = new PassiveSkillGraphDocument(3, 0, [1], null!, []);
+        Assert.Throws<ArgumentNullException>(() => Codec.Write(nullRoots));
+        Assert.Contains(Codec.Validate(nullRoots, "null.psg"), d => d.Code == "PSG008" && d.Severity == AssetDiagnosticSeverity.Error);
+
+        var nullGroups = new PassiveSkillGraphDocument(3, 0, [1], [], null!);
+        Assert.Throws<ArgumentNullException>(() => Codec.Write(nullGroups));
+        Assert.Contains(Codec.Validate(nullGroups, "null.psg"), d => d.Code == "PSG008" && d.Severity == AssetDiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public void RoundTrip_Real329Bundles2PsgFiles_WhenClientPresent()
     {
         string? clientDir = ResolveStockClientDir();

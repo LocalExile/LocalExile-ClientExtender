@@ -41,6 +41,7 @@ public interface IAssetCodec<TModel>
 public static class AssetTextEncoding
 {
     private static readonly Encoding Utf16LeNoBom = new UnicodeEncoding(bigEndian: false, byteOrderMark: false);
+    private static readonly Encoding Utf16LeNoBomStrict = new UnicodeEncoding(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
     private static readonly Encoding Utf16BeNoBom = new UnicodeEncoding(bigEndian: true, byteOrderMark: false);
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
@@ -98,7 +99,7 @@ public static class AssetTextEncoding
             return Utf8NoBom.GetString(bytes[3..]);
         }
 
-        if ((bytes.Length & 1) == 0 && bytes.Length >= 4 && bytes[1] == 0 && bytes[3] == 0)
+        if ((bytes.Length & 1) == 0 && LooksLikeBomlessUtf16Le(bytes))
         {
             return Utf16LeNoBom.GetString(bytes);
         }
@@ -108,6 +109,67 @@ public static class AssetTextEncoding
 
     /// <summary>Decodes a PoE text asset buffer without returning BOM metadata.</summary>
     public static string Decode(ReadOnlySpan<byte> bytes) => Decode(bytes, out _);
+
+    /// <summary>
+    /// Decodes a PoE text asset buffer using the expected encoding for <paramref name="virtualPath"/>
+    /// (honoring any explicit BOM, and decoding even-length buffers as UTF-16LE for known BOM-less formats).
+    /// </summary>
+    public static string DecodeForPath(ReadOnlySpan<byte> bytes, string virtualPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(virtualPath);
+        if (bytes.IsEmpty)
+        {
+            return string.Empty;
+        }
+
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        {
+            return Utf16LeNoBom.GetString(bytes[2..]);
+        }
+
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+        {
+            return Utf16BeNoBom.GetString(bytes[2..]);
+        }
+
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            return Utf8NoBom.GetString(bytes[3..]);
+        }
+
+        if (!RequiresUtf16LeBom(virtualPath) && (bytes.Length & 1) == 0)
+        {
+            return Utf16LeNoBom.GetString(bytes);
+        }
+
+        return Decode(bytes);
+    }
+
+    private static bool LooksLikeBomlessUtf16Le(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length == 2)
+        {
+            return bytes[1] == 0 && bytes[0] != 0;
+        }
+
+        int sampleLen = Math.Min(bytes.Length, 128) & ~1;
+        int zeroOdd = 0;
+        int zeroEven = 0;
+        for (int i = 0; i < sampleLen; i += 2)
+        {
+            if (bytes[i] == 0)
+            {
+                zeroEven++;
+            }
+
+            if (bytes[i + 1] == 0)
+            {
+                zeroOdd++;
+            }
+        }
+
+        return zeroOdd > 0 && zeroEven == 0;
+    }
 
     /// <summary>Normalizes any line-ending style (<c>\r\n</c>, <c>\r</c>, <c>\n</c>) to LF (<c>\n</c>).</summary>
     public static string NormalizeToLf(string text)
@@ -207,15 +269,42 @@ public static class AssetTextEncoding
         }
 
         ReadOnlySpan<byte> payload = hasLeBom ? bytes[2..] : bytes;
-        string decoded = Utf16LeNoBom.GetString(payload);
+        string decoded;
+        try
+        {
+            decoded = Utf16LeNoBomStrict.GetString(payload);
+        }
+        catch (DecoderFallbackException ex)
+        {
+            diagnostics.Add(new AssetDiagnostic(
+                AssetDiagnosticSeverity.Error,
+                "ENC003",
+                $"Invalid UTF-16LE byte sequence: {ex.Message}",
+                path));
+            return diagnostics;
+        }
+
         for (int i = 0; i < decoded.Length; i++)
         {
-            if (decoded[i] == '\n' && (i == 0 || decoded[i - 1] != '\r'))
+            char ch = decoded[i];
+            if (ch == '\0')
+            {
+                diagnostics.Add(new AssetDiagnostic(
+                    AssetDiagnosticSeverity.Error,
+                    "ENC003",
+                    "UTF-16LE text payload contains an embedded NUL character.",
+                    path,
+                    $"char:{i}"));
+                break;
+            }
+
+            if ((ch == '\n' && (i == 0 || decoded[i - 1] != '\r'))
+                || (ch == '\r' && (i + 1 >= decoded.Length || decoded[i + 1] != '\n')))
             {
                 diagnostics.Add(new AssetDiagnostic(
                     AssetDiagnosticSeverity.Error,
                     "ENC004",
-                    "File contains bare LF line endings; PoE 3.29 requires CRLF (\\r\\n).",
+                    "File contains non-CRLF line endings (bare LF or bare CR); PoE 3.29 requires CRLF (\\r\\n).",
                     path,
                     $"char:{i}"));
                 break;

@@ -40,6 +40,9 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
     /// <summary>Shared stateless singleton instance.</summary>
     public static ObjFileCodec Instance { get; } = new();
 
+    /// <summary>Maximum allowed section/inheritance nesting depth to prevent stack overflow on hostile inputs.</summary>
+    public const int MaxNestingDepth = 128;
+
     private enum TokenKind
     {
         Whitespace,
@@ -82,7 +85,7 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
             }
 
             string? v = reader.Value();
-            if (v == "version" && reader.Kind(1) == TokenKind.Word)
+            if (reader.Kind() == TokenKind.Word && v == "version" && reader.Kind(1) == TokenKind.Word)
             {
                 string numText = reader.Value(1)!;
                 if (!int.TryParse(numText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedVersion))
@@ -93,12 +96,12 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
                 version = parsedVersion;
                 reader.Advance(2);
             }
-            else if (v == "abstract")
+            else if (reader.Kind() == TokenKind.Word && v == "abstract")
             {
                 isAbstract = true;
                 reader.Advance();
             }
-            else if (v == "extends")
+            else if (reader.Kind() == TokenKind.Word && v == "extends")
             {
                 string? target = reader.Value(1);
                 if (target is null)
@@ -111,7 +114,7 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
             }
             else
             {
-                reader.ReadEntries(entries);
+                reader.ReadEntries(entries, depth: 0);
                 if (!reader.IsDone)
                 {
                     throw new InvalidDataException($"Stray '}}' near {reader.Around()}.");
@@ -184,7 +187,7 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
             }
         }
 
-        ValidateEntries(model.Entries, diagnostics, path, "root");
+        ValidateEntries(model.Entries, diagnostics, path, "root", depth: 0);
         return diagnostics;
     }
 
@@ -203,7 +206,7 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
         var diagList = new List<AssetDiagnostic>();
         var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var visited = new Dictionary<string, ObjFileDocument?>(StringComparer.OrdinalIgnoreCase);
-        ObjFileDocument? merged = ResolveRecursive(NormalizePath(virtualPath), loader, visiting, visited, diagList);
+        ObjFileDocument? merged = ResolveRecursive(NormalizePath(virtualPath), loader, visiting, visited, diagList, depth: 0);
         diagnostics = diagList;
         return merged;
     }
@@ -213,8 +216,14 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
         Func<string, ObjFileDocument?> loader,
         HashSet<string> visiting,
         Dictionary<string, ObjFileDocument?> visited,
-        List<AssetDiagnostic> diagnostics)
+        List<AssetDiagnostic> diagnostics,
+        int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"Object inheritance depth exceeds maximum of {MaxNestingDepth} at '{path}'.");
+        }
+
         if (visited.TryGetValue(path, out ObjFileDocument? cached))
         {
             return cached;
@@ -249,14 +258,14 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
         foreach (string parent in doc.Extends)
         {
             string parentPath = NormalizeParentPath(path, parent);
-            ObjFileDocument? parentDoc = ResolveRecursive(parentPath, loader, visiting, visited, diagnostics);
+            ObjFileDocument? parentDoc = ResolveRecursive(parentPath, loader, visiting, visited, diagnostics, depth + 1);
             if (parentDoc is not null)
             {
-                MergeEntries(mergedEntries, parentDoc.Entries);
+                MergeEntries(mergedEntries, parentDoc.Entries, depth: 0);
             }
         }
 
-        MergeEntries(mergedEntries, doc.Entries);
+        MergeEntries(mergedEntries, doc.Entries, depth: 0);
         visiting.Remove(path);
 
         var resolved = new ObjFileDocument(doc.Version, doc.IsAbstract, doc.Extends, mergedEntries);
@@ -264,8 +273,13 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
         return resolved;
     }
 
-    private static void MergeEntries(List<ObjEntry> target, IReadOnlyList<ObjEntry> incoming)
+    private static void MergeEntries(List<ObjEntry> target, IReadOnlyList<ObjEntry> incoming, int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"Object section nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         foreach (ObjEntry entry in incoming)
         {
             switch (entry)
@@ -279,7 +293,7 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
                     if (idx >= 0 && target[idx] is ObjSectionEntry existingSection)
                     {
                         var combined = new List<ObjEntry>(existingSection.Entries);
-                        MergeEntries(combined, sec.Entries);
+                        MergeEntries(combined, sec.Entries, depth + 1);
                         target[idx] = new ObjSectionEntry(existingSection.Name, combined);
                     }
                     else
@@ -344,8 +358,13 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
         return p;
     }
 
-    private static void ValidateEntries(IReadOnlyList<ObjEntry> entries, List<AssetDiagnostic> diagnostics, string? path, string scope)
+    private static void ValidateEntries(IReadOnlyList<ObjEntry> entries, List<AssetDiagnostic> diagnostics, string? path, string scope, int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"Object section nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         for (int i = 0; i < entries.Count; i++)
         {
             switch (entries[i])
@@ -355,7 +374,7 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
                     {
                         diagnostics.Add(new AssetDiagnostic(AssetDiagnosticSeverity.Error, "OBJ005", "Section has an empty name.", path, $"{scope}[{i}]"));
                     }
-                    ValidateEntries(sec.Entries, diagnostics, path, $"{scope}.{sec.Name}");
+                    ValidateEntries(sec.Entries, diagnostics, path, $"{scope}.{sec.Name}", depth + 1);
                     break;
 
                 case ObjKeyValueEntry kv:
@@ -381,6 +400,11 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
 
     private static void FormatEntries(StringBuilder sb, IReadOnlyList<ObjEntry> entries, int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"Object section nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         string pad = new('\t', depth);
         for (int i = 0; i < entries.Count; i++)
         {
@@ -522,8 +546,13 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
             return src;
         }
 
-        public void ReadEntries(List<ObjEntry> output)
+        public void ReadEntries(List<ObjEntry> output, int depth)
         {
+            if (depth > MaxNestingDepth)
+            {
+                throw new InvalidDataException($"Object section nesting depth exceeds maximum of {MaxNestingDepth}.");
+            }
+
             while (!IsDone && !(Kind() == TokenKind.Operator && Value() == "}"))
             {
                 if (Kind() == TokenKind.Comment)
@@ -544,15 +573,17 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
                 int nextIdx = NextNonCommentIndex(_index);
                 if (nextIdx < _tokens.Count && _tokens[nextIdx].Kind == TokenKind.Operator && _tokens[nextIdx].Value == "=")
                 {
+                    CollectComments(_index, nextIdx, output);
                     _index = nextIdx + 1;
-                    output.Add(ReadAssignment(v));
+                    output.Add(ReadAssignment(v, output));
                 }
                 else if (nextIdx < _tokens.Count && _tokens[nextIdx].Kind == TokenKind.Operator && _tokens[nextIdx].Value == "{")
                 {
+                    CollectComments(_index, nextIdx, output);
                     _index = nextIdx + 1;
                     var childEntries = new List<ObjEntry>();
-                    ReadEntries(childEntries);
-                    ExpectClosingBrace();
+                    ReadEntries(childEntries, depth + 1);
+                    ExpectClosingBrace(childEntries);
                     output.Add(new ObjSectionEntry(v, childEntries));
                 }
                 else
@@ -562,10 +593,22 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
             }
         }
 
-        private void ExpectClosingBrace()
+        private void CollectComments(int from, int to, List<ObjEntry> output)
+        {
+            for (int c = from; c < to; c++)
+            {
+                if (_tokens[c].Kind == TokenKind.Comment)
+                {
+                    output.Add(new ObjCommentEntry(_tokens[c].Value));
+                }
+            }
+        }
+
+        private void ExpectClosingBrace(List<ObjEntry> output)
         {
             while (!IsDone && Kind() == TokenKind.Comment)
             {
+                output.Add(new ObjCommentEntry(Value()!));
                 _index++;
             }
 
@@ -577,9 +620,11 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
             _index++;
         }
 
-        private ObjEntry ReadAssignment(string key)
+        private ObjEntry ReadAssignment(string key, List<ObjEntry> output)
         {
-            _index = NextNonCommentIndex(_index);
+            int nextIdx = NextNonCommentIndex(_index);
+            CollectComments(_index, nextIdx, output);
+            _index = nextIdx;
             TokenKind? k = Kind();
             string? v = Value();
             if (k is null || v is null)

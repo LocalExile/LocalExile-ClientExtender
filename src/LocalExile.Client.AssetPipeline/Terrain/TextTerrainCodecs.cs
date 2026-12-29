@@ -190,6 +190,11 @@ public sealed class TerrainGraphCodec : IAssetCodec<TerrainGraphDocument>
             defaultLines.Add(nonEmptyLines[i++]);
         }
 
+        if (declaredNodes < 0 || declaredNodes > nonEmptyLines.Count - i)
+        {
+            throw new InvalidDataException($"Invalid terrain graph Nodes count {declaredNodes} (remaining lines: {nonEmptyLines.Count - i}).");
+        }
+
         var nodes = new List<TerrainGraphNode>(declaredNodes);
         for (int n = 0; n < declaredNodes; n++)
         {
@@ -205,7 +210,7 @@ public sealed class TerrainGraphCodec : IAssetCodec<TerrainGraphDocument>
             }
 
             int edgeCount = t[2].AsInt();
-            if (edgeCount < 0 || 3 + edgeCount >= t.Count || !t[3 + edgeCount].Quoted)
+            if (edgeCount < 0 || edgeCount >= t.Count - 3 || !t[3 + edgeCount].Quoted)
             {
                 throw new InvalidDataException($"Malformed terrain graph node {n} edge list or tag: '{TerrainTextTokenizer.FormatLine(t)}'.");
             }
@@ -224,6 +229,11 @@ public sealed class TerrainGraphCodec : IAssetCodec<TerrainGraphDocument>
             string tag = t[3 + edgeCount].Value;
             List<TerrainToken> rest = t.Skip(4 + edgeCount).ToList();
             nodes.Add(new TerrainGraphNode(t[0].AsInt(), t[1].AsInt(), edgeTargets, tag, rest));
+        }
+
+        if (declaredEdges < 0 || declaredEdges > nonEmptyLines.Count - i)
+        {
+            throw new InvalidDataException($"Invalid terrain graph Edges count {declaredEdges} (remaining lines: {nonEmptyLines.Count - i}).");
         }
 
         var edges = new List<TerrainGraphEdge>(declaredEdges);
@@ -354,14 +364,14 @@ public sealed class TerrainGraphCodec : IAssetCodec<TerrainGraphDocument>
         for (int n = 0; n < model.Nodes.Count; n++)
         {
             TerrainGraphNode node = model.Nodes[n];
-            foreach (int target in node.EdgeTargets)
+            foreach (int edgeIndex in node.EdgeTargets)
             {
-                if (target < 0 || target >= model.Nodes.Count)
+                if (edgeIndex < 0 || edgeIndex >= model.Edges.Count)
                 {
                     diagnostics.Add(new AssetDiagnostic(
                         AssetDiagnosticSeverity.Error,
                         "DGR004",
-                        $"Node {n} references out-of-range neighbor node {target} (node count: {model.Nodes.Count}).",
+                        $"Node {n} references out-of-range edge index {edgeIndex} (edge count: {model.Edges.Count}).",
                         path,
                         $"nodes[{n}]"));
                 }
@@ -402,7 +412,8 @@ public sealed record RoomFileDocument(
     IReadOnlyList<IReadOnlyList<TerrainToken>> PreGridLines,
     RoomSlotCell? RoomKey,
     IReadOnlyList<RoomSlotRow> GridRows,
-    IReadOnlyList<IReadOnlyList<TerrainToken>> PostGridLines)
+    IReadOnlyList<IReadOnlyList<TerrainToken>> PostGridLines,
+    IReadOnlyList<IReadOnlyList<TerrainToken>>? PostKeyPreGridLines = null)
 {
     /// <summary>Expected room grid width derived from <see cref="RoomKey"/>.</summary>
     public int ExpectedWidth => RoomKey switch
@@ -472,12 +483,12 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
         }
 
         int dictCount = lines[at][0].AsInt();
-        if (dictCount < 0)
+        at++;
+        if (dictCount < 0 || dictCount > lines.Count - at)
         {
-            throw new InvalidDataException($"Negative .arm dictionary count {dictCount}.");
+            throw new InvalidDataException($"Invalid .arm dictionary count {dictCount} (remaining lines: {lines.Count - at}).");
         }
 
-        at++;
         var dict = new List<string>(dictCount);
         for (int k = 0; k < dictCount; k++)
         {
@@ -525,7 +536,7 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
         List<RoomSlotRow>? gridRows = null;
         if (roomKey is not null && expectedWidth > 0 && expectedHeight > 0)
         {
-            for (int k = roomKeyLineIdx + 1; k + expectedHeight <= lines.Count; k++)
+            for (int k = roomKeyLineIdx + 1; expectedHeight <= lines.Count - k; k++)
             {
                 if (TryParseGrid(lines, k, expectedWidth, expectedHeight, keyValueCount, out List<RoomSlotRow>? candidate))
                 {
@@ -537,17 +548,33 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
         }
 
         var preGrid = new List<IReadOnlyList<TerrainToken>>();
+        var postKeyPreGrid = new List<IReadOnlyList<TerrainToken>>();
         var postGrid = new List<IReadOnlyList<TerrainToken>>();
-        if (gridStart >= 0 && gridRows is not null)
+        if (roomKeyLineIdx >= 0)
         {
-            for (int k = at; k < gridStart; k++)
+            for (int k = at; k < roomKeyLineIdx; k++)
             {
                 preGrid.Add(lines[k]);
             }
 
-            for (int k = gridStart + expectedHeight; k < lines.Count; k++)
+            if (gridStart >= 0 && gridRows is not null)
             {
-                postGrid.Add(lines[k]);
+                for (int k = roomKeyLineIdx + 1; k < gridStart; k++)
+                {
+                    postKeyPreGrid.Add(lines[k]);
+                }
+
+                for (int k = gridStart + expectedHeight; k < lines.Count; k++)
+                {
+                    postGrid.Add(lines[k]);
+                }
+            }
+            else
+            {
+                for (int k = roomKeyLineIdx + 1; k < lines.Count; k++)
+                {
+                    postKeyPreGrid.Add(lines[k]);
+                }
             }
         }
         else
@@ -558,7 +585,7 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
             }
         }
 
-        return new RoomFileDocument(version, dict, preGrid, roomKey, gridRows ?? [], postGrid);
+        return new RoomFileDocument(version, dict, preGrid, roomKey, gridRows ?? [], postGrid, postKeyPreGrid);
     }
 
     /// <summary>Formats a <see cref="RoomFileDocument"/> back to canonical <c>.arm</c> text (LF newlines).</summary>
@@ -580,6 +607,20 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
         foreach (IReadOnlyList<TerrainToken> line in model.PreGridLines)
         {
             sb.Append(TerrainTextTokenizer.FormatLine(line)).Append('\n');
+        }
+
+        if (model.RoomKey is not null)
+        {
+            AppendSlotCell(sb, model.RoomKey);
+            sb.Append('\n');
+        }
+
+        if (model.PostKeyPreGridLines is not null)
+        {
+            foreach (IReadOnlyList<TerrainToken> line in model.PostKeyPreGridLines)
+            {
+                sb.Append(TerrainTextTokenizer.FormatLine(line)).Append('\n');
+            }
         }
 
         foreach (RoomSlotRow row in model.GridRows)
@@ -754,7 +795,7 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
         for (int r = 0; r < expectedHeight; r++)
         {
             List<TerrainToken> t = lines[firstRow + r];
-            var cells = new List<RoomSlotCell>(expectedWidth);
+            var cells = new List<RoomSlotCell>(Math.Min(expectedWidth, t.Count));
             int i = 0;
             while (i < t.Count)
             {
@@ -825,27 +866,32 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
                 sb.Append(' ');
             }
 
-            switch (row.Cells[i])
-            {
-                case RoomKeySlotCell k:
-                    sb.Append('k');
-                    foreach (int v in k.Values)
-                    {
-                        sb.Append(' ').Append(v.ToString(CultureInfo.InvariantCulture));
-                    }
-                    break;
-
-                case RoomFillSlotCell f:
-                    sb.Append("f ").Append(f.TagIndex.ToString(CultureInfo.InvariantCulture));
-                    break;
-
-                case RoomSimpleSlotCell s:
-                    sb.Append(s.Kind);
-                    break;
-            }
+            AppendSlotCell(sb, row.Cells[i]);
         }
 
         return sb.ToString();
+    }
+
+    private static void AppendSlotCell(StringBuilder sb, RoomSlotCell cell)
+    {
+        switch (cell)
+        {
+            case RoomKeySlotCell k:
+                sb.Append('k');
+                foreach (int v in k.Values)
+                {
+                    sb.Append(' ').Append(v.ToString(CultureInfo.InvariantCulture));
+                }
+                break;
+
+            case RoomFillSlotCell f:
+                sb.Append("f ").Append(f.TagIndex.ToString(CultureInfo.InvariantCulture));
+                break;
+
+            case RoomSimpleSlotCell s:
+                sb.Append(s.Kind);
+                break;
+        }
     }
 }
 
@@ -1012,7 +1058,7 @@ public sealed class TerrainLineCodec : IAssetCodec<TerrainLineDocument>
 
     /// <inheritdoc/>
     public TerrainLineDocument Parse(ReadOnlyMemory<byte> bytes, string path)
-        => ParseText(AssetTextEncoding.Decode(bytes.Span), path);
+        => ParseText(AssetTextEncoding.DecodeForPath(bytes.Span, path), path);
 
     /// <summary>Parses decoded text into a lossless <see cref="TerrainLineDocument"/>.</summary>
     public static TerrainLineDocument ParseText(string text, string path)
@@ -1140,7 +1186,7 @@ public sealed class TerrainLineCodec : IAssetCodec<TerrainLineDocument>
                 && tokens[1].IsInt)
             {
                 int count = tokens[1].AsInt();
-                if (count < 0 || i + count >= dataLines.Count)
+                if (count < 0 || count >= dataLines.Count - i)
                 {
                     diagnostics.Add(new AssetDiagnostic(
                         AssetDiagnosticSeverity.Error,

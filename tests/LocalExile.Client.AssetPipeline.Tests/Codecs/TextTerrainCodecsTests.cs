@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json.Nodes;
 using LocalExile.Client.AssetPipeline.Codecs;
 using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Terrain;
@@ -46,7 +48,7 @@ public sealed class TextTerrainCodecsTests
             Edges: 1
             "Metadata/Terrain/Act1/Area1/rooms.rs"
             Default%: 0 0
-            1 1 1 1 "start" N 1 "entrance" 0
+            1 1 1 0 "start" N 1 "entrance" 0
             3 2 1 0 "exit" N 0 0
             0 1 0 100 0 "road" 0
             """;
@@ -72,6 +74,131 @@ public sealed class TextTerrainCodecsTests
         IReadOnlyList<AssetDiagnostic> diags = TerrainGraphCodec.Instance.Validate(badDoc, "bad.dgr");
         Assert.Contains(diags, d => d.Code == "DGR002" && d.Severity == AssetDiagnosticSeverity.Error);
         Assert.Contains(diags, d => d.Code == "DGR004" && d.Severity == AssetDiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void TerrainGraph_Validate_ChecksEdgeIndicesAgainstEdgesCount()
+    {
+        // Edges.Count (3) > Nodes.Count (2): edge index 2 must be valid.
+        const string moreEdges = """
+            version 18
+            Size: 4 4
+            Nodes: 2
+            Edges: 3
+            1 1 2 0 2 "start" N 0
+            3 2 2 1 2 "exit" N 0
+            0 1 0 100 0 "e0" 0
+            0 1 0 100 0 "e1" 0
+            0 1 0 100 0 "e2" 0
+            """;
+
+        TerrainGraphDocument validDoc = TerrainGraphCodec.ParseText(moreEdges);
+        Assert.Empty(TerrainGraphCodec.Instance.Validate(validDoc, "more_edges.dgr"));
+
+        // Edges.Count (1) < Nodes.Count (3): edge index 1 (< Nodes.Count, >= Edges.Count) must emit DGR004.
+        const string fewerEdges = """
+            version 18
+            Size: 4 4
+            Nodes: 3
+            Edges: 1
+            1 1 1 1 "a" N 0
+            2 1 1 0 "b" N 0
+            3 1 0 "c" N 0
+            0 1 0 100 0 "e0" 0
+            """;
+
+        TerrainGraphDocument invalidDoc = TerrainGraphCodec.ParseText(fewerEdges);
+        IReadOnlyList<AssetDiagnostic> diags = TerrainGraphCodec.Instance.Validate(invalidDoc, "fewer_edges.dgr");
+        Assert.Contains(diags, d => d.Code == "DGR004" && d.Severity == AssetDiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void RoomFile_Format_SerializesMutatedRoomKey()
+    {
+        const string arm = """
+            version 34
+            2
+            "Metadata/Terrain/ground.gt"
+            "Metadata/Terrain/edge.et"
+            "test_room"
+            k 2 1 0 0 0 0 3 3 3 3 3 3 3 3 1 1 1 1 0 0 0 0 0
+            -1
+            k 1 1 2 0 0 0 3 3 3 3 3 3 3 3 1 1 1 1 0 0 0 0 0 f 1
+            """;
+
+        RoomFileDocument doc = RoomFileCodec.ParseText(arm);
+        RoomFileDocument mutated = doc with
+        {
+            RoomKey = new RoomSimpleSlotCell("s"),
+            GridRows = [new RoomSlotRow([new RoomSimpleSlotCell("n")])],
+        };
+
+        byte[] written = RoomFileCodec.Instance.Write(mutated);
+        RoomFileDocument reparsed = RoomFileCodec.Instance.Parse(written, "mutated.arm");
+        Assert.Equal(new RoomSimpleSlotCell("s"), reparsed.RoomKey);
+        Assert.Empty(RoomFileCodec.Instance.Validate(reparsed, "mutated.arm"));
+    }
+
+    [Fact]
+    public void EnvFile_RejectsDuplicateKeysAndNonFiniteFloat()
+    {
+        Assert.Throws<InvalidDataException>(() => EnvFileCodec.ParseText("{\"a\": 1, \"a\": 2}"));
+
+        var nanDoc = new EnvFileDocument(new JsonObject { ["x"] = JsonValue.Create(float.NaN) });
+        IReadOnlyList<AssetDiagnostic> diags = EnvFileCodec.Instance.Validate(nanDoc, "nan.env");
+        Assert.Contains(diags, d => d.Code == "ENV003" && d.Severity == AssetDiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void TextTerrainCodecs_RejectHostileCountsAndIntegerOverflows()
+    {
+        Assert.Throws<InvalidDataException>(() => TerrainGraphCodec.ParseText("Nodes: -1\n"));
+        Assert.Throws<InvalidDataException>(() => TerrainGraphCodec.ParseText("Nodes: 2000000000\n"));
+        Assert.Throws<InvalidDataException>(() => TerrainGraphCodec.ParseText("Nodes: 0\nEdges: -1\n"));
+        Assert.Throws<InvalidDataException>(() => TerrainGraphCodec.ParseText("Nodes: 0\nEdges: 2000000000\n"));
+
+        Assert.Throws<InvalidDataException>(() => RoomFileCodec.ParseText("-1\n"));
+        Assert.Throws<InvalidDataException>(() => RoomFileCodec.ParseText("2000000000\n"));
+
+        // Huge room key dimensions must not overflow or OOM.
+        const string hugeArm = """
+            version 34
+            0
+            "room"
+            k 2147483647 2147483647 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+            n
+            """;
+        RoomFileDocument hugeDoc = RoomFileCodec.ParseText(hugeArm);
+        Assert.Empty(hugeDoc.GridRows);
+
+        // .tgt NormalMaterials int.MaxValue must emit TER002 instead of throwing ArgumentOutOfRangeException.
+        TerrainLineDocument overflowTgt = TerrainLineCodec.ParseText(
+            "version 7\nSize 1 1\nNormalMaterials 2147483647\n\"a.mat\"\n",
+            "overflow.tgt");
+        IReadOnlyList<AssetDiagnostic> tgtDiags = TerrainLineCodec.Instance.Validate(overflowTgt);
+        Assert.Contains(tgtDiags, d => d.Code == "TER002" && d.Severity == AssetDiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void AssetTextEncoding_DecodesBomlessUtf16LeAndDetectsBareCrAndUnpairedSurrogate()
+    {
+        // 2-byte BOM-less UTF-16LE
+        Assert.Equal("a", AssetTextEncoding.Decode(Encoding.Unicode.GetBytes("a")));
+
+        // Non-ASCII-prefixed BOM-less UTF-16LE
+        const string cjkPrefixed = "\u4E2Dversion 7\r\n";
+        Assert.Equal(cjkPrefixed, AssetTextEncoding.Decode(Encoding.Unicode.GetBytes(cjkPrefixed)));
+
+        // Path-aware decode for purely non-ASCII BOM-less .tgt
+        Assert.Equal("\u4E2D\u6587", AssetTextEncoding.DecodeForPath(Encoding.Unicode.GetBytes("\u4E2D\u6587"), "Art/tile.tgt"));
+
+        // Bare CR detection
+        byte[] bareCr = Encoding.Unicode.GetBytes("a\rb");
+        Assert.Contains(AssetTextEncoding.ValidateUtf16LeCrlf(bareCr, expectBom: false), d => d.Code == "ENC004");
+
+        // Unpaired high surrogate detection
+        byte[] unpairedSurrogate = [0x00, 0xD8];
+        Assert.Contains(AssetTextEncoding.ValidateUtf16LeCrlf(unpairedSurrogate, expectBom: false), d => d.Code == "ENC003");
     }
 
     [Fact]
@@ -206,11 +333,12 @@ public sealed class TextTerrainCodecsTests
                     envChecked++;
                 }
             }
-            else if (dgrChecked < 3 && path.EndsWith(".dgr", StringComparison.OrdinalIgnoreCase))
+            else if (dgrChecked < 20 && path.EndsWith(".dgr", StringComparison.OrdinalIgnoreCase))
             {
                 if (reader.TryReadFile(path, out byte[] raw) && raw.Length > 0)
                 {
                     TerrainGraphDocument doc = TerrainGraphCodec.Instance.Parse(raw, path);
+                    Assert.DoesNotContain(TerrainGraphCodec.Instance.Validate(doc, path), d => d.Severity == AssetDiagnosticSeverity.Error);
                     byte[] written = TerrainGraphCodec.Instance.Write(doc);
                     Assert.Empty(AssetTextEncoding.ValidateUtf16LeCrlf(written, expectBom: true, path));
                     TerrainGraphDocument reparsed = TerrainGraphCodec.Instance.Parse(written, path);
@@ -218,11 +346,12 @@ public sealed class TextTerrainCodecsTests
                     dgrChecked++;
                 }
             }
-            else if (tgrChecked < 3 && path.EndsWith(".tgr", StringComparison.OrdinalIgnoreCase))
+            else if (tgrChecked < 20 && path.EndsWith(".tgr", StringComparison.OrdinalIgnoreCase))
             {
                 if (reader.TryReadFile(path, out byte[] raw) && raw.Length > 0)
                 {
                     TerrainGraphDocument doc = TerrainGraphCodec.Instance.Parse(raw, path);
+                    Assert.DoesNotContain(TerrainGraphCodec.Instance.Validate(doc, path), d => d.Severity == AssetDiagnosticSeverity.Error);
                     byte[] written = TerrainGraphCodec.Instance.Write(doc);
                     Assert.Empty(AssetTextEncoding.ValidateUtf16LeCrlf(written, expectBom: true, path));
                     TerrainGraphDocument reparsed = TerrainGraphCodec.Instance.Parse(written, path);
@@ -267,7 +396,7 @@ public sealed class TextTerrainCodecsTests
                 }
             }
 
-            if (envChecked >= 3 && dgrChecked >= 3 && tgrChecked >= 3 && armChecked >= 3 && tsiChecked >= 3 && rsChecked >= 3)
+            if (envChecked >= 3 && dgrChecked >= 20 && tgrChecked >= 20 && armChecked >= 3 && tsiChecked >= 3 && rsChecked >= 3)
             {
                 break;
             }

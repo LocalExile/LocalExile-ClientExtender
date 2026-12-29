@@ -54,6 +54,9 @@ public sealed record GealScript(IReadOnlyList<GealStatement> Statements);
 /// </summary>
 public static partial class GealAstCodec
 {
+    /// <summary>Maximum allowed AST/parser nesting depth to prevent stack overflow on hostile inputs.</summary>
+    public const int MaxNestingDepth = 128;
+
     private static readonly Dictionary<string, int> BinaryPrecedence = new(StringComparer.Ordinal)
     {
         ["||"] = 1,
@@ -76,7 +79,7 @@ public static partial class GealAstCodec
     private static readonly HashSet<string> AssignOps = new(StringComparer.Ordinal) { "=", "+=", "-=" };
 
     [GeneratedRegex(
-        @"(?<ws>\s+|//[^\r\n]*|/\*[\s\S]*?\*/)|(?<str>""[^""]*""|'[^']*')|(?<num>\d+\.\d*(?:[eE][+-]?\d+)?f?|\.\d+(?:[eE][+-]?\d+)?f?|\d+(?:[eE][+-]?\d+)?f?)|(?<id>[A-Za-z_][A-Za-z0-9_]*)|(?<op>\[\+\]|\[-\]|==|!=|<=|>=|\+=|-=|\|\||&&|[-+*/<>=!&|^%(){}\[\],;.:?~])",
+        @"(?<ws>\s+|//[^\r\n]*|/\*[\s\S]*?\*/)|(?<str>""[^""]*""|'[^']*')|(?<num>\d+\.\d*(?:[eE][+-]?\d+)?[fF]?|\.\d+(?:[eE][+-]?\d+)?[fF]?|\d+(?:[eE][+-]?\d+)?[fF]?)|(?<id>[A-Za-z_][A-Za-z0-9_]*)|(?<op>\[\+\]|\[-\]|==|!=|<=|>=|\+=|-=|\|\||&&|[-+*/<>=!&|^%(){}\[\],;.:?~])",
         RegexOptions.CultureInvariant)]
     private static partial Regex TokenRegex();
 
@@ -131,7 +134,7 @@ public static partial class GealAstCodec
         string pad = new('\t', Math.Max(0, baseIndent));
         foreach (GealStatement stmt in script.Statements)
         {
-            AppendStatement(sb, stmt, baseIndent, pad);
+            AppendStatement(sb, stmt, baseIndent, pad, depth: 0);
         }
 
         return sb.ToString();
@@ -144,20 +147,25 @@ public static partial class GealAstCodec
         var diagnostics = new List<AssetDiagnostic>();
         for (int i = 0; i < script.Statements.Count; i++)
         {
-            ValidateStatement(script.Statements[i], diagnostics, path, $"stmt[{i}]");
+            ValidateStatement(script.Statements[i], diagnostics, path, $"stmt[{i}]", depth: 0);
         }
 
         return diagnostics;
     }
 
-    private static void ValidateStatement(GealStatement stmt, List<AssetDiagnostic> diagnostics, string? path, string location)
+    private static void ValidateStatement(GealStatement stmt, List<AssetDiagnostic> diagnostics, string? path, string location, int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         switch (stmt)
         {
             case GealBlockStatement block:
                 for (int i = 0; i < block.Body.Count; i++)
                 {
-                    ValidateStatement(block.Body[i], diagnostics, path, $"{location}.body[{i}]");
+                    ValidateStatement(block.Body[i], diagnostics, path, $"{location}.body[{i}]", depth + 1);
                 }
                 break;
 
@@ -165,11 +173,11 @@ public static partial class GealAstCodec
                 break;
 
             case GealIfStatement ifStmt:
-                ValidateExpression(ifStmt.Condition, diagnostics, path, $"{location}.cond");
-                ValidateStatement(ifStmt.Then, diagnostics, path, $"{location}.then");
+                ValidateExpression(ifStmt.Condition, diagnostics, path, $"{location}.cond", depth + 1);
+                ValidateStatement(ifStmt.Then, diagnostics, path, $"{location}.then", depth + 1);
                 if (ifStmt.Else is not null)
                 {
-                    ValidateStatement(ifStmt.Else, diagnostics, path, $"{location}.else");
+                    ValidateStatement(ifStmt.Else, diagnostics, path, $"{location}.else", depth + 1);
                 }
                 break;
 
@@ -184,14 +192,14 @@ public static partial class GealAstCodec
                 }
                 if (local.Value is not null)
                 {
-                    ValidateExpression(local.Value, diagnostics, path, $"{location}.value");
+                    ValidateExpression(local.Value, diagnostics, path, $"{location}.value", depth + 1);
                 }
                 break;
 
             case GealReturnStatement ret:
                 if (ret.Value is not null)
                 {
-                    ValidateExpression(ret.Value, diagnostics, path, $"{location}.value");
+                    ValidateExpression(ret.Value, diagnostics, path, $"{location}.value", depth + 1);
                 }
                 break;
 
@@ -200,18 +208,23 @@ public static partial class GealAstCodec
                 {
                     diagnostics.Add(new AssetDiagnostic(AssetDiagnosticSeverity.Error, "GEAL002", $"Invalid assignment operator '{assign.Op}'.", path, location));
                 }
-                ValidateExpression(assign.Target, diagnostics, path, $"{location}.target");
-                ValidateExpression(assign.Value, diagnostics, path, $"{location}.value");
+                ValidateExpression(assign.Target, diagnostics, path, $"{location}.target", depth + 1);
+                ValidateExpression(assign.Value, diagnostics, path, $"{location}.value", depth + 1);
                 break;
 
             case GealExprStatement expr:
-                ValidateExpression(expr.Value, diagnostics, path, $"{location}.value");
+                ValidateExpression(expr.Value, diagnostics, path, $"{location}.value", depth + 1);
                 break;
         }
     }
 
-    private static void ValidateExpression(GealExpression expr, List<AssetDiagnostic> diagnostics, string? path, string location)
+    private static void ValidateExpression(GealExpression expr, List<AssetDiagnostic> diagnostics, string? path, string location, int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         switch (expr)
         {
             case GealBinaryExpression bin:
@@ -219,8 +232,8 @@ public static partial class GealAstCodec
                 {
                     diagnostics.Add(new AssetDiagnostic(AssetDiagnosticSeverity.Error, "GEAL003", $"Unknown GEAL binary operator '{bin.Op}'.", path, location));
                 }
-                ValidateExpression(bin.Left, diagnostics, path, $"{location}.l");
-                ValidateExpression(bin.Right, diagnostics, path, $"{location}.r");
+                ValidateExpression(bin.Left, diagnostics, path, $"{location}.l", depth + 1);
+                ValidateExpression(bin.Right, diagnostics, path, $"{location}.r", depth + 1);
                 break;
 
             case GealUnaryExpression un:
@@ -228,11 +241,11 @@ public static partial class GealAstCodec
                 {
                     diagnostics.Add(new AssetDiagnostic(AssetDiagnosticSeverity.Error, "GEAL004", $"Unknown GEAL unary operator '{un.Op}'.", path, location));
                 }
-                ValidateExpression(un.Operand, diagnostics, path, $"{location}.v");
+                ValidateExpression(un.Operand, diagnostics, path, $"{location}.v", depth + 1);
                 break;
 
             case GealParenExpression paren:
-                ValidateExpression(paren.Inner, diagnostics, path, $"{location}.inner");
+                ValidateExpression(paren.Inner, diagnostics, path, $"{location}.inner", depth + 1);
                 break;
 
             case GealMemberExpression mem:
@@ -240,43 +253,48 @@ public static partial class GealAstCodec
                 {
                     diagnostics.Add(new AssetDiagnostic(AssetDiagnosticSeverity.Error, "GEAL005", "Member access has an empty member name.", path, location));
                 }
-                ValidateExpression(mem.Target, diagnostics, path, $"{location}.of");
+                ValidateExpression(mem.Target, diagnostics, path, $"{location}.of", depth + 1);
                 break;
 
             case GealIndexExpression idx:
-                ValidateExpression(idx.Target, diagnostics, path, $"{location}.of");
-                ValidateExpression(idx.Index, diagnostics, path, $"{location}.i");
+                ValidateExpression(idx.Target, diagnostics, path, $"{location}.of", depth + 1);
+                ValidateExpression(idx.Index, diagnostics, path, $"{location}.i", depth + 1);
                 break;
 
             case GealLocationExpression loc:
-                ValidateExpression(loc.X, diagnostics, path, $"{location}.x");
-                ValidateExpression(loc.Y, diagnostics, path, $"{location}.y");
+                ValidateExpression(loc.X, diagnostics, path, $"{location}.x", depth + 1);
+                ValidateExpression(loc.Y, diagnostics, path, $"{location}.y", depth + 1);
                 break;
 
             case GealCallExpression call:
-                ValidateExpression(call.Callee, diagnostics, path, $"{location}.fn");
+                ValidateExpression(call.Callee, diagnostics, path, $"{location}.fn", depth + 1);
                 for (int i = 0; i < call.Arguments.Count; i++)
                 {
-                    ValidateExpression(call.Arguments[i], diagnostics, path, $"{location}.args[{i}]");
+                    ValidateExpression(call.Arguments[i], diagnostics, path, $"{location}.args[{i}]", depth + 1);
                 }
                 if (call.TrailingBlock is not null)
                 {
-                    ValidateStatement(call.TrailingBlock, diagnostics, path, $"{location}.block");
+                    ValidateStatement(call.TrailingBlock, diagnostics, path, $"{location}.block", depth + 1);
                 }
                 break;
 
             case GealLambdaExpression lambda:
-                ValidateStatement(lambda.Body, diagnostics, path, $"{location}.body");
+                ValidateStatement(lambda.Body, diagnostics, path, $"{location}.body", depth + 1);
                 break;
 
             case GealBlockExpression blk:
-                ValidateStatement(blk.Block, diagnostics, path, $"{location}.block");
+                ValidateStatement(blk.Block, diagnostics, path, $"{location}.block", depth + 1);
                 break;
         }
     }
 
-    private static string FormatExpression(GealExpression expr)
+    private static string FormatExpression(GealExpression expr, int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         return expr switch
         {
             GealIntLiteral i => i.Raw,
@@ -284,33 +302,68 @@ public static partial class GealAstCodec
             GealStringLiteral s => s.Raw,
             GealNameExpression n => n.Name,
             GealRawTokensExpression r => string.Join(' ', r.Tokens),
-            GealParenExpression p => $"({FormatExpression(p.Inner)})",
-            GealBinaryExpression b => $"{FormatExpression(b.Left)} {b.Op} {FormatExpression(b.Right)}",
-            GealUnaryExpression u => $"{u.Op}{FormatExpression(u.Operand)}",
-            GealMemberExpression m => $"{FormatExpression(m.Target)}.{m.Member}",
-            GealIndexExpression x => $"{FormatExpression(x.Target)}[{FormatExpression(x.Index)}]",
-            GealLocationExpression loc => $"[{FormatExpression(loc.X)}, {FormatExpression(loc.Y)}]",
-            GealCallExpression c => FormatCall(c),
-            GealLambdaExpression l => $"({string.Join(", ", l.Parameters)}) {FormatBlock(l.Body, 0)}",
-            GealBlockExpression b => FormatBlock(b.Block, 0),
+            GealParenExpression p => $"({FormatExpression(p.Inner, depth + 1)})",
+            GealBinaryExpression b => FormatBinary(b, depth + 1),
+            GealUnaryExpression u => u.Operand is GealBinaryExpression
+                ? $"{u.Op}({FormatExpression(u.Operand, depth + 1)})"
+                : $"{u.Op}{FormatExpression(u.Operand, depth + 1)}",
+            GealMemberExpression m => $"{FormatPostfixTarget(m.Target, depth + 1)}.{m.Member}",
+            GealIndexExpression x => $"{FormatPostfixTarget(x.Target, depth + 1)}[{FormatExpression(x.Index, depth + 1)}]",
+            GealLocationExpression loc => $"[{FormatExpression(loc.X, depth + 1)}, {FormatExpression(loc.Y, depth + 1)}]",
+            GealCallExpression c => FormatCall(c, depth + 1),
+            GealLambdaExpression l => $"({string.Join(", ", l.Parameters)}) {FormatBlock(l.Body, 0, depth + 1)}",
+            GealBlockExpression b => FormatBlock(b.Block, 0, depth + 1),
             _ => throw new InvalidDataException($"Unsupported GEAL expression node '{expr.GetType().Name}'."),
         };
     }
 
-    private static string FormatCall(GealCallExpression call)
+    private static string FormatBinary(GealBinaryExpression b, int depth)
     {
-        string args = string.Join(", ", call.Arguments.Select(FormatExpression)).TrimEnd();
-        string text = $"{FormatExpression(call.Callee)}({args})";
+        int parentPrec = BinaryPrecedence.GetValueOrDefault(b.Op, 0);
+        string leftText = FormatExpression(b.Left, depth);
+        if (b.Left is GealBinaryExpression leftBin
+            && BinaryPrecedence.TryGetValue(leftBin.Op, out int leftPrec)
+            && leftPrec < parentPrec)
+        {
+            leftText = $"({leftText})";
+        }
+
+        string rightText = FormatExpression(b.Right, depth);
+        if (b.Right is GealBinaryExpression rightBin
+            && BinaryPrecedence.TryGetValue(rightBin.Op, out int rightPrec)
+            && rightPrec <= parentPrec)
+        {
+            rightText = $"({rightText})";
+        }
+
+        return $"{leftText} {b.Op} {rightText}";
+    }
+
+    private static string FormatPostfixTarget(GealExpression target, int depth)
+    {
+        string text = FormatExpression(target, depth);
+        return target is GealBinaryExpression or GealUnaryExpression ? $"({text})" : text;
+    }
+
+    private static string FormatCall(GealCallExpression call, int depth)
+    {
+        string args = string.Join(", ", call.Arguments.Select(a => FormatExpression(a, depth))).TrimEnd();
+        string text = $"{FormatPostfixTarget(call.Callee, depth)}({args})";
         if (call.TrailingBlock is not null)
         {
-            text += " " + FormatBlock(call.TrailingBlock, 0);
+            text += " " + FormatBlock(call.TrailingBlock, 0, depth);
         }
 
         return text;
     }
 
-    private static string FormatBlock(GealBlockStatement block, int depth)
+    private static string FormatBlock(GealBlockStatement block, int indent, int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         if (block.Body.Count == 0)
         {
             return "{ }";
@@ -318,23 +371,28 @@ public static partial class GealAstCodec
 
         var sb = new StringBuilder();
         sb.Append("{\n");
-        string childPad = new('\t', depth + 1);
+        string childPad = new('\t', indent + 1);
         foreach (GealStatement stmt in block.Body)
         {
-            AppendStatement(sb, stmt, depth + 1, childPad);
+            AppendStatement(sb, stmt, indent + 1, childPad, depth + 1);
         }
 
-        sb.Append(new string('\t', depth));
+        sb.Append(new string('\t', indent));
         sb.Append('}');
         return sb.ToString();
     }
 
-    private static void AppendStatement(StringBuilder sb, GealStatement stmt, int depth, string pad)
+    private static void AppendStatement(StringBuilder sb, GealStatement stmt, int indent, string pad, int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         switch (stmt)
         {
             case GealBlockStatement block:
-                sb.Append(pad).Append(FormatBlock(block, depth)).Append('\n');
+                sb.Append(pad).Append(FormatBlock(block, indent, depth + 1)).Append('\n');
                 break;
 
             case GealEmptyStatement:
@@ -342,12 +400,12 @@ public static partial class GealAstCodec
                 break;
 
             case GealIfStatement ifStmt:
-                sb.Append(pad).Append("if (").Append(FormatExpression(ifStmt.Condition)).Append(")\n");
-                AppendStatement(sb, ifStmt.Then, depth, pad);
+                sb.Append(pad).Append("if (").Append(FormatExpression(ifStmt.Condition, depth + 1)).Append(")\n");
+                AppendStatement(sb, ifStmt.Then, indent, pad, depth + 1);
                 if (ifStmt.Else is not null)
                 {
                     sb.Append(pad).Append("else\n");
-                    AppendStatement(sb, ifStmt.Else, depth, pad);
+                    AppendStatement(sb, ifStmt.Else, indent, pad, depth + 1);
                 }
                 break;
 
@@ -355,7 +413,7 @@ public static partial class GealAstCodec
                 sb.Append(pad).Append("local ").Append(local.Name);
                 if (local.Op is not null && local.Value is not null)
                 {
-                    sb.Append(' ').Append(local.Op).Append(' ').Append(FormatExpression(local.Value));
+                    sb.Append(' ').Append(local.Op).Append(' ').Append(FormatExpression(local.Value, depth + 1));
                 }
                 sb.Append(";\n");
                 break;
@@ -364,23 +422,23 @@ public static partial class GealAstCodec
                 sb.Append(pad).Append("return");
                 if (ret.Value is not null)
                 {
-                    sb.Append(' ').Append(FormatExpression(ret.Value));
+                    sb.Append(' ').Append(FormatExpression(ret.Value, depth + 1));
                 }
                 sb.Append(";\n");
                 break;
 
             case GealAssignStatement assign:
                 sb.Append(pad)
-                    .Append(FormatExpression(assign.Target))
+                    .Append(FormatExpression(assign.Target, depth + 1))
                     .Append(' ')
                     .Append(assign.Op)
                     .Append(' ')
-                    .Append(FormatExpression(assign.Value))
+                    .Append(FormatExpression(assign.Value, depth + 1))
                     .Append(";\n");
                 break;
 
             case GealExprStatement expr:
-                sb.Append(pad).Append(FormatExpression(expr.Value)).Append(";\n");
+                sb.Append(pad).Append(FormatExpression(expr.Value, depth + 1)).Append(";\n");
                 break;
 
             default:
@@ -392,11 +450,27 @@ public static partial class GealAstCodec
     {
         private readonly IReadOnlyList<GealToken> _tokens;
         private int _index;
+        private int _depth;
 
-        public Parser(IReadOnlyList<GealToken> tokens)
+        public Parser(IReadOnlyList<GealToken> tokens, int initialDepth = 0)
         {
             _tokens = tokens;
+            _depth = initialDepth;
+            if (_depth > MaxNestingDepth)
+            {
+                throw new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+            }
         }
+
+        private void EnterDepth()
+        {
+            if (++_depth > MaxNestingDepth)
+            {
+                throw new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+            }
+        }
+
+        private void ExitDepth() => _depth--;
 
         public bool IsDone => _index >= _tokens.Count;
 
@@ -468,109 +542,146 @@ public static partial class GealAstCodec
 
         private GealBlockStatement ParseBlock()
         {
-            Expect("{");
-            IReadOnlyList<GealStatement> body = ParseStatements("}");
-            Expect("}");
-            return new GealBlockStatement(body);
+            EnterDepth();
+            try
+            {
+                Expect("{");
+                IReadOnlyList<GealStatement> body = ParseStatements("}");
+                Expect("}");
+                return new GealBlockStatement(body);
+            }
+            finally
+            {
+                ExitDepth();
+            }
         }
 
         private GealStatement ParseStatement()
         {
-            if (At("{"))
+            EnterDepth();
+            try
             {
-                return ParseBlock();
-            }
+                if (At("{"))
+                {
+                    return ParseBlock();
+                }
 
-            if (At(";"))
-            {
-                Next();
-                return new GealEmptyStatement();
-            }
-
-            if (At("if"))
-            {
-                Next();
-                Expect("(");
-                GealExpression cond = ParseExpression();
-                Expect(")");
-                GealStatement thenBranch = ParseStatement();
-                GealStatement? elseBranch = null;
-                if (At("else"))
+                if (At(";"))
                 {
                     Next();
-                    elseBranch = ParseStatement();
+                    return new GealEmptyStatement();
                 }
 
-                return new GealIfStatement(cond, thenBranch, elseBranch);
-            }
-
-            if (At("local"))
-            {
-                Next();
-                string name = Next();
-                string? op = null;
-                GealExpression? val = null;
-                if (Kind() == GealTokenKind.Operator && Peek() is string assignOp && AssignOps.Contains(assignOp))
+                if (At("if"))
                 {
-                    op = Next();
-                    val = ParseExpression();
+                    Next();
+                    Expect("(");
+                    GealExpression cond = ParseExpression();
+                    Expect(")");
+                    GealStatement thenBranch = ParseStatement();
+                    GealStatement? elseBranch = null;
+                    if (At("else"))
+                    {
+                        Next();
+                        elseBranch = ParseStatement();
+                    }
+
+                    return new GealIfStatement(cond, thenBranch, elseBranch);
+                }
+
+                if (At("local"))
+                {
+                    Next();
+                    if (Kind() != GealTokenKind.Identifier)
+                    {
+                        throw new InvalidDataException($"Expected identifier after 'local' in GEAL script, found {Context()}.");
+                    }
+
+                    string name = Next();
+                    string? op = null;
+                    GealExpression? val = null;
+                    if (Kind() == GealTokenKind.Operator && Peek() is string assignOp && AssignOps.Contains(assignOp))
+                    {
+                        op = Next();
+                        val = ParseExpression();
+                    }
+
+                    Expect(";");
+                    return new GealLocalStatement(name, op, val);
+                }
+
+                if (At("return"))
+                {
+                    Next();
+                    GealExpression? val = null;
+                    if (!At(";"))
+                    {
+                        val = ParseExpression();
+                    }
+
+                    Expect(";");
+                    return new GealReturnStatement(val);
+                }
+
+                GealExpression expr = ParseExpression();
+                GealStatement result;
+                if (Kind() == GealTokenKind.Operator && Peek() is string opToken && AssignOps.Contains(opToken))
+                {
+                    string op = Next();
+                    result = new GealAssignStatement(expr, op, ParseExpression());
+                }
+                else
+                {
+                    result = new GealExprStatement(expr);
                 }
 
                 Expect(";");
-                return new GealLocalStatement(name, op, val);
+                return result;
             }
-
-            if (At("return"))
+            finally
             {
-                Next();
-                GealExpression? val = null;
-                if (!At(";"))
-                {
-                    val = ParseExpression();
-                }
-
-                Expect(";");
-                return new GealReturnStatement(val);
+                ExitDepth();
             }
-
-            GealExpression expr = ParseExpression();
-            GealStatement result;
-            if (Kind() == GealTokenKind.Operator && Peek() is string opToken && AssignOps.Contains(opToken))
-            {
-                string op = Next();
-                result = new GealAssignStatement(expr, op, ParseExpression());
-            }
-            else
-            {
-                result = new GealExprStatement(expr);
-            }
-
-            Expect(";");
-            return result;
         }
 
         public GealExpression ParseExpression(int minPrecedence = 0)
         {
-            GealExpression left = ParseUnary();
-            while (Kind() == GealTokenKind.Operator
-                   && Peek() is string op
-                   && BinaryPrecedence.TryGetValue(op, out int prec)
-                   && prec >= minPrecedence)
+            EnterDepth();
+            try
             {
-                Next();
-                GealExpression right = ParseExpression(prec + 1);
-                left = new GealBinaryExpression(op, left, right);
-            }
+                GealExpression left = ParseUnary();
+                while (Kind() == GealTokenKind.Operator
+                       && Peek() is string op
+                       && BinaryPrecedence.TryGetValue(op, out int prec)
+                       && prec >= minPrecedence)
+                {
+                    Next();
+                    GealExpression right = ParseExpression(prec + 1);
+                    left = new GealBinaryExpression(op, left, right);
+                }
 
-            return left;
+                return left;
+            }
+            finally
+            {
+                ExitDepth();
+            }
         }
 
         private GealExpression ParseUnary()
         {
             if (Kind() == GealTokenKind.Operator && Peek() is string op && UnaryOps.Contains(op))
             {
-                Next();
-                return new GealUnaryExpression(op, ParseUnary());
+                EnterDepth();
+                try
+                {
+                    Next();
+                    return new GealUnaryExpression(op, ParseUnary());
+                }
+                finally
+                {
+                    ExitDepth();
+                }
             }
 
             return ParsePostfix(ParsePrimary());
@@ -579,9 +690,24 @@ public static partial class GealAstCodec
         private bool IsLambda()
         {
             int j = _index + 1;
-            while (j < _tokens.Count && (_tokens[j].Kind == GealTokenKind.Identifier || _tokens[j].Value == ","))
+            if (j < _tokens.Count && !(_tokens[j].Kind == GealTokenKind.Operator && _tokens[j].Value == ")"))
             {
+                if (_tokens[j].Kind != GealTokenKind.Identifier)
+                {
+                    return false;
+                }
+
                 j++;
+                while (j < _tokens.Count && _tokens[j].Kind == GealTokenKind.Operator && _tokens[j].Value == ",")
+                {
+                    j++;
+                    if (j >= _tokens.Count || _tokens[j].Kind != GealTokenKind.Identifier)
+                    {
+                        return false;
+                    }
+
+                    j++;
+                }
             }
 
             return j + 1 < _tokens.Count
@@ -604,7 +730,9 @@ public static partial class GealAstCodec
             {
                 Next();
                 bool isFloat = value.Contains('.', StringComparison.Ordinal)
-                               || value.Contains('e', StringComparison.OrdinalIgnoreCase);
+                               || value.Contains('e', StringComparison.OrdinalIgnoreCase)
+                               || value.EndsWith('f')
+                               || value.EndsWith('F');
                 return isFloat ? new GealFloatLiteral(value) : new GealIntLiteral(value);
             }
 
@@ -626,16 +754,26 @@ public static partial class GealAstCodec
                 {
                     Next();
                     var parameters = new List<string>();
-                    while (!At(")"))
+                    if (!At(")"))
                     {
-                        parameters.Add(Next());
-                        if (At(","))
+                        while (true)
                         {
+                            if (Kind() != GealTokenKind.Identifier)
+                            {
+                                throw new InvalidDataException($"Expected parameter identifier in GEAL lambda, found {Context()}.");
+                            }
+
+                            parameters.Add(Next());
+                            if (!At(","))
+                            {
+                                break;
+                            }
+
                             Next();
                         }
                     }
 
-                    Next();
+                    Expect(")");
                     return new GealLambdaExpression(parameters, ParseBlock());
                 }
 
@@ -679,7 +817,7 @@ public static partial class GealAstCodec
                         slice[k] = _tokens[start + k];
                     }
 
-                    var sub = new Parser(slice);
+                    var sub = new Parser(slice, _depth + 1);
                     value = sub.ParseExpression();
                     if (!sub.IsDone)
                     {
@@ -688,9 +826,12 @@ public static partial class GealAstCodec
                 }
                 catch (InvalidDataException)
                 {
-                    if (_tokens[start].Kind == GealTokenKind.Operator && _tokens[start].Value == "{")
+                    for (int k = start; k < end; k++)
                     {
-                        throw;
+                        if (_tokens[k].Kind == GealTokenKind.Operator && _tokens[k].Value is "{" or "}")
+                        {
+                            throw;
+                        }
                     }
 
                     var raw = new string[end - start];
@@ -712,6 +853,10 @@ public static partial class GealAstCodec
                         args.Add(new GealRawTokensExpression([]));
                     }
                 }
+                else if (!At(")"))
+                {
+                    throw new InvalidDataException($"Expected ',' or ')' in GEAL call arguments near {Context()}.");
+                }
             }
 
             Next();
@@ -730,11 +875,20 @@ public static partial class GealAstCodec
                     {
                         depth++;
                     }
-                    else if (v is ")" or "}" or "]")
+                    else if (v == ")")
                     {
                         if (depth == 0)
                         {
                             return j;
+                        }
+
+                        depth--;
+                    }
+                    else if (v is "}" or "]")
+                    {
+                        if (depth == 0)
+                        {
+                            throw new InvalidDataException($"Unexpected '{v}' in GEAL call arguments near {Context()}.");
                         }
 
                         depth--;
@@ -756,6 +910,11 @@ public static partial class GealAstCodec
                 if (At("."))
                 {
                     Next();
+                    if (Kind() != GealTokenKind.Identifier)
+                    {
+                        throw new InvalidDataException($"Expected member identifier after '.' in GEAL script, found {Context()}.");
+                    }
+
                     expr = new GealMemberExpression(expr, Next());
                 }
                 else if (At("["))

@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Lossless editor codecs (`LocalExile.Client.AssetPipeline`):**
+  - Added shared `IAssetCodec<TModel>`, `AssetDiagnostic`, and `AssetTextEncoding` helpers enforcing Path of Exile 3.29's UTF-16LE BOM+CRLF vs BOM-less UTF-16LE+CRLF wire contracts.
+  - Added lossless binary `.psg` (`PassiveSkillGraphCodec`), object/GEAL AST `.ot`/`.otc`/`.ao`/`.aoc`/`.it`/`.itc` (`ObjFileCodec`, `GealAstCodec` with inheritance resolution), `.ui` layout AST (`UiLayoutCodec` aligned with 3.29.3d registered control types and property keywords), `.env` JSON (`EnvFileCodec`), and text terrain codecs (`TerrainGraphCodec` for `.dgr`/`.tgr`, `RoomFileCodec` for `.arm`, `TsiFileCodec` for `.tsi`, and `TerrainLineCodec` for `.rs`/`.tst`/`.gft`/`.et`/`.gt`/`.ddt`/`.cht`/`.ecf`/`.dct`/`.clt`/`.tmo`/`.tgt`).
 - **Live Effects Phase 3 CLI, volumetric/VAT importer & documentation (`nativemods`, `NeutralVfxBuilder`, docs):**
   - Extended `NeutralVfxSpec` and `NeutralVfxBuilder` with `NeutralVolumetricSpec` (fluid/smoke `mass`, `temperature`, `velocity`, `viscosity`, `densityTexturePath` generating validated `Volumetric` `.fxgraph`/`.mat` bindings) and `NeutralVatSpec` (destruction/cloth VAT `modId`, `positionTexturePath`, `normalTexturePath`, `frameCount`, `fps`, `boundsMin`/`boundsMax` generating a starter/placeholder mod-prefixed `_vat.ffx` fragment stub validated against `ShaderNodeMerger` rules plus `.fxgraph`/`.mat` scaffolding).
   - Added `nativemods build-vfx <spec.json> --out <dir> [--stock-nodes <dir>]` (safe traversal-checked asset generation) and `nativemods validate-vfx <path> [--stock-nodes <dir>]` (single-file or recursive `.pet`/`.fxgraph`/`.trl`/`.epk` validation via `VfxAssetParser` and `FxGraphParser`).

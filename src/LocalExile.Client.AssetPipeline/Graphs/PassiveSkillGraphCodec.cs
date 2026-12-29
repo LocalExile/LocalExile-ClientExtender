@@ -159,6 +159,9 @@ public sealed class PassiveSkillGraphCodec : IAssetCodec<PassiveSkillGraphDocume
     public byte[] Write(PassiveSkillGraphDocument model)
     {
         ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(model.Orbits);
+        ArgumentNullException.ThrowIfNull(model.Roots);
+        ArgumentNullException.ThrowIfNull(model.Groups);
         if (model.Version != PassiveSkillGraphDocument.ExpectedVersion)
         {
             throw new InvalidDataException($"Unsupported passive graph version {model.Version}; expected {PassiveSkillGraphDocument.ExpectedVersion}.");
@@ -188,6 +191,8 @@ public sealed class PassiveSkillGraphCodec : IAssetCodec<PassiveSkillGraphDocume
         writer.Write((uint)model.Groups.Count);
         foreach (PassiveSkillGraphGroup group in model.Groups)
         {
+            ArgumentNullException.ThrowIfNull(group);
+            ArgumentNullException.ThrowIfNull(group.Nodes);
             writer.Write(group.X);
             writer.Write(group.Y);
             writer.Write(group.Association);
@@ -196,6 +201,8 @@ public sealed class PassiveSkillGraphCodec : IAssetCodec<PassiveSkillGraphDocume
             writer.Write((uint)group.Nodes.Count);
             foreach (PassiveSkillGraphNode node in group.Nodes)
             {
+                ArgumentNullException.ThrowIfNull(node);
+                ArgumentNullException.ThrowIfNull(node.Connections);
                 writer.Write(node.Id);
                 writer.Write(node.Orbit);
                 writer.Write(node.OrbitIndex);
@@ -226,7 +233,16 @@ public sealed class PassiveSkillGraphCodec : IAssetCodec<PassiveSkillGraphDocume
                 "header.version"));
         }
 
-        if (model.Orbits.Count > byte.MaxValue)
+        if (model.Orbits is null)
+        {
+            diagnostics.Add(new AssetDiagnostic(
+                AssetDiagnosticSeverity.Error,
+                "PSG008",
+                "Passive graph Orbits collection is null.",
+                path,
+                "header.orbits"));
+        }
+        else if (model.Orbits.Count > byte.MaxValue)
         {
             diagnostics.Add(new AssetDiagnostic(
                 AssetDiagnosticSeverity.Error,
@@ -236,10 +252,43 @@ public sealed class PassiveSkillGraphCodec : IAssetCodec<PassiveSkillGraphDocume
                 "header.orbits"));
         }
 
+        if (model.Roots is null)
+        {
+            diagnostics.Add(new AssetDiagnostic(
+                AssetDiagnosticSeverity.Error,
+                "PSG008",
+                "Passive graph Roots collection is null.",
+                path,
+                "roots"));
+        }
+
+        if (model.Groups is null)
+        {
+            diagnostics.Add(new AssetDiagnostic(
+                AssetDiagnosticSeverity.Error,
+                "PSG008",
+                "Passive graph Groups collection is null.",
+                path,
+                "groups"));
+            return diagnostics;
+        }
+
+        int orbitCount = model.Orbits?.Count ?? 0;
         var seenNodes = new Dictionary<uint, int>();
         for (int g = 0; g < model.Groups.Count; g++)
         {
-            PassiveSkillGraphGroup group = model.Groups[g];
+            PassiveSkillGraphGroup? group = model.Groups[g];
+            if (group is null)
+            {
+                diagnostics.Add(new AssetDiagnostic(
+                    AssetDiagnosticSeverity.Error,
+                    "PSG008",
+                    $"Group {g} is null.",
+                    path,
+                    $"groups[{g}]"));
+                continue;
+            }
+
             if (!float.IsFinite(group.X) || !float.IsFinite(group.Y))
             {
                 diagnostics.Add(new AssetDiagnostic(
@@ -250,9 +299,31 @@ public sealed class PassiveSkillGraphCodec : IAssetCodec<PassiveSkillGraphDocume
                     $"groups[{g}]"));
             }
 
+            if (group.Nodes is null)
+            {
+                diagnostics.Add(new AssetDiagnostic(
+                    AssetDiagnosticSeverity.Error,
+                    "PSG008",
+                    $"Group {g} Nodes collection is null.",
+                    path,
+                    $"groups[{g}].nodes"));
+                continue;
+            }
+
             for (int n = 0; n < group.Nodes.Count; n++)
             {
-                PassiveSkillGraphNode node = group.Nodes[n];
+                PassiveSkillGraphNode? node = group.Nodes[n];
+                if (node is null)
+                {
+                    diagnostics.Add(new AssetDiagnostic(
+                        AssetDiagnosticSeverity.Error,
+                        "PSG008",
+                        $"Node {n} in group {g} is null.",
+                        path,
+                        $"groups[{g}].nodes[{n}]"));
+                    continue;
+                }
+
                 if (!seenNodes.TryAdd(node.Id, g))
                 {
                     diagnostics.Add(new AssetDiagnostic(
@@ -263,36 +334,62 @@ public sealed class PassiveSkillGraphCodec : IAssetCodec<PassiveSkillGraphDocume
                         $"groups[{g}].nodes[{n}]"));
                 }
 
-                if (model.Orbits.Count > 0 && node.Orbit >= (uint)model.Orbits.Count)
+                if (orbitCount > 0 && node.Orbit >= (uint)orbitCount)
                 {
                     diagnostics.Add(new AssetDiagnostic(
                         AssetDiagnosticSeverity.Warning,
                         "PSG007",
-                        $"Node {node.Id} references orbit {node.Orbit}, which is outside orbit table length {model.Orbits.Count}.",
+                        $"Node {node.Id} references orbit {node.Orbit}, which is outside orbit table length {orbitCount}.",
                         path,
                         $"node:{node.Id}"));
                 }
             }
         }
 
-        for (int r = 0; r < model.Roots.Count; r++)
+        if (model.Roots is not null)
         {
-            uint rootId = model.Roots[r];
-            if (!seenNodes.ContainsKey(rootId))
+            for (int r = 0; r < model.Roots.Count; r++)
             {
-                diagnostics.Add(new AssetDiagnostic(
-                    AssetDiagnosticSeverity.Error,
-                    "PSG005",
-                    $"Passive graph root {rootId} does not exist in any group.",
-                    path,
-                    $"roots[{r}]"));
+                uint rootId = model.Roots[r];
+                if (!seenNodes.ContainsKey(rootId))
+                {
+                    diagnostics.Add(new AssetDiagnostic(
+                        AssetDiagnosticSeverity.Error,
+                        "PSG005",
+                        $"Passive graph root {rootId} does not exist in any group.",
+                        path,
+                        $"roots[{r}]"));
+                }
             }
         }
 
-        foreach (PassiveSkillGraphGroup group in model.Groups)
+        for (int g = 0; g < model.Groups.Count; g++)
         {
-            foreach (PassiveSkillGraphNode node in group.Nodes)
+            PassiveSkillGraphGroup? group = model.Groups[g];
+            if (group?.Nodes is null)
             {
+                continue;
+            }
+
+            for (int n = 0; n < group.Nodes.Count; n++)
+            {
+                PassiveSkillGraphNode? node = group.Nodes[n];
+                if (node is null)
+                {
+                    continue;
+                }
+
+                if (node.Connections is null)
+                {
+                    diagnostics.Add(new AssetDiagnostic(
+                        AssetDiagnosticSeverity.Error,
+                        "PSG008",
+                        $"Node {node.Id} Connections collection is null.",
+                        path,
+                        $"node:{node.Id}"));
+                    continue;
+                }
+
                 foreach (uint target in node.Connections)
                 {
                     if (!seenNodes.ContainsKey(target))
@@ -347,7 +444,7 @@ public sealed class PassiveSkillGraphCodec : IAssetCodec<PassiveSkillGraphDocume
 
     private static void EnsureRemaining(ReadOnlySpan<byte> bytes, int pos, int needed)
     {
-        if (pos + needed > bytes.Length)
+        if (needed < 0 || needed > bytes.Length - pos)
         {
             throw new InvalidDataException("Truncated passive graph.");
         }

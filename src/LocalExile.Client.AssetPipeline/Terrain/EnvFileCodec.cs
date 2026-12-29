@@ -20,6 +20,7 @@ public sealed class EnvFileCodec : IAssetCodec<EnvFileDocument>
     {
         AllowTrailingCommas = true,
         CommentHandling = JsonCommentHandling.Skip,
+        AllowDuplicateProperties = false,
     };
 
     private static readonly JsonSerializerOptions WriteOptions = new()
@@ -47,7 +48,7 @@ public sealed class EnvFileCodec : IAssetCodec<EnvFileDocument>
         {
             node = JsonNode.Parse(cleaned, nodeOptions: null, documentOptions: ReadDocOptions);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
             throw new InvalidDataException($"Malformed .env JSON: {ex.Message}", ex);
         }
@@ -122,7 +123,8 @@ public sealed class EnvFileCodec : IAssetCodec<EnvFileDocument>
                 break;
 
             case JsonValue val:
-                if (val.TryGetValue(out double d) && !double.IsFinite(d))
+                if ((val.TryGetValue(out double d) && !double.IsFinite(d))
+                    || (val.TryGetValue(out float f) && !float.IsFinite(f)))
                 {
                     diagnostics.Add(new AssetDiagnostic(
                         AssetDiagnosticSeverity.Error,

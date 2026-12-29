@@ -48,9 +48,54 @@ public sealed class UiLayoutCodecTests
 
         byte[] written = Codec.Write(doc);
         Assert.Empty(AssetTextEncoding.ValidateUtf16LeCrlf(written, expectBom: true, "Metadata/UI/Test.ui"));
+        string writtenText = AssetTextEncoding.Decode(written);
+        Assert.False(writtenText.StartsWith("<DEFINITIONS>", StringComparison.Ordinal),
+            "PoE 3.29 client crashes when <DEFINITIONS> starts at character 0 after the BOM.");
 
         UiLayoutDocument reparsed = Codec.Parse(written, "Metadata/UI/Test.ui");
         Assert.Equal(UiLayoutCodec.Format(doc), UiLayoutCodec.Format(reparsed));
+    }
+
+    [Fact]
+    public void ParseAndValidate_TokenizerCoverageFontSpacingChildPropertiesAndDepthCap()
+    {
+        // Unclosed quote must throw instead of being silently skipped.
+        Assert.Throws<InvalidDataException>(() => UiLayoutCodec.ParseText("begin Frame\n\ttext = \"unclosed;\nend\n"));
+
+        // Fonts["Scope"].Normal must not gain spaces around the quoted string.
+        UiLayoutDocument fontDoc = UiLayoutCodec.ParseText("""
+            begin Label
+                font = Fonts["Scope"].Normal;
+                stack.pic:source = "Art/Textures/icon.dds";
+            end
+            """);
+        string formatted = UiLayoutCodec.Format(fontDoc);
+        Assert.Contains("font = Fonts[\"Scope\"].Normal;", formatted, StringComparison.Ordinal);
+        Assert.Empty(Codec.Validate(fontDoc, "font.ui"));
+
+        // Unknown child-scoped property on stock control must emit UI003 error.
+        UiLayoutDocument badChildProp = UiLayoutCodec.ParseText("""
+            begin Frame
+                stack.pic:not_a_real_prop = 1;
+            end
+            """);
+        Assert.Contains(Codec.Validate(badChildProp, "bad_child.ui"),
+            d => d.Code == "UI003" && d.Severity == AssetDiagnosticSeverity.Error);
+
+        // Template/custom property is downgraded to Warning, not Error.
+        UiLayoutDocument templateProp = UiLayoutCodec.ParseText("""
+            template CustomCard based on Frame
+                custom_card_prop = "Card";
+            end
+            """);
+        IReadOnlyList<AssetDiagnostic> tplDiags = Codec.Validate(templateProp, "tpl.ui");
+        Assert.DoesNotContain(tplDiags, d => d.Severity == AssetDiagnosticSeverity.Error);
+        Assert.Contains(tplDiags, d => d.Code == "UI003" && d.Severity == AssetDiagnosticSeverity.Warning);
+
+        // Excessive nesting depth must throw InvalidDataException instead of StackOverflowException.
+        string deepUi = string.Concat(Enumerable.Repeat("begin Frame\n", 200))
+                        + string.Concat(Enumerable.Repeat("end\n", 200));
+        Assert.Throws<InvalidDataException>(() => UiLayoutCodec.ParseText(deepUi));
     }
 
     [Fact]
@@ -104,16 +149,17 @@ public sealed class UiLayoutCodecTests
             }
 
             UiLayoutDocument doc = Codec.Parse(raw, path);
+            IReadOnlyList<AssetDiagnostic> valDiags = Codec.Validate(doc, path);
+            Assert.DoesNotContain(valDiags, d => d.Code == "UI003" && d.Severity == AssetDiagnosticSeverity.Error);
+
             byte[] written = Codec.Write(doc);
             Assert.Empty(AssetTextEncoding.ValidateUtf16LeCrlf(written, expectBom: true, path));
+            Assert.False(AssetTextEncoding.Decode(written).StartsWith("<DEFINITIONS>", StringComparison.Ordinal));
 
             UiLayoutDocument reparsed = Codec.Parse(written, path);
             Assert.Equal(UiLayoutCodec.Format(doc), UiLayoutCodec.Format(reparsed));
 
-            if (++checkedCount >= 10)
-            {
-                break;
-            }
+            checkedCount++;
         }
 
         Assert.True(checkedCount > 0, "Expected to round-trip stock .ui files.");

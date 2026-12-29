@@ -46,6 +46,11 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
     /// <summary>Shared stateless singleton instance.</summary>
     public static UiLayoutCodec Instance { get; } = new();
 
+    /// <summary>Maximum allowed block nesting depth to prevent stack overflow on hostile inputs.</summary>
+    public const int MaxNestingDepth = 128;
+
+    private readonly record struct UiToken(string Value, int Start, int End);
+
     /// <summary>
     /// Verified 47 built-in control types registered in the 3.29.3d client (both qualified and short names),
     /// matching <c>LocalExile.Client.Waypoint.UiLayoutLinter.KnownControlTypes</c>.
@@ -166,10 +171,10 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
         "draw_mode", "normal_image", "hover_image", "pressed_image", "mode", "virtual_keyboard_title",
         "password", "list", "textfield_margin", "combo", "combo_mode", "tab_index", "propagate_properties",
         "vertical", "horizontal", "orb_mode", "shield_mode", "experience_bar_mode", "pbr_textures",
-        "video_path", "map_properties", "play_when_fully_visible", "loop",
+        "video_path", "map_properties", "play_when_fully_visible", "loop", "title",
     };
 
-    [GeneratedRegex(@"//[^\r\n]*|/\*[\s\S]*?\*/|""[^""]*""|<[A-Za-z_][A-Za-z0-9_]*>|[=;]|[^\s=;""]+", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<ws>\s+)|//[^\r\n]*|/\*[\s\S]*?\*/|""[^""]*""|<[A-Za-z_][A-Za-z0-9_]*>|[=;]|[^\s=;""]+", RegexOptions.CultureInvariant)]
     private static partial Regex TokenRegex();
 
     [GeneratedRegex(@"\brgba\s*\(", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
@@ -187,10 +192,27 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
     {
         ArgumentNullException.ThrowIfNull(text);
         string cleaned = AssetTextEncoding.NormalizeToLf(text);
-        var tokens = new List<string>();
-        foreach (Match m in TokenRegex().Matches(cleaned))
+        var tokens = new List<UiToken>();
+        Regex regex = TokenRegex();
+        int pos = 0;
+        while (pos < cleaned.Length)
         {
-            tokens.Add(m.Value);
+            Match m = regex.Match(cleaned, pos);
+            if (!m.Success || m.Index != pos)
+            {
+                int ctxStart = Math.Max(0, pos - 20);
+                int ctxLen = Math.Min(cleaned.Length - ctxStart, 40);
+                throw new InvalidDataException(
+                    $"Unexpected .ui character '{cleaned[pos]}' at offset {pos} near '{cleaned.Substring(ctxStart, ctxLen)}'.");
+            }
+
+            pos = m.Index + m.Length;
+            if (m.Groups["ws"].Success)
+            {
+                continue;
+            }
+
+            tokens.Add(new UiToken(m.Value, m.Index, m.Index + m.Length));
         }
 
         var rootItems = new List<UiNode>();
@@ -200,7 +222,7 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
         int i = 0;
         while (i < tokens.Count)
         {
-            string tok = tokens[i];
+            string tok = tokens[i].Value;
             if (tok.StartsWith("//", StringComparison.Ordinal) || tok.StartsWith("/*", StringComparison.Ordinal))
             {
                 CurrentList().Add(new UiCommentNode(tok));
@@ -223,19 +245,24 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
 
             if (tok is "begin" or "template")
             {
+                if (stack.Count >= MaxNestingDepth)
+                {
+                    throw new InvalidDataException($"UI layout nesting depth exceeds maximum of {MaxNestingDepth}.");
+                }
+
                 if (i + 1 >= tokens.Count)
                 {
                     throw new InvalidDataException($"Expected type name after '{tok}' at token {i}.");
                 }
 
-                string typeName = tokens[i + 1];
+                string typeName = tokens[i + 1].Value;
                 i += 2;
                 string? basedOn = null;
                 bool hasOn = true;
-                if (i < tokens.Count && tokens[i] == "based")
+                if (i < tokens.Count && tokens[i].Value == "based")
                 {
                     i++;
-                    if (i < tokens.Count && tokens[i] == "on")
+                    if (i < tokens.Count && tokens[i].Value == "on")
                     {
                         hasOn = true;
                         i++;
@@ -250,7 +277,7 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                         throw new InvalidDataException($"Expected base name after 'based' in '{tok} {typeName}'.");
                     }
 
-                    basedOn = tokens[i];
+                    basedOn = tokens[i].Value;
                     i++;
                 }
 
@@ -272,10 +299,10 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                     throw new InvalidDataException($"Expected path after 'include' at token {i}.");
                 }
 
-                string incPath = tokens[i + 1].Trim('"');
+                string incPath = tokens[i + 1].Value.Trim('"');
                 i += 2;
                 bool hasSemi = false;
-                if (i < tokens.Count && tokens[i] == ";")
+                if (i < tokens.Count && tokens[i].Value == ";")
                 {
                     hasSemi = true;
                     i++;
@@ -285,14 +312,14 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                 continue;
             }
 
-            if (tok == "const" && i + 2 < tokens.Count && tokens[i + 2] == "=")
+            if (tok == "const" && i + 2 < tokens.Count && tokens[i + 2].Value == "=")
             {
-                string constName = tokens[i + 1];
+                string constName = tokens[i + 1].Value;
                 int j = i + 3;
-                var valueTokens = new List<string>();
-                while (j < tokens.Count && tokens[j] != ";")
+                var valueTokens = new List<UiToken>();
+                while (j < tokens.Count && tokens[j].Value != ";")
                 {
-                    if (!IsCommentToken(tokens[j]))
+                    if (!IsCommentToken(tokens[j].Value))
                     {
                         valueTokens.Add(tokens[j]);
                     }
@@ -305,18 +332,18 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                     throw new InvalidDataException($"Missing ';' after const declaration '{constName}'.");
                 }
 
-                CurrentList().Add(new UiConstNode(constName, string.Join(' ', valueTokens)));
+                CurrentList().Add(new UiConstNode(constName, JoinPreservingAdjacency(valueTokens)));
                 i = j + 1;
                 continue;
             }
 
-            if (i + 1 < tokens.Count && tokens[i + 1] == "=")
+            if (i + 1 < tokens.Count && tokens[i + 1].Value == "=")
             {
                 int j = i + 2;
-                var valueTokens = new List<string>();
-                while (j < tokens.Count && tokens[j] != ";")
+                var valueTokens = new List<UiToken>();
+                while (j < tokens.Count && tokens[j].Value != ";")
                 {
-                    if (!IsCommentToken(tokens[j]))
+                    if (!IsCommentToken(tokens[j].Value))
                     {
                         valueTokens.Add(tokens[j]);
                     }
@@ -329,17 +356,17 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                     throw new InvalidDataException($"Missing ';' after property '{tok}'.");
                 }
 
-                CurrentList().Add(new UiPropertyNode(tok, string.Join(' ', valueTokens)));
+                CurrentList().Add(new UiPropertyNode(tok, JoinPreservingAdjacency(valueTokens)));
                 i = j + 1;
                 continue;
             }
 
             // Other semicolon-terminated statement.
             int stmtEnd = i;
-            var stmtTokens = new List<string>();
-            while (stmtEnd < tokens.Count && tokens[stmtEnd] is not (";" or "begin" or "end" or "template"))
+            var stmtTokens = new List<UiToken>();
+            while (stmtEnd < tokens.Count && tokens[stmtEnd].Value is not (";" or "begin" or "end" or "template"))
             {
-                if (!IsCommentToken(tokens[stmtEnd]))
+                if (!IsCommentToken(tokens[stmtEnd].Value))
                 {
                     stmtTokens.Add(tokens[stmtEnd]);
                 }
@@ -347,12 +374,12 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                 stmtEnd++;
             }
 
-            if (stmtEnd >= tokens.Count || tokens[stmtEnd] != ";")
+            if (stmtEnd >= tokens.Count || tokens[stmtEnd].Value != ";")
             {
                 throw new InvalidDataException($"Unexpected token '{tok}' at index {i} (expected ';').");
             }
 
-            CurrentList().Add(new UiStatementNode(string.Join(' ', stmtTokens)));
+            CurrentList().Add(new UiStatementNode(JoinPreservingAdjacency(stmtTokens)));
             i = stmtEnd + 1;
         }
 
@@ -365,11 +392,46 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
         return new UiLayoutDocument(rootItems);
     }
 
+    private static string JoinPreservingAdjacency(List<UiToken> tokens)
+    {
+        if (tokens.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        if (tokens.Count == 1)
+        {
+            return tokens[0].Value;
+        }
+
+        var sb = new StringBuilder();
+        sb.Append(tokens[0].Value);
+        for (int k = 1; k < tokens.Count; k++)
+        {
+            if (tokens[k].Start > tokens[k - 1].End)
+            {
+                sb.Append(' ');
+            }
+
+            sb.Append(tokens[k].Value);
+        }
+
+        return sb.ToString();
+    }
+
     /// <summary>Formats a <see cref="UiLayoutDocument"/> to canonical <c>.ui</c> text (LF newlines).</summary>
     public static string Format(UiLayoutDocument model)
     {
         ArgumentNullException.ThrowIfNull(model);
         var sb = new StringBuilder();
+        // PoE 3.29 client parser crashes if <DEFINITIONS> starts at character 0 after the BOM.
+        if (model.Items.Count > 0
+            && model.Items[0] is UiSectionNode firstSection
+            && string.Equals(firstSection.Name, "DEFINITIONS", StringComparison.Ordinal))
+        {
+            sb.Append('\n');
+        }
+
         FormatNodes(sb, model.Items, depth: 0);
         return sb.ToString();
     }
@@ -408,13 +470,13 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
         var declaredTemplates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var declaredConsts = new HashSet<string>(StringComparer.Ordinal);
         bool hasIncludes = false;
-        CollectDeclarations(model.Items, declaredTemplates, declaredConsts, ref hasIncludes);
+        CollectDeclarations(model.Items, declaredTemplates, declaredConsts, ref hasIncludes, depth: 0);
 
         HashSet<string>? customSet = customControls is not null
             ? new HashSet<string>(customControls, StringComparer.OrdinalIgnoreCase)
             : null;
 
-        ValidateNodes(model.Items, diagnostics, path, "root", declaredTemplates, declaredConsts, hasIncludes, customSet);
+        ValidateNodes(model.Items, diagnostics, path, "root", declaredTemplates, declaredConsts, hasIncludes, customSet, inCustomOrTemplateBlock: false, depth: 0);
         return diagnostics;
     }
 
@@ -422,8 +484,14 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
         IReadOnlyList<UiNode> nodes,
         HashSet<string> templates,
         HashSet<string> consts,
-        ref bool hasIncludes)
+        ref bool hasIncludes,
+        int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"UI layout nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         foreach (UiNode node in nodes)
         {
             switch (node)
@@ -441,7 +509,7 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                     {
                         templates.Add(b.TypeName);
                     }
-                    CollectDeclarations(b.Items, templates, consts, ref hasIncludes);
+                    CollectDeclarations(b.Items, templates, consts, ref hasIncludes, depth + 1);
                     break;
             }
         }
@@ -455,8 +523,15 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
         HashSet<string> declaredTemplates,
         HashSet<string> declaredConsts,
         bool hasIncludes,
-        HashSet<string>? customControls)
+        HashSet<string>? customControls,
+        bool inCustomOrTemplateBlock,
+        int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"UI layout nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         var siblingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < nodes.Count; i++)
@@ -511,16 +586,22 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                         }
                     }
 
-                    ValidateNodes(block.Items, diagnostics, path, blockScope, declaredTemplates, declaredConsts, hasIncludes, customControls);
+                    bool childIsCustomOrTemplate = block.Keyword == "template"
+                                                   || declaredTemplates.Contains(block.TypeName)
+                                                   || (customControls?.Contains(block.TypeName) ?? false)
+                                                   || (hasIncludes && !KnownControlTypes.Contains(block.TypeName));
+                    ValidateNodes(block.Items, diagnostics, path, blockScope, declaredTemplates, declaredConsts, hasIncludes, customControls, childIsCustomOrTemplate, depth + 1);
                     break;
                 }
 
                 case UiPropertyNode prop:
                 {
-                    if (!KnownProperties.Contains(prop.Key))
+                    int colon = prop.Key.LastIndexOf(':');
+                    string propName = colon >= 0 ? prop.Key[(colon + 1)..] : prop.Key;
+                    if (!KnownProperties.Contains(propName))
                     {
                         diagnostics.Add(new AssetDiagnostic(
-                            AssetDiagnosticSeverity.Error,
+                            inCustomOrTemplateBlock ? AssetDiagnosticSeverity.Warning : AssetDiagnosticSeverity.Error,
                             "UI003",
                             $"Unrecognised .ui property '{prop.Key}' (Game.exe 3.29.3d rejects unknown property keywords).",
                             path,
@@ -560,6 +641,11 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
 
     private static void FormatNodes(StringBuilder sb, IReadOnlyList<UiNode> nodes, int depth)
     {
+        if (depth > MaxNestingDepth)
+        {
+            throw new InvalidDataException($"UI layout nesting depth exceeds maximum of {MaxNestingDepth}.");
+        }
+
         string pad = new('\t', depth);
         foreach (UiNode node in nodes)
         {

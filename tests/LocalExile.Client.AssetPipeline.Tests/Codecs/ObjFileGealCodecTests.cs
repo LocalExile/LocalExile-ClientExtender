@@ -135,8 +135,72 @@ public sealed class ObjFileGealCodecTests
         Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("if (x { return; }"));
         Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("local x = 1"));
         Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("foo @ bar;"));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("f(});"));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("f(]);"));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("foo((,) { return; });"));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("local 123 = 1;"));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("a.123;"));
         Assert.Throws<InvalidDataException>(() => ObjFileCodec.ParseText("Base { key = \"val\""));
         Assert.Throws<InvalidDataException>(() => ObjFileCodec.ParseText("Base { } }"));
+
+        // Excessive nesting depth must throw InvalidDataException instead of StackOverflowException.
+        string deepGeal = new string('(', 200) + "1" + new string(')', 200) + ";";
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepGeal));
+        string deepBlocks = string.Concat(Enumerable.Repeat("{ ", 200)) + string.Concat(Enumerable.Repeat("} ", 200));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepBlocks));
+        string deepObj = string.Concat(Enumerable.Repeat("A { ", 200)) + string.Concat(Enumerable.Repeat("} ", 200));
+        Assert.Throws<InvalidDataException>(() => ObjFileCodec.ParseText(deepObj));
+    }
+
+    [Fact]
+    public void Geal_FloatSuffixAndConstructedBinaryPrecedenceParens()
+    {
+        GealScript floatScript = GealAstCodec.Parse("local x = 1f;");
+        GealLocalStatement local = Assert.IsType<GealLocalStatement>(Assert.Single(floatScript.Statements));
+        Assert.IsType<GealFloatLiteral>(local.Value);
+
+        // Constructed a * (b + c) and a - (b - c) must emit parentheses so precedence survives round-trip.
+        var mulAdd = new GealBinaryExpression(
+            "*",
+            new GealNameExpression("a"),
+            new GealBinaryExpression("+", new GealNameExpression("b"), new GealNameExpression("c")));
+        var subSub = new GealBinaryExpression(
+            "-",
+            new GealNameExpression("a"),
+            new GealBinaryExpression("-", new GealNameExpression("b"), new GealNameExpression("c")));
+
+        string formatted = GealAstCodec.Format(new GealScript([new GealExprStatement(mulAdd), new GealExprStatement(subSub)]));
+        Assert.Contains("a * (b + c);", formatted, StringComparison.Ordinal);
+        Assert.Contains("a - (b - c);", formatted, StringComparison.Ordinal);
+
+        GealScript reparsed = GealAstCodec.Parse(formatted);
+        Assert.Equal(2, reparsed.Statements.Count);
+        GealBinaryExpression reparsedMul = Assert.IsType<GealBinaryExpression>(
+            Assert.IsType<GealExprStatement>(reparsed.Statements[0]).Value);
+        Assert.Equal("*", reparsedMul.Op);
+        Assert.IsType<GealParenExpression>(reparsedMul.Right);
+    }
+
+    [Fact]
+    public void ObjFile_PreservesCommentsAroundDelimitersAndGuardsHeaderKeywords()
+    {
+        const string source = """
+            Base /* before brace */ {
+                key /* before eq */ = /* before val */ 1
+                // trailing before close
+            }
+            """;
+
+        ObjFileDocument doc = ObjFileCodec.ParseText(source);
+        string formatted = ObjFileCodec.Format(doc);
+        Assert.Contains("/* before brace */", formatted, StringComparison.Ordinal);
+        Assert.Contains("/* before eq */", formatted, StringComparison.Ordinal);
+        Assert.Contains("/* before val */", formatted, StringComparison.Ordinal);
+        Assert.Contains("// trailing before close", formatted, StringComparison.Ordinal);
+
+        // Quoted header keywords must not be parsed as header directives.
+        ObjFileDocument quotedDoc = ObjFileCodec.ParseText("\"abstract\"\nBase { k = 1 }\n");
+        Assert.False(quotedDoc.IsAbstract);
     }
 
     [Fact]
