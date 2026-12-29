@@ -87,6 +87,8 @@ public static class CollectibleJsonCodec
         ImmutableDictionary = 7,
     }
 
+    private const int MaxSerializationDepth = 64;
+
     // Keyed weakly by Type: when a collectible ALC unloads and no external reference to its Types exists,
     // the GC reclaims both the Type key and its TypeReflectionMetadata entry cleanly.
     private static readonly ConditionalWeakTable<Type, TypeReflectionMetadata> MetadataCache = [];
@@ -100,9 +102,15 @@ public static class CollectibleJsonCodec
     {
         CollectibleJsonOptions opts = options ?? CollectibleJsonOptions.Default;
         using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = opts.WriteIndented }))
+        var writerOpts = new JsonWriterOptions
         {
-            WriteValue(writer, value, value?.GetType() ?? declaredType, opts, forceStringEnum: false);
+            Indented = opts.WriteIndented,
+            MaxDepth = MaxSerializationDepth,
+        };
+        using (var writer = new Utf8JsonWriter(stream, writerOpts))
+        {
+            var activePath = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            WriteValue(writer, value, value?.GetType() ?? declaredType, opts, forceStringEnum: false, 0, activePath);
         }
 
         return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
@@ -117,9 +125,15 @@ public static class CollectibleJsonCodec
     {
         CollectibleJsonOptions opts = options ?? CollectibleJsonOptions.Default;
         using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = opts.WriteIndented }))
+        var writerOpts = new JsonWriterOptions
         {
-            WriteValue(writer, value, value?.GetType() ?? typeof(T), opts, forceStringEnum: false);
+            Indented = opts.WriteIndented,
+            MaxDepth = MaxSerializationDepth,
+        };
+        using (var writer = new Utf8JsonWriter(stream, writerOpts))
+        {
+            var activePath = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            WriteValue(writer, value, value?.GetType() ?? typeof(T), opts, forceStringEnum: false, 0, activePath);
         }
 
         return stream.ToArray();
@@ -379,7 +393,14 @@ public static class CollectibleJsonCodec
         }
     }
 
-    private static void WriteValue(Utf8JsonWriter writer, object? value, Type type, CollectibleJsonOptions options, bool forceStringEnum)
+    private static void WriteValue(
+        Utf8JsonWriter writer,
+        object? value,
+        Type type,
+        CollectibleJsonOptions options,
+        bool forceStringEnum,
+        int depth,
+        HashSet<object> activePath)
     {
         if (value is null)
         {
@@ -509,6 +530,10 @@ public static class CollectibleJsonCodec
             {
                 writer.WriteStringValue(value.ToString() ?? string.Empty);
             }
+            else if (Type.GetTypeCode(Enum.GetUnderlyingType(actualType)) == TypeCode.UInt64)
+            {
+                writer.WriteNumberValue(Convert.ToUInt64(value, CultureInfo.InvariantCulture));
+            }
             else
             {
                 writer.WriteNumberValue(Convert.ToInt64(value, CultureInfo.InvariantCulture));
@@ -529,92 +554,147 @@ public static class CollectibleJsonCodec
             return;
         }
 
-        if (value is IDictionary dict)
+        if (depth >= MaxSerializationDepth)
         {
-            writer.WriteStartObject();
-            foreach (DictionaryEntry entry in dict)
-            {
-                string key = FormatDictionaryKey(entry.Key);
-                writer.WritePropertyName(key);
-                WriteValue(writer, entry.Value, entry.Value?.GetType() ?? typeof(object), options, forceStringEnum: false);
-            }
-
-            writer.WriteEndObject();
-            return;
+            throw new InvalidOperationException(
+                $"Maximum serialization depth of {MaxSerializationDepth} exceeded.");
         }
 
-        TypeReflectionMetadata meta = GetMetadata(actualType);
-
-        if (meta.KeyValuePairDictInterface is not null)
+        bool trackedRef = !actualType.IsValueType;
+        if (trackedRef && !activePath.Add(value))
         {
-            writer.WriteStartObject();
-            foreach (object? item in (IEnumerable)value)
+            throw new InvalidOperationException(
+                $"Circular reference detected while serializing '{actualType.FullName}'.");
+        }
+
+        try
+        {
+            int nextDepth = depth + 1;
+
+            if (value is IDictionary dict)
             {
-                if (item is null)
+                writer.WriteStartObject();
+                foreach (DictionaryEntry entry in dict)
+                {
+                    string key = FormatDictionaryKey(entry.Key);
+                    writer.WritePropertyName(key);
+                    WriteValue(
+                        writer,
+                        entry.Value,
+                        entry.Value?.GetType() ?? typeof(object),
+                        options,
+                        forceStringEnum: false,
+                        nextDepth,
+                        activePath);
+                }
+
+                writer.WriteEndObject();
+                return;
+            }
+
+            TypeReflectionMetadata meta = GetMetadata(actualType);
+
+            if (meta.KeyValuePairDictInterface is not null)
+            {
+                writer.WriteStartObject();
+                foreach (object? item in (IEnumerable)value)
+                {
+                    if (item is null)
+                    {
+                        continue;
+                    }
+
+                    Type kvType = item.GetType();
+                    object? rawKey = kvType.GetProperty("Key")?.GetValue(item);
+                    object? rawVal = kvType.GetProperty("Value")?.GetValue(item);
+                    writer.WritePropertyName(FormatDictionaryKey(rawKey));
+                    WriteValue(
+                        writer,
+                        rawVal,
+                        rawVal?.GetType() ?? typeof(object),
+                        options,
+                        forceStringEnum: false,
+                        nextDepth,
+                        activePath);
+                }
+
+                writer.WriteEndObject();
+                return;
+            }
+
+            // Guard against default (uninitialized) ImmutableArray<T> which throws on GetEnumerator().
+            if (meta.CollectionKind == CollectionKind.ImmutableArray)
+            {
+                PropertyInfo? isDefaultProp = actualType.GetProperty("IsDefault");
+                if (isDefaultProp is not null && (bool)isDefaultProp.GetValue(value)!)
+                {
+                    writer.WriteStartArray();
+                    writer.WriteEndArray();
+                    return;
+                }
+            }
+
+            if (value is IEnumerable enumerable)
+            {
+                writer.WriteStartArray();
+                foreach (object? item in enumerable)
+                {
+                    WriteValue(
+                        writer,
+                        item,
+                        item?.GetType() ?? typeof(object),
+                        options,
+                        forceStringEnum: false,
+                        nextDepth,
+                        activePath);
+                }
+
+                writer.WriteEndArray();
+                return;
+            }
+
+            writer.WriteStartObject();
+            foreach (PropertyMetadata pm in meta.Properties)
+            {
+                if (!pm.CanRead || pm.IgnoreCondition == JsonIgnoreCondition.Always)
                 {
                     continue;
                 }
 
-                Type kvType = item.GetType();
-                object? rawKey = kvType.GetProperty("Key")?.GetValue(item);
-                object? rawVal = kvType.GetProperty("Value")?.GetValue(item);
-                writer.WritePropertyName(FormatDictionaryKey(rawKey));
-                WriteValue(writer, rawVal, rawVal?.GetType() ?? typeof(object), options, forceStringEnum: false);
+                object? propVal = pm.Property.GetValue(value);
+                if (propVal is null &&
+                    (options.IgnoreNullValues || pm.IgnoreCondition == JsonIgnoreCondition.WhenWritingNull))
+                {
+                    continue;
+                }
+
+                if (pm.IgnoreCondition == JsonIgnoreCondition.WhenWritingDefault &&
+                    IsDefaultValue(propVal, pm.Property.PropertyType))
+                {
+                    continue;
+                }
+
+                string jsonName = pm.GetWriteName(options.CamelCaseProperties);
+                writer.WritePropertyName(jsonName);
+                WriteValue(
+                    writer,
+                    propVal,
+                    propVal?.GetType() ?? pm.Property.PropertyType,
+                    options,
+                    pm.UseStringEnum,
+                    nextDepth,
+                    activePath);
             }
 
             writer.WriteEndObject();
-            return;
         }
-
-        // Guard against default (uninitialized) ImmutableArray<T> which throws InvalidOperationException on GetEnumerator().
-        if (meta.CollectionKind == CollectionKind.ImmutableArray)
+        finally
         {
-            PropertyInfo? isDefaultProp = actualType.GetProperty("IsDefault");
-            if (isDefaultProp is not null && (bool)isDefaultProp.GetValue(value)!)
+            if (trackedRef)
             {
-                writer.WriteStartArray();
-                writer.WriteEndArray();
-                return;
+                activePath.Remove(value);
             }
         }
-
-        if (value is IEnumerable enumerable)
-        {
-            writer.WriteStartArray();
-            foreach (object? item in enumerable)
-            {
-                WriteValue(writer, item, item?.GetType() ?? typeof(object), options, forceStringEnum: false);
-            }
-
-            writer.WriteEndArray();
-            return;
-        }
-
-        writer.WriteStartObject();
-        foreach (PropertyMetadata pm in meta.Properties)
-        {
-            if (!pm.CanRead || pm.IgnoreCondition == JsonIgnoreCondition.Always)
-            {
-                continue;
-            }
-
-            object? propVal = pm.Property.GetValue(value);
-            if (propVal is null && (options.IgnoreNullValues || pm.IgnoreCondition == JsonIgnoreCondition.WhenWritingNull))
-            {
-                continue;
-            }
-
-            if (pm.IgnoreCondition == JsonIgnoreCondition.WhenWritingDefault && IsDefaultValue(propVal, pm.Property.PropertyType))
-            {
-                continue;
-            }
-
-            string jsonName = pm.GetWriteName(options.CamelCaseProperties);
-            writer.WritePropertyName(jsonName);
-            WriteValue(writer, propVal, propVal?.GetType() ?? pm.Property.PropertyType, options, pm.UseStringEnum);
-        }
-
-        writer.WriteEndObject();
     }
 
     private static bool IsDefaultValue(object? value, Type declaredType)
@@ -868,6 +948,11 @@ public static class CollectibleJsonCodec
             if (element.ValueKind == JsonValueKind.String && element.GetString() is { } enumName)
             {
                 return Enum.Parse(targetType, enumName, ignoreCase: true);
+            }
+
+            if (Type.GetTypeCode(Enum.GetUnderlyingType(targetType)) == TypeCode.UInt64)
+            {
+                return Enum.ToObject(targetType, element.GetUInt64());
             }
 
             return Enum.ToObject(targetType, element.GetInt64());

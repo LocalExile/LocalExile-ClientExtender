@@ -5456,11 +5456,18 @@ Thread-safe, memory-bounded reassembler for `NMCK` v1 chunked `ModEnvelope` fram
 public sealed class EnvelopeChunkReassembler
 ```
 
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const long DefaultMaxTotalBufferedBytes = 32L * 1024 * 1024` | Default aggregate byte budget across all in-flight incomplete transfers (32 MiB). |
+
 **Constructors:**
 
 | Constructor | Summary |
 |---|---|
 | `public EnvelopeChunkReassembler(int maxConcurrentTransfers = 64, TimeSpan? staleTransferTimeout = null)` | Creates a new `EnvelopeChunkReassembler`. |
+| `public EnvelopeChunkReassembler(int maxConcurrentTransfers, TimeSpan? staleTransferTimeout, long maxTotalBufferedBytes)` | Creates a new `EnvelopeChunkReassembler` with an explicit aggregate byte budget. |
 
 **Properties:**
 

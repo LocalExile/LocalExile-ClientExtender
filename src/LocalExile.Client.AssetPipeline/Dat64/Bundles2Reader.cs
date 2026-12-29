@@ -21,6 +21,13 @@ public sealed class Bundles2Reader : IGameArchiveReader
     private const long DefaultChunkCacheBudgetBytes = 64L * 1024 * 1024;
     private const int FileRecordSize = 20;
     private const int DirectoryRecordSize = 20;
+    private const int MinBundleHeaderBytes = 60;
+    private const int MaxBundleCount = 1_000_000;
+    private const int MaxFileCount = 10_000_000;
+    private const int MaxDirectoryCount = 1_000_000;
+    private const int MaxBundleNameBytes = 4096;
+    private const int MaxSliceBytes = 256 * 1024 * 1024;
+    private const int MaxBundleDecompressedBytes = 1024 * 1024 * 1024;
 
     private readonly Func<string, byte[]?> _bundleLoader;
     private readonly string[] _bundleFiles;
@@ -108,12 +115,28 @@ public sealed class Bundles2Reader : IGameArchiveReader
 
         string? resolvedWorker = oozWorkerScript ?? DirectoryDat64Source.ResolveOozWorker(clientDirectory);
         byte[] indexBundle = ReadFileShared(indexPath);
+        string canonicalRoot = Path.GetFullPath(clientDirectory);
+        if (!canonicalRoot.EndsWith(Path.DirectorySeparatorChar))
+        {
+            canonicalRoot += Path.DirectorySeparatorChar;
+        }
+
+        StringComparison pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
 
         return OpenFromLoader(
             indexBundle,
             bundleVirtualPath =>
             {
-                string fullPath = Path.Combine(clientDirectory, bundleVirtualPath.Replace('/', Path.DirectorySeparatorChar));
+                string fullPath = Path.GetFullPath(
+                    Path.Combine(clientDirectory, bundleVirtualPath.Replace('/', Path.DirectorySeparatorChar)));
+                if (!fullPath.StartsWith(canonicalRoot, pathComparison))
+                {
+                    throw new InvalidDataException(
+                        $"Bundle path '{bundleVirtualPath}' escapes client directory.");
+                }
+
                 return File.Exists(fullPath) ? ReadFileShared(fullPath) : null;
             },
             resolvedWorker,
@@ -247,18 +270,44 @@ public sealed class Bundles2Reader : IGameArchiveReader
         HybridOodleDecoder decoder,
         long bundleCacheBudgetBytes)
     {
+        if (indexContent.Length < 4)
+        {
+            throw new InvalidDataException("Truncated Bundles2 index: missing bundle count.");
+        }
+
         int offset = 0;
         int bundleCount = BinaryPrimitives.ReadInt32LittleEndian(indexContent.AsSpan(offset, 4));
         offset += 4;
 
+        const long minBundleRecordBytes = 8; // 4-byte name length + 4-byte uncompressed size
+        if (bundleCount < 0 || bundleCount > MaxBundleCount ||
+            (long)bundleCount * minBundleRecordBytes > indexContent.Length - offset)
+        {
+            throw new InvalidDataException(
+                $"Invalid Bundles2 bundle count {bundleCount} for index size {indexContent.Length}.");
+        }
+
         string[] bundleFiles = new string[bundleCount];
         for (int i = 0; i < bundleCount; i++)
         {
+            if (offset + 4 > indexContent.Length)
+            {
+                throw new InvalidDataException("Truncated Bundles2 index: missing bundle name length.");
+            }
+
             int nameLen = BinaryPrimitives.ReadInt32LittleEndian(indexContent.AsSpan(offset, 4));
             offset += 4;
+            if (nameLen < 0 || nameLen > MaxBundleNameBytes ||
+                (long)offset + nameLen + 4L > indexContent.Length)
+            {
+                throw new InvalidDataException($"Invalid Bundles2 bundle name length {nameLen}.");
+            }
+
             string name = Encoding.UTF8.GetString(indexContent, offset, nameLen);
             offset += nameLen;
             offset += 4; // uncompressed size
+
+            ValidateBundleName(name);
 
             if (!name.EndsWith(".bundle.bin", StringComparison.OrdinalIgnoreCase))
             {
@@ -273,8 +322,21 @@ public sealed class Bundles2Reader : IGameArchiveReader
             bundleFiles[i] = name;
         }
 
+        if (offset + 4 > indexContent.Length)
+        {
+            throw new InvalidDataException("Truncated Bundles2 index: missing file count.");
+        }
+
         int fileCount = BinaryPrimitives.ReadInt32LittleEndian(indexContent.AsSpan(offset, 4));
         offset += 4;
+
+        long fileTableBytes = (long)fileCount * FileRecordSize;
+        if (fileCount < 0 || fileCount > MaxFileCount ||
+            fileTableBytes > indexContent.Length - offset)
+        {
+            throw new InvalidDataException(
+                $"Invalid Bundles2 file count {fileCount} for index size {indexContent.Length}.");
+        }
 
         var map = new Dictionary<ulong, (int, int, int)>(fileCount);
         for (int i = 0; i < fileCount; i++)
@@ -287,7 +349,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
             map.TryAdd(hash, (bundleIdx, fileOffset, size));
         }
 
-        offset += fileCount * FileRecordSize;
+        offset += (int)fileTableBytes;
 
         // Parse optional trailing directory table + embedded compressed path representation table.
         (int Offset, int Size)[] dirs = [];
@@ -296,27 +358,54 @@ public sealed class Bundles2Reader : IGameArchiveReader
         {
             int dirCount = BinaryPrimitives.ReadInt32LittleEndian(indexContent.AsSpan(offset, 4));
             offset += 4;
-            if (dirCount >= 0 && offset + (dirCount * DirectoryRecordSize) <= indexContent.Length)
+            long dirTableBytes = (long)dirCount * DirectoryRecordSize;
+            if (dirCount < 0 || dirCount > MaxDirectoryCount ||
+                dirTableBytes > indexContent.Length - offset)
             {
-                dirs = new (int, int)[dirCount];
-                for (int i = 0; i < dirCount; i++)
-                {
-                    ReadOnlySpan<byte> d = indexContent.AsSpan(offset + (i * DirectoryRecordSize), DirectoryRecordSize);
-                    // u64 hash, i32 offset, i32 size, i32 recursiveSize
-                    dirs[i] = (
-                        BinaryPrimitives.ReadInt32LittleEndian(d.Slice(8, 4)),
-                        BinaryPrimitives.ReadInt32LittleEndian(d.Slice(12, 4)));
-                }
+                throw new InvalidDataException(
+                    $"Invalid Bundles2 directory count {dirCount} for index size {indexContent.Length}.");
+            }
 
-                offset += dirCount * DirectoryRecordSize;
-                if (offset < indexContent.Length)
-                {
-                    pathTableBundle = indexContent[offset..];
-                }
+            dirs = new (int, int)[dirCount];
+            for (int i = 0; i < dirCount; i++)
+            {
+                ReadOnlySpan<byte> d = indexContent.AsSpan(offset + (i * DirectoryRecordSize), DirectoryRecordSize);
+                // u64 hash, i32 offset, i32 size, i32 recursiveSize
+                dirs[i] = (
+                    BinaryPrimitives.ReadInt32LittleEndian(d.Slice(8, 4)),
+                    BinaryPrimitives.ReadInt32LittleEndian(d.Slice(12, 4)));
+            }
+
+            offset += (int)dirTableBytes;
+            if (offset < indexContent.Length)
+            {
+                pathTableBundle = indexContent[offset..];
             }
         }
 
         return new Bundles2Reader(bundleLoader, bundleFiles, map, dirs, pathTableBundle, decoder, bundleCacheBudgetBytes);
+    }
+
+    private static void ValidateBundleName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new InvalidDataException("Bundles2 index contains an empty bundle name.");
+        }
+
+        if (name.Contains('\0', StringComparison.Ordinal) || name.Contains(':', StringComparison.Ordinal) ||
+            name.StartsWith('/') || name.StartsWith('\\'))
+        {
+            throw new InvalidDataException($"Invalid Bundles2 bundle name '{name}'.");
+        }
+
+        foreach (string segment in name.Split('/', '\\'))
+        {
+            if (segment is "..")
+            {
+                throw new InvalidDataException($"Bundles2 bundle name '{name}' contains path traversal.");
+            }
+        }
     }
 
     private List<string> DecodeAllPathsLocked()
@@ -331,7 +420,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
 
         foreach (var (start, size) in _directories)
         {
-            if (start < 0 || size <= 0 || start + size > pathTable.Length)
+            if (start < 0 || size <= 0 || (long)start + size > pathTable.Length)
             {
                 continue;
             }
@@ -420,29 +509,46 @@ public sealed class Bundles2Reader : IGameArchiveReader
         return raw;
     }
 
-    private byte[] DecompressSliceCachedLocked(int bundleIndex, ReadOnlySpan<byte> bundle, int sliceOffset, int sliceSize)
+    private byte[] DecompressSliceCachedLocked(
+        int bundleIndex,
+        ReadOnlySpan<byte> bundle,
+        int sliceOffset,
+        int sliceSize)
     {
-        int decompressedSize = BinaryPrimitives.ReadInt32LittleEndian(bundle[..4]);
-        int chunkCount = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(36, 4));
-        int granularity = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(40, 4));
+        ValidateBundleHeader(bundle, sliceOffset, sliceSize,
+            out int decompressedSize, out int chunkCount, out int granularity);
 
         byte[] result = new byte[sliceSize];
-        int chunkBegin = 60 + (chunkCount * 4);
-        int decompOffset = 0;
+        long chunkBegin = MinBundleHeaderBytes + ((long)chunkCount * 4L);
+        long decompOffset = 0;
         int destOffset = 0;
+        long sliceEnd = (long)sliceOffset + sliceSize;
 
-        for (int idx = 0; idx < chunkCount && decompOffset < sliceOffset + sliceSize; idx++)
+        for (int idx = 0; idx < chunkCount && decompOffset < sliceEnd; idx++)
         {
-            int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(60 + (idx * 4), 4));
-            int decompChunkSize = idx == chunkCount - 1 ? decompressedSize - decompOffset : granularity;
-
-            if (decompChunkSize > 0 &&
-                Math.Max(decompOffset, sliceOffset) < Math.Min(decompOffset + decompChunkSize, sliceOffset + sliceSize))
+            int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(
+                bundle.Slice(MinBundleHeaderBytes + (idx * 4), 4));
+            long decompChunkSizeLong = idx == chunkCount - 1
+                ? decompressedSize - decompOffset
+                : granularity;
+            if (chunkSize < 0 || chunkBegin + chunkSize > bundle.Length ||
+                decompChunkSizeLong < 0 || decompChunkSizeLong > MaxSliceBytes)
             {
-                int begin = Math.Max(sliceOffset - decompOffset, 0);
-                int end = Math.Min(sliceOffset + sliceSize - decompOffset, decompChunkSize);
+                throw new InvalidDataException($"Invalid Bundles2 chunk {idx} bounds.");
+            }
 
-                byte[] chunkData = GetOrDecompressChunkLocked(bundleIndex, idx, bundle.Slice(chunkBegin, chunkSize), decompChunkSize);
+            int decompChunkSize = (int)decompChunkSizeLong;
+            if (decompChunkSize > 0 &&
+                Math.Max(decompOffset, sliceOffset) < Math.Min(decompOffset + decompChunkSize, sliceEnd))
+            {
+                int begin = (int)Math.Max(sliceOffset - decompOffset, 0L);
+                int end = (int)Math.Min(sliceEnd - decompOffset, decompChunkSize);
+
+                byte[] chunkData = GetOrDecompressChunkLocked(
+                    bundleIndex,
+                    idx,
+                    bundle.Slice((int)chunkBegin, chunkSize),
+                    decompChunkSize);
                 chunkData.AsSpan(begin, end - begin).CopyTo(result.AsSpan(destOffset));
                 destOffset += end - begin;
             }
@@ -793,33 +899,56 @@ public sealed class Bundles2Reader : IGameArchiveReader
 
     private static byte[] DecompressWhole(ReadOnlySpan<byte> bundle, HybridOodleDecoder decoder)
     {
+        if (bundle.Length < MinBundleHeaderBytes)
+        {
+            throw new InvalidDataException($"Truncated Bundles2 header ({bundle.Length} bytes).");
+        }
+
         int decompressedSize = BinaryPrimitives.ReadInt32LittleEndian(bundle[..4]);
+        if (decompressedSize < 0 || decompressedSize > MaxBundleDecompressedBytes)
+        {
+            throw new InvalidDataException($"Invalid Bundles2 decompressed size {decompressedSize}.");
+        }
+
         return DecompressSlice(bundle, 0, decompressedSize, decoder);
     }
 
-    private static byte[] DecompressSlice(ReadOnlySpan<byte> bundle, int sliceOffset, int sliceSize, HybridOodleDecoder decoder)
+    private static byte[] DecompressSlice(
+        ReadOnlySpan<byte> bundle,
+        int sliceOffset,
+        int sliceSize,
+        HybridOodleDecoder decoder)
     {
-        int decompressedSize = BinaryPrimitives.ReadInt32LittleEndian(bundle[..4]);
-        int chunkCount = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(36, 4));
-        int granularity = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(40, 4));
+        ValidateBundleHeader(bundle, sliceOffset, sliceSize,
+            out int decompressedSize, out int chunkCount, out int granularity);
 
         byte[] result = new byte[sliceSize];
-        int chunkBegin = 60 + (chunkCount * 4);
-        int decompOffset = 0;
+        long chunkBegin = MinBundleHeaderBytes + ((long)chunkCount * 4L);
+        long decompOffset = 0;
         int destOffset = 0;
+        long sliceEnd = (long)sliceOffset + sliceSize;
 
-        for (int idx = 0; idx < chunkCount && decompOffset < sliceOffset + sliceSize; idx++)
+        for (int idx = 0; idx < chunkCount && decompOffset < sliceEnd; idx++)
         {
-            int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(60 + (idx * 4), 4));
-            int decompChunkSize = idx == chunkCount - 1 ? decompressedSize - decompOffset : granularity;
-
-            if (decompChunkSize > 0 &&
-                Math.Max(decompOffset, sliceOffset) < Math.Min(decompOffset + decompChunkSize, sliceOffset + sliceSize))
+            int chunkSize = BinaryPrimitives.ReadInt32LittleEndian(
+                bundle.Slice(MinBundleHeaderBytes + (idx * 4), 4));
+            long decompChunkSizeLong = idx == chunkCount - 1
+                ? decompressedSize - decompOffset
+                : granularity;
+            if (chunkSize < 0 || chunkBegin + chunkSize > bundle.Length ||
+                decompChunkSizeLong < 0 || decompChunkSizeLong > MaxSliceBytes)
             {
-                int begin = Math.Max(sliceOffset - decompOffset, 0);
-                int end = Math.Min(sliceOffset + sliceSize - decompOffset, decompChunkSize);
+                throw new InvalidDataException($"Invalid Bundles2 chunk {idx} bounds.");
+            }
 
-                ReadOnlySpan<byte> chunkCompressed = bundle.Slice(chunkBegin, chunkSize);
+            int decompChunkSize = (int)decompChunkSizeLong;
+            if (decompChunkSize > 0 &&
+                Math.Max(decompOffset, sliceOffset) < Math.Min(decompOffset + decompChunkSize, sliceEnd))
+            {
+                int begin = (int)Math.Max(sliceOffset - decompOffset, 0L);
+                int end = (int)Math.Min(sliceEnd - decompOffset, decompChunkSize);
+
+                ReadOnlySpan<byte> chunkCompressed = bundle.Slice((int)chunkBegin, chunkSize);
                 byte[] chunkData = chunkSize == decompChunkSize
                     ? chunkCompressed.ToArray()
                     : decoder.Decompress(chunkCompressed, decompChunkSize);
@@ -838,6 +967,46 @@ public sealed class Bundles2Reader : IGameArchiveReader
         }
 
         return result;
+    }
+
+    private static void ValidateBundleHeader(
+        ReadOnlySpan<byte> bundle,
+        int sliceOffset,
+        int sliceSize,
+        out int decompressedSize,
+        out int chunkCount,
+        out int granularity)
+    {
+        if (bundle.Length < MinBundleHeaderBytes)
+        {
+            throw new InvalidDataException($"Truncated Bundles2 header ({bundle.Length} bytes).");
+        }
+
+        decompressedSize = BinaryPrimitives.ReadInt32LittleEndian(bundle[..4]);
+        chunkCount = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(36, 4));
+        granularity = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(40, 4));
+
+        if (decompressedSize < 0 || decompressedSize > MaxBundleDecompressedBytes)
+        {
+            throw new InvalidDataException($"Invalid Bundles2 decompressed size {decompressedSize}.");
+        }
+
+        if (sliceOffset < 0 || sliceSize < 0 || sliceSize > MaxSliceBytes ||
+            (long)sliceOffset + sliceSize > decompressedSize)
+        {
+            throw new InvalidDataException(
+                $"Invalid Bundles2 slice [{sliceOffset}, +{sliceSize}) for size {decompressedSize}.");
+        }
+
+        if (chunkCount < 0 || MinBundleHeaderBytes + ((long)chunkCount * 4L) > bundle.Length)
+        {
+            throw new InvalidDataException($"Invalid Bundles2 chunk count {chunkCount}.");
+        }
+
+        if (chunkCount > 1 && granularity <= 0)
+        {
+            throw new InvalidDataException($"Invalid Bundles2 chunk granularity {granularity}.");
+        }
     }
 
     internal sealed class HybridOodleDecoder(string? oozWorkerScript) : IDisposable

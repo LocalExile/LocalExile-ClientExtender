@@ -18,6 +18,8 @@ public static class NativeEntryPoint
 {
     private static readonly Lock Gate = new();
     private static readonly Lock LogGate = new();
+    private static FileStream? s_logStream;
+    private static string? s_logPath;
 
     private static AudioService.PlaybackSession PlaybackFor(nint table) => new(table);
 
@@ -102,6 +104,7 @@ public static class NativeEntryPoint
             lock (Gate)
             {
                 ActiveRuntime?.Dispose();
+                CloseLogStream();
                 var bridge = new NativeShimBridge(abiTablePtr);
                 var runtime = new ClientHostRuntime(bridge, options, PlaybackFor(abiTablePtr));
                 runtime.Start();
@@ -122,41 +125,126 @@ public static class NativeEntryPoint
         {
             ActiveRuntime?.Dispose();
             ActiveRuntime = null;
+            CloseLogStream();
         }
     }
 
-    private static int InitializeForNativeHost(nint abiTablePtr)
+    private static void CloseLogStream()
+    {
+        lock (LogGate)
+        {
+            try
+            {
+                s_logStream?.Dispose();
+            }
+            catch
+            {
+                // Best-effort log stream cleanup on shutdown.
+            }
+            finally
+            {
+                s_logStream = null;
+                s_logPath = null;
+            }
+        }
+    }
+
+    private static string FormatLogLine(string level, string source, string message) =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "[MANAGED] [{0}] [{1}] {2}{3}",
+            level,
+            source,
+            message,
+            Environment.NewLine);
+
+    private static void WriteLogLine(string logPath, bool logToConsole, string level, string source, string message)
+    {
+        string line = FormatLogLine(level, source, message);
+
+        lock (LogGate)
+        {
+            try
+            {
+                if (s_logStream is not null &&
+                    !string.Equals(
+                        s_logPath,
+                        logPath,
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    try { s_logStream.Dispose(); } catch { }
+                    s_logStream = null;
+                    s_logPath = null;
+                }
+
+                // One open stream: opening and closing the file per line (and the virus scan on close) cost ms on the game thread.
+                s_logStream ??= new FileStream(
+                    logPath,
+                    FileMode.Append,
+                    FileAccess.Write,
+                    FileShare.ReadWrite,
+                    bufferSize: 1);
+                s_logPath = logPath;
+                byte[] utf8 = Encoding.UTF8.GetBytes(line);
+                s_logStream.Write(utf8, 0, utf8.Length);
+            }
+            catch
+            {
+                // Logging must never break native host bootstrap.
+                try
+                {
+                    s_logStream?.Dispose();
+                }
+                catch
+                {
+                    // Best-effort log stream cleanup on write failure.
+                }
+                finally
+                {
+                    s_logStream = null;
+                    s_logPath = null;
+                }
+            }
+
+            if (logToConsole)
+            {
+                Console.Write(line);
+            }
+        }
+    }
+
+    internal static void WriteLog(string message)
+    {
+        string logPath = ResolveLogPath(ResolveHostDirectory());
+        bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
+        WriteLogLine(logPath, logToConsole, "INFO", "managed", message);
+    }
+
+    internal static int InitializeForNativeHost(nint abiTablePtr)
     {
         string hostDir = ResolveHostDirectory();
         string logPath = ResolveLogPath(hostDir);
         bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
 
-        FileStream? logStream = null;
-
-        void WriteLog(string level, string source, string message)
+        void WriteBootstrapRejectionLog(string message)
         {
-            string line = string.Format(
-                CultureInfo.InvariantCulture,
-                "[MANAGED] [{0}] [{1}] {2}{3}",
-                level,
-                source,
-                message,
-                Environment.NewLine);
-
+            string line = FormatLogLine("ERROR", "bootstrap", message);
             lock (LogGate)
             {
                 try
                 {
-                    // One open stream: opening and closing the file per line (and the virus scan on close) cost ms on the game thread.
-                    logStream ??= new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 1);
+                    using var stream = new FileStream(
+                        logPath,
+                        FileMode.Append,
+                        FileAccess.Write,
+                        FileShare.ReadWrite,
+                        bufferSize: 1);
                     byte[] utf8 = Encoding.UTF8.GetBytes(line);
-                    logStream.Write(utf8, 0, utf8.Length);
+                    stream.Write(utf8, 0, utf8.Length);
                 }
                 catch
                 {
                     // Logging must never break native host bootstrap.
-                    logStream?.Dispose();
-                    logStream = null;
                 }
 
                 if (logToConsole)
@@ -166,9 +254,12 @@ public static class NativeEntryPoint
             }
         }
 
+        void WriteLog(string level, string source, string message) =>
+            WriteLogLine(logPath, logToConsole, level, source, message);
+
         if (abiTablePtr == nint.Zero)
         {
-            WriteLog("ERROR", "bootstrap", "NativeEntryPoint.Initialize received null abiTablePtr.");
+            WriteBootstrapRejectionLog("NativeEntryPoint.Initialize received null abiTablePtr.");
             return (int)NmStatus.ErrInvalidArg;
         }
 
@@ -179,7 +270,7 @@ public static class NativeEntryPoint
                 NmAbiTable* table = (NmAbiTable*)abiTablePtr;
                 if (table->StructSize < (uint)sizeof(NmAbiTable) || table->AbiVersion != NativeShimConstants.AbiVersion)
                 {
-                    WriteLog("ERROR", "bootstrap", $"ABI mismatch: structSize={table->StructSize}, abiVersion=0x{table->AbiVersion:X8}.");
+                    WriteBootstrapRejectionLog($"ABI mismatch: structSize={table->StructSize}, abiVersion=0x{table->AbiVersion:X8}.");
                     return (int)NmStatus.ErrInvalidArg;
                 }
             }
@@ -187,6 +278,7 @@ public static class NativeEntryPoint
             lock (Gate)
             {
                 ActiveRuntime?.Dispose();
+                CloseLogStream();
                 var bridge = new NativeShimBridge(abiTablePtr);
                 WriteLog("INFO", "bootstrap", $"NativeShimBridge attached (build={bridge.BuildVersion}, imageBase=0x{(ulong)bridge.ImageBase:X}, sha256={bridge.ExecutableSha256 ?? "<none>"}).");
 

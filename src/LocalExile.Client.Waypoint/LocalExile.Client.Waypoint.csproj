@@ -10,5 +10,6 @@
     <ProjectReference Include="..\LocalExile.Client.Patcher\LocalExile.Client.Patcher.csproj" />
     <ProjectReference Include="..\LocalExile.Client.AssetPipeline\LocalExile.Client.AssetPipeline.csproj" />
     <InternalsVisibleTo Include="nativemods" />
+    <InternalsVisibleTo Include="LocalExile.Client.Waypoint.Tests" />
   </ItemGroup>
 </Project>

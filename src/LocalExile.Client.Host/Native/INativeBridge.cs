@@ -1675,8 +1675,12 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             return false;
         }
 
-        bool removed = _table->RemoveHook(hookHandle) == NmStatus.Ok;
-        if (_pinnedCallbacks.TryRemove((CallbackKind.HookChain, hookHandle), out GCHandle h) && h.IsAllocated)
+        NmStatus status = _table->RemoveHook(hookHandle);
+        bool removed = status == NmStatus.Ok;
+        // Retain the pinned GCHandle if native removal failed and the hook remains installed.
+        if (status is NmStatus.Ok or NmStatus.ErrNotFound &&
+            _pinnedCallbacks.TryRemove((CallbackKind.HookChain, hookHandle), out GCHandle h) &&
+            h.IsAllocated)
         {
             h.Free();
         }
@@ -6516,6 +6520,20 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
         foreach ((CallbackKind Kind, ulong Token) key in _pinnedCallbacks.Keys.ToArray())
         {
+            if (key.Kind == CallbackKind.HookChain)
+            {
+                if (_table is null || _table->RemoveHook is null || key.Token == 0)
+                {
+                    continue;
+                }
+
+                NmStatus status = _table->RemoveHook(key.Token);
+                if (status is not (NmStatus.Ok or NmStatus.ErrNotFound))
+                {
+                    continue;
+                }
+            }
+
             if (_pinnedCallbacks.TryRemove(key, out GCHandle h) && h.IsAllocated)
             {
                 h.Free();

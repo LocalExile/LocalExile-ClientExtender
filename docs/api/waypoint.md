@@ -802,6 +802,9 @@ public static class ModBundlePacker
 |---|---|
 | `public const int FormatVersion = 1` | — |
 | `public const int StoredBlockSize = 0x40000` | — |
+| `public const long MaxEntryUncompressedBytes = 128L * 1024 * 1024` | — |
+| `public const long MaxBundleUncompressedBytes = 512L * 1024 * 1024` | — |
+| `public const int MaxBlockCount = (int)((MaxEntryUncompressedBytes + StoredBlockSize - 1) / StoredBlockSize)` | — |
 | `public static readonly byte[] Magic = "NMB1" u8.ToArray()` | — |
 
 **Methods:**
@@ -818,7 +821,7 @@ public static class ModBundlePacker
 | `public static ModBundleManifest LoadManifest(string manifestPath)` | Loads a companion bundle `manifest.json`. |
 | `public static BundleVerificationResult Verify(string bundlePath, string manifestPath)` | Verifies the bundle binary header, overall SHA-256, and every entry's stored blocks and per-file SHA-256. |
 | `public static byte[] ReadEntry(string bundlePath, string manifestPath, string virtualPath)` | Reads a single virtual path directly from a packed bundle, verifying its SHA-256. |
-| `public static IReadOnlyList<string> Unpack(string bundlePath, string manifestPath, string targetDir)` | Verifies and unpacks all files from a packed bundle into `targetDir`. |
+| `public static IReadOnlyList<string> Unpack(string bundlePath, string manifestPath, string targetDir)` | Verifies and unpacks all files from a packed bundle into `targetDir` in a single pass. |
 
 ---
 

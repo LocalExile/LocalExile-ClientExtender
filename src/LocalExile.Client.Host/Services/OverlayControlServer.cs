@@ -1898,7 +1898,7 @@ public sealed class OverlayControlServer : IDisposable
         await stream.WriteAsync(payload, ct).ConfigureAwait(false);
     }
 
-    private static void WriteOwnerOnlyTokenFile(string path, string token)
+    internal static void WriteOwnerOnlyTokenFile(string path, string token)
     {
         byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(token);
         if (OperatingSystem.IsWindows())
@@ -1907,16 +1907,48 @@ public sealed class OverlayControlServer : IDisposable
             return;
         }
 
-        var opts = new FileStreamOptions
+        WriteOwnerOnlyTokenFileUnix(path, bytes);
+    }
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    private static void WriteOwnerOnlyTokenFileUnix(string path, byte[] bytes)
+    {
+        string dir = Path.GetDirectoryName(path) ?? ".";
+        string tmpPath = Path.Combine(dir, $".lece-ctl-token-{Guid.NewGuid():N}.tmp");
+        try
         {
-            Mode = FileMode.Create,
-            Access = FileAccess.Write,
-            Share = FileShare.None,
-            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-        };
-        using var fs = new FileStream(path, opts);
-        fs.Write(bytes);
-        fs.Flush();
+            var opts = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            };
+            using (var fs = new FileStream(tmpPath, opts))
+            {
+                fs.Write(bytes);
+                fs.Flush();
+            }
+
+            // Atomic rename replaces any pre-existing symlink or permissive file without following it.
+            File.Move(tmpPath, path, overwrite: true);
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(tmpPath))
+                {
+                    File.Delete(tmpPath);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of temp token file.
+            }
+
+            throw;
+        }
     }
 
     private static void WriteOwnerOnlyTokenFileWindows(string path, byte[] bytes)

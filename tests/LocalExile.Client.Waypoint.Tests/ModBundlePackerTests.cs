@@ -404,4 +404,301 @@ public sealed class ModBundlePackerTests
             Directory.Delete(work, recursive: true);
         }
     }
+
+    [Fact]
+    public void VerifyAndUnpack_RejectsOversizedBlockCountAndLeavesNoPartialFilesOnHashMismatch()
+    {
+        string work = Path.Combine(Path.GetTempPath(), $"nm-bundle-hardening-{Guid.NewGuid():N}");
+        string src = Path.Combine(work, "client");
+        string outDir = Path.Combine(work, "out");
+        string unpackDir = Path.Combine(work, "unpacked");
+        Directory.CreateDirectory(Path.Combine(src, "Art", "Mods", "Demo"));
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "a.bin"), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "b.bin"), [5, 6, 7, 8]);
+            var packed = ModBundlePacker.Pack("hardening-mod", "1.0.0", src, outDir);
+
+            // 1. Forge manifest with BlockCount > MaxBlockCount => Verify fails & Unpack throws without OOM.
+            var origEntry = packed.Manifest.Files[0];
+            var badBlockEntry = origEntry with
+            {
+                BlockCount = ModBundlePacker.MaxBlockCount + 1,
+                UncompressedSize = (int)ModBundlePacker.MaxEntryUncompressedBytes,
+            };
+            var badBlockManifest = packed.Manifest with { Files = [badBlockEntry, packed.Manifest.Files[1]] };
+            string badBlockManifestPath = Path.Combine(work, "bad-block-manifest.json");
+            File.WriteAllText(
+                badBlockManifestPath,
+                JsonSerializer.Serialize(badBlockManifest, DualModManifest.SerializerOptions));
+
+            var verifyOversized = ModBundlePacker.Verify(packed.BundlePath, badBlockManifestPath);
+            Assert.False(verifyOversized.IsValid);
+            Assert.Throws<InvalidDataException>(
+                () => ModBundlePacker.Unpack(packed.BundlePath, badBlockManifestPath, unpackDir));
+
+            // 2. Forge manifest where second entry has wrong SHA-256 => single-pass Unpack leaves zero partial files.
+            var badShaSecond = packed.Manifest.Files[1] with { Sha256 = new string('0', 64) };
+            var badShaManifest = packed.Manifest with { Files = [packed.Manifest.Files[0], badShaSecond] };
+            string badShaManifestPath = Path.Combine(work, "bad-sha-manifest.json");
+            File.WriteAllText(
+                badShaManifestPath,
+                JsonSerializer.Serialize(badShaManifest, DualModManifest.SerializerOptions));
+
+            Assert.Throws<InvalidDataException>(
+                () => ModBundlePacker.Unpack(packed.BundlePath, badShaManifestPath, unpackDir));
+            Assert.False(Directory.Exists(unpackDir));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Unpack_DuplicateCaseVariantVirtualPath_ThrowsWithoutPartialFiles()
+    {
+        string work = Path.Combine(Path.GetTempPath(), $"nm-bundle-dup-{Guid.NewGuid():N}");
+        string src = Path.Combine(work, "client");
+        string outDir = Path.Combine(work, "out");
+        string unpackDir = Path.Combine(work, "unpacked");
+        Directory.CreateDirectory(Path.Combine(src, "Art", "Mods", "Demo"));
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "a.bin"), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "b.bin"), [5, 6, 7, 8]);
+            var packed = ModBundlePacker.Pack("dup-mod", "1.0.0", src, outDir);
+
+            var first = packed.Manifest.Files[0];
+            var dup = packed.Manifest.Files[1] with { VirtualPath = first.VirtualPath.ToUpperInvariant() };
+            var dupManifest = packed.Manifest with { Files = [first, dup] };
+            string dupManifestPath = Path.Combine(work, "dup-manifest.json");
+            File.WriteAllText(
+                dupManifestPath,
+                JsonSerializer.Serialize(dupManifest, DualModManifest.SerializerOptions));
+
+            var ex = Assert.Throws<InvalidDataException>(
+                () => ModBundlePacker.Unpack(packed.BundlePath, dupManifestPath, unpackDir));
+            Assert.Contains("Duplicate virtual path", ex.Message, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(unpackDir));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Unpack_DuplicateSeparatorVariantVirtualPath_ThrowsWithoutPartialFiles()
+    {
+        string work = Path.Combine(Path.GetTempPath(), $"nm-bundle-sep-{Guid.NewGuid():N}");
+        string src = Path.Combine(work, "client");
+        string outDir = Path.Combine(work, "out");
+        string unpackDir = Path.Combine(work, "unpacked");
+        Directory.CreateDirectory(Path.Combine(src, "Art", "Mods", "Demo"));
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "a.bin"), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "b.bin"), [5, 6, 7, 8]);
+            var packed = ModBundlePacker.Pack("sep-mod", "1.0.0", src, outDir);
+
+            var first = packed.Manifest.Files[0];
+            var dup = packed.Manifest.Files[1] with { VirtualPath = first.VirtualPath.Replace('/', '\\') };
+            var dupManifest = packed.Manifest with { Files = [first, dup] };
+            string dupManifestPath = Path.Combine(work, "sep-manifest.json");
+            File.WriteAllText(
+                dupManifestPath,
+                JsonSerializer.Serialize(dupManifest, DualModManifest.SerializerOptions));
+
+            var ex = Assert.Throws<InvalidDataException>(
+                () => ModBundlePacker.Unpack(packed.BundlePath, dupManifestPath, unpackDir));
+            Assert.Contains("Duplicate virtual path", ex.Message, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(unpackDir));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Unpack_ExistingTargetDirMoveFailure_RollsBackPreviouslyReplacedFiles()
+    {
+        string work = Path.Combine(Path.GetTempPath(), $"nm-bundle-rb-{Guid.NewGuid():N}");
+        string srcV1 = Path.Combine(work, "v1");
+        string srcV2 = Path.Combine(work, "v2");
+        string outV1 = Path.Combine(work, "out-v1");
+        string outV2 = Path.Combine(work, "out-v2");
+        string unpackDir = Path.Combine(work, "unpacked");
+        Directory.CreateDirectory(Path.Combine(srcV1, "Art", "Mods", "Demo"));
+        Directory.CreateDirectory(Path.Combine(srcV2, "Art", "Mods", "Demo"));
+
+        try
+        {
+            byte[] aV1 = "A_V1"u8.ToArray();
+            byte[] bV1 = "B_V1"u8.ToArray();
+            byte[] aV2 = "A_V2"u8.ToArray();
+            byte[] bV2 = "B_V2"u8.ToArray();
+
+            File.WriteAllBytes(Path.Combine(srcV1, "Art", "Mods", "Demo", "a.bin"), aV1);
+            File.WriteAllBytes(Path.Combine(srcV1, "Art", "Mods", "Demo", "b.bin"), bV1);
+            File.WriteAllBytes(Path.Combine(srcV2, "Art", "Mods", "Demo", "a.bin"), aV2);
+            File.WriteAllBytes(Path.Combine(srcV2, "Art", "Mods", "Demo", "b.bin"), bV2);
+
+            var packedV1 = ModBundlePacker.Pack("rb-mod", "1.0.0", srcV1, outV1);
+            var packedV2 = ModBundlePacker.Pack("rb-mod", "2.0.0", srcV2, outV2);
+            ModBundlePacker.Unpack(packedV1.BundlePath, packedV1.ManifestPath, unpackDir);
+
+            string fileA = Path.Combine(unpackDir, "art", "mods", "demo", "a.bin");
+            string fileB = Path.Combine(unpackDir, "art", "mods", "demo", "b.bin");
+
+            // Replace b.bin with a non-empty directory so moving the second staged file into place
+            // fails cross-platform (ERROR_ALREADY_EXISTS on Windows, EISDIR on Unix) after a.bin is swapped.
+            File.Delete(fileB);
+            Directory.CreateDirectory(fileB);
+            string sentinel = Path.Combine(fileB, "keep.bin");
+            File.WriteAllBytes(sentinel, bV1);
+
+            Assert.Throws<IOException>(() =>
+                ModBundlePacker.Unpack(packedV2.BundlePath, packedV2.ManifestPath, unpackDir));
+
+            Assert.Equal(aV1, File.ReadAllBytes(fileA));
+            Assert.True(Directory.Exists(fileB));
+            Assert.Equal(bV1, File.ReadAllBytes(sentinel));
+            Assert.Empty(Directory.GetDirectories(work, ".nmb-unpack-*"));
+            Assert.Empty(Directory.GetDirectories(work, ".nmb-backup-*"));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Unpack_JunctionInsideExistingTargetDir_ThrowsWithoutWritingOutside()
+    {
+        string work = Path.Combine(Path.GetTempPath(), $"nm-bundle-link-{Guid.NewGuid():N}");
+        string src = Path.Combine(work, "client");
+        string outDir = Path.Combine(work, "out");
+        string unpackDir = Path.Combine(work, "unpacked");
+        string outsideDir = Path.Combine(work, "outside");
+        Directory.CreateDirectory(Path.Combine(src, "Art", "Mods", "Demo"));
+        Directory.CreateDirectory(unpackDir);
+        Directory.CreateDirectory(outsideDir);
+
+        string linkDir = Path.Combine(unpackDir, "art");
+        try
+        {
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "a.bin"), "PAYLOAD"u8.ToArray());
+            var packed = ModBundlePacker.Pack("link-mod", "1.0.0", src, outDir);
+
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{linkDir}\" \"{outsideDir}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                })!;
+                proc.WaitForExit();
+                Assert.Equal(0, proc.ExitCode);
+            }
+            else
+            {
+                Directory.CreateSymbolicLink(linkDir, outsideDir);
+            }
+
+            var ex = Assert.Throws<InvalidDataException>(() =>
+                ModBundlePacker.Unpack(packed.BundlePath, packed.ManifestPath, unpackDir));
+            Assert.Contains("symbolic link or reparse point", ex.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(outsideDir));
+        }
+        finally
+        {
+            if (Directory.Exists(linkDir))
+            {
+                try { Directory.Delete(linkDir, recursive: false); } catch { }
+            }
+            if (Directory.Exists(work))
+            {
+                Directory.Delete(work, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void EnsurePhysicalDestinationDirectory_RejectsSymlinkParentBeforeCreatingSubdirectories()
+    {
+        string work = Path.Combine(Path.GetTempPath(), $"nm-bundle-precheck-{Guid.NewGuid():N}");
+        string unpackDir = Path.Combine(work, "unpacked");
+        string outsideDir = Path.Combine(work, "outside");
+        Directory.CreateDirectory(unpackDir);
+        Directory.CreateDirectory(outsideDir);
+
+        string linkDir = Path.Combine(unpackDir, "art");
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{linkDir}\" \"{outsideDir}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                })!;
+                proc.WaitForExit();
+                Assert.Equal(0, proc.ExitCode);
+            }
+            else
+            {
+                Directory.CreateSymbolicLink(linkDir, outsideDir);
+            }
+
+            string nestedParent = Path.Combine(linkDir, "mods", "demo");
+            string dest = Path.Combine(nestedParent, "a.bin");
+
+            var ex = Assert.Throws<InvalidDataException>(() =>
+                ModBundlePacker.EnsurePhysicalDestinationDirectory(nestedParent, dest, "art/mods/demo/a.bin"));
+            Assert.Contains("symbolic link or reparse point", ex.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(outsideDir));
+        }
+        finally
+        {
+            if (Directory.Exists(linkDir))
+            {
+                try { Directory.Delete(linkDir, recursive: false); } catch { }
+            }
+            if (Directory.Exists(work))
+            {
+                Directory.Delete(work, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void NormalizeUnpackRoot_PreservesDriveRootAndTrimsNonRootTrailingSeparator()
+    {
+        string root = Path.GetPathRoot(Path.GetTempPath())!;
+        Assert.Equal(root, ModBundlePacker.NormalizeUnpackRoot(root));
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(@"C:\", ModBundlePacker.NormalizeUnpackRoot(@"C:\"));
+            Assert.Equal(@"C:\Mods\Pack", ModBundlePacker.NormalizeUnpackRoot(@"C:\Mods\Pack\"));
+        }
+        else
+        {
+            Assert.Equal("/", ModBundlePacker.NormalizeUnpackRoot("/"));
+            Assert.Equal("/tmp/mods", ModBundlePacker.NormalizeUnpackRoot("/tmp/mods/"));
+        }
+    }
 }
