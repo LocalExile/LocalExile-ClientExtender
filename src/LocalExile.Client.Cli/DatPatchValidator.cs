@@ -353,6 +353,29 @@ public static class DatPatchValidator
                         }
                     }
 
+                    if (modEntry.LocalizedFields is { Count: > 0 })
+                    {
+                        foreach (var (rawLocale, locFields) in modEntry.LocalizedFields)
+                        {
+                            if (locFields is null)
+                            {
+                                continue;
+                            }
+
+                            string canonicalLocale = DatLocaleMap.TryNormalizeLocale(rawLocale, out string norm)
+                                ? norm
+                                : rawLocale.Trim();
+                            foreach (string rawCol in locFields.Keys)
+                            {
+                                string resolved = schema.TryResolveColumn(rawCol, out Dat64ColumnSchema? rc) &&
+                                                  rc is not null
+                                    ? rc.Name
+                                    : rawCol.Trim();
+                                mutatedColumns.Add($"localizedFields[{canonicalLocale}].{resolved}");
+                            }
+                        }
+                    }
+
                     foreach (string colName in mutatedColumns)
                     {
                         var modKey = (canonicalName, targetKey, colName);

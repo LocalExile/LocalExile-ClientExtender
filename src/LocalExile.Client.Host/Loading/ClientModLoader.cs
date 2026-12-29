@@ -1096,29 +1096,36 @@ public sealed class ClientModLoader : IDisposable
 
     private static bool HasEarlyBootLocaleFiles(string dir)
     {
-        if (!Directory.Exists(dir))
+        if (!Directory.Exists(dir) || IsReparsePoint(dir))
         {
             return false;
         }
 
-        string uiExact = Path.Combine(dir, "Metadata", "UI", "UISettings.xml");
-        string uiLower = Path.Combine(dir, "metadata", "ui", "uisettings.xml");
-        if (File.Exists(uiExact) || File.Exists(uiLower))
+        if (FindPhysicalRelativeFileCaseInsensitive(dir, "Metadata", "UI", "UISettings.xml") is not null)
         {
             return true;
         }
 
-        string? dataDir = Directory.Exists(Path.Combine(dir, "Data"))
-            ? Path.Combine(dir, "Data")
-            : Directory.Exists(Path.Combine(dir, "data"))
-                ? Path.Combine(dir, "data")
-                : null;
-        if (dataDir is null)
+        var enumOptions = new EnumerationOptions
         {
-            return false;
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+        foreach (string subDir in Directory.EnumerateDirectories(dir))
+        {
+            if (!Path.GetFileName(subDir).Equals("Data", StringComparison.OrdinalIgnoreCase) ||
+                IsReparsePoint(subDir))
+            {
+                continue;
+            }
+
+            if (Directory.EnumerateFiles(subDir, "*.dat*", enumOptions).Any())
+            {
+                return true;
+            }
         }
 
-        return Directory.EnumerateFiles(dataDir, "*.dat*", SearchOption.AllDirectories).Any();
+        return false;
     }
 
     private static string? FindLooseUiSettingsFile(string? payloadDir, string fullModDir)
@@ -1131,15 +1138,16 @@ public sealed class ClientModLoader : IDisposable
         ];
         foreach (string? root in candidates)
         {
-            if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root) || IsReparsePoint(root))
             {
                 continue;
             }
 
-            string exact = Path.Combine(root, "Metadata", "UI", "UISettings.xml");
-            if (File.Exists(exact)) return exact;
-            string lower = Path.Combine(root, "metadata", "ui", "uisettings.xml");
-            if (File.Exists(lower)) return lower;
+            string? found = FindPhysicalRelativeFileCaseInsensitive(root, "Metadata", "UI", "UISettings.xml");
+            if (found is not null)
+            {
+                return found;
+            }
         }
 
         return null;
@@ -1156,18 +1164,72 @@ public sealed class ClientModLoader : IDisposable
         dirs.Add(Path.Combine(modsRoot, ".merged-cache"));
         foreach (string dir in dirs)
         {
-            if (!Directory.Exists(dir))
+            if (!Directory.Exists(dir) || IsReparsePoint(dir))
             {
                 continue;
             }
 
-            string exact = Path.Combine(dir, "Metadata", "UI", "UISettings.xml");
-            if (File.Exists(exact)) return exact;
-            string lower = Path.Combine(dir, "metadata", "ui", "uisettings.xml");
-            if (File.Exists(lower)) return lower;
+            string? found = FindPhysicalRelativeFileCaseInsensitive(dir, "Metadata", "UI", "UISettings.xml");
+            if (found is not null)
+            {
+                return found;
+            }
         }
 
         return null;
+    }
+
+    private static string? FindPhysicalRelativeFileCaseInsensitive(string root, params string[] segments)
+    {
+        string current = root;
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            string? next = null;
+            foreach (string sub in Directory.EnumerateDirectories(current))
+            {
+                if (Path.GetFileName(sub).Equals(segments[i], StringComparison.OrdinalIgnoreCase) &&
+                    !IsReparsePoint(sub))
+                {
+                    next = sub;
+                    break;
+                }
+            }
+
+            if (next is null)
+            {
+                return null;
+            }
+
+            current = next;
+        }
+
+        string fileName = segments[^1];
+        foreach (string file in Directory.EnumerateFiles(current))
+        {
+            if (Path.GetFileName(file).Equals(fileName, StringComparison.OrdinalIgnoreCase) &&
+                !IsReparsePoint(file))
+            {
+                return file;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     internal static bool IsEarlyBootLocaleVirtualPath(string? virtualPath)

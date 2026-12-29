@@ -60,8 +60,12 @@ Both `append` and `modify` entries in `.datpatch.json` accept an optional
 `"Portuguese"`, `"Thai"`) or BCP-47 tags (`"zh-TW"`, `"zh-CN"`, `"ja"`, `"ru"`,
 `"ko"`, `"de"`, `"fr"`, `"es"`, `"pt-BR"`, `"th"`):
 
-- Only scalar display string columns are permitted (`Id`, hash sources, unique keys,
-  and asset/metadata paths such as `DDSFile`/`AOFile`/`InheritsFrom` are rejected).
+- Only allowlisted scalar display-text columns are permitted (a strict subset of
+  cosmetic columns such as `Name`, `Description`, `Directions`, `Text`, `FlavourText`;
+  invalid locale keys fail with `DAT040` and disallowed/non-string columns such as
+  `Id`, hash sources, unique keys, `ScriptCommand`, `AISFile`, `InheritsFrom`, or
+  `__col*` fail with `DAT041`). Cross-mod `modify` collisions on `(Table, Row/Id,
+  Locale, Column)` are reported as `CNF010` / `DPF006`.
 - **Phase 1 (automatic):** `DatPatchMerger` applies matching `localizedFields` when
   generating localized sibling tables (`Data/<Locale>/*.datc64`), while
   `GameplayDigest` hashes only canonical base fields so multiplayer digests never

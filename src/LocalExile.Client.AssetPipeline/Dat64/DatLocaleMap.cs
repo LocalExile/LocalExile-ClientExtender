@@ -24,57 +24,14 @@ public static class DatLocaleMap
     /// <summary>Stock <c>BaseItemTypes.Id</c> used for exact-match primary-table locale detection.</summary>
     public const string ChaosOrbStockId = "Metadata/Items/Currency/CurrencyRerollRare";
 
+    /// <summary>Diagnostic code for invalid, duplicate, or null locale keys in <c>localizedFields</c>.</summary>
+    public const string InvalidLocaleDiagnosticCode = "DAT040";
+
+    /// <summary>Diagnostic code for invalid, disallowed, or non-string columns in <c>localizedFields</c>.</summary>
+    public const string InvalidFieldDiagnosticCode = "DAT041";
+
     private static readonly FrozenDictionary<string, string> AliasToCanonical = BuildAliasMap();
     private static readonly FrozenDictionary<string, string> ChaosOrbNameToLocale = BuildChaosOrbProbeMap();
-
-    private static readonly FrozenSet<string> ForbiddenExactColumnNames = new[]
-    {
-        "Id",
-        "DDSFile",
-        "AOFile",
-        "InheritsFrom",
-        "MeshFile",
-        "AnimatedObject",
-        "Icon_DDSFile",
-        "VirtualPath",
-        "EffectVirtualPath",
-        "ChestMarkerMetadata",
-        "Original",
-        "Script",
-        "NodeIcon",
-        "SoundFile",
-        "BankFile",
-        "AudioFile",
-        "ShaderFile",
-        "MatFile",
-        "Metadata",
-    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
-
-    private static readonly string[] ForbiddenColumnSuffixes =
-    [
-        "DDSFile",
-        "AOFile",
-        "MeshFile",
-        "ArtFile",
-        "SoundFile",
-        "BankFile",
-        "AudioFile",
-        "ShaderFile",
-        "MatFile",
-        "SmFile",
-        "AstFile",
-        "AmdFile",
-        "PetFile",
-        "EpkFile",
-        "TrlFile",
-        "OtFile",
-        "ItFile",
-        "UiFile",
-        "VirtualPath",
-        "FilePath",
-        "Metadata",
-        "Script",
-    ];
 
     /// <summary>
     /// Normalizes a BCP-47 locale tag or PoE <c>Data/&lt;Locale&gt;/</c> folder name to a canonical PoE language name.
@@ -144,7 +101,7 @@ public static class DatLocaleMap
 
     /// <summary>
     /// Returns <see langword="true"/> when <paramref name="column"/> must NOT be overridden by <c>localizedFields</c>
-    /// (non-string, array, primary ID, hash source, unique key, or asset/metadata path).
+    /// (non-string, array, unnamed, primary ID, hash source, unique key, or not an allowlisted display-text column).
     /// </summary>
     public static bool IsForbiddenLocalizedColumn(
         Dat64TableSchema schema,
@@ -157,6 +114,12 @@ public static class DatLocaleMap
         if (column.IsArray || column.Type != Dat64ColumnType.String)
         {
             reason = $"column '{column.Name}' is not a scalar string column";
+            return true;
+        }
+
+        if (column.Name.StartsWith("__col", StringComparison.OrdinalIgnoreCase))
+        {
+            reason = $"column '{column.Name}' is an unnamed schema column";
             return true;
         }
 
@@ -198,10 +161,9 @@ public static class DatLocaleMap
             return true;
         }
 
-        if (ForbiddenExactColumnNames.Contains(column.Name) ||
-            ForbiddenColumnSuffixes.Any(s => column.Name.EndsWith(s, StringComparison.OrdinalIgnoreCase)))
+        if (!Dat64TableClassification.IsLocalizedDisplayColumn(column.Name))
         {
-            reason = $"column '{column.Name}' is an asset or metadata path column";
+            reason = $"column '{column.Name}' is not an allowlisted display-text column";
             return true;
         }
 
@@ -211,7 +173,7 @@ public static class DatLocaleMap
 
     /// <summary>
     /// Validates and normalizes a <c>localizedFields</c> dictionary for a single <c>append</c> or <c>modify</c> entry.
-    /// Reports every validation error via <paramref name="onError"/> with a stable code (<c>DAT036</c>/<c>DAT037</c>).
+    /// Reports every validation error via <paramref name="onError"/> with a stable code (<c>DAT040</c>/<c>DAT041</c>).
     /// </summary>
     public static Dictionary<string, Dictionary<int, string>> ValidateAndNormalize(
         Dat64TableSchema schema,
@@ -235,7 +197,7 @@ public static class DatLocaleMap
             if (!TryNormalizeLocale(rawLocale, out string canonicalLocale))
             {
                 onError(
-                    "DAT036",
+                    InvalidLocaleDiagnosticCode,
                     $"Invalid or unsupported locale key '{rawLocale}' in localizedFields for {entryContext} " +
                     $"on '{schema.Name}' in mod '{modId}'.");
                 continue;
@@ -244,7 +206,7 @@ public static class DatLocaleMap
             if (seenRawLocaleByCanonical.TryGetValue(canonicalLocale, out string? priorRaw))
             {
                 onError(
-                    "DAT036",
+                    InvalidLocaleDiagnosticCode,
                     $"Duplicate locale alias '{rawLocale}' (conflicts with '{priorRaw}' -> '{canonicalLocale}') " +
                     $"in localizedFields for {entryContext} on '{schema.Name}' in mod '{modId}'.");
                 continue;
@@ -255,7 +217,7 @@ public static class DatLocaleMap
             if (fields is null)
             {
                 onError(
-                    "DAT036",
+                    InvalidLocaleDiagnosticCode,
                     $"localizedFields['{rawLocale}'] cannot be null for {entryContext} on '{schema.Name}' " +
                     $"in mod '{modId}'.");
                 continue;
@@ -268,7 +230,7 @@ public static class DatLocaleMap
                 if (!schema.TryResolveColumn(rawField, out Dat64ColumnSchema? col) || col is null)
                 {
                     onError(
-                        "DAT037",
+                        InvalidFieldDiagnosticCode,
                         $"Unknown column '{rawField}' in localizedFields['{rawLocale}'] for {entryContext} " +
                         $"on '{schema.Name}' in mod '{modId}'.");
                     continue;
@@ -277,7 +239,7 @@ public static class DatLocaleMap
                 if (seenColNames.TryGetValue(col.Offset, out string? priorField))
                 {
                     onError(
-                        "DAT037",
+                        InvalidFieldDiagnosticCode,
                         $"Column '{col.Name}' specified more than once ('{priorField}' and '{rawField}') in " +
                         $"localizedFields['{rawLocale}'] for {entryContext} on '{schema.Name}' in mod '{modId}'.");
                     continue;
@@ -288,7 +250,7 @@ public static class DatLocaleMap
                 if (IsForbiddenLocalizedColumn(schema, col, out string reason))
                 {
                     onError(
-                        "DAT037",
+                        InvalidFieldDiagnosticCode,
                         $"Cannot localize {reason} in localizedFields['{rawLocale}'] for {entryContext} " +
                         $"on '{schema.Name}' in mod '{modId}'.");
                     continue;
@@ -297,7 +259,7 @@ public static class DatLocaleMap
                 if (rawValue.ValueKind != JsonValueKind.String)
                 {
                     onError(
-                        "DAT037",
+                        InvalidFieldDiagnosticCode,
                         $"localizedFields['{rawLocale}']['{rawField}'] must be a JSON string (got " +
                         $"{rawValue.ValueKind}) for {entryContext} on '{schema.Name}' in mod '{modId}'.");
                     continue;
@@ -311,7 +273,7 @@ public static class DatLocaleMap
                 catch (InvalidOperationException)
                 {
                     onError(
-                        "DAT037",
+                        InvalidFieldDiagnosticCode,
                         $"localizedFields['{rawLocale}']['{rawField}'] contains invalid UTF-16 for " +
                         $"{entryContext} on '{schema.Name}' in mod '{modId}'.");
                     continue;

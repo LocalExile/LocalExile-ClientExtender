@@ -224,8 +224,8 @@ public static class UiFontSettingsPatcher
         }
 
         string closingTag = "</" + rootName + ">";
-        int rootCloseIndex = lfText.LastIndexOf(closingTag, StringComparison.Ordinal);
-        if (rootCloseIndex < 0 || rootCloseIndex < rootOpenEnd)
+        int rootCloseIndex = FindRootCloseTagStart(lfText, rootOpenEnd + 1, rootName);
+        if (rootCloseIndex < 0)
         {
             throw new InvalidDataException(
                 $"Stock Metadata/UI/UISettings.xml is missing the closing '{closingTag}' for its root element.");
@@ -254,6 +254,95 @@ public static class UiFontSettingsPatcher
 
             return lfText[..rootCloseIndex] + block + "\n" + lfText[rootCloseIndex..];
         }
+    }
+
+    private static int FindRootCloseTagStart(string lfText, int startIndex, string rootName)
+    {
+        int depth = 1;
+        int pos = startIndex;
+        while (pos < lfText.Length)
+        {
+            int lt = lfText.IndexOf('<', pos);
+            if (lt < 0)
+            {
+                return -1;
+            }
+
+            if (StartsWith(lfText, lt, "<!--"))
+            {
+                int end = lfText.IndexOf("-->", lt + 4, StringComparison.Ordinal);
+                if (end < 0) return -1;
+                pos = end + 3;
+                continue;
+            }
+
+            if (StartsWith(lfText, lt, "<![CDATA["))
+            {
+                int end = lfText.IndexOf("]]>", lt + 9, StringComparison.Ordinal);
+                if (end < 0) return -1;
+                pos = end + 3;
+                continue;
+            }
+
+            if (StartsWith(lfText, lt, "<?"))
+            {
+                int end = lfText.IndexOf("?>", lt + 2, StringComparison.Ordinal);
+                if (end < 0) return -1;
+                pos = end + 2;
+                continue;
+            }
+
+            if (StartsWith(lfText, lt, "<!"))
+            {
+                int end = lfText.IndexOf('>', lt + 2);
+                if (end < 0) return -1;
+                pos = end + 1;
+                continue;
+            }
+
+            int tagEnd = FindTagEnd(lfText, lt);
+            if (lt + 1 < lfText.Length && lfText[lt + 1] == '/')
+            {
+                string closeName = lfText[(lt + 2)..tagEnd].Trim();
+                if (closeName.Equals(rootName, StringComparison.Ordinal))
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        return lt;
+                    }
+                }
+            }
+            else
+            {
+                int slash = tagEnd - 1;
+                while (slash > lt && char.IsWhiteSpace(lfText[slash]))
+                {
+                    slash--;
+                }
+
+                bool selfClosing = slash > lt && lfText[slash] == '/';
+                if (!selfClosing && MatchesElementName(lfText, lt + 1, rootName))
+                {
+                    depth++;
+                }
+            }
+
+            pos = tagEnd + 1;
+        }
+
+        return -1;
+    }
+
+    private static bool MatchesElementName(string text, int pos, string name)
+    {
+        if (!StartsWith(text, pos, name))
+        {
+            return false;
+        }
+
+        int after = pos + name.Length;
+        return after >= text.Length || char.IsWhiteSpace(text[after]) || text[after] is '>' or '/';
     }
 
     private static int FindRootElementOpenStart(string lfText)

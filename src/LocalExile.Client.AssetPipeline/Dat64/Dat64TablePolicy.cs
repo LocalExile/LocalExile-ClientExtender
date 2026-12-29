@@ -125,11 +125,27 @@ public static class Dat64TableClassification
         "MiscEffectPacks", "NPCTalk", "FlavourText", AscendancyArtAppendRules.TableName,
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly FrozenSet<string> CosmeticColumns = new[]
+    private static readonly FrozenSet<string> LocalizedDisplayColumns = new[]
     {
-        "Description", "Directions", "Icon_DDSFile", "Name", "FlavourText", "AOFile", "DDSFile",
-        "AnimatedObject", "Text", "NodeIcon",
+        "Name", "Description", "Directions", "Text", "FlavourText",
+        "DisplayedName", "ShortName", "XBoxDirections", "XBoxText", "XBoxText2",
+        "PlaystationText", "DescriptionHardmode", "Description1", "Description2",
+        "NameHardmode", "Text2", "DisplayString", "BuffName", "BuffDescription",
+        "DialogueOption", "DialogueOption2", "RestrictedAreaText", "SupportText",
+        "SupportName", "Inflection", "ReturnMessage", "FormatText",
+        "WebsiteDescription", "Name1", "Name2", "GodName1", "GodName2",
+        "GodName3", "GodName4",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> CosmeticColumns = LocalizedDisplayColumns
+        .Concat(["Icon_DDSFile", "AOFile", "DDSFile", "AnimatedObject", "NodeIcon"])
+        .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    public static bool IsCosmeticColumn(string columnName) =>
+        CosmeticColumns.Contains(columnName);
+
+    public static bool IsLocalizedDisplayColumn(string columnName) =>
+        LocalizedDisplayColumns.Contains(columnName);
 
     public static bool IsCosmeticOnlyTable(string tableName) =>
         CosmeticTables.Contains(tableName) || tableName.StartsWith("BuffVisualOrb", StringComparison.OrdinalIgnoreCase) ||

@@ -209,7 +209,7 @@ public static class LeceCacheBridge
         bool hasContent = activeMods.Any(m => m.HasMergedContent);
         bool hasOfflineMarker = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, OfflineNodeMarkerFileName));
         bool cachePresent = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, ContentRowMapFileName));
-        string? primaryLocale = ResolvePrimaryLocale(request);
+        string? primaryLocale = ResolvePrimaryLocale(request.PreferredPrimaryLocale);
         string fingerprint = ComputeInputFingerprint(activeMods, stockDir, clientDir, primaryLocale);
 
         var (savedFingerprint, savedDigest, savedOutputs) = ReadSavedFingerprint(mergedCacheDir);
@@ -397,7 +397,7 @@ public static class LeceCacheBridge
             };
         }
 
-        string? primaryLocale = ResolvePrimaryLocale(request);
+        string? primaryLocale = ResolvePrimaryLocale(request.PreferredPrimaryLocale);
         string inputFingerprint = ComputeInputFingerprint(activeMods, stockDir, clientDir, primaryLocale);
         string? assetRoot = stockDir ?? (Directory.Exists(clientDir) ? clientDir : null);
 
@@ -456,6 +456,13 @@ public static class LeceCacheBridge
                 if (TryFindDeclaredUiSettingsOverride(
                         activeMods, out string? uiSettingsOwner, out string? overridePath))
                 {
+                    if (new FileInfo(overridePath!).Length > MaxUiSettingsOverrideBytes)
+                    {
+                        throw new InvalidDataException(
+                            $"Mod '{uiSettingsOwner}' UISettings.xml override exceeds maximum size " +
+                            $"({MaxUiSettingsOverrideBytes} bytes).");
+                    }
+
                     baseUiSettings = File.ReadAllBytes(overridePath!);
                     if (!string.IsNullOrEmpty(uiSettingsOwner))
                     {
@@ -1232,12 +1239,25 @@ public static class LeceCacheBridge
         }
     }
 
-    private static string? ResolvePrimaryLocale(BridgeRequest request)
+    internal const long MaxUiSettingsOverrideBytes = 4 * 1024 * 1024;
+
+    internal static string? ResolvePrimaryLocale(string? explicitLocale = null)
     {
-        string? raw = !string.IsNullOrWhiteSpace(request.PreferredPrimaryLocale)
-            ? request.PreferredPrimaryLocale
-            : Environment.GetEnvironmentVariable("LECE_LANGUAGE");
-        if (string.IsNullOrWhiteSpace(raw) || !DatLocaleMap.TryNormalizeLocale(raw, out string canonical))
+        if (!string.IsNullOrWhiteSpace(explicitLocale))
+        {
+            if (!DatLocaleMap.TryNormalizeLocale(explicitLocale, out string explicitCanonical))
+            {
+                throw new InvalidDataException(
+                    $"Invalid or unsupported PreferredPrimaryLocale '{explicitLocale}'.");
+            }
+
+            return explicitCanonical.Equals(DatLocaleMap.English, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : explicitCanonical;
+        }
+
+        string? envRaw = Environment.GetEnvironmentVariable("LECE_LANGUAGE");
+        if (string.IsNullOrWhiteSpace(envRaw) || !DatLocaleMap.TryNormalizeLocale(envRaw, out string canonical))
         {
             return null;
         }
@@ -1279,14 +1299,13 @@ public static class LeceCacheBridge
             ];
             foreach (string root in roots)
             {
-                if (!Directory.Exists(root))
+                if (!Directory.Exists(root) || !IsPhysicalUnderRoot(mod.DirectoryPath, root))
                 {
                     continue;
                 }
 
-                string exact = Path.Combine(root, "Metadata", "UI", "UISettings.xml");
-                string lower = Path.Combine(root, "metadata", "ui", "uisettings.xml");
-                string? candidate = File.Exists(exact) ? exact : File.Exists(lower) ? lower : null;
+                string? candidate = DualModPackageValidator.ResolvePhysicalRelativeFile(
+                    root, UiFontSettingsPatcher.UiSettingsVirtualPath);
                 if (candidate is not null && IsPhysicalUnderRoot(mod.DirectoryPath, candidate))
                 {
                     ownerModId = mod.ModId;

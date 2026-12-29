@@ -203,7 +203,7 @@ public sealed class DatPatchLocalizationTests
     [InlineData("Klingon", "Name", "\"x\"", "Invalid or unsupported locale")]
     [InlineData("../Evil", "Name", "\"x\"", "Invalid or unsupported locale")]
     [InlineData("zh-TW", "Id", "\"Metadata/Other\"", "primary ID")]
-    [InlineData("zh-TW", "InheritsFrom", "\"Metadata/Other\"", "asset or metadata path")]
+    [InlineData("zh-TW", "InheritsFrom", "\"Metadata/Other\"", "allowlisted display-text")]
     [InlineData("zh-TW", "Width", "\"2\"", "not a scalar string")]
     [InlineData("zh-TW", "Name", "123", "must be a JSON string")]
     public void Merge_RejectsInvalidLocalizedFields(string locale, string field, string rawValue, string expectedError)
@@ -272,6 +272,87 @@ public sealed class DatPatchLocalizationTests
         InvalidDataException ex = Assert.Throws<InvalidDataException>(() => DatPatchMerger.Merge(source, [patch]));
         Assert.Contains("Duplicate locale alias", ex.Message, StringComparison.OrdinalIgnoreCase);
         Assert.True(Dat64TableClassification.IsCosmeticOnlyModification("CurrencyItems", ["Directions"]));
+    }
+
+    [Theory]
+    [InlineData("ExecuteGEAL", "ScriptCommand")]
+    [InlineData("MonsterVarieties", "AISFile")]
+    [InlineData("ActiveSkills", "AIFile")]
+    [InlineData("WorldAreas", "TSIFile")]
+    [InlineData("CurrencyItems", "Action")]
+    [InlineData("Mods", "MonsterOnDeath")]
+    [InlineData("BuffDefinitions", "Id2")]
+    [InlineData("ActiveSkills", "GrantedEffect")]
+    public void DatLocaleMap_RejectsDisallowedGameplayColumnsWithDAT041(string tableName, string columnName)
+    {
+        Dat64TableSchema schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable(tableName);
+        var errors = new List<(string Code, string Message)>();
+        using var doc = System.Text.Json.JsonDocument.Parse($$"""{ "zh-TW": { "{{columnName}}": "bad" } }""");
+        var raw = DeserializeLocalizedFields(doc.RootElement);
+
+        DatLocaleMap.ValidateAndNormalize(schema, raw, "bad-mod", "modify row 0", (c, m) => errors.Add((c, m)));
+
+        (string code, _) = Assert.Single(errors);
+        Assert.Equal(DatLocaleMap.InvalidFieldDiagnosticCode, code);
+        Assert.Equal("DAT041", code);
+        Assert.NotEqual(AscendancyAppendRules.DiagnosticCode, code);
+    }
+
+    [Fact]
+    public void DatLocaleMap_RejectsUnnamedColumnWithDAT041AndUnknownLocaleWithDAT040AndPreservesCosmeticInvariant()
+    {
+        Dat64SchemaRegistry registry = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema tableWithUnnamed = registry.Tables.Values.First(t =>
+            t.Columns.Any(c => !c.IsArray && c.Type == Dat64ColumnType.String &&
+                c.Name.StartsWith("__col", StringComparison.OrdinalIgnoreCase)));
+        Dat64ColumnSchema unnamedCol = tableWithUnnamed.Columns.First(c =>
+            !c.IsArray && c.Type == Dat64ColumnType.String &&
+            c.Name.StartsWith("__col", StringComparison.OrdinalIgnoreCase));
+
+        var errors = new List<(string Code, string Message)>();
+        using var doc = System.Text.Json.JsonDocument.Parse(
+            $$"""{ "Klingon": { "Name": "x" }, "zh-TW": { "{{unnamedCol.Name}}": "y" } }""");
+        DatLocaleMap.ValidateAndNormalize(
+            tableWithUnnamed,
+            DeserializeLocalizedFields(doc.RootElement),
+            "bad-mod",
+            "modify row 0",
+            (c, m) => errors.Add((c, m)));
+
+        Assert.Contains(errors, e => e.Code == "DAT040");
+        Assert.Contains(errors, e => e.Code == "DAT041" && e.Message.Contains("unnamed", StringComparison.Ordinal));
+
+        // Mathematical GameplayDigest invariance: every allowed localized column across 3.29 is cosmetic-only.
+        foreach (Dat64TableSchema table in registry.Tables.Values)
+        {
+            foreach (Dat64ColumnSchema col in table.Columns)
+            {
+                if (!DatLocaleMap.IsForbiddenLocalizedColumn(table, col, out _))
+                {
+                    Assert.True(
+                        Dat64TableClassification.IsCosmeticOnlyModification(table.Name, [col.Name]),
+                        $"Allowed localized column '{table.Name}.{col.Name}' must be cosmetic-only.");
+                }
+            }
+        }
+    }
+
+    private static Dictionary<string, IReadOnlyDictionary<string, System.Text.Json.JsonElement>>
+        DeserializeLocalizedFields(System.Text.Json.JsonElement root)
+    {
+        var result = new Dictionary<string, IReadOnlyDictionary<string, System.Text.Json.JsonElement>>();
+        foreach (System.Text.Json.JsonProperty loc in root.EnumerateObject())
+        {
+            var fields = new Dictionary<string, System.Text.Json.JsonElement>();
+            foreach (System.Text.Json.JsonProperty f in loc.Value.EnumerateObject())
+            {
+                fields[f.Name] = f.Value.Clone();
+            }
+
+            result[loc.Name] = fields;
+        }
+
+        return result;
     }
 
     private static byte[] BuildBaseItemTypes(

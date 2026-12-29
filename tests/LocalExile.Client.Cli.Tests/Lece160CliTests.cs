@@ -406,6 +406,97 @@ public sealed class Lece160CliTests
     }
 
     [Fact]
+    public void DatPatchValidator_ValidatesLocalizedFieldsAndDetectsCrossModLocalizedConflicts()
+    {
+        string tempDir = CreateTempDir("localized-validator");
+        try
+        {
+            Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+
+            string badPath = Path.Combine(tempDir, "bad-loc.datpatch.json");
+            File.WriteAllText(badPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "bad-loc",
+              "tables": {
+                "BaseItemTypes": {
+                  "append": [
+                    {
+                      "key": "custom_orb",
+                      "cloneFromRow": 0,
+                      "fields": { "Id": "Metadata/Items/Currency/Mods/bad-loc/Orb", "Name": "Orb" },
+                      "localizedFields": { "Klingon": { "Name": "X" }, "zh-TW": { "Id": "Bad" } }
+                    }
+                  ],
+                  "modify": [
+                    {
+                      "rowIndex": 0,
+                      "localizedFields": { "zh-CN": { "InheritsFrom": "Bad" } }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+
+            DatPatchValidationResult badRes = DatPatchValidator.ValidateFiles([badPath], [], schema);
+            Assert.False(badRes.IsValid);
+            Assert.Contains(badRes.Diagnostics, d => d.Code == "DAT040");
+            Assert.Contains(badRes.Diagnostics, d => d.Code == "DAT041" && d.Message.Contains("append"));
+            Assert.Contains(badRes.Diagnostics, d => d.Code == "DAT041" && d.Message.Contains("modify"));
+
+            string locAPath = Path.Combine(tempDir, "loc-a.datpatch.json");
+            string locBPath = Path.Combine(tempDir, "loc-b.datpatch.json");
+            string locCPath = Path.Combine(tempDir, "loc-c.datpatch.json");
+            File.WriteAllText(locAPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "loc-a",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [ { "rowIndex": 0, "localizedFields": { "zh-TW": { "Name": "A" } } } ]
+                }
+              }
+            }
+            """);
+            File.WriteAllText(locBPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "loc-b",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [ { "rowIndex": 0, "localizedFields": { "Traditional Chinese": { "Name": "B" } } } ]
+                }
+              }
+            }
+            """);
+            File.WriteAllText(locCPath, """
+            {
+              "schemaVersion": 1,
+              "modId": "loc-c",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [ { "rowIndex": 0, "localizedFields": { "ja": { "Name": "C" } } } ]
+                }
+              }
+            }
+            """);
+
+            DatPatchValidationResult collision = DatPatchValidator.ValidateFiles([locAPath], [locBPath], schema);
+            Assert.False(collision.IsValid);
+            Assert.Contains(collision.Conflicts, c =>
+                c.Code == "DPF006" && c.Message.Contains("Traditional Chinese", StringComparison.Ordinal));
+
+            DatPatchValidationResult disjoint = DatPatchValidator.ValidateFiles([locAPath], [locCPath], schema);
+            Assert.True(disjoint.IsValid, string.Join("; ", disjoint.Conflicts.Select(c => c.Message)));
+        }
+        finally
+        {
+            DeleteTempDir(tempDir);
+        }
+    }
+
+    [Fact]
     public void New_OverlayAndDual_ScaffoldConditionalSdkFallbackAndNoDeadTooltipBoilerplate()
     {
         string tempRoot = CreateTempDir("scaffolds");

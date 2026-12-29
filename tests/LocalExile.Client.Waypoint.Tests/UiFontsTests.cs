@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Text;
 using System.Xml.Linq;
+using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Text;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
@@ -862,6 +864,180 @@ public sealed class UiFontsTests
         }
         finally
         {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void UiFontSettingsPatcher_TrailingCommentContainingClosingRootTag_InsertsIntoLiveRoot()
+    {
+        const string StockWithTrailingComment = """
+<?xml version="1.0"?>
+<Props id="PathOfExile">
+	<InstalledFont id="LocaleCjk" typeface="NotoSansSC" value="Art/2DArt/Fonts/NotoSansSC.ttf"/>
+</Props>
+<!-- </Props> -->
+""";
+        var entry = new UiFontSettingsEntry(
+            "font-mod",
+            "CustomUiFont",
+            "Custom UI Font",
+            "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf",
+            Size: 28);
+
+        UiFontSettingsMergeResult result = UiFontSettingsPatcher.Merge(
+            ModBundlePacker.EncodeClientText(StockWithTrailingComment),
+            [entry]);
+
+        string xml = Encoding.Unicode.GetString(result.EncodedBytes, 2, result.EncodedBytes.Length - 2);
+        XDocument doc = XDocument.Parse(xml);
+        Assert.NotNull(doc.Root);
+        Assert.Contains(doc.Root.Elements("InstalledFont"), e => (string?)e.Attribute("id") == "CustomUiFont");
+        Assert.Contains(doc.Root.Elements("Font"), e => (string?)e.Attribute("id") == "CustomUiFont");
+    }
+
+    [Fact]
+    public void LeceCacheBridge_PreferredPrimaryLocaleAndEnvVar_ForwardInvalidateAndRejectInvalid()
+    {
+        string tempRoot = CreateTempDir("primary-locale-bridge");
+        string? priorLang = Environment.GetEnvironmentVariable("LECE_LANGUAGE");
+        try
+        {
+            Environment.SetEnvironmentVariable("LECE_LANGUAGE", null);
+            string clientDir = Path.Combine(tempRoot, "client");
+            string modsDir = Path.Combine(tempRoot, "mods");
+            Dat64TableSchema schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("BaseItemTypes");
+            int idOff = schema.PrimaryIdColumn!.Offset;
+            int nameOff = schema.TryResolveColumn("Name", out Dat64ColumnSchema? nc) && nc is not null ? nc.Offset : -1;
+            int hashOff = schema.Hash32Column!.Offset;
+            Assert.True(nameOff >= 0);
+
+            using var variable = new MemoryStream();
+            variable.Write([0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB]);
+            byte[] fixedData = new byte[schema.RowStride];
+            ulong idPtr = (ulong)variable.Position;
+            variable.Write(Encoding.Unicode.GetBytes(DatLocaleMap.ChaosOrbStockId));
+            variable.Write([0, 0, 0, 0]);
+            ulong namePtr = (ulong)variable.Position;
+            variable.Write(Encoding.Unicode.GetBytes("Chaos Orb"));
+            variable.Write([0, 0, 0, 0]);
+            BinaryPrimitives.WriteUInt64LittleEndian(fixedData.AsSpan(idOff), idPtr);
+            BinaryPrimitives.WriteUInt64LittleEndian(fixedData.AsSpan(nameOff), namePtr);
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                fixedData.AsSpan(hashOff), PoeHashing.Hash32Seed0(DatLocaleMap.ChaosOrbStockId));
+            byte[] stockBit = new Dat64Table(1, schema.RowStride, fixedData, variable.ToArray()).Serialize();
+
+            string stockDataDir = Path.Combine(clientDir, "Data");
+            Directory.CreateDirectory(stockDataDir);
+            File.WriteAllBytes(Path.Combine(stockDataDir, "BaseItemTypes.datc64"), stockBit);
+
+            string modDir = Path.Combine(modsDir, "loc-mod");
+            Directory.CreateDirectory(Path.Combine(modDir, "files"));
+            File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+            {
+              "id": "loc-mod",
+              "name": "loc-mod",
+              "version": "1.0.0",
+              "compatibleClientVersions": ["0.5.2-beta"],
+              "kind": "feature",
+              "assembly": "loc-mod.dll",
+              "nativeClient": {
+                "required": true,
+                "sdkVersionRange": ">=1.0.0 <2.0.0",
+                "supportedBuilds": ["3.29.3d"],
+                "payloadDir": "files",
+                "datPatches": ["patch.datpatch.json"]
+              }
+            }
+            """, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(modDir, "files", "patch.datpatch.json"), """
+            {
+              "schemaVersion": 1,
+              "modId": "loc-mod",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [
+                    {
+                      "rowIndex": 0,
+                      "localizedFields": {
+                        "zh-CN": { "Name": "混沌石改" },
+                        "ja": { "Name": "カオス改" }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """, new UTF8Encoding(false));
+
+            // 1. Explicit invalid PreferredPrimaryLocale must fail cleanly (not fall back to English).
+            LeceCacheBridge.BridgeResponse invalidRebuild = LeceCacheBridge.RebuildCache(
+                new LeceCacheBridge.BridgeRequest
+                {
+                    Action = "rebuild-cache",
+                    ClientDirectory = clientDir,
+                    ModsDirectory = modsDir,
+                    PreferredPrimaryLocale = "Klingon",
+                });
+            Assert.False(invalidRebuild.Ok);
+            Assert.Contains("PreferredPrimaryLocale", invalidRebuild.Error ?? string.Empty, StringComparison.Ordinal);
+
+            LeceCacheBridge.BridgeResponse invalidCheck = LeceCacheBridge.CheckCache(
+                new LeceCacheBridge.BridgeRequest
+                {
+                    Action = "check-cache",
+                    ClientDirectory = clientDir,
+                    ModsDirectory = modsDir,
+                    PreferredPrimaryLocale = "Klingon",
+                });
+            Assert.False(invalidCheck.Ok);
+            Assert.Contains("PreferredPrimaryLocale", invalidCheck.Error ?? string.Empty, StringComparison.Ordinal);
+
+            // 2. LECE_LANGUAGE forwards Simplified Chinese into primary BaseItemTypes.datc64.
+            Environment.SetEnvironmentVariable("LECE_LANGUAGE", "zh-CN");
+            LeceCacheBridge.BridgeResponse zhRebuild = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(zhRebuild.Ok, zhRebuild.Error);
+            string mergedBitPath = Path.Combine(modsDir, ".merged-cache", "Data", "BaseItemTypes.datc64");
+            Assert.Equal("混沌石改", Dat64Table.Parse(File.ReadAllBytes(mergedBitPath)).ReadString(0, nameOff));
+
+            // 3. Changing locale invalidates .merge-fingerprint.json (primary-locale:<canonical>).
+            LeceCacheBridge.BridgeResponse zhCurrent = LeceCacheBridge.CheckCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "check-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(zhCurrent.Ok && zhCurrent.IsCurrent);
+
+            LeceCacheBridge.BridgeResponse jaStale = LeceCacheBridge.CheckCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "check-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+                PreferredPrimaryLocale = "ja",
+            });
+            Assert.True(jaStale.Ok);
+            Assert.False(jaStale.IsCurrent);
+
+            // 4. Explicit PreferredPrimaryLocale="ja" overrides LECE_LANGUAGE and emits Japanese primary table.
+            LeceCacheBridge.BridgeResponse jaRebuild = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+                PreferredPrimaryLocale = "ja",
+            });
+            Assert.True(jaRebuild.Ok, jaRebuild.Error);
+            Assert.Equal("カオス改", Dat64Table.Parse(File.ReadAllBytes(mergedBitPath)).ReadString(0, nameOff));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LECE_LANGUAGE", priorLang);
             DeleteTempDir(tempRoot);
         }
     }

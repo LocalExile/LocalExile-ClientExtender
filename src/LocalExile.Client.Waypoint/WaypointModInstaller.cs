@@ -1507,7 +1507,12 @@ public sealed class WaypointModInstaller
         }
 
         // Publish all generated assets together so the manifest also covers text and sprite edits.
-        var options = new MergeOptions { AdditionalOverlays = overlays, OverlayMods = includedMods.ToArray() };
+        var options = new MergeOptions
+        {
+            AdditionalOverlays = overlays,
+            OverlayMods = includedMods.ToArray(),
+            PreferredPrimaryLocale = LeceCacheBridge.ResolvePrimaryLocale(),
+        };
         using var standalone = deployment == null ? new StagedDeployment() : null;
         string stagingDir = (deployment ?? standalone!).Stage(mergedCacheDir);
         var result = DatPatchMerger.Merge(source ?? new InMemoryDat64Source(new Dictionary<string, byte[]>()),
@@ -2064,17 +2069,25 @@ public sealed class WaypointModInstaller
                 ? Path.Combine(localExileRoot, Path.Combine(installed.ClientDir.Replace('\\', '/').Split('/')))
                 : Path.Combine(GetClientModsRoot(localExileRoot), installed.Id);
             string filesDir = Path.Combine(clientModDir, "files");
-            if (!Directory.Exists(filesDir))
+            if (!Directory.Exists(filesDir) ||
+                !DualModPackageValidator.IsPhysicalPath(clientModDir) ||
+                !DualModPackageValidator.IsPhysicalPath(filesDir))
             {
                 continue;
             }
 
-            string exact = Path.Combine(filesDir, "Metadata", "UI", "UISettings.xml");
-            string lower = Path.Combine(filesDir, "metadata", "ui", "uisettings.xml");
-            string? candidate = File.Exists(exact) ? exact : File.Exists(lower) ? lower : null;
+            string? candidate = DualModPackageValidator.ResolvePhysicalRelativeFile(
+                filesDir, UiFontSettingsPatcher.UiSettingsVirtualPath);
             if (candidate is not null)
             {
                 EnsureWithinDirectory(candidate, filesDir);
+                if (new FileInfo(candidate).Length > LeceCacheBridge.MaxUiSettingsOverrideBytes)
+                {
+                    throw new InvalidDataException(
+                        $"Mod '{installed.Id}' UISettings.xml override exceeds maximum size " +
+                        $"({LeceCacheBridge.MaxUiSettingsOverrideBytes} bytes).");
+                }
+
                 ownerModId = installed.Id;
                 return File.ReadAllBytes(candidate);
             }
