@@ -767,6 +767,105 @@ public sealed class UiFontsTests
         }
     }
 
+    [Fact]
+    public void LeceCacheBridge_UiFontsBaseMergesOntoDeclaredLocalePackUiSettingsAndInvalidatesOnChange()
+    {
+        string tempRoot = CreateTempDir("locale-uisettings-merge");
+        string clientDir = Path.Combine(tempRoot, "Client");
+        string modsDir = Path.Combine(clientDir, "Mods");
+        try
+        {
+            WriteStockUiSettings(clientDir);
+
+            // Locale pack declaring Metadata/UI/UISettings.xml via nativeClient.replaces.
+            string localeModDir = Path.Combine(modsDir, "locale-zh");
+            Directory.CreateDirectory(Path.Combine(localeModDir, "files", "Metadata", "UI"));
+            File.WriteAllText(Path.Combine(localeModDir, "mod.json"), """
+                {
+                  "id": "locale-zh",
+                  "name": "Locale ZH",
+                  "version": "1.0.0",
+                  "compatibleClientVersions": ["0.5.2-beta"],
+                  "kind": "feature",
+                  "nativeClient": {
+                    "required": true,
+                    "sdkVersionRange": ">=1.0.0 <2.0.0",
+                    "supportedBuilds": ["3.29.3d"],
+                    "payloadDir": "client",
+                    "replaces": ["Metadata/UI/UISettings.xml"]
+                  }
+                }
+                """, new UTF8Encoding(false));
+
+            string localeUiSettingsPath = Path.Combine(localeModDir, "files", "Metadata", "UI", "UISettings.xml");
+            const string LocaleUiSettingsV1 = """
+                <?xml version="1.0"?>
+                <Props id="PathOfExile">
+                  <InstalledFont id="LocaleCjk" typeface="NotoSansSC" value="Art/2DArt/Fonts/NotoSansSC.ttf"/>
+                  <Font id="Normal" typeface="NotoSansSC" size="34"/>
+                </Props>
+                """;
+            File.WriteAllBytes(localeUiSettingsPath, ModBundlePacker.EncodeClientText(LocaleUiSettingsV1));
+
+            // Second mod declaring nativeClient.uiFonts.
+            string fontModDir = Path.Combine(modsDir, "font-mod");
+            WriteModPackage(fontModDir, "font-mod", """
+                "uiFonts": [
+                  {
+                    "id": "CustomUiFont",
+                    "typeface": "Custom Face",
+                    "file": "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf"
+                  }
+                ]
+                """);
+            WritePayloadFont(fontModDir, "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf");
+
+            LeceCacheBridge.BridgeResponse rebuilt = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(rebuilt.Ok, rebuilt.Error);
+            Assert.True(rebuilt.Rebuilt);
+
+            string mergedPath = Path.Combine(modsDir, ".merged-cache", "Metadata", "UI", "UISettings.xml");
+            string mergedText = DecodeMergedUiSettings(mergedPath);
+            // Preserves locale pack's base entries AND appends font-mod's uiFonts entries.
+            Assert.Contains("id=\"LocaleCjk\"", mergedText, StringComparison.Ordinal);
+            Assert.Contains("typeface=\"NotoSansSC\"", mergedText, StringComparison.Ordinal);
+            Assert.Contains("id=\"CustomUiFont\"", mergedText, StringComparison.Ordinal);
+            Assert.DoesNotContain("id=\"FontinRegular\"", mergedText, StringComparison.Ordinal);
+
+            LeceCacheBridge.BridgeResponse current = LeceCacheBridge.CheckCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "check-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(current.Ok);
+            Assert.True(current.IsCurrent);
+
+            // Editing the locale pack's UISettings.xml invalidates .merge-fingerprint.json.
+            string localeUiSettingsV2 = LocaleUiSettingsV1.Replace(
+                "size=\"34\"", "size=\"36\"", StringComparison.Ordinal);
+            File.WriteAllBytes(localeUiSettingsPath, ModBundlePacker.EncodeClientText(localeUiSettingsV2));
+
+            LeceCacheBridge.BridgeResponse stale = LeceCacheBridge.CheckCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "check-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(stale.Ok);
+            Assert.False(stale.IsCurrent);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
     private static void WriteModPackage(string packageDir, string modId, string nativeClientBody)
     {
         Directory.CreateDirectory(Path.Combine(packageDir, "client"));

@@ -127,7 +127,8 @@ public static class Dat64TableClassification
 
     private static readonly FrozenSet<string> CosmeticColumns = new[]
     {
-        "Description", "Icon_DDSFile", "Name", "FlavourText", "AOFile", "DDSFile", "AnimatedObject", "Text", "NodeIcon",
+        "Description", "Directions", "Icon_DDSFile", "Name", "FlavourText", "AOFile", "DDSFile",
+        "AnimatedObject", "Text", "NodeIcon",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static bool IsCosmeticOnlyTable(string tableName) =>

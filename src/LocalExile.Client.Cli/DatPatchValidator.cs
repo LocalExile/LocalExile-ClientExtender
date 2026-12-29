@@ -755,6 +755,13 @@ public static class DatPatchValidator
                     symbolOwners,
                     forbidStatsId: false,
                     diagnostics);
+
+                DatLocaleMap.ValidateAndNormalize(
+                    schema,
+                    entry.LocalizedFields,
+                    doc.ModId,
+                    entryCtx,
+                    (code, msg) => diagnostics.Add(new(DiagnosticSeverity.Error, code, msg, filePath)));
             }
 
             foreach (DatModifyEntry modEntry in tablePatch.Modify)
@@ -803,6 +810,13 @@ public static class DatPatchValidator
                     symbolOwners,
                     forbidStatsId: isStats,
                     diagnostics);
+
+                DatLocaleMap.ValidateAndNormalize(
+                    schema,
+                    modEntry.LocalizedFields,
+                    doc.ModId,
+                    entryCtx,
+                    (code, msg) => diagnostics.Add(new(DiagnosticSeverity.Error, code, msg, filePath)));
             }
         }
     }

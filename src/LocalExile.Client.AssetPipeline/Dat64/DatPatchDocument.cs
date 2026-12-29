@@ -242,10 +242,14 @@ public sealed record DatPatchDocument
         {
             if (patch is not null &&
                 (patch.Append is null || patch.Modify is null ||
-                 patch.Append.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps, table)) ||
-                 patch.Modify.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps, table))))
+                 patch.Append.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps, table) ||
+                     !ValidLocalizedFields(entry.LocalizedFields)) ||
+                 patch.Modify.Any(entry => entry?.Fields is null || !ValidArrayOps(entry.ArrayOps, table) ||
+                     !ValidLocalizedFields(entry.LocalizedFields))))
             {
-                throw new InvalidDataException($"Table '{table}' cannot contain null rows or null append, modify, fields, or arrayOps collections.");
+                throw new InvalidDataException(
+                    $"Table '{table}' cannot contain null rows or null append, modify, fields, " +
+                    "arrayOps, or localizedFields collections.");
             }
 
             if (patch is { Modify.Count: > 0 } && Dat64SchemaRegistry.IsLookupOnly(table.Trim()))
@@ -289,6 +293,10 @@ public sealed record DatPatchDocument
         static bool ValidArrayOps(IReadOnlyDictionary<string, DatArrayOperation>? arrayOps, string table) =>
             arrayOps is not null && (!Dat64SchemaRegistry.IsOfflineOnlyTable(table) ||
                 arrayOps.Values.All(op => op is { AppendItems: not null, RemoveItems: not null, SetIndex: not null }));
+
+        static bool ValidLocalizedFields(
+            IReadOnlyDictionary<string, IReadOnlyDictionary<string, JsonElement>>? localizedFields) =>
+            localizedFields is null || localizedFields.Values.All(fields => fields is not null);
 
         static bool ValidStatDescription(DeadStatDescriptionSpec description) =>
             description is { AdditionalStats: not null, Handlers: not null, Variants: not null, Languages: not null } &&
@@ -344,6 +352,14 @@ public sealed record DatAppendEntry
     /// </summary>
     public IReadOnlyDictionary<string, DatArrayOperation> ArrayOps { get; init; } =
         new Dictionary<string, DatArrayOperation>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Optional per-locale display string overrides (<c>locale -&gt; { columnName -&gt; localizedString }</c>).
+    /// Accepts PoE folder names (e.g. <c>"Traditional Chinese"</c>, <c>"Japanese"</c>) or BCP-47 tags
+    /// (e.g. <c>"zh-TW"</c>, <c>"zh-CN"</c>, <c>"ja"</c>, <c>"ru"</c>). Applied to localized siblings without
+    /// altering multiplayer <c>GameplayDigest</c>.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, JsonElement>>? LocalizedFields { get; init; }
 }
 
 /// <summary>
@@ -370,6 +386,14 @@ public sealed record DatModifyEntry
     /// </summary>
     public IReadOnlyDictionary<string, DatArrayOperation> ArrayOps { get; init; } =
         new Dictionary<string, DatArrayOperation>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Optional per-locale display string overrides (<c>locale -&gt; { columnName -&gt; localizedString }</c>).
+    /// Accepts PoE folder names (e.g. <c>"Traditional Chinese"</c>, <c>"Japanese"</c>) or BCP-47 tags
+    /// (e.g. <c>"zh-TW"</c>, <c>"zh-CN"</c>, <c>"ja"</c>, <c>"ru"</c>). Applied to localized siblings without
+    /// altering multiplayer <c>GameplayDigest</c>.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, JsonElement>>? LocalizedFields { get; init; }
 }
 
 /// <summary>

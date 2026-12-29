@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace LocalExile.Client.AssetPipeline.Dat64;
 
@@ -124,6 +125,11 @@ public static partial class DatPatchMerger
             }
 
             var patcher = new Dat64TablePatcher(sibling);
+            string[] pathParts = path.Split('/');
+            string? siblingLocale = pathParts.Length == 3 &&
+                DatLocaleMap.TryNormalizeLocale(pathParts[1], out string normalizedLocale)
+                ? normalizedLocale
+                : null;
             // Preserve translated stock cells unless the patch explicitly edits them. Rebase all new variable data.
             var edited = state.Edits.ToLookup(e => e.RowIndex);
             foreach (int index in state.ModifiedRows
@@ -132,11 +138,26 @@ public static partial class DatPatchMerger
             {
                 bool append = index >= sibling.RowCount;
                 byte[] row = append ? new byte[merged.RowStride] : patcher.CloneRow(index);
+                Dictionary<int, string>? localizedCols = siblingLocale is not null &&
+                    state.LocalizedRowOverrides.TryGetValue(index, out var byLocale) &&
+                    byLocale.TryGetValue(siblingLocale, out var overrides)
+                    ? overrides
+                    : null;
                 foreach (var col in state.Schema.Columns)
                 {
-                    if (!append && !edited[index].Any(e => e.Columns.Contains(col.Name, StringComparer.Ordinal)) &&
+                    string? localizedValue = null;
+                    bool hasLocalizedOverride = localizedCols is not null &&
+                        localizedCols.TryGetValue(col.Offset, out localizedValue);
+                    if (!append && !hasLocalizedOverride &&
+                        !edited[index].Any(e => e.Columns.Contains(col.Name, StringComparer.Ordinal)) &&
                         state.StockTable.GetRowSpan(index).Slice(col.Offset, col.Size).SequenceEqual(merged.GetRowSpan(index).Slice(col.Offset, col.Size)))
                     {
+                        continue;
+                    }
+
+                    if (hasLocalizedOverride && col.Type == Dat64ColumnType.String && !col.IsArray)
+                    {
+                        patcher.SetStringFresh(row, col.Offset, localizedValue!);
                         continue;
                     }
 
@@ -171,5 +192,135 @@ public static partial class DatPatchMerger
                 throw new InvalidDataException($"Duplicate localized sibling path '{path}' for table '{name}'.");
             }
         }
+    }
+
+    private static Dictionary<string, Dictionary<int, string>> ValidateLocalizedFieldsOrThrow(
+        Dat64TableSchema schema,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, JsonElement>>? localizedFields,
+        string modId,
+        string entryContext) =>
+        DatLocaleMap.ValidateAndNormalize(
+            schema,
+            localizedFields,
+            modId,
+            entryContext,
+            (_, message) => throw new InvalidDataException(message));
+
+    private static string? ResolveEffectivePrimaryLocale(
+        IDat64Source source,
+        Dat64SchemaRegistry registry,
+        Dictionary<string, TableMergeState> tableStates,
+        Dictionary<string, Dat64Table> auxReadTables,
+        MergeOptions? options)
+    {
+        if (options is null)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.PreferredPrimaryLocale))
+        {
+            if (!DatLocaleMap.TryNormalizeLocale(options.PreferredPrimaryLocale, out string canonical))
+            {
+                throw new InvalidDataException(
+                    $"Invalid or unsupported PreferredPrimaryLocale '{options.PreferredPrimaryLocale}'.");
+            }
+
+            return canonical.Equals(DatLocaleMap.English, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : canonical;
+        }
+
+        if (!options.DetectPrimaryLocaleFromStock)
+        {
+            return null;
+        }
+
+        if (!registry.TryGetTable("BaseItemTypes", out Dat64TableSchema? bitSchema) ||
+            bitSchema is null ||
+            bitSchema.PrimaryIdColumn is not { } idCol ||
+            !bitSchema.TryResolveColumn("Name", out Dat64ColumnSchema? nameCol) ||
+            nameCol is not { Type: Dat64ColumnType.String, IsArray: false })
+        {
+            return null;
+        }
+
+        Dat64Table? stockBit = null;
+        if (tableStates.TryGetValue("BaseItemTypes", out TableMergeState? bitState))
+        {
+            stockBit = bitState.StockTable;
+        }
+        else if (auxReadTables.TryGetValue("BaseItemTypes", out Dat64Table? cached))
+        {
+            stockBit = cached;
+        }
+        else if (source.TryReadTable("BaseItemTypes", out byte[] rawBytes))
+        {
+            stockBit = Dat64Table.Parse(rawBytes);
+            auxReadTables["BaseItemTypes"] = stockBit;
+        }
+
+        if (stockBit is null || stockBit.RowStride != bitSchema.RowStride)
+        {
+            return null;
+        }
+
+        for (int r = 0; r < stockBit.RowCount; r++)
+        {
+            if (stockBit.ReadString(r, idCol.Offset).Equals(DatLocaleMap.ChaosOrbStockId, StringComparison.Ordinal))
+            {
+                string chaosName = stockBit.ReadString(r, nameCol.Offset);
+                if (DatLocaleMap.TryDetectLocaleFromCurrencyName(chaosName, out string detected) &&
+                    !detected.Equals(DatLocaleMap.English, StringComparison.OrdinalIgnoreCase))
+                {
+                    return detected;
+                }
+
+                break;
+            }
+        }
+
+        return null;
+    }
+
+    private static Dat64Table ApplyPrimaryTableLocalization(
+        TableMergeState state,
+        Dat64Table canonicalTable,
+        string primaryLocale)
+    {
+        if (state.LocalizedRowOverrides.Count == 0)
+        {
+            return canonicalTable;
+        }
+
+        Dat64TablePatcher? patcher = null;
+        var localizedRows = new HashSet<int>();
+        foreach (int rowIndex in state.LocalizedRowOverrides.Keys.Order())
+        {
+            if (!state.LocalizedRowOverrides[rowIndex].TryGetValue(primaryLocale, out var colOverrides) ||
+                colOverrides.Count == 0)
+            {
+                continue;
+            }
+
+            patcher ??= new Dat64TablePatcher(canonicalTable);
+            byte[] row = patcher.CloneRow(rowIndex);
+            foreach (var (offset, value) in colOverrides.OrderBy(kv => kv.Key))
+            {
+                patcher.SetStringFresh(row, offset, value);
+            }
+
+            patcher.UpdateRow(rowIndex, row);
+            localizedRows.Add(rowIndex);
+        }
+
+        if (patcher is null)
+        {
+            return canonicalTable;
+        }
+
+        Dat64Table localized = patcher.BuildAndVerify();
+        VerifyNoPointerArrayAliasing(state.Schema, localized, state.StockTable.RowCount, localizedRows);
+        return localized;
     }
 }

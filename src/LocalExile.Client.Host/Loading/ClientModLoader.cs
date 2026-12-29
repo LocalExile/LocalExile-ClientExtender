@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
+using System.Text.Json;
 using DatPatchDocument = LocalExile.Client.AssetPipeline.Dat64.DatPatchDocument;
 using LocalExile.Client.AssetPipeline.Text;
 using LocalExile.Client.Host.Native;
@@ -867,6 +868,7 @@ public sealed class ClientModLoader : IDisposable
         {
             RegisterDeclaredActions(loaded);
             WarnUnservedSpritePatches(manifest.Id, fullDir, payloadDir);
+            WarnEarlyBootLocaleIssues(manifest.Id, fullDir, payloadDir);
         }
         catch
         {
@@ -980,6 +982,211 @@ public sealed class ClientModLoader : IDisposable
             // Best effort: a hint must never stop a mod from loading.
             _runtime.Log("DEBUG", modId, $"Skipped the spritePatches check: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    private void WarnEarlyBootLocaleIssues(string modId, string modDir, string? payloadDir)
+    {
+        try
+        {
+            HashSet<string> declaredReplaces = ReadDeclaredReplaces(Path.Combine(modDir, "mod.json"));
+            string fullModDir = Path.GetFullPath(modDir);
+
+            if (payloadDir is not null)
+            {
+                string fullPayloadDir = Path.GetFullPath(payloadDir);
+                string relPayload = Path.GetRelativePath(fullModDir, fullPayloadDir)
+                    .Replace('\\', '/').Trim('/');
+                bool isStartupFolder = relPayload.Equals("files", StringComparison.OrdinalIgnoreCase) ||
+                    relPayload.Equals("client", StringComparison.OrdinalIgnoreCase);
+
+                if (!isStartupFolder && (declaredReplaces.Count > 0 || HasEarlyBootLocaleFiles(fullPayloadDir)))
+                {
+                    _runtime.Log(
+                        "WARN",
+                        modId,
+                        $"Mod payload directory '{relPayload}' is not pre-indexed at t=0 by the native startup "
+                        + "overlay (only 'files/' and 'client/' plus '.merged-cache/' are scanned before boot). "
+                        + "Early-boot/locale assets (such as data/languages.dat, Data/<Locale>/*.datc64, or "
+                        + "Metadata/UI/UISettings.xml) should live under 'client/' or 'files/' and declare stock "
+                        + "overrides in nativeClient.replaces.");
+                }
+            }
+
+            string? looseUiSettings = FindLooseUiSettingsFile(payloadDir, fullModDir);
+            if (looseUiSettings is not null &&
+                !declaredReplaces.Contains("metadata/ui/uisettings.xml"))
+            {
+                string modsRoot = Path.GetDirectoryName(
+                    fullModDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? fullModDir;
+                string? mergedUiSettings = FindMergedCacheUiSettings(modsRoot);
+                if (mergedUiSettings is not null)
+                {
+                    _runtime.Log(
+                        "WARN",
+                        modId,
+                        "Mod contains a loose 'Metadata/UI/UISettings.xml' that is not declared in "
+                        + "nativeClient.replaces, so '.merged-cache/Metadata/UI/UISettings.xml' shadows it at "
+                        + "higher LIFO priority. Declare 'Metadata/UI/UISettings.xml' in nativeClient.replaces "
+                        + "and rebuild the merged cache so uiFonts merges on top of your locale pack.");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            // Best effort: a diagnostic must never stop a mod from loading.
+            _runtime.Log("DEBUG", modId, $"Skipped early-boot locale check: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static HashSet<string> ReadDeclaredReplaces(string manifestPath)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(manifestPath))
+        {
+            return result;
+        }
+
+        using JsonDocument doc = JsonDocument.Parse(
+            File.ReadAllText(manifestPath),
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            return result;
+        }
+
+        JsonElement? replacesEl = null;
+        if (TryGetPropertyIgnoreCase(doc.RootElement, "nativeClient", out JsonElement nc) &&
+            nc.ValueKind == JsonValueKind.Object &&
+            TryGetPropertyIgnoreCase(nc, "replaces", out JsonElement ncReplaces) &&
+            ncReplaces.ValueKind == JsonValueKind.Array)
+        {
+            replacesEl = ncReplaces;
+        }
+
+        if (replacesEl is not { } arr)
+        {
+            return result;
+        }
+
+        foreach (JsonElement item in arr.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s && !string.IsNullOrWhiteSpace(s))
+            {
+                result.Add(s.Trim().Replace('\\', '/').TrimStart('/').ToLowerInvariant());
+            }
+        }
+
+        return result;
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
+    {
+        foreach (JsonProperty prop in obj.EnumerateObject())
+        {
+            if (prop.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static bool HasEarlyBootLocaleFiles(string dir)
+    {
+        if (!Directory.Exists(dir))
+        {
+            return false;
+        }
+
+        string uiExact = Path.Combine(dir, "Metadata", "UI", "UISettings.xml");
+        string uiLower = Path.Combine(dir, "metadata", "ui", "uisettings.xml");
+        if (File.Exists(uiExact) || File.Exists(uiLower))
+        {
+            return true;
+        }
+
+        string? dataDir = Directory.Exists(Path.Combine(dir, "Data"))
+            ? Path.Combine(dir, "Data")
+            : Directory.Exists(Path.Combine(dir, "data"))
+                ? Path.Combine(dir, "data")
+                : null;
+        if (dataDir is null)
+        {
+            return false;
+        }
+
+        return Directory.EnumerateFiles(dataDir, "*.dat*", SearchOption.AllDirectories).Any();
+    }
+
+    private static string? FindLooseUiSettingsFile(string? payloadDir, string fullModDir)
+    {
+        string?[] candidates =
+        [
+            payloadDir,
+            Path.Combine(fullModDir, "files"),
+            Path.Combine(fullModDir, "client"),
+        ];
+        foreach (string? root in candidates)
+        {
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
+            {
+                continue;
+            }
+
+            string exact = Path.Combine(root, "Metadata", "UI", "UISettings.xml");
+            if (File.Exists(exact)) return exact;
+            string lower = Path.Combine(root, "metadata", "ui", "uisettings.xml");
+            if (File.Exists(lower)) return lower;
+        }
+
+        return null;
+    }
+
+    private string? FindMergedCacheUiSettings(string modsRoot)
+    {
+        var dirs = new List<string>();
+        if (_runtime.MergedCacheMount is { Mounted: true, MergedCacheDirectory: { Length: > 0 } mounted })
+        {
+            dirs.Add(mounted);
+        }
+
+        dirs.Add(Path.Combine(modsRoot, ".merged-cache"));
+        foreach (string dir in dirs)
+        {
+            if (!Directory.Exists(dir))
+            {
+                continue;
+            }
+
+            string exact = Path.Combine(dir, "Metadata", "UI", "UISettings.xml");
+            if (File.Exists(exact)) return exact;
+            string lower = Path.Combine(dir, "metadata", "ui", "uisettings.xml");
+            if (File.Exists(lower)) return lower;
+        }
+
+        return null;
+    }
+
+    internal static bool IsEarlyBootLocaleVirtualPath(string? virtualPath)
+    {
+        if (string.IsNullOrWhiteSpace(virtualPath))
+        {
+            return false;
+        }
+
+        string norm = virtualPath.Trim().Replace('\\', '/').TrimStart('/').ToLowerInvariant();
+        if (norm == "metadata/ui/uisettings.xml" || norm == "data/languages.dat")
+        {
+            return true;
+        }
+
+        return norm.StartsWith("data/", StringComparison.Ordinal) &&
+            (norm.EndsWith(".datc64", StringComparison.Ordinal) ||
+             norm.EndsWith(".datcl64", StringComparison.Ordinal) ||
+             norm.EndsWith(".dat", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -2594,7 +2801,7 @@ internal sealed class ScopedGameServices : IGameServices
         Chat = new TrackedChatService(runtime.Chat, loader, mod.Manifest.Id, track);
         Actions = mod.Actions;
         ActionPresentation = mod.Actions;
-        Files = new TrackedFileOverlayService(runtime.FileOverlayService, mod.Manifest.Id, track);
+        Files = new TrackedFileOverlayService(runtime.FileOverlayService, mod.Manifest.Id, track, runtime.Log);
         Scripts = new TrackedScriptService(runtime.Scripts, loader, mod.Manifest.Id, track);
         var audio = new TrackedAudioService(runtime.Audio);
         track(audio);
@@ -3593,11 +3800,29 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedFileOverlayService(FileOverlayService inner, string modId, Action<IDisposable> track) : IFileOverlayService, IStockFileProvider, IGameDataDecompressor
+    private sealed class TrackedFileOverlayService(
+        FileOverlayService inner,
+        string modId,
+        Action<IDisposable> track,
+        Action<string, string, string> log) : IFileOverlayService, IStockFileProvider, IGameDataDecompressor
     {
         public IDisposable RegisterDirectory(string rootDirectory, int priority = 0) { IDisposable d = inner.RegisterDirectoryForMod(modId, rootDirectory, priority); track(d); return d; }
-        public IDisposable RegisterVirtualFile(string virtualPath, ReadOnlyMemory<byte> rawBytes, int priority = 100) { IDisposable d = inner.RegisterVirtualFileForMod(modId, virtualPath, rawBytes, priority); track(d); return d; }
-        public IDisposable RegisterVirtualTextFile(string virtualPath, string text, int priority = 100) { IDisposable d = inner.RegisterVirtualTextFileForMod(modId, virtualPath, text, priority); track(d); return d; }
+        public IDisposable RegisterVirtualFile(
+            string virtualPath, ReadOnlyMemory<byte> rawBytes, int priority = 100)
+        {
+            WarnIfLateEarlyBootPath(virtualPath);
+            IDisposable d = inner.RegisterVirtualFileForMod(modId, virtualPath, rawBytes, priority);
+            track(d);
+            return d;
+        }
+
+        public IDisposable RegisterVirtualTextFile(string virtualPath, string text, int priority = 100)
+        {
+            WarnIfLateEarlyBootPath(virtualPath);
+            IDisposable d = inner.RegisterVirtualTextFileForMod(modId, virtualPath, text, priority);
+            track(d);
+            return d;
+        }
         public IDisposable RegisterBundle(string bundlePath, string manifestPath, int priority = -10) { IDisposable d = inner.RegisterBundleForMod(modId, bundlePath, manifestPath, priority); track(d); return d; }
         public bool Exists(string virtualPath) => inner.Exists(virtualPath);
         public byte[]? ReadAllBytes(string virtualPath) => inner.ReadAllBytes(virtualPath);
@@ -3626,9 +3851,23 @@ internal sealed class ScopedGameServices : IGameServices
 
         public IDisposable RegisterTextPatch(string virtualPath, Func<string, string> patcher, int priority = 0)
         {
+            WarnIfLateEarlyBootPath(virtualPath);
             IDisposable d = inner.RegisterTextPatchForMod(modId, virtualPath, patcher, priority);
             track(d);
             return d;
+        }
+
+        private void WarnIfLateEarlyBootPath(string virtualPath)
+        {
+            if (ClientModLoader.IsEarlyBootLocaleVirtualPath(virtualPath))
+            {
+                log(
+                    "WARN",
+                    modId,
+                    $"Late runtime overlay registration for early-boot/locale path '{virtualPath}': managed "
+                    + "mod load runs after t=0 startup reads. Place early-boot/locale files under "
+                    + "Client/Mods/<id>/{files,client} and declare stock overrides in nativeClient.replaces.");
+            }
         }
     }
 

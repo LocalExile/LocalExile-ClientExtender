@@ -27,6 +27,51 @@ The native startup disk overlays serve every file no managed layer provides: eve
 
 The cache carries generated assets such as `Data/*.datc64` and custom stat descriptions. Separately, `ClientHostRuntime` reads `content-row-map.json` into `context.Game.Content.RowMap` and advertises `ContentRowMapDigest` in `ClientHandshake`.
 
+### Early-Boot Locale Pack Contract (`t=0`)
+
+Files read by the client before CoreCLR starts — notably `data/languages.dat`,
+`Data/<Locale>/*.datc64`, and `Metadata/UI/UISettings.xml` — must be visible to the
+native shim's `t=0` startup overlay scan:
+
+- **Supported `t=0` payload folders:** `Client/Mods/<id>/files/` (Waypoint deployment)
+  and `Client/Mods/<id>/client/` (default `payloadDir` manual deployment), plus
+  `.merged-cache/` and `LECE_OVERLAY_DIR`.
+- **Declare stock overrides in `nativeClient.replaces`:** List every replaced stock
+  path (such as `data/languages.dat` or `Metadata/UI/UISettings.xml`) in `mod.json`
+  `nativeClient.replaces` so package validation (`PAY003`) and cross-mod conflict
+  detection (`CNF002`) stay accurate.
+- **Avoid late registration for early-boot paths:** Non-`{files,client}` `payloadDir`
+  folders and runtime `IFileOverlayService.RegisterVirtualFile` /
+  `RegisterVirtualTextFile` / `RegisterTextPatch` calls execute after `t=0` and
+  trigger a `ClientModLoader` `WARN` diagnostic when targeting early-boot/locale paths.
+- **`UISettings.xml` composition with `nativeClient.uiFonts`:** Because `.merged-cache/`
+  has higher LIFO priority than `<mod>/files/`, LECE checks enabled mods for a
+  `nativeClient.replaces`-declared `Metadata/UI/UISettings.xml` before falling back to
+  stock when merging `uiFonts`. Declare `Metadata/UI/UISettings.xml` in
+  `nativeClient.replaces` so `.merged-cache/Metadata/UI/UISettings.xml` merges custom
+  fonts on top of the locale pack instead of shadowing it.
+
+### Multi-Language `.datpatch.json` Overrides (`localizedFields`)
+
+Both `append` and `modify` entries in `.datpatch.json` accept an optional
+`localizedFields` map (`locale -> { columnName -> localizedString }`), accepting PoE
+`Data/<Locale>/` folder names (`"Traditional Chinese"`, `"Simplified Chinese"`,
+`"Japanese"`, `"Russian"`, `"Korean"`, `"German"`, `"French"`, `"Spanish"`,
+`"Portuguese"`, `"Thai"`) or BCP-47 tags (`"zh-TW"`, `"zh-CN"`, `"ja"`, `"ru"`,
+`"ko"`, `"de"`, `"fr"`, `"es"`, `"pt-BR"`, `"th"`):
+
+- Only scalar display string columns are permitted (`Id`, hash sources, unique keys,
+  and asset/metadata paths such as `DDSFile`/`AOFile`/`InheritsFrom` are rejected).
+- **Phase 1 (automatic):** `DatPatchMerger` applies matching `localizedFields` when
+  generating localized sibling tables (`Data/<Locale>/*.datc64`), while
+  `GameplayDigest` hashes only canonical base fields so multiplayer digests never
+  drift across languages.
+- **Phase 2 (opt-in primary table):** When `LECE_LANGUAGE` (or
+  `MergeOptions.PreferredPrimaryLocale`) is set to a non-English locale, matching
+  `localizedFields` are also applied to the primary `Data/<Table>.datc64` *after*
+  `GameplayDigest` is computed on canonical base values, and
+  `primary-locale:<canonical>` is included in `.merge-fingerprint.json`.
+
 > **Diagnostic Env Vars:** Set `LECE_TRACE_FILES=1` (legacy `NATIVEMODS_TRACE_FILES=1`) to trace `mods/` and `.dat` lookups and the first `[OVERLAY] Found` / `Size` / `Served` line of each overlay path in `nativemods-shim.log`, `LECE_OVERLAY_STATS=1` (legacy `NATIVEMODS_OVERLAY_STATS=1`) to log periodic `[OVERLAY-STATS]` totals (every 2,000 nonempty overlay reads) and up to 300 uncached miss paths, `NATIVEMODS_HOST_DIR` for an explicit self-contained `.NET 10` host directory, or `NATIVEMODS_DISABLE_AUTO_INIT=1` in unit harnesses.
 
 ```csharp

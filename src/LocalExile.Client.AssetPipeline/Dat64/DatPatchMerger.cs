@@ -421,6 +421,19 @@ public sealed record MergeOptions
     public bool SynchronizeLocalizedSiblings { get; init; } = true;
     public IReadOnlyDictionary<string, byte[]>? AdditionalOverlays { get; init; }
     public IReadOnlyList<string> OverlayMods { get; init; } = [];
+
+    /// <summary>
+    /// Optional opt-in locale (BCP-47 tag or PoE folder name, e.g. <c>"zh-CN"</c> / <c>"Simplified Chinese"</c>)
+    /// applied to primary <c>Data/&lt;Table&gt;.datc64</c> display string columns after computing canonical
+    /// <c>GameplayDigest</c>. Keeps multiplayer digests invariant across languages.
+    /// </summary>
+    public string? PreferredPrimaryLocale { get; init; }
+
+    /// <summary>
+    /// When <see langword="true"/> and <see cref="PreferredPrimaryLocale"/> is unset, probes stock
+    /// <c>BaseItemTypes.datc64</c> (<c>CurrencyRerollRare</c>) for an exact-match in-place community translation.
+    /// </summary>
+    public bool DetectPrimaryLocaleFromStock { get; init; }
 }
 
 /// <summary>
@@ -1059,6 +1072,9 @@ public static partial class DatPatchMerger
                         }
                     }
 
+                    var localizedOverrides = ValidateLocalizedFieldsOrThrow(
+                        schema, modEntry.LocalizedFields, mod.ModId, ctx);
+
                     if (modEntry.ProjectileVariantIndex is int index)
                         AlignProjectileVariant(state, rowBytes, index, mod.ModId);
                     fieldOffsets.UnionWith(opOffsets);
@@ -1070,6 +1086,11 @@ public static partial class DatPatchMerger
                         state.Patcher.UpdateRow(targetRow, rowBytes);
                         state.ModifiedRows.Add(targetRow);
                         state.Edits.Add(new(mod.ModId, targetRow, modEntry.Id, columns));
+                    }
+                    if (localizedOverrides.Count > 0)
+                    {
+                        state.RecordLocalizedOverrides(targetRow, localizedOverrides);
+                        state.ModifiedRows.Add(targetRow);
                     }
                     if (schema.Name.Equals("WorldAreas", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1158,6 +1179,8 @@ public static partial class DatPatchMerger
             }
 
             string ctx = $"append '{entry.Key}'";
+            var localizedOverrides = ValidateLocalizedFieldsOrThrow(
+                state.Schema, entry.LocalizedFields, mod.ModId, ctx);
             HashSet<int> explicitlyWrittenOffsets = ApplyFields(
                 state,
                 rowBytes,
@@ -1361,6 +1384,10 @@ public static partial class DatPatchMerger
                 throw new InvalidOperationException(
                     $"Internal row-reservation mismatch on '{state.Schema.Name}' for '{entry.Key}': reserved {reservedRowIndex}, appended {actualRowIndex}.");
             }
+            if (localizedOverrides.Count > 0)
+            {
+                state.RecordLocalizedOverrides(actualRowIndex, localizedOverrides);
+            }
 
             string? clonedStockId = null;
             if (state.Schema.Name.Equals("BaseItemTypes", StringComparison.OrdinalIgnoreCase) &&
@@ -1407,6 +1434,8 @@ public static partial class DatPatchMerger
         var mergedTableBytes = new SortedDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         var rowMapTables = new SortedDictionary<string, ContentTableRowMap>(StringComparer.Ordinal);
         var generatedOverlays = new SortedDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        string? effectivePrimaryLocale = ResolveEffectivePrimaryLocale(
+            source, registry, tableStates, auxReadTables, options);
         var warnings = new List<string>();
         using var gameplay = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var cosmetic = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -1438,23 +1467,29 @@ public static partial class DatPatchMerger
             ValidateMergedRows(state, finalTable);
             VerifyNoPointerArrayAliasing(state.Schema, finalTable, state.StockTable.RowCount, state.ModifiedRows);
 
-            byte[] serialized = finalTable.Serialize();
+            var sortedEntries = new SortedDictionary<string, ContentRowMapEntry>(
+                state.RowMapEntries, StringComparer.Ordinal);
+            // Hash canonical base fields BEFORE optional primary-table localization so GameplayDigest never drifts.
+            AddContentDigests(state, finalTable, sortedEntries, gameplay, cosmetic, ref hasGameplay, ref hasCosmetic);
+            SynchronizeSiblings(source, state, finalTable, generatedOverlays, warnings, options);
+
+            Dat64Table emittedTable = effectivePrimaryLocale is not null
+                ? ApplyPrimaryTableLocalization(state, finalTable, effectivePrimaryLocale)
+                : finalTable;
+            byte[] serialized = emittedTable.Serialize();
             string sha256 = Convert.ToHexStringLower(SHA256.HashData(serialized));
             mergedTableBytes[state.Schema.Name] = serialized;
 
-            var sortedEntries = new SortedDictionary<string, ContentRowMapEntry>(state.RowMapEntries, StringComparer.Ordinal);
             rowMapTables[state.Schema.Name] = new ContentTableRowMap
             {
                 StockRowCount = state.StockTable.RowCount,
-                MergedRowCount = finalTable.RowCount,
+                MergedRowCount = emittedTable.RowCount,
                 TableSha256 = sha256,
                 Entries = sortedEntries,
                 RelativePath = $"Data/{state.Schema.Name}.datc64",
                 // Always emit [] (never null) so servers distinguish zero stock edits from legacy maps.
                 ModifiedRows = state.Edits.ToArray(),
             };
-            AddContentDigests(state, finalTable, sortedEntries, gameplay, cosmetic, ref hasGameplay, ref hasCosmetic);
-            SynchronizeSiblings(source, state, finalTable, generatedOverlays, warnings, options);
         }
 
         // 9. Build Route A UTF-16LE (with BOM + CRLF) StatDescriptions overlay files.
@@ -4217,6 +4252,33 @@ public static partial class DatPatchMerger
         public HashSet<int> ModifiedRows { get; } = [];
         public Dictionary<int, (int StockRow, HashSet<int> ReplacedOffsets)> NodeStockRows { get; } = [];
         public Dictionary<string, ContentRowMapEntry> RowMapEntries { get; } = new(StringComparer.Ordinal);
+        public Dictionary<int, Dictionary<string, Dictionary<int, string>>> LocalizedRowOverrides { get; } = [];
+
+        public void RecordLocalizedOverrides(int rowIndex, Dictionary<string, Dictionary<int, string>> normalized)
+        {
+            if (normalized.Count == 0)
+            {
+                return;
+            }
+
+            if (!LocalizedRowOverrides.TryGetValue(rowIndex, out var byLocale))
+            {
+                LocalizedRowOverrides[rowIndex] = byLocale = new(StringComparer.OrdinalIgnoreCase);
+            }
+
+            foreach (var (locale, cols) in normalized)
+            {
+                if (!byLocale.TryGetValue(locale, out var target))
+                {
+                    byLocale[locale] = target = [];
+                }
+
+                foreach (var (offset, value) in cols)
+                {
+                    target[offset] = value;
+                }
+            }
+        }
 
         // Seed after all stock edits so modified identities are occupied and collisions on edited rows fail loudly.
         public void IndexOccupiedHashes()

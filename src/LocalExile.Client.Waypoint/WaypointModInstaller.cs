@@ -1424,8 +1424,15 @@ public sealed class WaypointModInstaller
 
         if (uiFonts.Count > 0)
         {
-            byte[]? stockUiSettings = TryReadStockAsset(effectiveStockDir, UiFontSettingsPatcher.UiSettingsVirtualPath);
-            if (stockUiSettings is null)
+            byte[]? baseUiSettings = TryReadInstalledUiSettingsOverride(
+                localExileRoot, installedMods, out string? uiSettingsOwner);
+            if (baseUiSettings is not null && !string.IsNullOrEmpty(uiSettingsOwner))
+            {
+                includedMods.Add(uiSettingsOwner);
+            }
+
+            baseUiSettings ??= TryReadStockAsset(effectiveStockDir, UiFontSettingsPatcher.UiSettingsVirtualPath);
+            if (baseUiSettings is null)
             {
                 string reason = string.IsNullOrWhiteSpace(effectiveStockDir)
                     ? "no stock client directory containing Metadata/UI/UISettings.xml was found"
@@ -1436,7 +1443,7 @@ public sealed class WaypointModInstaller
             }
 
             UiFontSettingsMergeResult fontResult = UiFontSettingsPatcher.Merge(
-                stockUiSettings,
+                baseUiSettings,
                 uiFonts);
             foreach (UiFontSettingsEntry entry in uiFonts) includedMods.Add(entry.ModId);
             overlays[UiFontSettingsPatcher.UiSettingsVirtualPath] = fontResult.EncodedBytes;
@@ -2028,6 +2035,52 @@ public sealed class WaypointModInstaller
             CustomProjectiles = docs.SelectMany(d => d.CustomProjectiles).ToArray(),
             StatFilterOverrides = docs.SelectMany(d => d.StatFilterOverrides).ToArray(),
         };
+    }
+
+    private static byte[]? TryReadInstalledUiSettingsOverride(
+        string localExileRoot,
+        IReadOnlyList<InstalledDualModRecord> installedMods,
+        out string? ownerModId)
+    {
+        ownerModId = null;
+        foreach (InstalledDualModRecord installed in installedMods.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            IReadOnlyList<string>? replaces = installed.Manifest.NativeClient?.Replaces;
+            if (replaces is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            bool declaresUiSettings = replaces.Any(r =>
+                !string.IsNullOrWhiteSpace(r) &&
+                DualModPackageValidator.NormalizeVirtualPath(r)
+                    .Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
+            if (!declaresUiSettings)
+            {
+                continue;
+            }
+
+            string clientModDir = !string.IsNullOrWhiteSpace(installed.ClientDir)
+                ? Path.Combine(localExileRoot, Path.Combine(installed.ClientDir.Replace('\\', '/').Split('/')))
+                : Path.Combine(GetClientModsRoot(localExileRoot), installed.Id);
+            string filesDir = Path.Combine(clientModDir, "files");
+            if (!Directory.Exists(filesDir))
+            {
+                continue;
+            }
+
+            string exact = Path.Combine(filesDir, "Metadata", "UI", "UISettings.xml");
+            string lower = Path.Combine(filesDir, "metadata", "ui", "uisettings.xml");
+            string? candidate = File.Exists(exact) ? exact : File.Exists(lower) ? lower : null;
+            if (candidate is not null)
+            {
+                EnsureWithinDirectory(candidate, filesDir);
+                ownerModId = installed.Id;
+                return File.ReadAllBytes(candidate);
+            }
+        }
+
+        return null;
     }
 
     private static void EnsureWithinDirectory(string candidatePath, string rootDir)
