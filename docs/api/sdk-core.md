@@ -165,6 +165,7 @@ public interface IClientContext
 | `IServiceRegistry Services { get; }` | Mod-to-mod service registry for typed and ALC-safe JSON IPC contracts (SDK 1.6.0+). |
 | `IModEventBus Events { get; }` | ALC-safe mod-to-mod publish/subscribe event bus (SDK 1.6.0+). |
 | `IModRegistryService Mods { get; }` | Structured mod registry exposing loaded mod metadata, health/fault diagnostics, and profiler stats (SDK 1.6.0+). |
+| `IAtlasExtensionService AtlasExtensions { get; }` | Atlas cluster jewel extension registration service. |
 | `IModReloadState ReloadState { get; }` | ALC-safe state preservation bag retained across hot reloads of this mod (SDK 1.6.0+). |
 | `string SdkVersion { get; }` | The active Client SDK version string. |
 | `IModLogger Logger { get; }` | Structured logger scoped to this mod's identifier. |
@@ -234,6 +235,7 @@ public interface IGameServices
 | `IPassiveTreeService PassiveTree { get; }` | Character and Atlas passive skill tree allocation and search highlight service (SDK 1.6.0+). |
 | `IAtlasWidgetService AtlasWidgets { get; }` | Custom Central Atlas beacons and counter plaques service (SDK 1.8.1+). |
 | `IAtlasAscendancyService AtlasAscendancy { get; }` | Native Atlas ascendancy wheels in the Atlas passive tree (unreleased, requires matching SDK, host and shim; 3.29.3d). |
+| `IAtlasExtensionService AtlasExtensions { get; }` | Atlas cluster jewel extension registration service. |
 | `ILeagueCategoryService LeagueCategory { get; }` | League category overrides for single parts of the client (SDK 1.9.0+). |
 | `IPacketObserverService PacketObserver { get; }` | Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+). |
 

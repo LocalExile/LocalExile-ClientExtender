@@ -108,6 +108,26 @@ On stock `3.29.3d`, `PassiveSkillTree::FindConnectedNodes` has two engine bugs t
     - Scopes cluster graph filtering strictly to the active Atlas tree view (`atlas_cluster_filter_matches_view`).
     - Blocks cross-tree jewel placement (`CanPlaceItem` fail-closed when socket/cluster classification fails) and guards `DrawEdge` against missing node UIs.
   - **Generic Registration C ABI (`nm_atlas_cluster_*`):** Exported directly from `LocalExile.ClientHost.dll` (no `nm_abi_table_t` layout change) and exposed on `INativeBridge` / `NativeShimBridge` / `SimulatedNativeBridge` (`SupportsAtlasClusterRegistration`, `RegisterAtlasClusterAlsoGrant`, `ClearAtlasClusterAlsoGrants`, `RegisterAtlasClusterEmptyNodeRewrite`, `ClearAtlasClusterEmptyNodeRewrites`, `SetAtlasClusterMarkerStatId`, `GetAtlasClusterMarkerStatId`, all returning `NmStatus` except the property/getter). `SupportsAtlasClusterRegistration` returns `false` on non-`3.29.3d` builds. Rule tables start empty and the Atlas marker stat ID defaults to `0` (disabled; mods must opt in with a non-zero custom 1-based `Stats.dat` ID so stock stats are never misclassified). Also-grant registration rejects `reused_stat_id == target_stat_id` and forwards raw `val` to `StatContainer_Add(out_stats, target, val)` with no extra scaling, matching stock `3.29.3d` `sub_141F18A00` (and aligned with `LocalExile#2579`).
+  - **Managed SDK Surface (`IClientContext.AtlasExtensions` / `IGameServices.AtlasExtensions`):**
+    Mods should register Atlas cluster rules through `context.AtlasExtensions` (`IAtlasExtensionService`)
+    instead of `unsafe` `NativeLibrary.TryLoad` P/Invoke. Each call returns an `IAtlasExtensionHandle`
+    (`IDisposable`) tracked per mod; disposing a handle or unloading a mod removes only that mod's entries
+    and deterministically replays all remaining active mods' registrations. For `SetMarkerStatId`, disposing
+    a handle restores the previous active marker stat ID when another registration remains, while clearing
+    the very last marker stat handle is session-sticky in native until process restart (the C ABI exposes no
+    clear-marker export).
+
+```csharp
+using LocalExile.Client.Sdk;
+
+IAtlasExtensionService atlas = context.AtlasExtensions;
+if (atlas.IsSupported)
+{
+    atlas.SetMarkerStatId(customMarkerStatId);
+    atlas.RegisterAlsoGrant(reusedStatId, targetStatId);
+    atlas.RegisterEmptyNodeRewrite("my_mod_empty_", "my_mod_target_node");
+}
+```
 
 ### Atlas Ascendancy Wheels (`IGameServices.AtlasAscendancy`)
 

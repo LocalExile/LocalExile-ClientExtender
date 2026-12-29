@@ -9,6 +9,36 @@ public sealed partial class SimulatedNativeBridge
     private readonly List<(string SourcePrefix, string TargetNodeId)> _simAtlasEmptyNodeRewrites = [];
     private readonly List<uint> _simAtlasClusterMarkerStack = [];
 
+    private volatile bool _enableSimulatedAtlasClusterRegistration = true;
+
+    /// <summary>
+    /// Controls whether <see cref="SupportsAtlasClusterRegistration"/> reports supported in simulated host tests.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool EnableSimulatedAtlasClusterRegistration
+    {
+        get => _enableSimulatedAtlasClusterRegistration;
+        set => _enableSimulatedAtlasClusterRegistration = value;
+    }
+
+    /// <summary>Returns a snapshot of currently registered simulated Atlas cluster also-grant pairs.</summary>
+    public IReadOnlyList<(uint ReusedStatId, uint TargetStatId)> GetSimulatedAtlasAlsoGrants()
+    {
+        lock (_gate)
+        {
+            return [.. _simAtlasAlsoGrants];
+        }
+    }
+
+    /// <summary>Returns a snapshot of currently registered simulated Atlas cluster empty-node rewrite rules.</summary>
+    public IReadOnlyList<(string SourcePrefix, string TargetNodeId)> GetSimulatedAtlasEmptyNodeRewrites()
+    {
+        lock (_gate)
+        {
+            return [.. _simAtlasEmptyNodeRewrites];
+        }
+    }
+
     private void ClearSimAtlasClusterStateLocked()
     {
         _simAtlasAlsoGrants.Clear();
@@ -50,12 +80,13 @@ public sealed partial class SimulatedNativeBridge
     }
 
     /// <inheritdoc/>
-    public bool SupportsAtlasClusterRegistration => !Volatile.Read(ref _disposed);
+    public bool SupportsAtlasClusterRegistration =>
+        EnableSimulatedAtlasClusterRegistration && !Volatile.Read(ref _disposed);
 
     /// <inheritdoc/>
     public NmStatus RegisterAtlasClusterAlsoGrant(uint reusedStatId, uint targetStatId)
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
@@ -67,7 +98,7 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
@@ -86,14 +117,14 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public NmStatus ClearAtlasClusterAlsoGrants()
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
@@ -106,7 +137,7 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public NmStatus RegisterAtlasClusterEmptyNodeRewrite(string sourcePrefix, string targetNodeId)
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
@@ -118,12 +149,13 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
 
-            int existing = _simAtlasEmptyNodeRewrites.FindIndex(r => string.Equals(r.SourcePrefix, sourcePrefix, StringComparison.Ordinal));
+            int existing = _simAtlasEmptyNodeRewrites.FindIndex(
+                r => string.Equals(r.SourcePrefix, sourcePrefix, StringComparison.Ordinal));
             if (existing < 0 && _simAtlasEmptyNodeRewrites.Count >= MaxSimAtlasEmptyNodeRewrites)
             {
                 return NmStatus.ErrQueueFull;
@@ -143,14 +175,14 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public NmStatus ClearAtlasClusterEmptyNodeRewrites()
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
@@ -163,7 +195,7 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public NmStatus SetAtlasClusterMarkerStatId(uint statId)
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return NmStatus.ErrNotInitialized;
         }
@@ -175,7 +207,7 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return NmStatus.ErrNotInitialized;
             }
@@ -211,14 +243,14 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public uint GetAtlasClusterMarkerStatId()
     {
-        if (Volatile.Read(ref _disposed))
+        if (Volatile.Read(ref _disposed) || !EnableSimulatedAtlasClusterRegistration)
         {
             return 0;
         }
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || !EnableSimulatedAtlasClusterRegistration)
             {
                 return 0;
             }
