@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `187`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `192`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -27,6 +27,11 @@
 | [`IAtlasAscendancyChooser`](#iatlasascendancychooser) | `interface` | `LocalExile.Client.Sdk` | Handle to a native ascendancy chooser request (`ShowChooser`). At most one request (across all mods) is active; a new one replaces it. |
 | [`IAtlasAscendancyService`](#iatlasascendancyservice) | `interface` | `LocalExile.Client.Sdk` | Native Atlas ascendancy wheels: the stock passive tree view's ascendancy panel, attached to the Atlas passive tree and driven by mod-supplied state. |
 | [`NullAtlasAscendancyService`](#nullatlasascendancyservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback implementation of `IAtlasAscendancyService`; its handles are inert. |
+| [`AtlasAlsoGrantRegistration`](#atlasalsograntregistration) | `record` | `LocalExile.Client.Sdk` | Descriptor registering an Atlas cluster jewel "also-grant" stat forwarding pair: whenever `ReusedStatId` is granted on a cluster jewel, the client also adds `TargetStatId` with the same raw value. |
+| [`AtlasEmptyNodeRewriteRegistration`](#atlasemptynoderewriteregistration) | `record` | `LocalExile.Client.Sdk` | Descriptor registering an Atlas cluster jewel empty-node rewrite rule: cluster node IDs matching `SourcePrefix` are rewritten to `TargetNodeId`. |
+| [`IAtlasExtensionHandle`](#iatlasextensionhandle) | `interface` | `LocalExile.Client.Sdk` | Live handle to an Atlas cluster extension registration (also-grant pair, empty-node rewrite, or marker stat). Disposing or calling `Unregister` removes only this registration and replays remaining active registrations from other handles/mods. For marker stat registrations, disposing the final active handle leaves the last marker stat ID session-sticky in native until process restart (no native clear-marker export exists). |
+| [`IAtlasExtensionService`](#iatlasextensionservice) | `interface` | `LocalExile.Client.Sdk` | Managed service for registering Atlas Cluster Jewel extensions (also-grant stat pairs, empty-node ID rewrites, and the custom Atlas cluster jewel marker stat ID) without raw P/Invoke. |
+| [`NullAtlasExtensionService`](#nullatlasextensionservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback implementation of `IAtlasExtensionService`. |
 | [`AtlasWidgetKind`](#atlaswidgetkind) | `enum` | `LocalExile.Client.Sdk` | Kind of custom widget rendered in the central Atlas of Worlds boss-tracker area. |
 | [`AtlasBeaconOptions`](#atlasbeaconoptions) | `record` | `LocalExile.Client.Sdk` | Configuration for registering or updating a custom Central Atlas beacon widget. |
 | [`AtlasCounterOptions`](#atlascounteroptions) | `record` | `LocalExile.Client.Sdk` | Configuration for registering or updating a custom Central Atlas counter plaque widget. |
@@ -585,6 +590,136 @@ public sealed class NullAtlasAscendancyService: IAtlasAscendancyService
 | `public static void ValidateDefinition(AtlasAscendancyDefinition definition)` | Checks the arguments the way every implementation of `Register` does. |
 | `public IAtlasAscendancyChooser ShowChooser(AtlasAscendancyChooserRequest request)` | — |
 | `public static void ValidateChooserRequest(AtlasAscendancyChooserRequest request)` | Checks the arguments the way every implementation of `ShowChooser` does. |
+
+---
+
+### `AtlasAlsoGrantRegistration`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasExtensionTypes.cs`
+
+Descriptor registering an Atlas cluster jewel "also-grant" stat forwarding pair: whenever `ReusedStatId` is granted on a cluster jewel, the client also adds `TargetStatId` with the same raw value.
+
+```csharp
+public sealed record AtlasAlsoGrantRegistration(uint ReusedStatId, uint TargetStatId)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `uint ReusedStatId` | Non-zero 1-based `Stats.dat` row ID of the source stat. |
+| `uint TargetStatId` | Non-zero 1-based `Stats.dat` row ID of the target stat (must differ from `ReusedStatId`). |
+
+---
+
+### `AtlasEmptyNodeRewriteRegistration`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasExtensionTypes.cs`
+
+Descriptor registering an Atlas cluster jewel empty-node rewrite rule: cluster node IDs matching `SourcePrefix` are rewritten to `TargetNodeId`.
+
+```csharp
+public sealed record AtlasEmptyNodeRewriteRegistration(string SourcePrefix, string TargetNodeId)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string SourcePrefix` | Non-empty node ID prefix to match (1..128 UTF-16 chars, no NUL or unpaired surrogates). |
+| `string TargetNodeId` | Non-empty replacement `PassiveSkills.Id` (1..128 UTF-16 chars, no NUL or unpaired surrogates). |
+
+---
+
+### `IAtlasExtensionHandle`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasExtensionTypes.cs`
+
+Live handle to an Atlas cluster extension registration (also-grant pair, empty-node rewrite, or marker stat). Disposing or calling `Unregister` removes only this registration and replays remaining active registrations from other handles/mods. For marker stat registrations, disposing the final active handle leaves the last marker stat ID session-sticky in native until process restart (no native clear-marker export exists).
+
+```csharp
+public interface IAtlasExtensionHandle: IDisposable
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool IsRegistered { get; }` | `true` while this registration remains active with the host. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `void Unregister()` | Unregisters this entry from the host. Idempotent. |
+
+---
+
+### `IAtlasExtensionService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasExtensionTypes.cs`
+
+Managed service for registering Atlas Cluster Jewel extensions (also-grant stat pairs, empty-node ID rewrites, and the custom Atlas cluster jewel marker stat ID) without raw P/Invoke.
+
+> Registrations are tracked per handle and automatically cleaned up when a mod unloads, replaying all remaining active mods' registrations deterministically so one mod unloading never wipes another mod's cluster rules.
+
+```csharp
+public interface IAtlasExtensionService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool IsSupported { get; }` | `true` when the host bridge and active client build support Atlas cluster extension registrations (`3.29.3d` or simulated test bridge). |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IAtlasExtensionHandle RegisterAlsoGrant(AtlasAlsoGrantRegistration registration)` | Registers an also-grant stat forwarding pair and returns a handle that removes it on disposal. Returns: An active `IAtlasExtensionHandle` on success, or an inert handle (`IsRegistered` is `false`) when unsupported. |
+| `IAtlasExtensionHandle RegisterAlsoGrant(uint reusedStatId, uint targetStatId)` | Registers an also-grant stat forwarding pair and returns a handle that removes it on disposal. |
+| `IAtlasExtensionHandle RegisterEmptyNodeRewrite(AtlasEmptyNodeRewriteRegistration registration)` | Registers an empty-node prefix rewrite rule and returns a handle that removes it on disposal. Returns: An active `IAtlasExtensionHandle` on success, or an inert handle (`IsRegistered` is `false`) when unsupported or at capacity. |
+| `IAtlasExtensionHandle RegisterEmptyNodeRewrite(string sourcePrefix, string targetNodeId)` | Registers an empty-node prefix rewrite rule and returns a handle that removes it on disposal. |
+| `IAtlasExtensionHandle SetMarkerStatId(uint statId)` | Registers the active custom Atlas cluster jewel marker stat ID (1-based `Stats.dat` row ID). When multiple mods register a marker stat, the most recent active registration applies; disposing it restores the previous active mod's marker stat ID if one remains. Because the native C ABI has no clear-marker export, disposing or unloading the very last active marker handle leaves that marker stat ID session-sticky in native until process restart. Returns: An active `IAtlasExtensionHandle` on success, or an inert handle when unsupported. |
+| `uint GetMarkerStatId()` | Returns the currently active Atlas cluster jewel marker stat ID, or `0` if never set or unsupported. Once a marker stat ID has been set in native, it remains session-sticky until overwritten by another active registration or process restart, even after the last marker handle is disposed. |
+
+---
+
+### `NullAtlasExtensionService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/AtlasExtensionTypes.cs`
+
+No-op fallback implementation of `IAtlasExtensionService`.
+
+```csharp
+public sealed class NullAtlasExtensionService: IAtlasExtensionService
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int MaxNodeIdLength = 128` | Maximum allowed character length for node ID prefixes and targets. |
+| `public static readonly NullAtlasExtensionService Instance` | Singleton instance. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsSupported { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IAtlasExtensionHandle RegisterAlsoGrant(AtlasAlsoGrantRegistration registration)` | — |
+| `public IAtlasExtensionHandle RegisterEmptyNodeRewrite(AtlasEmptyNodeRewriteRegistration registration)` | — |
+| `public IAtlasExtensionHandle SetMarkerStatId(uint statId)` | — |
+| `public uint GetMarkerStatId()` | — |
+| `public static void ValidateAlsoGrant(AtlasAlsoGrantRegistration registration)` | Validates an `AtlasAlsoGrantRegistration` descriptor. |
+| `public static void ValidateEmptyNodeRewrite(AtlasEmptyNodeRewriteRegistration registration)` | Validates an `AtlasEmptyNodeRewriteRegistration` descriptor. |
+| `public static void ValidateMarkerStatId(uint statId)` | Validates a non-zero Atlas cluster jewel marker stat ID. |
 
 ---
 

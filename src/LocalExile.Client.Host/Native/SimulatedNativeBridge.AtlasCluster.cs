@@ -9,11 +9,17 @@ public sealed partial class SimulatedNativeBridge
     private readonly List<(string SourcePrefix, string TargetNodeId)> _simAtlasEmptyNodeRewrites = [];
     private readonly List<uint> _simAtlasClusterMarkerStack = [];
 
+    private volatile bool _enableSimulatedAtlasClusterRegistration = true;
+
     /// <summary>
     /// Controls whether <see cref="SupportsAtlasClusterRegistration"/> reports supported in simulated host tests.
     /// Defaults to <see langword="true"/>.
     /// </summary>
-    public bool EnableSimulatedAtlasClusterRegistration { get; set; } = true;
+    public bool EnableSimulatedAtlasClusterRegistration
+    {
+        get => _enableSimulatedAtlasClusterRegistration;
+        set => _enableSimulatedAtlasClusterRegistration = value;
+    }
 
     /// <summary>Returns a snapshot of currently registered simulated Atlas cluster also-grant pairs.</summary>
     public IReadOnlyList<(uint ReusedStatId, uint TargetStatId)> GetSimulatedAtlasAlsoGrants()

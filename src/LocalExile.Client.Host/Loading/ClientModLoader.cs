@@ -2805,7 +2805,7 @@ internal sealed class ScopedGameServices : IGameServices
 
         private IAtlasExtensionHandle Track(IAtlasExtensionHandle innerHandle, IAtlasExtensionHandle inert)
         {
-            if (!innerHandle.IsRegistered)
+            if (ReferenceEquals(innerHandle, inert))
             {
                 return innerHandle;
             }

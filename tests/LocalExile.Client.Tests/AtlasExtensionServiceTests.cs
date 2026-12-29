@@ -590,6 +590,100 @@ public sealed class AtlasExtensionServiceTests
         Assert.Empty(sim.GetSimulatedAtlasAlsoGrants());
     }
 
+    [Fact]
+    public async Task TransientUnsupportedFlipBetweenInnerRegisterAndTrackStillTracksHandleForUnload()
+    {
+        using var sim = new SimulatedNativeBridge();
+        using var bridge = new FaultInjectingAtlasBridge(sim);
+        using var host = new ClientHostRuntime(bridge);
+        host.Start();
+
+        var mod = new AtlasTestMod();
+        host.Loader.LoadInProcessMod(new ClientModManifest("mod.transient", "Transient Mod", "1.0.0"), mod);
+
+        bool flipped = false;
+        bridge.RegisterAlsoGrantHook = (reused, target) =>
+        {
+            NmStatus status = sim.RegisterAtlasClusterAlsoGrant(reused, target);
+            if (!flipped)
+            {
+                flipped = true;
+                // Flip support false right after native registration succeeds so innerHandle.IsRegistered is false
+                // when TrackedAtlasExtensionService.Track() runs.
+                sim.EnableSimulatedAtlasClusterRegistration = false;
+            }
+
+            return status;
+        };
+
+        IAtlasExtensionHandle handle = mod.Extensions.RegisterAlsoGrant(111u, 222u);
+        Assert.True(flipped);
+        Assert.False(handle.IsRegistered);
+
+        // Support recovers; the handle is active and must still be tracked for mod unload cleanup.
+        sim.EnableSimulatedAtlasClusterRegistration = true;
+        Assert.True(handle.IsRegistered);
+        Assert.Equal([(111u, 222u)], sim.GetSimulatedAtlasAlsoGrants());
+
+        await host.Loader.UnloadModAsync("mod.transient");
+
+        Assert.False(handle.IsRegistered);
+        Assert.Empty(sim.GetSimulatedAtlasAlsoGrants());
+    }
+
+    [Fact]
+    public async Task SimulatedBridgeEnableFlagToggleIsThreadSafeAcrossConcurrentCalls()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var readerStarted = new ManualResetEventSlim(false);
+        using var cts = new CancellationTokenSource();
+        int observedTrue = 0;
+        int observedFalse = 0;
+
+        Task reader = Task.Run(() =>
+        {
+            readerStarted.Set();
+            while (!cts.IsCancellationRequested)
+            {
+                if (bridge.SupportsAtlasClusterRegistration)
+                {
+                    Interlocked.Increment(ref observedTrue);
+                }
+                else
+                {
+                    Interlocked.Increment(ref observedFalse);
+                }
+
+                NmStatus regStatus = bridge.RegisterAtlasClusterAlsoGrant(10u, 20u);
+                Assert.True(regStatus is NmStatus.Ok or NmStatus.ErrNotInitialized);
+                NmStatus clearStatus = bridge.ClearAtlasClusterAlsoGrants();
+                Assert.True(clearStatus is NmStatus.Ok or NmStatus.ErrNotInitialized);
+                _ = bridge.GetAtlasClusterMarkerStatId();
+            }
+        });
+
+        Task toggler = Task.Run(() =>
+        {
+            readerStarted.Wait();
+            for (int i = 0; i < 4_000 || (Volatile.Read(ref observedTrue) == 0 && Volatile.Read(ref observedFalse) == 0); i++)
+            {
+                bridge.EnableSimulatedAtlasClusterRegistration = (i & 1) == 0;
+                if ((i & 0x3F) == 0)
+                {
+                    Thread.Yield();
+                }
+            }
+
+            cts.Cancel();
+        });
+
+        await Task.WhenAll(toggler, reader);
+
+        bridge.EnableSimulatedAtlasClusterRegistration = true;
+        Assert.True(bridge.SupportsAtlasClusterRegistration);
+        Assert.True(observedTrue > 0 || observedFalse > 0);
+    }
+
     private sealed class FaultInjectingAtlasBridge(SimulatedNativeBridge inner) : INativeBridge
     {
         public Func<uint, uint, NmStatus>? RegisterAlsoGrantHook { get; set; }
