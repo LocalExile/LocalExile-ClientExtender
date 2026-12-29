@@ -5,7 +5,7 @@
 
 Complete deterministic API reference generated directly from the C# public declarations
 and `///` XML documentation comments across all **4 public NativeMods assemblies**
-(`865` public types, `7310` public members/parameters, `25` namespaces).
+(`866` public types, `7336` public members/parameters, `25` namespaces).
 
 [← Documentation Home](../README.md) · [Capabilities & Limits](../guides/capabilities-and-limits.md) · [Getting Started](../guides/getting-started.md)
 
@@ -25,7 +25,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera](sdk-world-filter-stats-camera.md) | `LocalExile.Client.Sdk` | 68 | Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`). |
 | [Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw](sdk-net-files-raw-extend.md) | `LocalExile.Client.Sdk` | 193 | Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`). |
 | [ServerBridge API Reference](server-bridge.md) | `LocalExile.Client.ServerBridge` | 136 | Gateway-side dual-mod host (`ClientBridgeHost`, `LocalExileGatewayHost`), Tier 1 `0.3.0`/`0.4.0`/`1.2.0` sessions (`IClientPhase1Session`, `IClientPhase2Session`, `IClientPhase4Session`), server-driven UI (`IClientUiSession`), atomic item transactions (`LocalExileGatewayTransactions`), custom Pet MTX & Currency registrars, and affix manipulation (`LocalExileItemAffixService`). |
-| [AssetPipeline API Reference](asset-pipeline.md) | `LocalExile.Client.AssetPipeline` | 313 | Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`). |
+| [AssetPipeline API Reference](asset-pipeline.md) | `LocalExile.Client.AssetPipeline` | 314 | Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`). |
 | [Waypoint Integration API Reference](waypoint.md) | `LocalExile.Client.Waypoint` | 49 | Dual-side `mod.json` manifest models (`DualModManifest`, `NativeClientManifest`), package & `.ui` validation (`DualModPackageValidator`, `UiLayoutLinter`), stored-block `NMB1` bundling (`ModBundlePacker`), SemVer ranges, PE patcher bridge, and installer/extender management (`WaypointModInstaller`, `WaypointExtenderManager`). |
 
 ## Namespaces
@@ -36,7 +36,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | `LocalExile.Client.AssetPipeline.Animation` | `LocalExile.Client.AssetPipeline` | 19 |
 | `LocalExile.Client.AssetPipeline.Audio` | `LocalExile.Client.AssetPipeline` | 6 |
 | `LocalExile.Client.AssetPipeline.Codecs` | `LocalExile.Client.AssetPipeline` | 4 |
-| `LocalExile.Client.AssetPipeline.Dat64` | `LocalExile.Client.AssetPipeline` | 57 |
+| `LocalExile.Client.AssetPipeline.Dat64` | `LocalExile.Client.AssetPipeline` | 58 |
 | `LocalExile.Client.AssetPipeline.Dds` | `LocalExile.Client.AssetPipeline` | 7 |
 | `LocalExile.Client.AssetPipeline.Graphs` | `LocalExile.Client.AssetPipeline` | 4 |
 | `LocalExile.Client.AssetPipeline.Mesh` | `LocalExile.Client.AssetPipeline` | 67 |
@@ -234,6 +234,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`DatArrayOperation`](asset-pipeline.md#datarrayoperation) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | Incremental mutation operations on a `.datc64` array column so mods can add, remove, or update individual elements without overwriting the entire array. Applied in deterministic order: `RemoveItems`, then `SetIndex`, then `AppendItems`. |
 | [`DatColumnInfo`](sdk-net-files-raw-extend.md#datcolumninfo) | `record` | `LocalExile.Client.Sdk.Engine` | [sdk-net-files-raw-extend.md](sdk-net-files-raw-extend.md) | Schema description of a single column inside a `.datc64` table. |
 | [`DatColumnType`](sdk-net-files-raw-extend.md#datcolumntype) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-net-files-raw-extend.md](sdk-net-files-raw-extend.md) | Logical column value types supported by Path of Exile 3.29 `.datc64` tables. |
+| [`DatLocaleMap`](asset-pipeline.md#datlocalemap) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | Canonical locale normalization and column-safety rules for `.datpatch.json` `localizedFields`. Maps BCP-47 tags and PoE `Data/<Locale>/` folder names to one canonical PoE language name. |
 | [`DatModifyEntry`](asset-pipeline.md#datmodifyentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | An in-place column update on an existing stock row in a `.datc64` table. |
 | [`DatPatchDocument`](asset-pipeline.md#datpatchdocument) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | Declarative `.datpatch.json` document allowing a mod to compose append-only registry entries, safe in-place stock row edits, and 30-slot dead-stat allocations with Route A `StatDescriptions` overlays. |
 | [`DatPatchMerger`](asset-pipeline.md#datpatchmerger) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | Schema-driven multi-mod `.datc64` delta merger. Deterministically merges append/modify/allocateDeadStat patches from multiple mods into a single conflict-free set of `.datc64` binaries, Route A `Metadata/StatDescriptions/*.txt` overlays, and a SHA-256-digested `content-row-map.json`. |

@@ -8,6 +8,7 @@ using Xunit;
 
 namespace LocalExile.Client.Waypoint.Tests;
 
+[Collection("LeceCacheBridgeSerial")]
 public sealed class Lece160WaypointTests
 {
     [Fact]
@@ -288,6 +289,75 @@ public sealed class Lece160WaypointTests
 
             var conflictsDisjointCol = DualModPackageValidator.DetectDatPatchConflicts([pA, pDisjoint]);
             Assert.DoesNotContain(conflictsDisjointCol, c => c.Code == "CNF010");
+
+            // DualModPackageValidator validates localizedFields (DAT040/DAT041) on append and modify.
+            ValidationReport badLocReport = DualModPackageValidator.ValidateDatPatchJson("""
+            {
+              "schemaVersion": 1,
+              "modId": "bad-loc",
+              "tables": {
+                "BaseItemTypes": {
+                  "append": [
+                    {
+                      "key": "orb",
+                      "cloneFromRow": 0,
+                      "fields": { "Id": "Metadata/Items/Currency/Mods/bad-loc/Orb", "Name": "Orb" },
+                      "localizedFields": { "Klingon": { "Name": "X" } }
+                    }
+                  ],
+                  "modify": [
+                    {
+                      "rowIndex": 0,
+                      "localizedFields": { "zh-TW": { "InheritsFrom": "Bad" } }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+            Assert.False(badLocReport.IsValid);
+            Assert.Contains(badLocReport.Diagnostics, d => d.Code == "DAT040");
+            Assert.Contains(badLocReport.Diagnostics, d => d.Code == "DAT041");
+
+            // Cross-mod localizedFields modify conflict detection (CNF010), including alias canonicalization.
+            DatPatchDocument locA = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "loc-a",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [ { "rowIndex": 0, "localizedFields": { "zh-TW": { "Name": "A" } } } ]
+                }
+              }
+            }
+            """);
+            DatPatchDocument locB = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "loc-b",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [ { "rowIndex": 0, "localizedFields": { "Traditional Chinese": { "Name": "B" } } } ]
+                }
+              }
+            }
+            """);
+            DatPatchDocument locC = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "loc-c",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [ { "rowIndex": 0, "localizedFields": { "ja": { "Name": "C" } } } ]
+                }
+              }
+            }
+            """);
+            var locSame = DualModPackageValidator.DetectDatPatchConflicts([locA, locB]);
+            Assert.Contains(locSame, c =>
+                c.Code == "CNF010" && c.Message.Contains("Traditional Chinese", StringComparison.Ordinal));
+            var locDisjoint = DualModPackageValidator.DetectDatPatchConflicts([locA, locC]);
+            Assert.DoesNotContain(locDisjoint, c => c.Code == "CNF010");
 
             // Cross-mod spritePatches conflict detection (CNF011)
             var m1 = new DualModManifest

@@ -353,6 +353,29 @@ public static class DatPatchValidator
                         }
                     }
 
+                    if (modEntry.LocalizedFields is { Count: > 0 })
+                    {
+                        foreach (var (rawLocale, locFields) in modEntry.LocalizedFields)
+                        {
+                            if (locFields is null)
+                            {
+                                continue;
+                            }
+
+                            string canonicalLocale = DatLocaleMap.TryNormalizeLocale(rawLocale, out string norm)
+                                ? norm
+                                : rawLocale.Trim();
+                            foreach (string rawCol in locFields.Keys)
+                            {
+                                string resolved = schema.TryResolveColumn(rawCol, out Dat64ColumnSchema? rc) &&
+                                                  rc is not null
+                                    ? rc.Name
+                                    : rawCol.Trim();
+                                mutatedColumns.Add($"localizedFields[{canonicalLocale}].{resolved}");
+                            }
+                        }
+                    }
+
                     foreach (string colName in mutatedColumns)
                     {
                         var modKey = (canonicalName, targetKey, colName);
@@ -755,6 +778,13 @@ public static class DatPatchValidator
                     symbolOwners,
                     forbidStatsId: false,
                     diagnostics);
+
+                DatLocaleMap.ValidateAndNormalize(
+                    schema,
+                    entry.LocalizedFields,
+                    doc.ModId,
+                    entryCtx,
+                    (code, msg) => diagnostics.Add(new(DiagnosticSeverity.Error, code, msg, filePath)));
             }
 
             foreach (DatModifyEntry modEntry in tablePatch.Modify)
@@ -803,6 +833,13 @@ public static class DatPatchValidator
                     symbolOwners,
                     forbidStatsId: isStats,
                     diagnostics);
+
+                DatLocaleMap.ValidateAndNormalize(
+                    schema,
+                    modEntry.LocalizedFields,
+                    doc.ModId,
+                    entryCtx,
+                    (code, msg) => diagnostics.Add(new(DiagnosticSeverity.Error, code, msg, filePath)));
             }
         }
     }

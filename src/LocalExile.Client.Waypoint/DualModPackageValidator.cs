@@ -1506,6 +1506,26 @@ public static class DualModPackageValidator
                         }
                     }
 
+                    if (modEntry.LocalizedFields is { Count: > 0 })
+                    {
+                        foreach (var (rawLocale, locFields) in modEntry.LocalizedFields)
+                        {
+                            if (locFields is null)
+                            {
+                                continue;
+                            }
+
+                            string canonicalLocale = DatLocaleMap.TryNormalizeLocale(rawLocale, out string norm)
+                                ? norm
+                                : rawLocale.Trim();
+                            foreach (string rawCol in locFields.Keys)
+                            {
+                                string canonicalCol = CanonicalizeColumnName(schema, rawCol);
+                                mutatedColumns.Add($"localizedFields[{canonicalLocale}].{canonicalCol}");
+                            }
+                        }
+                    }
+
                     foreach (string canonicalCol in mutatedColumns)
                     {
                         var modKey = (canonicalTable, targetKey, canonicalCol);
@@ -1743,34 +1763,57 @@ public static class DualModPackageValidator
                             $"Duplicate append entry key ('{canonicalName}', '{entry.Key}') in mod '{doc.ModId}'.",
                             filePath));
                     }
+
+                    DatLocaleMap.ValidateAndNormalize(
+                        tableSchema,
+                        entry.LocalizedFields,
+                        doc.ModId,
+                        $"append '{entry.Key}'",
+                        (code, msg) => diagnostics.Add(new(DiagnosticSeverity.Error, code, msg, filePath)));
                 }
             }
 
-            if (tablePatch.Modify.Count > 0 && canonicalName.Equals("Stats", StringComparison.OrdinalIgnoreCase))
+            if (tablePatch.Modify.Count > 0)
             {
+                bool isStats = canonicalName.Equals("Stats", StringComparison.OrdinalIgnoreCase);
                 foreach (DatModifyEntry modEntry in tablePatch.Modify)
                 {
-                    if (modEntry.RowIndex == Dat64SchemaRegistry.ForbiddenDummyStatRow)
+                    if (isStats)
                     {
-                        diagnostics.Add(new(
-                            DiagnosticSeverity.Error,
-                            "DAT008",
-                            $"Modifying forbidden Stats row {Dat64SchemaRegistry.ForbiddenDummyStatRow} ('dummy_stat_display_nothing') is disallowed.",
-                            filePath));
-                    }
-
-                    foreach (string colName in modEntry.Fields.Keys)
-                    {
-                        if (colName.Equals("Id", StringComparison.OrdinalIgnoreCase) ||
-                            colName.Equals("HASH32", StringComparison.OrdinalIgnoreCase))
+                        if (modEntry.RowIndex == Dat64SchemaRegistry.ForbiddenDummyStatRow)
                         {
                             diagnostics.Add(new(
                                 DiagnosticSeverity.Error,
                                 "DAT008",
-                                $"Modifying 'Stats.{colName}' is forbidden because stock Stats IDs/HASH32 must remain intact for Stat.Checksum compatibility.",
+                                $"Modifying forbidden Stats row {Dat64SchemaRegistry.ForbiddenDummyStatRow} " +
+                                "('dummy_stat_display_nothing') is disallowed.",
                                 filePath));
                         }
+
+                        foreach (string colName in modEntry.Fields.Keys)
+                        {
+                            if (colName.Equals("Id", StringComparison.OrdinalIgnoreCase) ||
+                                colName.Equals("HASH32", StringComparison.OrdinalIgnoreCase))
+                            {
+                                diagnostics.Add(new(
+                                    DiagnosticSeverity.Error,
+                                    "DAT008",
+                                    $"Modifying 'Stats.{colName}' is forbidden because stock Stats IDs/HASH32 " +
+                                    "must remain intact for Stat.Checksum compatibility.",
+                                    filePath));
+                            }
+                        }
                     }
+
+                    string modCtx = !string.IsNullOrWhiteSpace(modEntry.Id)
+                        ? $"modify '{modEntry.Id}'"
+                        : $"modify row {modEntry.RowIndex}";
+                    DatLocaleMap.ValidateAndNormalize(
+                        tableSchema,
+                        modEntry.LocalizedFields,
+                        doc.ModId,
+                        modCtx,
+                        (code, msg) => diagnostics.Add(new(DiagnosticSeverity.Error, code, msg, filePath)));
                 }
             }
         }

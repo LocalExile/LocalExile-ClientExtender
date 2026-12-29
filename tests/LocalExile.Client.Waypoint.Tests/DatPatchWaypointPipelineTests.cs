@@ -14,6 +14,7 @@ using SdkContentRowMap = LocalExile.Client.Sdk.Extend.ContentRowMap;
 
 namespace LocalExile.Client.Waypoint.Tests;
 
+[Collection("LeceCacheBridgeSerial")]
 public sealed class DatPatchWaypointPipelineTests
 {
     [Fact]

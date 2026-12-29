@@ -1302,13 +1302,6 @@ public sealed class WaypointModInstaller
 
         string? stockDir = ResolveStockClientDirectory(localExileRoot, options.StockClientDirectory);
 
-        if (uiFonts.Count > 0 && stockDir is null)
-        {
-            throw new InvalidDataException(
-                "Cannot merge nativeClient.uiFonts into Metadata/UI/UISettings.xml: no stock client directory containing Metadata/UI/UISettings.xml was found. " +
-                "Pass InstallOptions.StockClientDirectory or rebuild with RebuildMergedCache(localExileRoot, stockClientDirectory).");
-        }
-
         if (shaderNodes.Count > 0 && stockDir is null)
         {
             throw new InvalidDataException(
@@ -1328,6 +1321,14 @@ public sealed class WaypointModInstaller
 
             if (stockDir is null)
             {
+                if (uiFonts.Count > 0 && TryReadInstalledUiSettingsOverride(localExileRoot, installedMods, out _) is null)
+                {
+                    throw new InvalidDataException(
+                        "Cannot merge nativeClient.uiFonts into Metadata/UI/UISettings.xml: " +
+                        "no stock client directory containing Metadata/UI/UISettings.xml was found. " +
+                        "Pass InstallOptions.StockClientDirectory or rebuild with RebuildMergedCache(localExileRoot, stockClientDirectory).");
+                }
+
                 return ClearMergedCache(mergedCacheDir, deployment);
             }
 
@@ -1424,8 +1425,15 @@ public sealed class WaypointModInstaller
 
         if (uiFonts.Count > 0)
         {
-            byte[]? stockUiSettings = TryReadStockAsset(effectiveStockDir, UiFontSettingsPatcher.UiSettingsVirtualPath);
-            if (stockUiSettings is null)
+            byte[]? baseUiSettings = TryReadInstalledUiSettingsOverride(
+                localExileRoot, installedMods, out string? uiSettingsOwner);
+            if (baseUiSettings is not null && !string.IsNullOrEmpty(uiSettingsOwner))
+            {
+                includedMods.Add(uiSettingsOwner);
+            }
+
+            baseUiSettings ??= TryReadStockAsset(effectiveStockDir, UiFontSettingsPatcher.UiSettingsVirtualPath);
+            if (baseUiSettings is null)
             {
                 string reason = string.IsNullOrWhiteSpace(effectiveStockDir)
                     ? "no stock client directory containing Metadata/UI/UISettings.xml was found"
@@ -1436,7 +1444,7 @@ public sealed class WaypointModInstaller
             }
 
             UiFontSettingsMergeResult fontResult = UiFontSettingsPatcher.Merge(
-                stockUiSettings,
+                baseUiSettings,
                 uiFonts);
             foreach (UiFontSettingsEntry entry in uiFonts) includedMods.Add(entry.ModId);
             overlays[UiFontSettingsPatcher.UiSettingsVirtualPath] = fontResult.EncodedBytes;
@@ -1500,7 +1508,12 @@ public sealed class WaypointModInstaller
         }
 
         // Publish all generated assets together so the manifest also covers text and sprite edits.
-        var options = new MergeOptions { AdditionalOverlays = overlays, OverlayMods = includedMods.ToArray() };
+        var options = new MergeOptions
+        {
+            AdditionalOverlays = overlays,
+            OverlayMods = includedMods.ToArray(),
+            PreferredPrimaryLocale = LeceCacheBridge.ResolvePrimaryLocale(),
+        };
         using var standalone = deployment == null ? new StagedDeployment() : null;
         string stagingDir = (deployment ?? standalone!).Stage(mergedCacheDir);
         var result = DatPatchMerger.Merge(source ?? new InMemoryDat64Source(new Dictionary<string, byte[]>()),
@@ -2028,6 +2041,68 @@ public sealed class WaypointModInstaller
             CustomProjectiles = docs.SelectMany(d => d.CustomProjectiles).ToArray(),
             StatFilterOverrides = docs.SelectMany(d => d.StatFilterOverrides).ToArray(),
         };
+    }
+
+    private static byte[]? TryReadInstalledUiSettingsOverride(
+        string localExileRoot,
+        IReadOnlyList<InstalledDualModRecord> installedMods,
+        out string? ownerModId)
+    {
+        ownerModId = null;
+        foreach (InstalledDualModRecord installed in installedMods.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            IReadOnlyList<string>? replaces = installed.Manifest.NativeClient?.Replaces;
+            if (replaces is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            bool declaresUiSettings = replaces.Any(r =>
+                !string.IsNullOrWhiteSpace(r) &&
+                DualModPackageValidator.NormalizeVirtualPath(r)
+                    .Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
+            if (!declaresUiSettings)
+            {
+                continue;
+            }
+
+            string clientModDir = !string.IsNullOrWhiteSpace(installed.ClientDir)
+                ? Path.Combine(localExileRoot, Path.Combine(installed.ClientDir.Replace('\\', '/').Split('/')))
+                : Path.Combine(GetClientModsRoot(localExileRoot), installed.Id);
+            EnsureWithinDirectory(clientModDir, GetClientModsRoot(localExileRoot));
+            string filesDir = Path.Combine(clientModDir, "files");
+            if (!Directory.Exists(filesDir))
+            {
+                continue;
+            }
+
+            if (!DualModPackageValidator.IsPhysicalPath(clientModDir) ||
+                !DualModPackageValidator.IsPhysicalPath(filesDir))
+            {
+                throw new InvalidDataException(
+                    $"Mod '{installed.Id}' UISettings.xml override directory must not be or traverse a symlink or reparse point.");
+            }
+
+            string? candidate = DualModPackageValidator.ResolvePhysicalRelativeFile(
+                filesDir, UiFontSettingsPatcher.UiSettingsVirtualPath, out bool rejectedAsSymlink);
+            if (rejectedAsSymlink)
+            {
+                throw new InvalidDataException(
+                    $"Mod '{installed.Id}' UISettings.xml override must not be or traverse a symlink or reparse point.");
+            }
+
+            if (candidate is not null)
+            {
+                EnsureWithinDirectory(candidate, filesDir);
+                ownerModId = installed.Id;
+                return LeceCacheBridge.ReadBoundedFileBytes(
+                    candidate,
+                    LeceCacheBridge.MaxUiSettingsOverrideBytes,
+                    $"Mod '{installed.Id}' UISettings.xml override");
+            }
+        }
+
+        return null;
     }
 
     private static void EnsureWithinDirectory(string candidatePath, string rootDir)

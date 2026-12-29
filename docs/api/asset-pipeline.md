@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `313`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `314`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -66,6 +66,7 @@
 | [`Dat64Hash16Policy`](#dat64hash16policy) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | — |
 | [`Dat64TablePolicy`](#dat64tablepolicy) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | 3.29.3d policies independent of the supplied DAT layout. Unknown tables retain the wire cap. |
 | [`Dat64TableClassification`](#dat64tableclassification) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | — |
+| [`DatLocaleMap`](#datlocalemap) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Canonical locale normalization and column-safety rules for `.datpatch.json` `localizedFields`. Maps BCP-47 tags and PoE `Data/<Locale>/` folder names to one canonical PoE language name. |
 | [`DatPatchDocument`](#datpatchdocument) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Declarative `.datpatch.json` document allowing a mod to compose append-only registry entries, safe in-place stock row edits, and 30-slot dead-stat allocations with Route A `StatDescriptions` overlays. |
 | [`DatTablePatch`](#dattablepatch) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Declarative append and in-place modify operations for a single `.datc64` table. |
 | [`DatAppendEntry`](#datappendentry) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A single row to append to an appendable `.datc64` table. |
@@ -1894,9 +1895,52 @@ public static class Dat64TableClassification
 
 | Method | Summary |
 |---|---|
+| `public static bool IsCosmeticColumn(string columnName)` | — |
+| `public static bool IsLocalizedDisplayColumn(string columnName)` | — |
 | `public static bool IsCosmeticOnlyTable(string tableName)` | — |
 | `public static bool IsCosmeticOnlyOverlay(string path)` | — |
 | `public static bool IsCosmeticOnlyModification(string tableName, IReadOnlyList<string> modifiedColumns)` | — |
+
+---
+
+### `DatLocaleMap`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/DatLocaleMap.cs`
+
+Canonical locale normalization and column-safety rules for `.datpatch.json` `localizedFields`. Maps BCP-47 tags and PoE `Data/<Locale>/` folder names to one canonical PoE language name.
+
+```csharp
+public static class DatLocaleMap
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const string English = "English"` | — |
+| `public const string TraditionalChinese = "Traditional Chinese"` | — |
+| `public const string SimplifiedChinese = "Simplified Chinese"` | — |
+| `public const string Japanese = "Japanese"` | — |
+| `public const string Russian = "Russian"` | — |
+| `public const string Korean = "Korean"` | — |
+| `public const string German = "German"` | — |
+| `public const string French = "French"` | — |
+| `public const string Spanish = "Spanish"` | — |
+| `public const string Portuguese = "Portuguese"` | — |
+| `public const string Thai = "Thai"` | — |
+| `public const string ChaosOrbStockId = "Metadata/Items/Currency/CurrencyRerollRare"` | Stock `BaseItemTypes.Id` used for exact-match primary-table locale detection. |
+| `public const string InvalidLocaleDiagnosticCode = "DAT040"` | Diagnostic code for invalid, duplicate, or null locale keys in `localizedFields`. |
+| `public const string InvalidFieldDiagnosticCode = "DAT041"` | Diagnostic code for invalid, disallowed, or non-string columns in `localizedFields`. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static bool TryNormalizeLocale(string? rawLocale, out string canonicalLocale)` | Normalizes a BCP-47 locale tag or PoE `Data/<Locale>/` folder name to a canonical PoE language name. Rejects unknown locales, control characters, and path separators. |
+| `public static string? GetDataFolderName(string canonicalLocale)` | Returns the PoE `Data/<Folder>/` directory name for a canonical locale, or `null` for `English` (which lives directly under `Data/`). |
+| `public static bool TryDetectLocaleFromCurrencyName(string? chaosOrbName, out string canonicalLocale)` | Attempts to identify an in-place localized primary `BaseItemTypes.datc64` from the exact stock `CurrencyRerollRare` (`Chaos Orb`) display name. `Thai` is intentionally omitted from stock probing and must be selected explicitly via `LECE_LANGUAGE` or `PreferredPrimaryLocale` (`"Thai"` / `"th"`). |
+| `public static bool IsForbiddenLocalizedColumn(Dat64TableSchema schema, Dat64ColumnSchema column, out string reason)` | Returns `true` when `column` must NOT be overridden by `localizedFields` (non-string, array, unnamed, primary ID, hash source, unique key, or not an allowlisted display-text column). |
+| `public static Dictionary<string, Dictionary<int, string>> ValidateAndNormalize(Dat64TableSchema schema, IReadOnlyDictionary<string, IReadOnlyDictionary<string, JsonElement>>? localizedFields, string modId, string entryContext, Action<string, string> onError)` | Validates and normalizes a `localizedFields` dictionary for a single `append` or `modify` entry. Reports every validation error via `onError` with a stable code (`DAT040`/`DAT041`). |
 
 ---
 
@@ -1984,6 +2028,7 @@ public sealed record DatAppendEntry
 | `public string? CloneFromId { get; init; }` | Optional stock row primary ID (e.g. `BaseItemTypes.Id`) to deep-clone before applying `Fields`. |
 | `public IReadOnlyDictionary<string, JsonElement> Fields { get; init; }` | Field overrides keyed by schema column name (e.g. `"Name"`, `"__col18"`) or byte offset (`"@137"` / `"offset:137"`). Values may use symbolic cross-table references `"$ref:TableName:EntryKey"`, stock ID lookups `"$lookup:TableName:RowId"`, named predicates such as `"$lookup:GrantedEffectsPerLevel:GrantedEffect=$ref:GrantedEffects:key&Level=1"`, or inline array operation objects (`appendItems`/`removeItems`/`setIndex`). |
 | `public IReadOnlyDictionary<string, DatArrayOperation> ArrayOps { get; init; }` | Optional explicit incremental array operations (`appendItems`, `removeItems`, `setIndex`) applied to typed array columns without replacing the entire array. |
+| `public IReadOnlyDictionary<string, IReadOnlyDictionary<string, JsonElement>>? LocalizedFields { get; init; }` | Optional per-locale display string overrides (`locale -> { columnName -> localizedString }`). Accepts PoE folder names (e.g. `"Traditional Chinese"`, `"Japanese"`) or BCP-47 tags (e.g. `"zh-TW"`, `"zh-CN"`, `"ja"`, `"ru"`). Applied to localized siblings without altering multiplayer `GameplayDigest`. |
 
 ---
 
@@ -2005,6 +2050,7 @@ public sealed record DatModifyEntry
 | `public string? Id { get; init; }` | Primary string ID (e.g. `BaseItemTypes.Id`, `Mods.Id`, or `CurrencyItems`' linked `BaseItemTypes.Id`) of the stock row to modify. |
 | `public IReadOnlyDictionary<string, JsonElement> Fields { get; init; }` | Field updates keyed by schema column name or byte offset (`"@offset"`). |
 | `public IReadOnlyDictionary<string, DatArrayOperation> ArrayOps { get; init; }` | Optional incremental array operations (`appendItems`, `removeItems`, `setIndex`) applied to existing array columns on the target stock row. |
+| `public IReadOnlyDictionary<string, IReadOnlyDictionary<string, JsonElement>>? LocalizedFields { get; init; }` | Optional per-locale display string overrides (`locale -> { columnName -> localizedString }`). Accepts PoE folder names (e.g. `"Traditional Chinese"`, `"Japanese"`) or BCP-47 tags (e.g. `"zh-TW"`, `"zh-CN"`, `"ja"`, `"ru"`). Applied to localized siblings without altering multiplayer `GameplayDigest`. |
 
 ---
 
@@ -2386,6 +2432,8 @@ public sealed record MergeOptions
 | `public bool SynchronizeLocalizedSiblings { get; init; }` | — |
 | `public IReadOnlyDictionary<string, byte[]>? AdditionalOverlays { get; init; }` | — |
 | `public IReadOnlyList<string> OverlayMods { get; init; }` | — |
+| `public string? PreferredPrimaryLocale { get; init; }` | Optional opt-in locale (BCP-47 tag or PoE folder name, e.g. `"zh-CN"` / `"Simplified Chinese"`) applied to primary `Data/<Table>.datc64` display string columns after computing canonical `GameplayDigest`. Keeps multiplayer digests invariant across languages. |
+| `public bool DetectPrimaryLocaleFromStock { get; init; }` | When `true` and `PreferredPrimaryLocale` is unset, probes stock `BaseItemTypes.datc64` (`CurrencyRerollRare`) for an exact-match in-place community translation. |
 
 ---
 

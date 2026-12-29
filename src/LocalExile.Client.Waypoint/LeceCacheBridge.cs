@@ -49,6 +49,7 @@ public static class LeceCacheBridge
         public string? PackageDirectory { get; init; }
         public IReadOnlyList<string>? EnabledModIds { get; init; }
         public bool IncludeStandaloneMods { get; init; } = true;
+        public string? PreferredPrimaryLocale { get; init; }
     }
 
     public sealed record BridgeDiagnostic(string Severity, string Code, string Message, string? Path = null);
@@ -208,7 +209,8 @@ public static class LeceCacheBridge
         bool hasContent = activeMods.Any(m => m.HasMergedContent);
         bool hasOfflineMarker = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, OfflineNodeMarkerFileName));
         bool cachePresent = Directory.Exists(mergedCacheDir) && File.Exists(Path.Combine(mergedCacheDir, ContentRowMapFileName));
-        string fingerprint = ComputeInputFingerprint(activeMods, stockDir, clientDir);
+        string? primaryLocale = ResolvePrimaryLocale(request.PreferredPrimaryLocale);
+        string fingerprint = ComputeInputFingerprint(activeMods, stockDir, clientDir, primaryLocale);
 
         var (savedFingerprint, savedDigest, savedOutputs) = ReadSavedFingerprint(mergedCacheDir);
         bool isCurrent = !hasOfflineMarker && (hasContent
@@ -346,7 +348,11 @@ public static class LeceCacheBridge
         conflicts.AddRange(DualModPackageValidator.DetectAnimationConflicts(animations));
         if (uiFonts.Count > 0)
         {
-            conflicts.AddRange(DualModPackageValidator.DetectConflicts(activeMods.Select(m => m.Manifest)).Where(c => c.Code == "CNF012"));
+            conflicts.AddRange(DualModPackageValidator.DetectConflicts(activeMods.Select(m => m.Manifest)).Where(c =>
+                c.Code == "CNF012" ||
+                (c.Code == "CNF002" &&
+                 DualModPackageValidator.NormalizeVirtualPath(c.Resource)
+                     .Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase))));
         }
         if (shaderNodes.Count > 0)
         {
@@ -395,7 +401,8 @@ public static class LeceCacheBridge
             };
         }
 
-        string inputFingerprint = ComputeInputFingerprint(activeMods, stockDir, clientDir);
+        string? primaryLocale = ResolvePrimaryLocale(request.PreferredPrimaryLocale);
+        string inputFingerprint = ComputeInputFingerprint(activeMods, stockDir, clientDir, primaryLocale);
         string? assetRoot = stockDir ?? (Directory.Exists(clientDir) ? clientDir : null);
 
         Directory.CreateDirectory(modsDir);
@@ -449,8 +456,25 @@ public static class LeceCacheBridge
 
             if (uiFonts.Count > 0)
             {
-                byte[]? stockUiSettings = dirSource?.ReadStockAsset(UiFontSettingsPatcher.UiSettingsVirtualPath);
-                if (stockUiSettings is null)
+                byte[]? baseUiSettings = null;
+                if (TryFindDeclaredUiSettingsOverride(
+                        activeMods, out string? uiSettingsOwner, out string? overridePath))
+                {
+                    baseUiSettings = ReadBoundedFileBytes(
+                        overridePath!,
+                        MaxUiSettingsOverrideBytes,
+                        $"Mod '{uiSettingsOwner}' UISettings.xml override");
+                    if (!string.IsNullOrEmpty(uiSettingsOwner))
+                    {
+                        includedOverlayMods.Add(uiSettingsOwner);
+                    }
+                }
+                else
+                {
+                    baseUiSettings = dirSource?.ReadStockAsset(UiFontSettingsPatcher.UiSettingsVirtualPath);
+                }
+
+                if (baseUiSettings is null)
                 {
                     return new BridgeResponse
                     {
@@ -464,7 +488,7 @@ public static class LeceCacheBridge
                     };
                 }
 
-                UiFontSettingsMergeResult fontResult = UiFontSettingsPatcher.Merge(stockUiSettings, uiFonts);
+                UiFontSettingsMergeResult fontResult = UiFontSettingsPatcher.Merge(baseUiSettings, uiFonts);
                 foreach (UiFontSettingsEntry entry in uiFonts) includedOverlayMods.Add(entry.ModId);
                 extraOverlays[UiFontSettingsPatcher.UiSettingsVirtualPath] = fontResult.EncodedBytes;
             }
@@ -535,6 +559,7 @@ public static class LeceCacheBridge
             {
                 AdditionalOverlays = extraOverlays,
                 OverlayMods = includedOverlayMods.ToArray(),
+                PreferredPrimaryLocale = primaryLocale,
             };
 
             IDat64Source mergeSource = (IDat64Source?)dirSource ?? new InMemoryDat64Source(new Dictionary<string, byte[]>());
@@ -1214,15 +1239,162 @@ public static class LeceCacheBridge
         }
     }
 
-    private static string ComputeInputFingerprint(IReadOnlyList<DiscoveredClientMod> mods, string? stockDir, string? clientDir)
+    internal const long MaxUiSettingsOverrideBytes = 4 * 1024 * 1024;
+
+    internal static string? ResolvePrimaryLocale(string? explicitLocale = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitLocale))
+        {
+            if (!DatLocaleMap.TryNormalizeLocale(explicitLocale, out string explicitCanonical))
+            {
+                throw new InvalidDataException(
+                    $"Invalid or unsupported PreferredPrimaryLocale '{explicitLocale}'.");
+            }
+
+            return explicitCanonical.Equals(DatLocaleMap.English, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : explicitCanonical;
+        }
+
+        string? envRaw = Environment.GetEnvironmentVariable("LECE_LANGUAGE");
+        if (string.IsNullOrWhiteSpace(envRaw) || !DatLocaleMap.TryNormalizeLocale(envRaw, out string canonical))
+        {
+            return null;
+        }
+
+        return canonical.Equals(DatLocaleMap.English, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : canonical;
+    }
+
+    private static bool TryFindDeclaredUiSettingsOverride(
+        IReadOnlyList<DiscoveredClientMod> mods,
+        out string? ownerModId,
+        out string? fullPath)
+    {
+        ownerModId = null;
+        fullPath = null;
+        foreach (DiscoveredClientMod mod in mods.OrderBy(m => m.ModId, StringComparer.OrdinalIgnoreCase))
+        {
+            NativeClientManifest? nc = mod.Manifest.NativeClient;
+            if (nc?.Replaces is not { Count: > 0 } replaces)
+            {
+                continue;
+            }
+
+            bool declaresUiSettings = replaces.Any(r =>
+                !string.IsNullOrWhiteSpace(r) &&
+                DualModPackageValidator.NormalizeVirtualPath(r)
+                    .Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
+            if (!declaresUiSettings)
+            {
+                continue;
+            }
+
+            string payloadSubdir = DualModManifest.ResolveNormalizedPayloadDir(nc);
+            string[] roots =
+            [
+                Path.Combine(mod.DirectoryPath, "files"),
+                Path.Combine(mod.DirectoryPath, payloadSubdir.Replace('/', Path.DirectorySeparatorChar)),
+            ];
+            foreach (string root in roots)
+            {
+                if (!Directory.Exists(root))
+                {
+                    continue;
+                }
+
+                if (!IsPhysicalUnderRoot(mod.DirectoryPath, root))
+                {
+                    throw new InvalidDataException(
+                        $"Mod '{mod.ModId}' UISettings.xml override directory must not be or traverse a symlink or reparse point.");
+                }
+
+                string? candidate = DualModPackageValidator.ResolvePhysicalRelativeFile(
+                    root, UiFontSettingsPatcher.UiSettingsVirtualPath, out bool rejectedAsSymlink);
+                if (rejectedAsSymlink)
+                {
+                    throw new InvalidDataException(
+                        $"Mod '{mod.ModId}' UISettings.xml override must not be or traverse a symlink or reparse point.");
+                }
+
+                if (candidate is not null)
+                {
+                    if (!IsPhysicalUnderRoot(mod.DirectoryPath, candidate))
+                    {
+                        throw new InvalidDataException(
+                            $"Mod '{mod.ModId}' UISettings.xml override escapes the mod directory or traverses a reparse point.");
+                    }
+
+                    ownerModId = mod.ModId;
+                    fullPath = candidate;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal static byte[] ReadBoundedFileBytes(string path, long maxBytes, string description)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (fs.CanSeek && fs.Length > maxBytes)
+        {
+            throw new InvalidDataException($"{description} exceeds maximum size ({maxBytes} bytes).");
+        }
+
+        using var ms = new MemoryStream(fs.CanSeek ? (int)Math.Min(fs.Length, maxBytes) : 0);
+        byte[] buffer = new byte[81920];
+        long totalRead = 0;
+        while (true)
+        {
+            long remaining = maxBytes - totalRead;
+            int toRead = (int)Math.Min(buffer.Length, remaining + 1);
+            int read = fs.Read(buffer, 0, toRead);
+            if (read == 0)
+            {
+                break;
+            }
+
+            totalRead += read;
+            if (totalRead > maxBytes)
+            {
+                throw new InvalidDataException($"{description} exceeds maximum size ({maxBytes} bytes).");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return ms.ToArray();
+    }
+
+    private static string ComputeInputFingerprint(
+        IReadOnlyList<DiscoveredClientMod> mods,
+        string? stockDir,
+        string? clientDir,
+        string? primaryLocale = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Feed(string s) => hash.AppendData(Encoding.UTF8.GetBytes(s + "\n"));
         Feed($"schema:{Dat64SchemaRegistry.LoadDefault329().ComputeFingerprint()}");
         Feed($"merger:{typeof(DatPatchMerger).Assembly.ManifestModule.ModuleVersionId}");
+        if (!string.IsNullOrEmpty(primaryLocale))
+        {
+            Feed($"primary-locale:{primaryLocale}");
+        }
         string kind = DetectStockSourceKind(stockDir);
         Feed($"stock:{kind}");
         FeedStockIdentity(Feed, stockDir, clientDir, kind, mods);
+        if (mods.Any(m => m.UiFonts.Count > 0) &&
+            TryFindDeclaredUiSettingsOverride(mods, out string? uiSettingsOwner, out string? overridePath))
+        {
+            FeedFileIdentity(
+                Feed,
+                $"mod-uisettings:{uiSettingsOwner}",
+                overridePath!,
+                fullHashMaxBytes: 4 * 1024 * 1024);
+        }
         foreach (DiscoveredClientMod mod in mods)
         {
             Feed($"mod:{mod.ModId}");

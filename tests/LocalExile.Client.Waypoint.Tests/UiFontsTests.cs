@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Text;
 using System.Xml.Linq;
+using LocalExile.Client.AssetPipeline.Dat64;
 using LocalExile.Client.AssetPipeline.Text;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Native;
@@ -8,6 +10,10 @@ using Xunit;
 
 namespace LocalExile.Client.Waypoint.Tests;
 
+[CollectionDefinition("LeceCacheBridgeSerial", DisableParallelization = true)]
+public sealed class LeceCacheBridgeSerialCollection;
+
+[Collection("LeceCacheBridgeSerial")]
 public sealed class UiFontsTests
 {
     private const string SampleUiSettings = """
@@ -764,6 +770,634 @@ public sealed class UiFontsTests
         finally
         {
             DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void LeceCacheBridge_UiFontsBaseMergesOntoDeclaredLocalePackUiSettingsAndInvalidatesOnChange()
+    {
+        string tempRoot = CreateTempDir("locale-uisettings-merge");
+        string clientDir = Path.Combine(tempRoot, "Client");
+        string modsDir = Path.Combine(clientDir, "Mods");
+        try
+        {
+            WriteStockUiSettings(clientDir);
+
+            // Locale pack declaring Metadata/UI/UISettings.xml via nativeClient.replaces.
+            string localeModDir = Path.Combine(modsDir, "locale-zh");
+            Directory.CreateDirectory(Path.Combine(localeModDir, "files", "Metadata", "UI"));
+            File.WriteAllText(Path.Combine(localeModDir, "mod.json"), """
+                {
+                  "id": "locale-zh",
+                  "name": "Locale ZH",
+                  "version": "1.0.0",
+                  "compatibleClientVersions": ["0.5.2-beta"],
+                  "kind": "feature",
+                  "nativeClient": {
+                    "required": true,
+                    "sdkVersionRange": ">=1.0.0 <2.0.0",
+                    "supportedBuilds": ["3.29.3d"],
+                    "payloadDir": "client",
+                    "replaces": ["Metadata/UI/UISettings.xml"]
+                  }
+                }
+                """, new UTF8Encoding(false));
+
+            string localeUiSettingsPath = Path.Combine(localeModDir, "files", "Metadata", "UI", "UISettings.xml");
+            const string LocaleUiSettingsV1 = """
+                <?xml version="1.0"?>
+                <Props id="PathOfExile">
+                  <InstalledFont id="LocaleCjk" typeface="NotoSansSC" value="Art/2DArt/Fonts/NotoSansSC.ttf"/>
+                  <Font id="Normal" typeface="NotoSansSC" size="34"/>
+                </Props>
+                """;
+            File.WriteAllBytes(localeUiSettingsPath, ModBundlePacker.EncodeClientText(LocaleUiSettingsV1));
+
+            // Second mod declaring nativeClient.uiFonts.
+            string fontModDir = Path.Combine(modsDir, "font-mod");
+            WriteModPackage(fontModDir, "font-mod", """
+                "uiFonts": [
+                  {
+                    "id": "CustomUiFont",
+                    "typeface": "Custom Face",
+                    "file": "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf"
+                  }
+                ]
+                """);
+            WritePayloadFont(fontModDir, "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf");
+
+            LeceCacheBridge.BridgeResponse rebuilt = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(rebuilt.Ok, rebuilt.Error);
+            Assert.True(rebuilt.Rebuilt);
+
+            string mergedPath = Path.Combine(modsDir, ".merged-cache", "Metadata", "UI", "UISettings.xml");
+            string mergedText = DecodeMergedUiSettings(mergedPath);
+            // Preserves locale pack's base entries AND appends font-mod's uiFonts entries.
+            Assert.Contains("id=\"LocaleCjk\"", mergedText, StringComparison.Ordinal);
+            Assert.Contains("typeface=\"NotoSansSC\"", mergedText, StringComparison.Ordinal);
+            Assert.Contains("id=\"CustomUiFont\"", mergedText, StringComparison.Ordinal);
+            Assert.DoesNotContain("id=\"FontinRegular\"", mergedText, StringComparison.Ordinal);
+
+            LeceCacheBridge.BridgeResponse current = LeceCacheBridge.CheckCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "check-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(current.Ok);
+            Assert.True(current.IsCurrent);
+
+            // Editing the locale pack's UISettings.xml invalidates .merge-fingerprint.json.
+            string localeUiSettingsV2 = LocaleUiSettingsV1.Replace(
+                "size=\"34\"", "size=\"36\"", StringComparison.Ordinal);
+            File.WriteAllBytes(localeUiSettingsPath, ModBundlePacker.EncodeClientText(localeUiSettingsV2));
+
+            LeceCacheBridge.BridgeResponse stale = LeceCacheBridge.CheckCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "check-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(stale.Ok);
+            Assert.False(stale.IsCurrent);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void UiFontSettingsPatcher_TrailingCommentContainingClosingRootTag_InsertsIntoLiveRoot()
+    {
+        const string StockWithTrailingComment = """
+<?xml version="1.0"?>
+<Props id="PathOfExile">
+	<InstalledFont id="LocaleCjk" typeface="NotoSansSC" value="Art/2DArt/Fonts/NotoSansSC.ttf"/>
+</Props>
+<!-- </Props> -->
+""";
+        var entry = new UiFontSettingsEntry(
+            "font-mod",
+            "CustomUiFont",
+            "Custom UI Font",
+            "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf",
+            Size: 28);
+
+        UiFontSettingsMergeResult result = UiFontSettingsPatcher.Merge(
+            ModBundlePacker.EncodeClientText(StockWithTrailingComment),
+            [entry]);
+
+        string xml = Encoding.Unicode.GetString(result.EncodedBytes, 2, result.EncodedBytes.Length - 2);
+        XDocument doc = XDocument.Parse(xml);
+        Assert.NotNull(doc.Root);
+        Assert.Contains(doc.Root.Elements("InstalledFont"), e => (string?)e.Attribute("id") == "CustomUiFont");
+        Assert.Contains(doc.Root.Elements("Font"), e => (string?)e.Attribute("id") == "CustomUiFont");
+    }
+
+    [Fact]
+    public void LeceCacheBridge_PreferredPrimaryLocaleAndEnvVar_ForwardInvalidateAndRejectInvalid()
+    {
+        string tempRoot = CreateTempDir("primary-locale-bridge");
+        string? priorLang = Environment.GetEnvironmentVariable("LECE_LANGUAGE");
+        try
+        {
+            Environment.SetEnvironmentVariable("LECE_LANGUAGE", null);
+            string clientDir = Path.Combine(tempRoot, "client");
+            string modsDir = Path.Combine(tempRoot, "mods");
+            Dat64TableSchema schema = Dat64SchemaRegistry.LoadDefault329().GetRequiredTable("BaseItemTypes");
+            int idOff = schema.PrimaryIdColumn!.Offset;
+            int nameOff = schema.TryResolveColumn("Name", out Dat64ColumnSchema? nc) && nc is not null ? nc.Offset : -1;
+            int hashOff = schema.Hash32Column!.Offset;
+            Assert.True(nameOff >= 0);
+
+            using var variable = new MemoryStream();
+            variable.Write([0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB]);
+            byte[] fixedData = new byte[schema.RowStride];
+            ulong idPtr = (ulong)variable.Position;
+            variable.Write(Encoding.Unicode.GetBytes(DatLocaleMap.ChaosOrbStockId));
+            variable.Write([0, 0, 0, 0]);
+            ulong namePtr = (ulong)variable.Position;
+            variable.Write(Encoding.Unicode.GetBytes("Chaos Orb"));
+            variable.Write([0, 0, 0, 0]);
+            BinaryPrimitives.WriteUInt64LittleEndian(fixedData.AsSpan(idOff), idPtr);
+            BinaryPrimitives.WriteUInt64LittleEndian(fixedData.AsSpan(nameOff), namePtr);
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                fixedData.AsSpan(hashOff), PoeHashing.Hash32Seed0(DatLocaleMap.ChaosOrbStockId));
+            byte[] stockBit = new Dat64Table(1, schema.RowStride, fixedData, variable.ToArray()).Serialize();
+
+            string stockDataDir = Path.Combine(clientDir, "Data");
+            Directory.CreateDirectory(stockDataDir);
+            File.WriteAllBytes(Path.Combine(stockDataDir, "BaseItemTypes.datc64"), stockBit);
+
+            string modDir = Path.Combine(modsDir, "loc-mod");
+            Directory.CreateDirectory(Path.Combine(modDir, "files"));
+            File.WriteAllText(Path.Combine(modDir, "mod.json"), """
+            {
+              "id": "loc-mod",
+              "name": "loc-mod",
+              "version": "1.0.0",
+              "compatibleClientVersions": ["0.5.2-beta"],
+              "kind": "feature",
+              "assembly": "loc-mod.dll",
+              "nativeClient": {
+                "required": true,
+                "sdkVersionRange": ">=1.0.0 <2.0.0",
+                "supportedBuilds": ["3.29.3d"],
+                "payloadDir": "files",
+                "datPatches": ["patch.datpatch.json"]
+              }
+            }
+            """, new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(modDir, "files", "patch.datpatch.json"), """
+            {
+              "schemaVersion": 1,
+              "modId": "loc-mod",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [
+                    {
+                      "rowIndex": 0,
+                      "localizedFields": {
+                        "zh-CN": { "Name": "混沌石改" },
+                        "ja": { "Name": "カオス改" }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """, new UTF8Encoding(false));
+
+            // 1. Explicit invalid PreferredPrimaryLocale must fail cleanly (not fall back to English).
+            LeceCacheBridge.BridgeResponse invalidRebuild = LeceCacheBridge.RebuildCache(
+                new LeceCacheBridge.BridgeRequest
+                {
+                    Action = "rebuild-cache",
+                    ClientDirectory = clientDir,
+                    ModsDirectory = modsDir,
+                    PreferredPrimaryLocale = "Klingon",
+                });
+            Assert.False(invalidRebuild.Ok);
+            Assert.Contains("PreferredPrimaryLocale", invalidRebuild.Error ?? string.Empty, StringComparison.Ordinal);
+
+            LeceCacheBridge.BridgeResponse invalidCheck = LeceCacheBridge.CheckCache(
+                new LeceCacheBridge.BridgeRequest
+                {
+                    Action = "check-cache",
+                    ClientDirectory = clientDir,
+                    ModsDirectory = modsDir,
+                    PreferredPrimaryLocale = "Klingon",
+                });
+            Assert.False(invalidCheck.Ok);
+            Assert.Contains("PreferredPrimaryLocale", invalidCheck.Error ?? string.Empty, StringComparison.Ordinal);
+
+            // 2. LECE_LANGUAGE forwards Simplified Chinese into primary BaseItemTypes.datc64.
+            Environment.SetEnvironmentVariable("LECE_LANGUAGE", "zh-CN");
+            LeceCacheBridge.BridgeResponse zhRebuild = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(zhRebuild.Ok, zhRebuild.Error);
+            string mergedBitPath = Path.Combine(modsDir, ".merged-cache", "Data", "BaseItemTypes.datc64");
+            Assert.Equal("混沌石改", Dat64Table.Parse(File.ReadAllBytes(mergedBitPath)).ReadString(0, nameOff));
+
+            // 3. Changing locale invalidates .merge-fingerprint.json (primary-locale:<canonical>).
+            LeceCacheBridge.BridgeResponse zhCurrent = LeceCacheBridge.CheckCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "check-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.True(zhCurrent.Ok && zhCurrent.IsCurrent);
+
+            LeceCacheBridge.BridgeResponse jaStale = LeceCacheBridge.CheckCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "check-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+                PreferredPrimaryLocale = "ja",
+            });
+            Assert.True(jaStale.Ok);
+            Assert.False(jaStale.IsCurrent);
+
+            // 4. Explicit PreferredPrimaryLocale="ja" overrides LECE_LANGUAGE and emits Japanese primary table.
+            LeceCacheBridge.BridgeResponse jaRebuild = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+                PreferredPrimaryLocale = "ja",
+            });
+            Assert.True(jaRebuild.Ok, jaRebuild.Error);
+            Assert.Equal("カオス改", Dat64Table.Parse(File.ReadAllBytes(mergedBitPath)).ReadString(0, nameOff));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LECE_LANGUAGE", priorLang);
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void WaypointInstaller_UiSettingsOverride_RejectsClientDirTraversal()
+    {
+        string tempRoot = CreateTempDir("uisettings-traversal");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string stockClient = Path.Combine(tempRoot, "stock-client");
+        string fontPkgDir = Path.Combine(tempRoot, "font-pkg");
+        string localePkgDir = Path.Combine(tempRoot, "locale-pkg");
+        try
+        {
+            WriteStockUiSettings(stockClient);
+            WriteModPackage(fontPkgDir, "mod-font", """
+                "uiFonts": [
+                  { "id": "FontA", "typeface": "Font A", "file": "Art/2DArt/Fonts/Mods/mod-font/A.ttf", "size": 32 }
+                ]
+                """);
+            WritePayloadFont(fontPkgDir, "Art/2DArt/Fonts/Mods/mod-font/A.ttf");
+
+            WriteModPackage(localePkgDir, "mod-locale", """
+                "replaces": ["Metadata/UI/UISettings.xml"]
+                """);
+            string localeUiDir = Path.Combine(localePkgDir, "client", "Metadata", "UI");
+            Directory.CreateDirectory(localeUiDir);
+            File.WriteAllBytes(
+                Path.Combine(localeUiDir, "UISettings.xml"),
+                ModBundlePacker.EncodeClientText("<Props id=\"PathOfExile\"/>"));
+
+            var installer = new WaypointModInstaller();
+            var options = new InstallOptions
+            {
+                CurrentSdkVersion = new SemVer(1, 7, 2),
+                StockClientDirectory = stockClient,
+            };
+            Assert.True(installer.Install(fontPkgDir, localExileRoot, options).Succeeded);
+            Assert.True(installer.Install(localePkgDir, localExileRoot, options).Succeeded);
+
+            // Plant an outside UISettings.xml and tamper the ledger's clientDir to escape Client/Mods/.
+            string outsideUiDir = Path.Combine(localExileRoot, "outside-mod", "files", "Metadata", "UI");
+            Directory.CreateDirectory(outsideUiDir);
+            File.WriteAllBytes(
+                Path.Combine(outsideUiDir, "UISettings.xml"),
+                ModBundlePacker.EncodeClientText("<Props id=\"PathOfExile\"/>"));
+
+            string ledgerPath = WaypointModInstaller.GetLedgerPath(localExileRoot);
+            string ledgerJson = File.ReadAllText(ledgerPath)
+                .Replace("Client/Mods/mod-locale", "Client/Mods/../../outside-mod", StringComparison.Ordinal);
+            Assert.Contains("Client/Mods/../../outside-mod", ledgerJson, StringComparison.Ordinal);
+            File.WriteAllText(ledgerPath, ledgerJson, new UTF8Encoding(false));
+
+            InvalidDataException ex = Assert.Throws<InvalidDataException>(() =>
+                installer.RebuildMergedCache(localExileRoot, stockClient));
+            Assert.Contains("escapes", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void UiSettingsOverride_RejectsOversizedAndReparsePointInBridgeAndInstaller()
+    {
+        string tempRoot = CreateTempDir("uisettings-bounds-symlink");
+        string clientDir = Path.Combine(tempRoot, "Client");
+        string modsDir = Path.Combine(clientDir, "Mods");
+        string outsideTarget = Path.Combine(tempRoot, "outside-ui");
+        try
+        {
+            WriteStockUiSettings(clientDir);
+            Directory.CreateDirectory(outsideTarget);
+            File.WriteAllBytes(
+                Path.Combine(outsideTarget, "UISettings.xml"),
+                ModBundlePacker.EncodeClientText("<Props id=\"PathOfExile\"/>"));
+
+            string fontModDir = Path.Combine(modsDir, "font-mod");
+            WriteModPackage(fontModDir, "font-mod", """
+                "uiFonts": [
+                  { "id": "CustomUiFont", "typeface": "Custom Face", "file": "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf" }
+                ]
+                """);
+            WritePayloadFont(fontModDir, "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf");
+
+            string localeModDir = Path.Combine(modsDir, "locale-mod");
+            Directory.CreateDirectory(Path.Combine(localeModDir, "files", "Metadata", "UI"));
+            File.WriteAllText(Path.Combine(localeModDir, "mod.json"), """
+                {
+                  "id": "locale-mod",
+                  "name": "Locale Mod",
+                  "version": "1.0.0",
+                  "compatibleClientVersions": ["0.5.2-beta"],
+                  "kind": "feature",
+                  "nativeClient": {
+                    "required": true,
+                    "sdkVersionRange": ">=1.0.0 <2.0.0",
+                    "supportedBuilds": ["3.29.3d"],
+                    "payloadDir": "client",
+                    "replaces": ["Metadata/UI/UISettings.xml"]
+                  }
+                }
+                """, new UTF8Encoding(false));
+
+            // 1. Oversized UISettings.xml (> 4 MiB) is rejected via bounded stream read.
+            string localeUiPath = Path.Combine(localeModDir, "files", "Metadata", "UI", "UISettings.xml");
+            File.WriteAllBytes(localeUiPath, new byte[(4 * 1024 * 1024) + 1]);
+
+            LeceCacheBridge.BridgeResponse oversized = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.False(oversized.Ok);
+            Assert.Contains("exceeds maximum size", oversized.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+            // 2. Reparse point (Windows directory junction / symlink) for Metadata/UI must fail, not fall back to stock.
+            Directory.Delete(Path.Combine(localeModDir, "files", "Metadata", "UI"), recursive: true);
+            string linkUiDir = Path.Combine(localeModDir, "files", "Metadata", "UI");
+            bool createdLink = TryCreateDirectoryLink(linkUiDir, outsideTarget);
+            if (createdLink)
+            {
+                LeceCacheBridge.BridgeResponse symlinkBridge = LeceCacheBridge.RebuildCache(
+                    new LeceCacheBridge.BridgeRequest
+                    {
+                        Action = "rebuild-cache",
+                        ClientDirectory = clientDir,
+                        ModsDirectory = modsDir,
+                    });
+                Assert.False(symlinkBridge.Ok);
+                Assert.Contains("reparse", symlinkBridge.Error ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        finally
+        {
+            string linkUiDir = Path.Combine(modsDir, "locale-mod", "files", "Metadata", "UI");
+            if (Directory.Exists(linkUiDir))
+            {
+                try { Directory.Delete(linkUiDir, recursive: false); } catch { }
+            }
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void LeceCacheBridge_ConflictingUiSettingsReplacesWithUiFonts_EmitsCnf002()
+    {
+        string tempRoot = CreateTempDir("bridge-uisettings-cnf002");
+        string clientDir = Path.Combine(tempRoot, "Client");
+        string modsDir = Path.Combine(clientDir, "Mods");
+        try
+        {
+            WriteStockUiSettings(clientDir);
+
+            foreach ((string modId, string typeface) in new[] { ("locale-a", "NotoSansA"), ("locale-b", "NotoSansB") })
+            {
+                string localeDir = Path.Combine(modsDir, modId);
+                Directory.CreateDirectory(Path.Combine(localeDir, "files", "Metadata", "UI"));
+                File.WriteAllText(Path.Combine(localeDir, "mod.json"), $$"""
+                    {
+                      "id": "{{modId}}",
+                      "name": "{{modId}}",
+                      "version": "1.0.0",
+                      "compatibleClientVersions": ["0.5.2-beta"],
+                      "kind": "feature",
+                      "nativeClient": {
+                        "required": true,
+                        "sdkVersionRange": ">=1.0.0 <2.0.0",
+                        "supportedBuilds": ["3.29.3d"],
+                        "payloadDir": "client",
+                        "replaces": ["Metadata/UI/UISettings.xml"]
+                      }
+                    }
+                    """, new UTF8Encoding(false));
+                File.WriteAllBytes(
+                    Path.Combine(localeDir, "files", "Metadata", "UI", "UISettings.xml"),
+                    ModBundlePacker.EncodeClientText($$"""
+                        <?xml version="1.0"?>
+                        <Props id="PathOfExile">
+                          <InstalledFont id="{{typeface}}" typeface="{{typeface}}" value="Art/2DArt/Fonts/{{typeface}}.ttf"/>
+                        </Props>
+                        """));
+            }
+
+            string fontModDir = Path.Combine(modsDir, "font-mod");
+            WriteModPackage(fontModDir, "font-mod", """
+                "uiFonts": [
+                  { "id": "CustomUiFont", "typeface": "Custom Face", "file": "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf" }
+                ]
+                """);
+            WritePayloadFont(fontModDir, "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf");
+
+            LeceCacheBridge.BridgeResponse rebuilt = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.False(rebuilt.Ok);
+            Assert.Contains(rebuilt.Conflicts, c =>
+                c.Code == "CNF002" &&
+                c.Resource.Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
+
+            LeceCacheBridge.BridgeResponse? startup = LeceCacheBridge.EnsureMergedCacheUpToDate(clientDir, modsDir);
+            Assert.NotNull(startup);
+            Assert.False(startup!.Ok);
+            Assert.Contains(startup.Conflicts, c =>
+                c.Code == "CNF002" &&
+                c.Resource.Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void WaypointInstaller_UiFontsWithInstalledLocaleUiSettingsOverride_SucceedsWithoutStockDirectory()
+    {
+        string tempRoot = CreateTempDir("installer-locale-no-stock");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string localePkgDir = Path.Combine(tempRoot, "locale-zh");
+        string fontPkgDir = Path.Combine(tempRoot, "font-mod");
+        try
+        {
+            WriteModPackage(localePkgDir, "locale-zh", """
+                "replaces": ["Metadata/UI/UISettings.xml"]
+                """);
+            string localeUiDir = Path.Combine(localePkgDir, "client", "Metadata", "UI");
+            Directory.CreateDirectory(localeUiDir);
+            File.WriteAllBytes(
+                Path.Combine(localeUiDir, "UISettings.xml"),
+                ModBundlePacker.EncodeClientText("""
+                    <?xml version="1.0"?>
+                    <Props id="PathOfExile">
+                      <InstalledFont id="LocaleCjk" typeface="NotoSansSC" value="Art/2DArt/Fonts/NotoSansSC.ttf"/>
+                      <Font id="Normal" typeface="NotoSansSC" size="34"/>
+                    </Props>
+                    """));
+
+            WriteModPackage(fontPkgDir, "font-mod", """
+                "uiFonts": [
+                  { "id": "CustomUiFont", "typeface": "Custom Face", "file": "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf" }
+                ]
+                """);
+            WritePayloadFont(fontPkgDir, "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf");
+
+            var installer = new WaypointModInstaller();
+            var optionsWithoutStock = new InstallOptions
+            {
+                CurrentSdkVersion = new SemVer(1, 7, 2),
+                StockClientDirectory = null,
+            };
+
+            // Installing uiFonts alone without stock or a locale override must still fail loudly.
+            InstallAuditReport fontOnly = installer.Install(fontPkgDir, localExileRoot, optionsWithoutStock);
+            Assert.False(fontOnly.Succeeded);
+            Assert.Contains("UISettings.xml", fontOnly.FailureReason ?? string.Empty, StringComparison.Ordinal);
+
+            // Installing the locale pack first allows uiFonts to compose onto its UISettings.xml without stockDir.
+            InstallAuditReport localeReport = installer.Install(localePkgDir, localExileRoot, optionsWithoutStock);
+            Assert.True(localeReport.Succeeded, localeReport.FailureReason);
+
+            InstallAuditReport fontReport = installer.Install(fontPkgDir, localExileRoot, optionsWithoutStock);
+            Assert.True(fontReport.Succeeded, fontReport.FailureReason);
+
+            string mergedPath = Path.Combine(
+                localExileRoot, "Client", "Mods", ".merged-cache", "Metadata", "UI", "UISettings.xml");
+            Assert.True(File.Exists(mergedPath));
+            string mergedText = DecodeMergedUiSettings(mergedPath);
+            Assert.Contains("id=\"LocaleCjk\"", mergedText, StringComparison.Ordinal);
+            Assert.Contains("typeface=\"NotoSansSC\"", mergedText, StringComparison.Ordinal);
+            Assert.Contains("id=\"CustomUiFont\"", mergedText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void WaypointInstaller_UiFontsWithDatPatchesAndNoStockOrOverride_FailsLoudly()
+    {
+        string tempRoot = CreateTempDir("installer-uifonts-datpatches-no-stock");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string modPkgDir = Path.Combine(tempRoot, "font-and-dat-mod");
+        try
+        {
+            WriteModPackage(modPkgDir, "font-and-dat-mod", """
+                "datPatches": ["patch.datpatch.json"],
+                "uiFonts": [
+                  { "id": "CustomUiFont", "typeface": "Custom Face", "file": "Art/2DArt/Fonts/Mods/font-and-dat-mod/Custom.ttf" }
+                ]
+                """);
+            File.WriteAllText(Path.Combine(modPkgDir, "client", "patch.datpatch.json"), """
+            {
+              "schemaVersion": 1,
+              "modId": "font-and-dat-mod",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [
+                    {
+                      "rowIndex": 0,
+                      "fields": { "Name": "Patched Orb" }
+                    }
+                  ]
+                }
+              }
+            }
+            """, new UTF8Encoding(false));
+            WritePayloadFont(modPkgDir, "Art/2DArt/Fonts/Mods/font-and-dat-mod/Custom.ttf");
+
+            var installer = new WaypointModInstaller();
+            var optionsWithoutStock = new InstallOptions
+            {
+                CurrentSdkVersion = new SemVer(1, 7, 2),
+                StockClientDirectory = null,
+            };
+
+            InstallAuditReport report = installer.Install(modPkgDir, localExileRoot, optionsWithoutStock);
+            Assert.False(report.Succeeded);
+            Assert.Contains("Metadata/UI/UISettings.xml", report.FailureReason ?? string.Empty, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                });
+                proc?.WaitForExit(5000);
+                return proc?.ExitCode == 0;
+            }
+
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 

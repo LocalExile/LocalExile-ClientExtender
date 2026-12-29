@@ -6,6 +6,7 @@ using Xunit;
 
 namespace LocalExile.Client.Waypoint.Tests;
 
+[Collection("LeceCacheBridgeSerial")]
 public sealed class ShaderNodesAndFxGraphValidationTests : IDisposable
 {
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"lece-shd-tests-{Guid.NewGuid():N}");
