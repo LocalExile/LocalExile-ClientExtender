@@ -420,32 +420,45 @@ public sealed class OverlayControlServerSseAndMemoryTests
         using var ctl = OverlayControlServer.Start(runtime, port: 0);
         using var http = CreateAuthClient(ctl);
 
-        // 1. scope: "all" calls HotReloadAllAssets on game thread.
+        // 1. scope: "all" with baseline overlays returns 200 OK and never calls deadlocking HotReloadAllAssets.
+        int baselineCount;
+        using (HttpResponseMessage respBase = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"all"}"""))
+        {
+            Assert.Equal(HttpStatusCode.OK, respBase.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await respBase.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("all", doc.RootElement.GetProperty("scope").GetString());
+            baselineCount = doc.RootElement.GetProperty("reloadedCount").GetInt32();
+            Assert.True(baselineCount >= 0);
+            Assert.Equal("Ok", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal(0, doc.RootElement.GetProperty("shaderErrors").GetArrayLength());
+        }
+
+        Assert.Equal(0, bridge.HotReloadAllCallCount);
+
+        // 2. scope: "all" with additional virtual + memory overlays invalidates every active overlay path via nm_files_invalidate.
+        using IDisposable vfReg = runtime.FileOverlayService.RegisterVirtualFile(
+            "Art/Materials/virtual_all.mat",
+            System.Text.Encoding.UTF8.GetBytes("v"),
+            priority: 10);
+        runtime.FileOverlayService.SetMemoryOverlayFile(
+            "Art/Textures/mem_all.dds",
+            new byte[] { 1, 2, 3, 4 });
+
         using (HttpResponseMessage respAll = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"all"}"""))
         {
             Assert.Equal(HttpStatusCode.OK, respAll.StatusCode);
             using JsonDocument doc = JsonDocument.Parse(await respAll.Content.ReadAsStringAsync());
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
             Assert.Equal("all", doc.RootElement.GetProperty("scope").GetString());
-            Assert.Equal(1, doc.RootElement.GetProperty("reloadedCount").GetInt32());
+            Assert.Equal(baselineCount + 2, doc.RootElement.GetProperty("reloadedCount").GetInt32());
             Assert.Equal("Ok", doc.RootElement.GetProperty("status").GetString());
             Assert.Equal(0, doc.RootElement.GetProperty("shaderErrors").GetArrayLength());
         }
 
-        Assert.Equal(1, bridge.HotReloadAllCallCount);
-
-        // 2. Native failure status propagates cleanly as ok: false.
-        bridge.HotReloadAllStatus = NmStatus.ErrNotSupportedOnPlatform;
-        using (HttpResponseMessage respFail = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"all"}"""))
-        {
-            Assert.Equal(HttpStatusCode.OK, respFail.StatusCode);
-            using JsonDocument doc = JsonDocument.Parse(await respFail.Content.ReadAsStringAsync());
-            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
-            Assert.Equal(0, doc.RootElement.GetProperty("reloadedCount").GetInt32());
-            Assert.Equal("ErrNotSupportedOnPlatform", doc.RootElement.GetProperty("status").GetString());
-        }
-
-        bridge.HotReloadAllStatus = NmStatus.Ok;
+        Assert.Equal(0, bridge.HotReloadAllCallCount);
+        Assert.Contains("art/materials/virtual_all.mat", bridge.InvalidatedPaths);
+        Assert.Contains("art/textures/mem_all.dds", bridge.InvalidatedPaths);
 
         // 3. scope: "paths" invalidates each listed path on game thread.
         using (HttpResponseMessage respPaths = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"paths","paths":["Art/Materials/a.mat","Art/Textures/b.dds"]}"""))

@@ -492,6 +492,11 @@ extern "C" void* NM_CALL on_live_game_frame_tick() {
         g_last_frame_qpc = now;
         ::nativemods::trace::record_sim_frame(frame_num, trace_dt_ms);
 
+        struct PassAFrameGuard {
+            PassAFrameGuard() noexcept { LiveEngineHooks::set_in_pass_a_frame_tick(true); }
+            ~PassAFrameGuard() noexcept { LiveEngineHooks::set_in_pass_a_frame_tick(false); }
+        } pass_a_guard;
+
         (void)nm_drain_main_thread_queue(dt, 64);
         state().audio.tick_update();
         s_frame_work_busy.store(false, std::memory_order_release);

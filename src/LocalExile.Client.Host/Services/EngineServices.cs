@@ -812,6 +812,48 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     /// <summary>Invalidates a single virtual overlay path in both the file overlay cache and native engine (<c>nm_files_invalidate</c>).</summary>
     public void InvalidateOverlayPath(string virtualPath) => Invalidate(virtualPath);
 
+    /// <summary>
+    /// Refreshes loose-directory overlay indexes once and invalidates every active overlay path
+    /// (in-memory overrides, virtual files, loose-directory files, and bundle overlays) via <c>nm_files_invalidate</c>
+    /// (<c>0x1010560</c>), avoiding <c>files.hot_reload_all</c> (<c>0x1011270</c>) which self-deadlocks inside <c>pass_a</c>.
+    /// </summary>
+    public int InvalidateAllOverlays()
+    {
+        bool refreshed = false;
+        string[] paths;
+        lock (_gate)
+        {
+            if (_directories.Count > 0)
+            {
+                for (int i = 0; i < _directories.Count; i++)
+                {
+                    DirectoryLayer d = _directories[i];
+                    _directories[i] = d with { IndexedFiles = IndexDirectory(d.RootDirectory, d.ExcludedNormalizedPaths) };
+                }
+
+                RebuildResolvedIndexLocked();
+                refreshed = true;
+            }
+
+            Dictionary<string, Func<byte[]?>> index = Volatile.Read(ref _resolvedIndex);
+            paths = new string[index.Count];
+            index.Keys.CopyTo(paths, 0);
+        }
+
+        if (refreshed)
+        {
+            PublishKnownPaths();
+        }
+
+        foreach (string path in paths)
+        {
+            _bridge.InvalidateCachedAsset(path);
+            AssetInvalidated?.Invoke(path);
+        }
+
+        return paths.Length;
+    }
+
     /// <summary>Invokes the native engine's full hot-reload routine (<c>nm_files_hot_reload_all</c>, <c>0x1011270</c>).</summary>
     public NmStatus HotReloadAll() => _bridge.HotReloadAllAssets();
 

@@ -16021,6 +16021,21 @@ static int test_abi_0120_files_hot_reload_all() {
     CHECK(hr_st == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
 #endif
 
+    // 5. Re-entrant pass_a frame-job guard prevents JobSystem self-deadlock on 0x1011270 and .ffx/.inc/Shaders/Include/*.hlsl
+    CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/foo.ffx"));
+    CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/common.inc"));
+    CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/include/lighting.hlsl"));
+    CHECK(!nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/custom.hlsl"));
+    CHECK(!nativemods::LiveEngineHooks::path_triggers_hot_reload_all("art/materials/a.mat"));
+    CHECK(!nativemods::LiveEngineHooks::in_pass_a_frame_tick());
+    nativemods::LiveEngineHooks::set_in_pass_a_frame_tick(true);
+    CHECK(nativemods::LiveEngineHooks::in_pass_a_frame_tick());
+    CHECK(nm_files_hot_reload_all() == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_files_invalidate("Shaders/Foo.ffx") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_files_invalidate("Shaders/Include/Lighting.hlsl") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    nativemods::LiveEngineHooks::set_in_pass_a_frame_tick(false);
+    CHECK(!nativemods::LiveEngineHooks::in_pass_a_frame_tick());
+
     nm_shutdown();
     return 0;
 }

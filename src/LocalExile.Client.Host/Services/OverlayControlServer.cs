@@ -1875,10 +1875,12 @@ public sealed class OverlayControlServer : IDisposable
 
         if (scope == "all")
         {
-            NmStatus status = await OnGameThreadAsync(() => _runtime.FileOverlayService.HotReloadAll(), ct).ConfigureAwait(false);
-            ok = status == NmStatus.Ok;
-            reloadedCount = ok ? 1 : 0;
-            statusStr = status.ToString();
+            // files.hot_reload_all (0x1011270) spins on JobSystem::in_flight_jobs (+0x5f8) == 0, which
+            // self-deadlocks when invoked inside the frame.state_stack_pass_a JobSystem job. Invalidate
+            // every registered + in-memory overlay path via the proven nm_files_invalidate (0x1010560) path.
+            reloadedCount = await OnGameThreadAsync(() => _runtime.FileOverlayService.InvalidateAllOverlays(), ct).ConfigureAwait(false);
+            ok = true;
+            statusStr = NmStatus.Ok.ToString();
         }
         else
         {
