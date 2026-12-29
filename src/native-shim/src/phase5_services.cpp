@@ -2042,14 +2042,18 @@ nm_status_t Phase5Services::world_play_effect_ex(
         float bx = 0.0f, by = 0.0f, bz = 0.0f;
         const nm_status_t bst = world_get_bone_world_position(
             placement->entity_id, placement->bone_name_utf8, &bx, &by, &bz);
-        if (bst == NM_OK && std::isfinite(bx) && std::isfinite(by) && std::isfinite(bz)) {
-            if (!add_world_offset_finite(bx, placement->x, &target_wx) ||
-                !add_world_offset_finite(by, placement->y, &target_wy) ||
-                !add_world_offset_finite(bz, placement->z, &target_wz)) {
-                return NM_ERR_INVALID_ARG;
-            }
-            use_world_point = true;
+        if (bst != NM_OK) {
+            return bst;
         }
+        if (!std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(bz)) {
+            return NM_ERR_NOT_FOUND;
+        }
+        if (!add_world_offset_finite(bx, placement->x, &target_wx) ||
+            !add_world_offset_finite(by, placement->y, &target_wy) ||
+            !add_world_offset_finite(bz, placement->z, &target_wz)) {
+            return NM_ERR_INVALID_ARG;
+        }
+        use_world_point = true;
     }
 
     const float eff_scale = (placement->scale > 0.0f) ? placement->scale : 1.0f;

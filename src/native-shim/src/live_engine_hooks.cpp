@@ -4002,6 +4002,47 @@ using LogWriteMessageFn = void(NM_CALL*)(
 
 HookOriginal<LogWriteMessageFn> g_orig_log_write_message;
 
+// Outlined off the Log::WriteMessage hot path so normal calls do not reserve ~20.5 KB on the stack.
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void dispatch_shader_diag_from_wstring(
+    uint32_t    category_hash,
+    uint32_t    level,
+    const void* msvc_wstring) {
+    uint16_t wide_buf[kMaxShaderDiagWChars];
+    struct ReadDiagCtx {
+        const void* msvc_wstring;
+        uint16_t*   out_buf;
+        size_t      out_cap;
+        size_t      out_len;
+    } rctx{msvc_wstring, wide_buf, kMaxShaderDiagWChars, 0u};
+    auto read_fn = [](void* rraw) -> int64_t {
+        auto* c = static_cast<ReadDiagCtx*>(rraw);
+        return extract_shader_diag_utf16_pod(
+                   c->msvc_wstring, c->out_buf, c->out_cap, &c->out_len)
+                   ? 1
+                   : 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(read_fn, &rctx, &rc, &ex);
+    if (st == NM_OK && rc == 1 && rctx.out_len > 0u) {
+        const auto* wdata = reinterpret_cast<const wchar_t*>(wide_buf);
+        const int wlen = static_cast<int>(rctx.out_len);
+        char utf8_buf[kMaxShaderDiagUtf8Bytes + 1u];
+        const int written = WideCharToMultiByte(
+            CP_UTF8, 0, wdata, wlen, utf8_buf,
+            static_cast<int>(kMaxShaderDiagUtf8Bytes), nullptr, nullptr);
+        if (written > 0 && static_cast<size_t>(written) <= kMaxShaderDiagUtf8Bytes) {
+            utf8_buf[written] = '\0';
+            LiveEngineHooks::dispatch_shader_diag_message(category_hash, level, utf8_buf);
+        }
+    }
+}
+
 void NM_CALL detour_log_write_message(
     uint32_t    category_hash,
     uint64_t    timestamp,
@@ -4037,36 +4078,7 @@ void NM_CALL detour_log_write_message(
                 d->msvc_wstring) {
                 g_in_shader_diag_detour = true;
                 d->reentry_set = true;
-                uint16_t wide_buf[kMaxShaderDiagWChars];
-                struct ReadDiagCtx {
-                    const void* msvc_wstring;
-                    uint16_t*   out_buf;
-                    size_t      out_cap;
-                    size_t      out_len;
-                } rctx{d->msvc_wstring, wide_buf, kMaxShaderDiagWChars, 0u};
-                auto read_fn = [](void* rraw) -> int64_t {
-                    auto* c = static_cast<ReadDiagCtx*>(rraw);
-                    return extract_shader_diag_utf16_pod(
-                               c->msvc_wstring, c->out_buf, c->out_cap, &c->out_len)
-                               ? 1
-                               : 0;
-                };
-                int64_t rc = 0;
-                nm_exception_info_t ex{};
-                const nm_status_t st = invoke_guarded(read_fn, &rctx, &rc, &ex);
-                if (st == NM_OK && rc == 1 && rctx.out_len > 0u) {
-                    const auto* wdata = reinterpret_cast<const wchar_t*>(wide_buf);
-                    const int wlen = static_cast<int>(rctx.out_len);
-                    char utf8_buf[kMaxShaderDiagUtf8Bytes + 1u];
-                    const int written = WideCharToMultiByte(
-                        CP_UTF8, 0, wdata, wlen, utf8_buf,
-                        static_cast<int>(kMaxShaderDiagUtf8Bytes), nullptr, nullptr);
-                    if (written > 0 && static_cast<size_t>(written) <= kMaxShaderDiagUtf8Bytes) {
-                        utf8_buf[written] = '\0';
-                        LiveEngineHooks::dispatch_shader_diag_message(
-                            d->category_hash, d->level, utf8_buf);
-                    }
-                }
+                dispatch_shader_diag_from_wstring(d->category_hash, d->level, d->msvc_wstring);
                 g_in_shader_diag_detour = false;
                 d->reentry_set = false;
             }

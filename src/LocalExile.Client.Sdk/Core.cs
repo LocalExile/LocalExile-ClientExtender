@@ -438,6 +438,26 @@ public sealed record ClientModManifest(
     public string? LocalizedDescription(string? language) => LookupLocalized(LocalizedDescriptions, language);
 
     /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="language"/> matches the strict Simplified Chinese
+    /// BCP-47 allowlist (<c>zh-Hans</c>, <c>zh-Hans-*</c>, <c>zh-CN</c>, or <c>zh-SG</c>).
+    /// Traditional Chinese tags (<c>zh-Hant</c>, <c>zh-TW</c>, <c>zh-HK</c>, <c>zh-MO</c>), POSIX underscore
+    /// tags, and trailing hyphens (<c>zh-Hans-</c>) return <see langword="false"/>.
+    /// </summary>
+    public static bool IsSimplifiedChineseLanguageTag(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+        {
+            return false;
+        }
+
+        string tag = language.Trim();
+        return tag.Equals("zh-Hans", StringComparison.OrdinalIgnoreCase)
+            || (tag.Length > "zh-Hans-".Length && tag.StartsWith("zh-Hans-", StringComparison.OrdinalIgnoreCase))
+            || tag.Equals("zh-CN", StringComparison.OrdinalIgnoreCase)
+            || tag.Equals("zh-SG", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Looks up a localized value by exact tag, then by canonical Simplified Chinese tag
     /// (<c>zh-Hans</c> for <c>zh-Hans-*</c>, <c>zh-CN</c> and <c>zh-SG</c>), then by a non-Chinese language prefix.
     /// Traditional Chinese and other <c>zh-*</c> locales are not mapped onto Simplified Chinese or the bare <c>zh</c> key.
@@ -455,11 +475,7 @@ public sealed record ClientModManifest(
             return exact;
         }
 
-        bool simplified = tag.Equals("zh-Hans", StringComparison.OrdinalIgnoreCase)
-            || (tag.Length > "zh-Hans-".Length && tag.StartsWith("zh-Hans-", StringComparison.OrdinalIgnoreCase))
-            || tag.Equals("zh-CN", StringComparison.OrdinalIgnoreCase)
-            || tag.Equals("zh-SG", StringComparison.OrdinalIgnoreCase);
-        if (simplified && values.TryGetValue("zh-Hans", out string? hans))
+        if (IsSimplifiedChineseLanguageTag(tag) && values.TryGetValue("zh-Hans", out string? hans))
         {
             return hans;
         }

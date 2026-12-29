@@ -118,7 +118,14 @@ public sealed record McmModEntry(
     bool IsHostBuiltIn = false,
     double AvgFrameMicroseconds = 0.0,
     double PeakFrameMicroseconds = 0.0,
-    double AvgOverlayMicroseconds = 0.0);
+    double AvgOverlayMicroseconds = 0.0)
+{
+    /// <summary>Canonical (non-localized) mod name used alongside <see cref="Name"/> for search matching.</summary>
+    public string? CanonicalName { get; init; }
+
+    /// <summary>Canonical (non-localized) mod description used alongside <see cref="Description"/> for search matching.</summary>
+    public string? CanonicalDescription { get; init; }
+}
 
 /// <summary>
 /// Abstraction allowing <see cref="ModConfigMenuService"/> to read live mod metadata and read/save/reset
@@ -353,6 +360,10 @@ public static class EscapeMenuPatcher
                 sb.Append(innerIndent).Append("height = 59;").Append(eol);
                 sb.Append(innerIndent).Append("float = centre;").Append(eol);
                 sb.Append(innerIndent).Append("margin = 0, 1, 0, 1;").Append(eol);
+                if (LeceText.IsZh)
+                {
+                    sb.Append(innerIndent).Append("font = Fonts.NormalSC;").Append(eol);
+                }
             }
 
             sb.Append(innerIndent).Append("width = 90%;").Append(eol);
@@ -1286,7 +1297,11 @@ public sealed class LoaderMcmHostAdapter : IMcmHostAdapter, IDisposable
                 OptionalDepends: [],
                 Conflicts: [],
                 HasSettings: _startupBanner is not null,
-                IsHostBuiltIn: true));
+                IsHostBuiltIn: true)
+            {
+                CanonicalName = "LECE Host",
+                CanonicalDescription = "Core LocalExile Client Extender runtime settings (startup chat greeting, Pause Menu MCM).",
+            });
         }
 
         foreach (LoadedClientMod mod in _loader.LoadedMods.OrderBy(static m => m.Manifest.Name, StringComparer.OrdinalIgnoreCase))
@@ -1310,7 +1325,11 @@ public sealed class LoaderMcmHostAdapter : IMcmHostAdapter, IDisposable
                 OptionalDepends: [],
                 Conflicts: [],
                 HasSettings: schema is not null && schema.Fields.Count > 0,
-                IsHostBuiltIn: false));
+                IsHostBuiltIn: false)
+            {
+                CanonicalName = mod.Manifest.Name,
+                CanonicalDescription = mod.Manifest.Description,
+            });
         }
 
         return list;
@@ -2214,8 +2233,10 @@ public sealed class ModConfigMenuService : IDisposable
             if (query.Length == 0 ||
                 mod.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 mod.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                (mod.CanonicalName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
                 mod.Author.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                mod.Description.Contains(query, StringComparison.OrdinalIgnoreCase))
+                mod.Description.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                (mod.CanonicalDescription?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false))
             {
                 filtered.Add(mod);
             }
@@ -4033,7 +4054,9 @@ public sealed class ModConfigMenuService : IDisposable
                     McmModEntry mod = filtered[idx];
                     _nativeDisplayedMods.Add(mod);
                     string prefix = string.Equals(mod.Id, selectedId, StringComparison.OrdinalIgnoreCase) ? "> " : "";
-                    string badge = mod.IsDisabled ? " [OFF]" : mod.FaultCount > 0 ? " [!]" : "";
+                    string badge = mod.IsDisabled
+                        ? LeceText.T(" [OFF]", " [已禁用]")
+                        : mod.FaultCount > 0 ? LeceText.T(" [!]", " [故障]") : "";
                     btn.Text = $"{prefix}{mod.Name} v{mod.Version}{badge}";
                     btn.Visible = true;
                 }
@@ -4319,6 +4342,7 @@ public sealed class ModConfigMenuService : IDisposable
         "    id = lece_mods_button;\n" +
         "    location = 0, 0;\n" +
         "    size = 450, 59;\n" +
+        (LeceText.IsZh ? "    font = Fonts.NormalSC;\n" : "") +
         LeceText.T("    text = \"Mods\";\n", "    text = \"模组\";\n") +
         "  end\n" +
         "end\n";

@@ -1342,7 +1342,7 @@ bool OverlayRuntime::materialize_font_in_atlas(RegisteredFont& rf) {
             case FontGlyphRange::Greek:             ranges = io.Fonts->GetGlyphRangesGreek(); break;
             case FontGlyphRange::Japanese:          ranges = io.Fonts->GetGlyphRangesJapanese(); break;
             case FontGlyphRange::Korean:            ranges = io.Fonts->GetGlyphRangesKorean(); break;
-            case FontGlyphRange::ChineseSimplified: ranges = io.Fonts->GetGlyphRangesChineseSimplifiedCommon(); break;
+            case FontGlyphRange::ChineseSimplified: ranges = io.Fonts->GetGlyphRangesChineseFull(); break;
             case FontGlyphRange::ChineseFull:       ranges = io.Fonts->GetGlyphRangesChineseFull(); break;
             case FontGlyphRange::Thai:              ranges = io.Fonts->GetGlyphRangesThai(); break;
             case FontGlyphRange::Vietnamese:        ranges = io.Fonts->GetGlyphRangesVietnamese(); break;

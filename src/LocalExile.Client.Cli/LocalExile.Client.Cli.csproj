@@ -7,6 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="LocalExile.Client.Cli.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\LocalExile.Client.AssetPipeline\LocalExile.Client.AssetPipeline.csproj" />
     <ProjectReference Include="..\LocalExile.Client.Sdk\LocalExile.Client.Sdk.csproj" />
     <ProjectReference Include="..\LocalExile.Client.Waypoint\LocalExile.Client.Waypoint.csproj" />

@@ -414,7 +414,7 @@ Use `nativemods rebuild-cache --root <localExileDir>` (or `--check` / `--server-
 
 ### Action aliases and client prediction
 
-C ABI 0.10.0 adds slots 224–232 and preserves slots 0–223. Deploy the matching host and shim together. The SDK stays on its 1.x version line. Mods can use `IActionRegistry` and `IActionPresentationService` through `IClientContext.Actions` and `IClientContext.ActionPresentation` without requesting raw access.
+C ABI 0.10.0+ (current: 0.11.0) adds action slots 224–232 and preserves slots 0–223. Deploy the matching host and shim together. The SDK stays on its 1.x version line. Mods can use `IActionRegistry` and `IActionPresentationService` through `IClientContext.Actions` and `IClientContext.ActionPresentation` without requesting raw access.
 
 Pair every new `ActionTypes.Id` with an `actionAliases` declaration. This example reuses Burning Arrow's native factory and gives the appended row the symbolic key `arrow`.
 
@@ -1074,7 +1074,7 @@ Export an engine-neutral JSON description (for example from Unreal Niagara / Hou
 
 ```bash
 # Compile a NeutralVfxSpec JSON into validated .pet/.fxgraph/.mat/.trl/.ffx files under --out
-nativemods build-vfx boss_beam.vfx.json --out ./client --stock-nodes "$EXTRACTED_DIR/shaders/renderer/nodes"
+nativemods build-vfx boss_beam.vfx.json --out ./client --stock-nodes "$EXTRACTED_DIR/shaders/renderer/nodes" [--force]
 
 # Validate a single .pet/.fxgraph/.trl/.epk file or recursively validate a directory
 nativemods validate-vfx ./client --stock-nodes "$EXTRACTED_DIR/shaders/renderer/nodes"

@@ -1,6 +1,6 @@
 # LECE (LocalExile Client Extender) Documentation Wiki
 
-Developer and mod-authoring documentation for **LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.9.0`, C ABI `0.10.0`, `612` symbols / `565` offsets across `3.29.3d` and both `3.29.3c` builds)* — the universal client extender, managed `.NET 10` mod host, DX12/Vulkan Dear ImGui + ImPlot overlay, Pause Menu MCM, public Client SDK, LocalExile ServerBridge + `ServerBridgeLite`, Asset Pipeline (`DatPatchMerger` across the append allowlist + `.fmt`/`.ast`/`.smd` PBR 3D pipeline + `GgpkReader`), `nativemods` CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
+Developer and mod-authoring documentation for **LECE (LocalExile Client Extender)** *(formerly NativeMods; `SdkVersion 1.9.0`, C ABI `0.11.0`, `622` symbols / `565` offsets across `3.29.3d` and both `3.29.3c` builds)* — the universal client extender, managed `.NET 10` mod host, DX12/Vulkan Dear ImGui + ImPlot overlay, Pause Menu MCM, public Client SDK, LocalExile ServerBridge + `ServerBridgeLite`, Asset Pipeline (`DatPatchMerger` across the append allowlist + `.fmt`/`.ast`/`.smd` PBR 3D pipeline + `GgpkReader`), `nativemods` CLI, PE32+ Patcher, and native opt-in Waypoint integration targeting **Path of Exile 3.29.3d and 3.29.3c**.
 
 ---
 
@@ -76,11 +76,11 @@ flowchart TB
     end
 
     subgraph Client["Path of Exile 3.29 Client Process (Win64 / Proton)"]
-        Shim["LocalExile.ClientHost.dll (C++20 Shim + DX12/Vulkan ImGui, C ABI 0.10.0)"]
+        Shim["LocalExile.ClientHost.dll (C++20 Shim + DX12/Vulkan ImGui, C ABI 0.11.0)"]
         Host["LocalExile.Client.Host (.NET 10 Collectible ALC Loader + MCM + startup .merged-cache/)"]
         SDK["LocalExile.Client.Sdk (1.6.0 Engine, Overlay, GameState, Platform DX, Extend, Raw)"]
         ClientMod["Client Mod Assembly (<id>.Client.dll) + Overlays + .datpatch.json"]
-        Shim -->|"C ABI 0.10.0 + SEH 0xE06D7363 Wall"| Host
+        Shim -->|"C ABI 0.11.0 + SEH 0xE06D7363 Wall"| Host
         Host --> SDK
         SDK --> ClientMod
     end
@@ -102,7 +102,7 @@ flowchart TB
 
 ## Verifying 1.9.0
 
-Follow the [build and test steps](../README.md#quickstart--verification) and use the [generated API reference](api/README.md) for current signatures. The managed host and native shim must come from the same release. See the [native interface](architecture/patcher-and-shim.md) for the 0.10.0 layout.
+Follow the [build and test steps](../README.md#quickstart--verification) and use the [generated API reference](api/README.md) for current signatures. The managed host and native shim must come from the same release. See the [native interface](architecture/patcher-and-shim.md) for the 0.11.0 layout.
 
 ## Earlier verification results
 

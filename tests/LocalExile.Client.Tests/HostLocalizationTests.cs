@@ -1,5 +1,6 @@
 using System.Reflection;
 using LocalExile.Client.Host;
+using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk;
 using LocalExile.Client.Host.Services;
@@ -696,6 +697,7 @@ public sealed class HostLocalizationTests
             {
                 Assert.False(missing.EnsureFont());
             }
+
             Assert.Equal(1, loads);
             Assert.Single(logs);
 
@@ -769,6 +771,100 @@ public sealed class HostLocalizationTests
         Assert.Equal(2, parameters.Length);
         Assert.True(parameters[1].HasDefaultValue);
         Assert.Equal("Mods", parameters[1].DefaultValue);
+    }
+
+    [Fact]
+    public void ModConfigMenuService_MatchesCanonicalEnglishSearchAndRendersLocalizedNativeBadgesInZhHans()
+    {
+        WithLanguage("zh-Hans", () =>
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "lece-mcm-zh-search-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
+            try
+            {
+                string mirageDir = Path.Combine(tempRoot, "mirage");
+                Directory.CreateDirectory(mirageDir);
+                File.WriteAllText(Path.Combine(mirageDir, "mod.json"), """
+                    {
+                      "id": "mirage",
+                      "name": "Mirage",
+                      "description": "The Mirage league (3.28).",
+                      "author": "ShadowGhost31",
+                      "version": "0.3.0",
+                      "localizedNames": { "zh-Hans": "沙海幻境" },
+                      "localizedDescriptions": { "zh-Hans": "沙海幻境联盟（3.28）。" },
+                      "sdkVersionRange": ">=1.0.0 <2.0.0",
+                      "enabled": true
+                    }
+                    """);
+
+                string disabledDir = Path.Combine(tempRoot, "disabled-mod");
+                Directory.CreateDirectory(disabledDir);
+                File.WriteAllText(Path.Combine(disabledDir, "mod.json"), """
+                    {
+                      "id": "disabled-mod",
+                      "name": "Disabled Helper",
+                      "description": "Disabled test mod.",
+                      "author": "Tester",
+                      "version": "1.0.0",
+                      "sdkVersionRange": ">=1.0.0 <2.0.0",
+                      "enabled": true
+                    }
+                    """);
+
+                var sim = new SimulatedNativeBridge();
+                var bridge = new ModConfigMenuAndBannerTests.OverlayUnavailableBridge(sim);
+                using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+                {
+                    ModsRootDirectory = tempRoot,
+                    AutoMountMergedCache = false,
+                    EnableModConfigMenu = false,
+                    EnableBuiltInModSettingsTab = false,
+                });
+                runtime.Start();
+                runtime.Loader.LoadModsFromDirectory(tempRoot);
+
+                LoadedClientMod mirageMod = Assert.IsType<LoadedClientMod>(runtime.Loader.GetMod("mirage"));
+                mirageMod.FaultCount = 1;
+                LoadedClientMod disabledMod = Assert.IsType<LoadedClientMod>(runtime.Loader.GetMod("disabled-mod"));
+                disabledMod.IsDisabled = true;
+
+                using var mcm = new ModConfigMenuService(runtime, new McmServiceOptions
+                {
+                    ModsRootDirectory = tempRoot,
+                    IncludeHostSettingsEntry = false,
+                });
+
+                // Canonical English name and description both match in zh-Hans mode.
+                McmModEntry byName = Assert.Single(mcm.GetFilteredMods("Mirage"));
+                Assert.Equal("mirage", byName.Id);
+                Assert.Equal("沙海幻境", byName.Name);
+
+                McmModEntry byDesc = Assert.Single(mcm.GetFilteredMods("league (3.28)"));
+                Assert.Equal("mirage", byDesc.Id);
+
+                // Native fallback UI renders localized [已禁用] and [故障] badges.
+                mcm.Open();
+                Assert.Equal(McmRenderMode.NativeUiFallback, mcm.ActiveRenderMode);
+                IUiWindow fallback = Assert.IsAssignableFrom<IUiWindow>(mcm.NativeFallbackWindow);
+
+                var buttonTexts = new List<string>();
+                for (int i = 0; i < 10; i++)
+                {
+                    if (fallback.Find<IButton>($"mcm_mod_btn_{i}") is { Visible: true } btn)
+                    {
+                        buttonTexts.Add(btn.Text);
+                    }
+                }
+
+                Assert.Contains(buttonTexts, t => t.Contains("沙海幻境", StringComparison.Ordinal) && t.Contains("[故障]", StringComparison.Ordinal));
+                Assert.Contains(buttonTexts, t => t.Contains("Disabled Helper", StringComparison.Ordinal) && t.Contains("[已禁用]", StringComparison.Ordinal));
+            }
+            finally
+            {
+                TryDeleteDirectory(tempRoot);
+            }
+        });
     }
 }
 

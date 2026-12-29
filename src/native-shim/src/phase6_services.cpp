@@ -4056,11 +4056,17 @@ nm_status_t Phase6Services::world_get_actor_state(uint32_t entity_id, nm_actor_s
         }
 
         // Populate animation timing fields (+0x30..+0x3c) from AnimationController
-        // (via Animated+0x260 fallback to entity).
+        // (via Animated child-entity fallback to entity; verified for 3.29.3d).
+        constexpr size_t kAnimatedChildEntityOff = 0x260u;
+        constexpr size_t kAnimCtrlActiveIdOff    = 0x190u;
+        constexpr size_t kAnimCtrlElapsedOff     = 0x1a4u;
+        constexpr size_t kAnimCtrlSpeedOff       = 0x1b0u;
+        constexpr size_t kAnimCtrlStartTimeOff   = 0x1b8u;
+        constexpr size_t kAnimCtrlEndTimeOff     = 0x1bcu;
         const uint64_t fn_get_animated = sym_addr_p6(c->bid, c->base, "components.get_animated");
         const uint64_t fn_get_anim_ctrl =
             sym_addr_p6(c->bid, c->base, "components.get_animation_controller");
-        if (fn_get_animated != 0u && fn_get_anim_ctrl != 0u) {
+        if (c->bid == NM_BUILD_3_29_3D_328228 && fn_get_animated != 0u && fn_get_anim_ctrl != 0u) {
             using GetCompFnP6 = void*(NM_CALL*)(void*);
             auto get_animated =
                 reinterpret_cast<GetCompFnP6>(static_cast<uintptr_t>(fn_get_animated));
@@ -4069,7 +4075,9 @@ nm_status_t Phase6Services::world_get_actor_state(uint32_t entity_id, nm_actor_s
             void* anim_ent = ent;
             void* animated = get_animated(ent);
             void* child_ent = nullptr;
-            if (animated && read_mem_p6(animated, 0x260u, child_ent) && child_ent) {
+            const size_t off_child =
+                off_or_p6(c->bid, "components.animated.child_entity", kAnimatedChildEntityOff);
+            if (animated && read_mem_p6(animated, off_child, child_ent) && child_ent) {
                 anim_ent = child_ent;
             }
             void* anim_ctrl = get_anim_ctrl(anim_ent);
@@ -4078,15 +4086,21 @@ nm_status_t Phase6Services::world_get_actor_state(uint32_t entity_id, nm_actor_s
             }
             if (anim_ctrl) {
                 int32_t active_anim_id = -1;
-                if (read_mem_p6(anim_ctrl, 0x190u, active_anim_id) && active_anim_id != -1) {
+                const size_t off_active =
+                    off_or_p6(c->bid, "components.animation_controller.active_id", kAnimCtrlActiveIdOff);
+                if (read_mem_p6(anim_ctrl, off_active, active_anim_id) && active_anim_id != -1) {
                     float elapsed = 0.0f;
                     float speed = 0.0f;
                     float start_t = 0.0f;
                     float end_t = 0.0f;
-                    (void)read_mem_p6(anim_ctrl, 0x1a4u, elapsed);
-                    (void)read_mem_p6(anim_ctrl, 0x1b0u, speed);
-                    (void)read_mem_p6(anim_ctrl, 0x1b8u, start_t);
-                    (void)read_mem_p6(anim_ctrl, 0x1bcu, end_t);
+                    (void)read_mem_p6(anim_ctrl,
+                        off_or_p6(c->bid, "components.animation_controller.elapsed", kAnimCtrlElapsedOff), elapsed);
+                    (void)read_mem_p6(anim_ctrl,
+                        off_or_p6(c->bid, "components.animation_controller.speed", kAnimCtrlSpeedOff), speed);
+                    (void)read_mem_p6(anim_ctrl,
+                        off_or_p6(c->bid, "components.animation_controller.start_time", kAnimCtrlStartTimeOff), start_t);
+                    (void)read_mem_p6(anim_ctrl,
+                        off_or_p6(c->bid, "components.animation_controller.end_time", kAnimCtrlEndTimeOff), end_t);
                     const float duration = end_t - start_t;
                     if (std::isfinite(elapsed)) o->animation_elapsed_time = elapsed;
                     if (std::isfinite(speed)) o->animation_playback_speed = speed;

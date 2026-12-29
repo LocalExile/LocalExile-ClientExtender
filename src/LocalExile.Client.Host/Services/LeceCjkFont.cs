@@ -21,6 +21,7 @@ internal sealed class LeceCjkFont : IDisposable
 
     private OverlayFontHandle _handle;
     private bool _disposed;
+    private bool _loading;
     private bool _failureLogged;
     private long _nextRetryAtTick;
     private int _loadAttempts;
@@ -64,15 +65,7 @@ internal sealed class LeceCjkFont : IDisposable
             return false;
         }
 
-        lock (_gate)
-        {
-            if (_disposed)
-            {
-                return false;
-            }
-
-            return EnsureFontLocked();
-        }
+        return TryGetOrLoadHandle(out _);
     }
 
     /// <summary>Pushes the Chinese font for one host UI scope; the caller must PopFont when this returns true.</summary>
@@ -84,63 +77,135 @@ internal sealed class LeceCjkFont : IDisposable
             return false;
         }
 
+        if (!TryGetOrLoadHandle(out OverlayFontHandle handle))
+        {
+            return false;
+        }
+
         lock (_gate)
         {
-            if (_disposed || !EnsureFontLocked())
+            if (_disposed || !_handle.IsValid || _handle != handle)
             {
                 return false;
             }
 
-            ui.PushFont(_handle, FontSizePixels);
+            ui.PushFont(handle, FontSizePixels);
             return true;
         }
     }
 
-    private bool EnsureFontLocked()
+    private bool TryGetOrLoadHandle(out OverlayFontHandle handle)
     {
-        if (_handle.IsValid)
+        long now;
+        lock (_gate)
         {
-            return true;
-        }
-
-        long now = _getTick();
-        if (now < _nextRetryAtTick)
-        {
-            return false;
-        }
-
-        _loadAttempts++;
-        try
-        {
-            OverlayFontHandle loaded = _load(FontVirtualPath, FontSizePixels, OverlayFontGlyphRange.ChineseSimplified);
-            if (loaded.IsValid)
+            if (_disposed)
             {
-                _handle = loaded;
-                _failureLogged = false;
-                _log?.Invoke("INFO", "mcm", "MCM Chinese font loaded (ChineseSimplified glyph range).");
+                handle = default;
+                return false;
+            }
+
+            if (_handle.IsValid)
+            {
+                handle = _handle;
                 return true;
             }
 
-            BackoffAfterFailure(now, "INFO", "MCM Chinese font is not available; keeping the stock font and retrying later.");
-            return false;
+            if (_loading)
+            {
+                handle = default;
+                return false;
+            }
+
+            now = _getTick();
+            if (now < _nextRetryAtTick)
+            {
+                handle = default;
+                return false;
+            }
+
+            _loading = true;
+            _loadAttempts++;
+        }
+
+        OverlayFontHandle loaded = default;
+        Exception? loadError = null;
+        try
+        {
+            loaded = _load(FontVirtualPath, FontSizePixels, OverlayFontGlyphRange.ChineseSimplified);
         }
         catch (Exception e)
         {
-            BackoffAfterFailure(now, "WARN", $"MCM Chinese font unavailable; keeping the stock font and retrying later: {e.Message}");
+            loadError = e;
+        }
+
+        now = _getTick();
+
+        bool destroyOrphan = false;
+        string? logLevel = null;
+        string? logMessage = null;
+        bool success = false;
+        lock (_gate)
+        {
+            _loading = false;
+            if (_disposed)
+            {
+                destroyOrphan = loaded.IsValid;
+                handle = default;
+            }
+            else if (loadError is not null)
+            {
+                BackoffAfterFailureLocked(now, "WARN",
+                    $"MCM Chinese font unavailable; keeping the stock font and retrying later: {loadError.Message}",
+                    out logLevel, out logMessage);
+                handle = default;
+            }
+            else if (loaded.IsValid)
+            {
+                _handle = loaded;
+                _failureLogged = false;
+                logLevel = "INFO";
+                logMessage = "MCM Chinese font loaded (queued for atlas commit; ChineseSimplified glyph range).";
+                handle = loaded;
+                success = true;
+            }
+            else
+            {
+                BackoffAfterFailureLocked(now, "INFO",
+                    "MCM Chinese font is not available; keeping the stock font and retrying later.",
+                    out logLevel, out logMessage);
+                handle = default;
+            }
+        }
+
+        if (destroyOrphan)
+        {
+            try { _destroy(loaded); }
+            catch { }
             return false;
         }
+
+        if (logLevel is not null && logMessage is not null)
+        {
+            _log?.Invoke(logLevel, "mcm", logMessage);
+        }
+
+        return success;
     }
 
-    private void BackoffAfterFailure(long now, string level, string message)
+    private void BackoffAfterFailureLocked(long now, string level, string message, out string? logLevel, out string? logMessage)
     {
         _nextRetryAtTick = now + RetryIntervalMs;
         if (_failureLogged)
         {
+            logLevel = null;
+            logMessage = null;
             return;
         }
 
         _failureLogged = true;
-        _log?.Invoke(level, "mcm", message);
+        logLevel = level;
+        logMessage = message;
     }
 
     /// <inheritdoc/>

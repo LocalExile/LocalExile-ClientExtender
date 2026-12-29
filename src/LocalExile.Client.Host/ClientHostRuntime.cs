@@ -1536,7 +1536,11 @@ public sealed class ClientHostRuntime : IDisposable
                     IsHostBuiltIn: false,
                     AvgFrameMicroseconds: mod.Profiler.AverageFrameMicroseconds,
                     PeakFrameMicroseconds: mod.Profiler.PeakFrameMicroseconds,
-                    AvgOverlayMicroseconds: mod.Profiler.AverageOverlayMicroseconds));
+                    AvgOverlayMicroseconds: mod.Profiler.AverageOverlayMicroseconds)
+                {
+                    CanonicalName = mod.Name,
+                    CanonicalDescription = mod.Description,
+                });
             }
 
             return list;

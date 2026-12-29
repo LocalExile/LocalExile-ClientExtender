@@ -56,10 +56,12 @@ public static partial class ShaderNodeMerger
     [GeneratedRegex(@"^\s*(?:FRAGMENT|DECLARATIONS)\b", RegexOptions.CultureInvariant)]
     private static partial Regex LeadingBlockHeaderRegex();
 
+    // Allows HLSL parameter declarations (in/out/inout/uniform) and metadata `key: value` clauses
+    // (excluding block keywords FRAGMENT/DECLARATIONS so headers cannot spoof a new block).
     [GeneratedRegex(
         @"^(?:(?:in|out|inout|uniform)\s+[A-Za-z_][A-Za-z0-9_<>]*\s+[A-Za-z_][A-Za-z0-9_]*" +
         @"(?:\s*\[[^\]]*\])?(?:\s*:\s*[A-Za-z_][A-Za-z0-9_]*)?(?:\s*=\s*[^;{}]+)?" +
-        @"|[A-Za-z_][A-Za-z0-9_]*\s*:\s*[^;{}]+)$",
+        @"|(?!(?:FRAGMENT|DECLARATIONS)\b)[A-Za-z_][A-Za-z0-9_]*\s*:\s*[^;{}]+)$",
         RegexOptions.CultureInvariant)]
     private static partial Regex FragmentHeaderClauseRegex();
 
@@ -632,7 +634,12 @@ public static partial class ShaderNodeMerger
                     $"Shader node snippet '{snippet.SourcePath}' for '{normalizedTarget}' is missing a mod ID.");
             }
 
-            string modPrefix = NormalizeModIdPrefix(snippet.ModId);
+            if (!TryNormalizeModIdPrefix(snippet.ModId, out string modPrefix))
+            {
+                throw new InvalidDataException(
+                    $"Shader node snippet '{snippet.SourcePath}' for '{normalizedTarget}' " +
+                    $"has invalid mod ID '{snippet.ModId}'.");
+            }
             if (prefixOwners.TryGetValue(modPrefix, out string? existingModId)
                 && !existingModId.Equals(snippet.ModId, StringComparison.OrdinalIgnoreCase))
             {
@@ -654,7 +661,12 @@ public static partial class ShaderNodeMerger
 
         foreach (ShaderNodeSnippet snippet in orderedSnippets)
         {
-            string modPrefix = NormalizeModIdPrefix(snippet.ModId);
+            if (!TryNormalizeModIdPrefix(snippet.ModId, out string modPrefix))
+            {
+                throw new InvalidDataException(
+                    $"Shader node snippet '{snippet.SourcePath}' for '{normalizedTarget}' " +
+                    $"has invalid mod ID '{snippet.ModId}'.");
+            }
 
             IReadOnlyList<ShaderNodeBlock> blocks = ParseBlocks(
                 snippet.Content,
@@ -767,7 +779,6 @@ public static partial class ShaderNodeMerger
         closeEndIdx = -1;
         textBeforeOpen = null;
         bool inDoubleQuote = false;
-        bool inSingleQuote = false;
         for (int i = 0; i < line.Length; i++)
         {
             char c = line[i];
@@ -785,29 +796,9 @@ public static partial class ShaderNodeMerger
                 continue;
             }
 
-            if (inSingleQuote)
-            {
-                if (c == '\\' && i + 1 < line.Length)
-                {
-                    i++;
-                }
-                else if (c == '\'')
-                {
-                    inSingleQuote = false;
-                }
-
-                continue;
-            }
-
             if (c == '"')
             {
                 inDoubleQuote = true;
-                continue;
-            }
-
-            if (c == '\'')
-            {
-                inSingleQuote = true;
                 continue;
             }
 
@@ -847,7 +838,6 @@ public static partial class ShaderNodeMerger
     {
         var sb = new StringBuilder(line.Length);
         bool inDoubleQuote = false;
-        bool inSingleQuote = false;
         for (int i = 0; i < line.Length; i++)
         {
             char c = line[i];
@@ -878,31 +868,9 @@ public static partial class ShaderNodeMerger
                 continue;
             }
 
-            if (inSingleQuote)
-            {
-                sb.Append(c);
-                if (c == '\\' && i + 1 < line.Length)
-                {
-                    sb.Append(line[++i]);
-                }
-                else if (c == '\'')
-                {
-                    inSingleQuote = false;
-                }
-
-                continue;
-            }
-
             if (c == '"')
             {
                 inDoubleQuote = true;
-                sb.Append(c);
-                continue;
-            }
-
-            if (c == '\'')
-            {
-                inSingleQuote = true;
                 sb.Append(c);
                 continue;
             }

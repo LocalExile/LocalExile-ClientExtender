@@ -633,7 +633,7 @@ public static class LeceCacheBridge
                     {
                         candidateShaderNodes = DualModPackageValidator.LoadShaderNodes(payloadFull, candidateManifest);
                     }
-                    catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
                     {
                         extraDiagnostics.Add(new BridgeDiagnostic("Error", "SHD001", ex.Message, payloadDir));
                     }
@@ -1018,8 +1018,18 @@ public static class LeceCacheBridge
                         font.Size, font.Style, font.Bold, font.Italic, font.TypefaceId));
                 }
 
+                string payloadDir = DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient);
+                string installed = Path.Combine(modDir, "files");
+                string animPayload = Directory.Exists(installed) ? installed : Path.Combine(modDir, payloadDir);
+
                 var declaredShaderNodes = manifest.NativeClient.ShaderNodes
                     ?? new Dictionary<string, IReadOnlyList<string>>();
+                if (declaredShaderNodes.Count > 0 && !IsPhysicalUnderRoot(modDir, animPayload))
+                {
+                    throw new InvalidDataException(
+                        $"Enabled mod '{manifest.Id}' shaderNodes payload directory uses a symbolic link or junction.");
+                }
+
                 foreach (var (targetPath, snippetPaths) in declaredShaderNodes)
                 {
                     if (!ShaderNodeMerger.IsValidTargetNodePath(targetPath))
@@ -1031,18 +1041,44 @@ public static class LeceCacheBridge
                     string normalizedTarget = ShaderNodeMerger.NormalizeTargetPath(targetPath);
                     foreach (string rel in snippetPaths ?? [])
                     {
-                        string full = ResolveModFile(modDir, rel, manifest.NativeClient.PayloadDir)
-                            ?? throw new FileNotFoundException(
-                                $"Enabled mod '{manifest.Id}' declares missing shaderNodes snippet '{rel}'.");
+                        if (!DualModPackageValidator.IsSafeRelativeVirtualPath(rel))
+                        {
+                            throw new InvalidDataException(
+                                $"Enabled mod '{manifest.Id}' declares invalid shaderNodes snippet path '{rel}'.");
+                        }
+
+                        string normalizedRel = DualModPackageValidator.NormalizeVirtualPath(rel);
+                        string? full = null;
+                        if (Directory.Exists(animPayload))
+                        {
+                            full = DualModPackageValidator.ResolvePhysicalRelativeFile(
+                                animPayload, normalizedRel, out bool rejectedAsSymlink);
+                            if (rejectedAsSymlink)
+                            {
+                                throw new InvalidDataException(
+                                    $"Enabled mod '{manifest.Id}' shaderNodes snippet '{normalizedRel}' uses a symbolic link or junction.");
+                            }
+                        }
+
+                        full ??= ResolveModFile(modDir, normalizedRel, manifest.NativeClient.PayloadDir);
+                        if (full is null)
+                        {
+                            throw new FileNotFoundException(
+                                $"Enabled mod '{manifest.Id}' declares missing shaderNodes snippet '{normalizedRel}'.");
+                        }
+
+                        if (!IsPhysicalUnderRoot(modDir, full))
+                        {
+                            throw new InvalidDataException(
+                                $"Enabled mod '{manifest.Id}' shaderNodes snippet '{normalizedRel}' uses a symbolic link or junction.");
+                        }
+
                         string content = ClientTextEncoding.DecodeText(File.ReadAllBytes(full));
-                        shaderNodeList.Add(new ShaderNodeSnippet(manifest.Id, normalizedTarget, rel, content));
+                        shaderNodeList.Add(new ShaderNodeSnippet(manifest.Id, normalizedTarget, normalizedRel, content));
                         files.Add(full);
                     }
                 }
 
-                string payloadDir = DualModManifest.ResolveNormalizedPayloadDir(manifest.NativeClient);
-                string installed = Path.Combine(modDir, "files");
-                string animPayload = Directory.Exists(installed) ? installed : Path.Combine(modDir, payloadDir);
                 var animations = DualModPackageValidator.LoadAnimations(animPayload, manifest, files);
 
                 // Keep first discovered folder on duplicate IDs to match ClientModLoader precedence.
@@ -1116,6 +1152,11 @@ public static class LeceCacheBridge
 
         for (string? current = normCandidate; current is not null; current = Path.GetDirectoryName(current))
         {
+            if (new FileInfo(current).LinkTarget is not null || new DirectoryInfo(current).LinkTarget is not null)
+            {
+                return false;
+            }
+
             if ((File.Exists(current) || Directory.Exists(current)) &&
                 (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
             {

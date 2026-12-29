@@ -230,7 +230,7 @@
 | [`NeutralVatSpec`](#neutralvatspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Optional destruction/cloth Vertex Animation Texture (VAT) settings compiled into a starter/placeholder mod-prefixed custom shader node `.ffx` fragment stub (texture paths recorded as comments, placeholder output math, and unlinked `in_time` input) plus `.fxgraph`/`.mat` scaffolding. |
 | [`NeutralVfxSpec`](#neutralvfxspec) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Engine-neutral VFX description exported from Unreal Niagara or another authoring tool and compiled into validated Path of Exile 3.29 `.pet`, `.mat`, `.fxgraph`, `.trl`, and optional `.ffx` assets. |
 | [`NeutralVfxBuildResult`](#neutralvfxbuildresult) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | Generated and validated PoE 3.29 VFX asset bundle produced by `NeutralVfxBuilder`. |
-| [`NeutralVfxBuilder`](#neutralvfxbuilder) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` files. |
+| [`NeutralVfxBuilder`](#neutralvfxbuilder) | `class` | `LocalExile.Client.AssetPipeline.Vfx` | Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` and `.ffx` files. |
 | [`ShaderNodeBlockKind`](#shadernodeblockkind) | `enum` | `LocalExile.Client.AssetPipeline.Vfx` | Top-level block kind inside a Path of Exile 3.29 `.ffx` shader node file. |
 | [`ShaderNodeBlock`](#shadernodeblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | A single parsed `DECLARATIONS` or `FRAGMENT` block from an `.ffx` file. |
 | [`ShaderNodeSnippet`](#shadernodesnippet) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | One mod's `.ffx` snippet contribution targeting a stock `shaders/renderer/nodes/*.ffx` file. |
@@ -5945,7 +5945,7 @@ public sealed record NeutralVfxBuildResult(IReadOnlyDictionary<string, byte[]> F
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Vfx` · **Source:** `LocalExile.Client.AssetPipeline/Vfx/NeutralVfxBuilder.cs`
 
-Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` files.
+Converts a `NeutralVfxSpec` into validated PoE 3.29 `.pet` (v4 or v5 `gpu_emitters`), `.mat` (UTF-16LE no-BOM CRLF), `.fxgraph` (UTF-16LE BOM CRLF), and optional `.trl` and `.ffx` files.
 
 ```csharp
 public static class NeutralVfxBuilder

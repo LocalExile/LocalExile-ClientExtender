@@ -1135,6 +1135,8 @@ public static class VfxAssetParser
             throw new InvalidDataException("Invalid .epk JSON root: expected an object.");
         }
 
+        RejectDuplicatePropertyNames(doc.RootElement, ".epk RenderPasses");
+
         foreach (JsonProperty rootMember in doc.RootElement.EnumerateObject())
         {
             if (rootMember.Name != "passes")

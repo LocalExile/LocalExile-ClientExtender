@@ -462,7 +462,7 @@ public sealed record ModInfo(
     public string DisplayNameOrName => string.IsNullOrWhiteSpace(DisplayName) ? Name : DisplayName;
 
     /// <summary>Gets <see cref="DisplayDescription"/> when present, else the upstream <see cref="Description"/>.</summary>
-    public string DisplayDescriptionOrDescription => DisplayDescription ?? Description;
+    public string DisplayDescriptionOrDescription => string.IsNullOrWhiteSpace(DisplayDescription) ? Description : DisplayDescription;
 }
 
 /// <summary>
