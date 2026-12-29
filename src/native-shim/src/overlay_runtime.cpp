@@ -1247,6 +1247,11 @@ void OverlayRuntime::shutdown(bool in_loader_lock) {
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                 reinterpret_cast<LPCSTR>(&overlay_hook_discovery_thread),
                 &pinned);
+            // Discovery thread is still running and may still touch hooks_ref_ / backends;
+            // keep hook_thread_ and hooks_ref_ intact and skip backend teardown to avoid races/UAF.
+            backend_.store(NM_OVERLAY_BACKEND_NONE, std::memory_order_release);
+            initialized_.store(false, std::memory_order_release);
+            return;
         }
         CloseHandle(h);
         hook_thread_ = nullptr;

@@ -210,6 +210,8 @@ struct VkOverlayState {
 };
 
 VkOverlayState g_vk;
+std::mutex            g_vk_lifecycle_mutex;
+std::atomic<bool>     g_vk_shutting_down{false};
 std::atomic<bool>     g_vk_active{false};
 std::atomic<bool>     g_vk_stopping{false};
 std::atomic<uint32_t> g_vk_present_inflight{0};
@@ -1826,6 +1828,13 @@ bool vulkan_patch_pe_export_for_test(void* module, const char* export_name, void
 }
 
 bool vulkan_try_install_hooks() {
+    if (g_vk_shutting_down.load(std::memory_order_acquire)) {
+        return false;
+    }
+    std::unique_lock<std::mutex> lifecycle_lock(g_vk_lifecycle_mutex, std::try_to_lock);
+    if (!lifecycle_lock.owns_lock() || g_vk_shutting_down.load(std::memory_order_acquire)) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(g_vk.mutex);
     g_vk_stopping.store(false, std::memory_order_release);
 
@@ -1914,6 +1923,14 @@ struct ScopedModuleSlotPin {
 };
 
 void vulkan_shutdown() {
+    g_vk_shutting_down.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lifecycle_lock(g_vk_lifecycle_mutex);
+    struct ClearShuttingDown {
+        ~ClearShuttingDown() noexcept {
+            g_vk_shutting_down.store(false, std::memory_order_release);
+        }
+    } clear_shutting_down;
+
     std::vector<PatchedIat> iats_to_restore;
     std::vector<PatchedExport> exports_to_restore;
     {

@@ -501,9 +501,17 @@ HANDLE open_indexed_file_win32(const std::string& root_dir, const std::string& p
     while (!root_w.empty() && (root_w.back() == L'\\' || root_w.back() == L'/')) {
         root_w.pop_back();
     }
+    const bool is_drive_root =
+        (root_w.size() == 2 && root_w[1] == L':') ||
+        (root_w.size() == 6 && root_w.compare(0, 4, L"\\\\?\\") == 0 && root_w[5] == L':');
+    if (is_drive_root) {
+        root_w.push_back(L'\\');
+    }
     std::wstring walk = root_w;
     for (size_t i = 0; i + 1 < comps.size(); ++i) {
-        walk.push_back(L'\\');
+        if (!walk.empty() && walk.back() != L'\\') {
+            walk.push_back(L'\\');
+        }
         walk += utf8_to_wide_local(comps[i]);
         const DWORD attrs = GetFileAttributesW(walk.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES ||
@@ -616,7 +624,7 @@ int open_indexed_file_posix(const std::string& root_dir, const std::string& path
 
     int fd = -1;
     do {
-        fd = ::openat(dir_fd, comps.back().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        fd = ::openat(dir_fd, comps.back().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     } while (fd < 0 && errno == EINTR);
     ::close(dir_fd);
     if (fd < 0) return -1;
@@ -624,6 +632,10 @@ int open_indexed_file_posix(const std::string& root_dir, const std::string& path
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
         ::close(fd);
         return -1;
+    }
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags >= 0 && (flags & O_NONBLOCK) != 0) {
+        (void)::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
     }
     size = static_cast<uint64_t>(st.st_size);
     return fd;

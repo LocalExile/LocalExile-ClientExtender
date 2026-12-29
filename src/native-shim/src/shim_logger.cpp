@@ -13,6 +13,8 @@
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
+#else
+#  include <unistd.h>
 #endif
 
 namespace nativemods {
@@ -172,6 +174,30 @@ struct LoggerState {
 #endif
 };
 
+// Trivially-destructible raw log handle state so logger_try_write_raw_noalloc() never
+// initializes/allocates log_state() or calls std::mutex::try_lock() on a VEH/crash path.
+std::atomic_flag g_raw_io_lock = ATOMIC_FLAG_INIT;
+#if defined(_WIN32)
+HANDLE g_raw_file_handle = INVALID_HANDLE_VALUE;
+#else
+int g_raw_file_fd = -1;
+#endif
+
+struct RawIoLockGuard {
+    RawIoLockGuard() noexcept {
+        while (g_raw_io_lock.test_and_set(std::memory_order_acquire)) {
+#if defined(_WIN32)
+            YieldProcessor();
+#endif
+        }
+    }
+    ~RawIoLockGuard() noexcept {
+        g_raw_io_lock.clear(std::memory_order_release);
+    }
+    RawIoLockGuard(const RawIoLockGuard&) = delete;
+    RawIoLockGuard& operator=(const RawIoLockGuard&) = delete;
+};
+
 LoggerState& log_state() {
 #if defined(_WIN32)
     // Only destroy on orderly unload. A terminated thread may have left the ring half-updated.
@@ -233,6 +259,8 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen) {
 #if defined(_WIN32)
     if (st.file_handle != INVALID_HANDLE_VALUE) {
         if (!force_reopen) return;
+        RawIoLockGuard io_lock;
+        g_raw_file_handle = INVALID_HANDLE_VALUE;
         CloseHandle(st.file_handle);
         st.file_handle = INVALID_HANDLE_VALUE;
     }
@@ -255,7 +283,7 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen) {
         target_path = L"nativemods-shim.log";
     }
 
-    st.file_handle = CreateFileW(
+    HANDLE opened = CreateFileW(
         target_path.c_str(),
         FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -263,9 +291,16 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen) {
         OPEN_ALWAYS,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
+    {
+        RawIoLockGuard io_lock;
+        st.file_handle = opened;
+        g_raw_file_handle = opened;
+    }
 #else
     if (st.file_ptr != nullptr) {
         if (!force_reopen) return;
+        RawIoLockGuard io_lock;
+        g_raw_file_fd = -1;
         std::fclose(st.file_ptr);
         st.file_ptr = nullptr;
     }
@@ -273,13 +308,19 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen) {
     if (!env || env[0] == '\0') {
         env = std::getenv("NATIVEMODS_LOG_PATH");
     }
+    FILE* opened = nullptr;
     if (env && env[0] != '\0') {
-        st.file_ptr = std::fopen(env, "a");
+        opened = std::fopen(env, "a");
     } else if (!default_dir_utf8.empty()) {
         std::string p = default_dir_utf8;
         if (p.back() != '/') p.push_back('/');
         p += "nativemods-shim.log";
-        st.file_ptr = std::fopen(p.c_str(), "a");
+        opened = std::fopen(p.c_str(), "a");
+    }
+    {
+        RawIoLockGuard io_lock;
+        st.file_ptr = opened;
+        g_raw_file_fd = opened ? ::fileno(opened) : -1;
     }
 #endif
 }
@@ -305,6 +346,7 @@ void logger_logf(const char* level, const char* fmt, ...) {
     st.ring.push_back(LogRingEntry{st.next_seq++, std::string(line, safe_len)});
 #if defined(_WIN32)
     if (st.file_handle != INVALID_HANDLE_VALUE) {
+        RawIoLockGuard io_lock;
         DWORD written = 0;
         const DWORD len = static_cast<DWORD>(safe_len);
         // No FlushFileBuffers here: the OS cache keeps the line if the game crashes, and a disk flush on the
@@ -313,6 +355,7 @@ void logger_logf(const char* level, const char* fmt, ...) {
     }
 #else
     if (st.file_ptr != nullptr) {
+        RawIoLockGuard io_lock;
         std::fwrite(line, 1, safe_len, st.file_ptr);
         std::fflush(st.file_ptr);
     }
@@ -321,20 +364,20 @@ void logger_logf(const char* level, const char* fmt, ...) {
 
 void logger_try_write_raw_noalloc(const char* data, size_t len) noexcept {
     if (!data || len == 0) return;
-    auto& st = log_state();
-    std::unique_lock<std::mutex> lock(st.mutex, std::try_to_lock);
-    if (!lock.owns_lock()) return;
+    if (g_raw_io_lock.test_and_set(std::memory_order_acquire)) return;
 #if defined(_WIN32)
-    if (st.file_handle != INVALID_HANDLE_VALUE) {
+    if (g_raw_file_handle != INVALID_HANDLE_VALUE) {
+        const DWORD chunk = (len > MAXDWORD) ? MAXDWORD : static_cast<DWORD>(len);
         DWORD written = 0;
-        WriteFile(st.file_handle, data, static_cast<DWORD>(len), &written, nullptr);
+        WriteFile(g_raw_file_handle, data, chunk, &written, nullptr);
     }
 #else
-    if (st.file_ptr != nullptr) {
-        std::fwrite(data, 1, len, st.file_ptr);
-        std::fflush(st.file_ptr);
+    if (g_raw_file_fd >= 0) {
+        const ssize_t ignored = ::write(g_raw_file_fd, data, len);
+        (void)ignored;
     }
 #endif
+    g_raw_io_lock.clear(std::memory_order_release);
 }
 
 size_t logger_read_since(
@@ -366,14 +409,17 @@ size_t logger_read_since(
 void logger_close() {
     auto& st = log_state();
     std::lock_guard<std::mutex> lock(st.mutex);
+    RawIoLockGuard io_lock;
 #if defined(_WIN32)
     if (st.file_handle != INVALID_HANDLE_VALUE) {
+        g_raw_file_handle = INVALID_HANDLE_VALUE;
         FlushFileBuffers(st.file_handle);
         CloseHandle(st.file_handle);
         st.file_handle = INVALID_HANDLE_VALUE;
     }
 #else
     if (st.file_ptr != nullptr) {
+        g_raw_file_fd = -1;
         std::fflush(st.file_ptr);
         std::fclose(st.file_ptr);
         st.file_ptr = nullptr;

@@ -894,13 +894,15 @@ uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
     if (msg_ptr_ptr && ptr_readable_cached(msg_ptr_ptr, sizeof(void*))) {
         constexpr size_t kMaxRulesetPacketBytes = 64u * 1024u * 1024u;
-        struct RulesetInspectCtx {
-            void**              msg_ptr_ptr;
-            OverlayAndChannels* ov;
-            bool                handled = false;
-        } rctx{msg_ptr_ptr, ov, false};
-        auto inspect_fn = [](void* raw) -> int64_t {
-            auto* c = static_cast<RulesetInspectCtx*>(raw);
+        struct RulesetReadCtx {
+            void**          msg_ptr_ptr;
+            uint32_t        ruleset_id = 0;
+            const uint8_t*  begin = nullptr;
+            uint32_t        len = 0;
+            bool            matched = false;
+        } rctx{msg_ptr_ptr};
+        auto read_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<RulesetReadCtx*>(raw);
             const auto* msg = static_cast<const uint8_t*>(*c->msg_ptr_ptr);
             if (!msg || !ptr_readable_cached(msg, 0x98)) return 0;
             const uint16_t opcode = *reinterpret_cast<const uint16_t*>(msg + 0x08);
@@ -914,19 +916,21 @@ uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
             if (span > 0 && (!ptr_readable_cached(begin, 1) || !ptr_readable_cached(end - 1, 1))) {
                 return 0;
             }
-            const uint32_t len = static_cast<uint32_t>(span);
-            if (Phase6Services::has_packet_observers(NM_PKT_OBS_RULESET_S2C)) {
-                Phase6Services::notify_s2c_ruleset_observed(ruleset_id, begin, len);
-            }
-            if (c->ov && c->ov->has_ruleset_handler(ruleset_id)) {
-                logger_logf("INFO", "[NET] Dispatched S->C 0x2c9 ruleset=0x%02X (%u bytes)", ruleset_id, len);
-                (void)c->ov->dispatch_ruleset_rx(ruleset_id, begin, len);
-                c->handled = true;
-            }
+            c->ruleset_id = ruleset_id;
+            c->begin = begin;
+            c->len = static_cast<uint32_t>(span);
+            c->matched = true;
             return 0;
         };
-        if (invoke_guarded(inspect_fn, &rctx, nullptr, nullptr) == NM_OK && rctx.handled) {
-            return 1;
+        if (invoke_guarded(read_fn, &rctx, nullptr, nullptr) == NM_OK && rctx.matched) {
+            if (Phase6Services::has_packet_observers(NM_PKT_OBS_RULESET_S2C)) {
+                Phase6Services::notify_s2c_ruleset_observed(rctx.ruleset_id, rctx.begin, rctx.len);
+            }
+            if (ov && ov->has_ruleset_handler(rctx.ruleset_id)) {
+                logger_logf("INFO", "[NET] Dispatched S->C 0x2c9 ruleset=0x%02X (%u bytes)", rctx.ruleset_id, rctx.len);
+                (void)ov->dispatch_ruleset_rx(rctx.ruleset_id, rctx.begin, rctx.len);
+                return 1;
+            }
         }
     }
     return orig ? orig(client, msg_ptr_ptr) : 0;
@@ -3106,13 +3110,13 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
             start = moved;
         }
 
-        pin_self_module_for_live_hooks_once();
         ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
         *reinterpret_cast<void**>(p + 16) = nullptr;
         *reinterpret_cast<void**>(p) = static_cast<void*>(g_ui_event_vtable);
         return 0;
     };
 
+    pin_self_module_for_live_hooks_once();
     int64_t rc = 0;
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
@@ -3773,13 +3777,13 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
             start = moved;
         }
 
-        pin_self_module_for_live_hooks_once();
         ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
         *reinterpret_cast<void**>(p + 16) = nullptr;
         *reinterpret_cast<void**>(p) = static_cast<void*>(g_ui_event_vtable);
         return 0;
     };
 
+    pin_self_module_for_live_hooks_once();
     int64_t rc = 0;
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);

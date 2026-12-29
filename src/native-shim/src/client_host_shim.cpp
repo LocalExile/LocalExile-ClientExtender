@@ -672,7 +672,6 @@ static nm_status_t transition_host(const HostInitialization* next) {
             ::nativemods::trace::shutdown(true);
             uninstall_unhandled_filter(true);
             (void)uninstall_veh_if_safe(true);
-            actions::finish_teardown();
         }
         return NM_ERR_ALLOC_FAILED;
     }
@@ -685,7 +684,9 @@ static nm_status_t transition_host(const HostInitialization* next) {
         s.image_base = 0;
         s.image_size = 0;
         std::memset(s.exe_sha256, 0, sizeof(s.exe_sha256));
-        actions::finish_teardown();
+        if (!in_loader_lock) {
+            actions::finish_teardown();
+        }
         return NM_OK;
     }
     const auto& [build_id, image_base, image_size, exe_sha256_or_null, startup_epoch] = *next;
