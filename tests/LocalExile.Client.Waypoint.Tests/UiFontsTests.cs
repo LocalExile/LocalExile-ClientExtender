@@ -1188,6 +1188,142 @@ public sealed class UiFontsTests
         }
     }
 
+    [Fact]
+    public void LeceCacheBridge_ConflictingUiSettingsReplacesWithUiFonts_EmitsCnf002()
+    {
+        string tempRoot = CreateTempDir("bridge-uisettings-cnf002");
+        string clientDir = Path.Combine(tempRoot, "Client");
+        string modsDir = Path.Combine(clientDir, "Mods");
+        try
+        {
+            WriteStockUiSettings(clientDir);
+
+            foreach ((string modId, string typeface) in new[] { ("locale-a", "NotoSansA"), ("locale-b", "NotoSansB") })
+            {
+                string localeDir = Path.Combine(modsDir, modId);
+                Directory.CreateDirectory(Path.Combine(localeDir, "files", "Metadata", "UI"));
+                File.WriteAllText(Path.Combine(localeDir, "mod.json"), $$"""
+                    {
+                      "id": "{{modId}}",
+                      "name": "{{modId}}",
+                      "version": "1.0.0",
+                      "compatibleClientVersions": ["0.5.2-beta"],
+                      "kind": "feature",
+                      "nativeClient": {
+                        "required": true,
+                        "sdkVersionRange": ">=1.0.0 <2.0.0",
+                        "supportedBuilds": ["3.29.3d"],
+                        "payloadDir": "client",
+                        "replaces": ["Metadata/UI/UISettings.xml"]
+                      }
+                    }
+                    """, new UTF8Encoding(false));
+                File.WriteAllBytes(
+                    Path.Combine(localeDir, "files", "Metadata", "UI", "UISettings.xml"),
+                    ModBundlePacker.EncodeClientText($$"""
+                        <?xml version="1.0"?>
+                        <Props id="PathOfExile">
+                          <InstalledFont id="{{typeface}}" typeface="{{typeface}}" value="Art/2DArt/Fonts/{{typeface}}.ttf"/>
+                        </Props>
+                        """));
+            }
+
+            string fontModDir = Path.Combine(modsDir, "font-mod");
+            WriteModPackage(fontModDir, "font-mod", """
+                "uiFonts": [
+                  { "id": "CustomUiFont", "typeface": "Custom Face", "file": "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf" }
+                ]
+                """);
+            WritePayloadFont(fontModDir, "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf");
+
+            LeceCacheBridge.BridgeResponse rebuilt = LeceCacheBridge.RebuildCache(new LeceCacheBridge.BridgeRequest
+            {
+                Action = "rebuild-cache",
+                ClientDirectory = clientDir,
+                ModsDirectory = modsDir,
+            });
+            Assert.False(rebuilt.Ok);
+            Assert.Contains(rebuilt.Conflicts, c =>
+                c.Code == "CNF002" &&
+                c.Resource.Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
+
+            LeceCacheBridge.BridgeResponse? startup = LeceCacheBridge.EnsureMergedCacheUpToDate(clientDir, modsDir);
+            Assert.NotNull(startup);
+            Assert.False(startup!.Ok);
+            Assert.Contains(startup.Conflicts, c =>
+                c.Code == "CNF002" &&
+                c.Resource.Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void WaypointInstaller_UiFontsWithInstalledLocaleUiSettingsOverride_SucceedsWithoutStockDirectory()
+    {
+        string tempRoot = CreateTempDir("installer-locale-no-stock");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string localePkgDir = Path.Combine(tempRoot, "locale-zh");
+        string fontPkgDir = Path.Combine(tempRoot, "font-mod");
+        try
+        {
+            WriteModPackage(localePkgDir, "locale-zh", """
+                "replaces": ["Metadata/UI/UISettings.xml"]
+                """);
+            string localeUiDir = Path.Combine(localePkgDir, "client", "Metadata", "UI");
+            Directory.CreateDirectory(localeUiDir);
+            File.WriteAllBytes(
+                Path.Combine(localeUiDir, "UISettings.xml"),
+                ModBundlePacker.EncodeClientText("""
+                    <?xml version="1.0"?>
+                    <Props id="PathOfExile">
+                      <InstalledFont id="LocaleCjk" typeface="NotoSansSC" value="Art/2DArt/Fonts/NotoSansSC.ttf"/>
+                      <Font id="Normal" typeface="NotoSansSC" size="34"/>
+                    </Props>
+                    """));
+
+            WriteModPackage(fontPkgDir, "font-mod", """
+                "uiFonts": [
+                  { "id": "CustomUiFont", "typeface": "Custom Face", "file": "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf" }
+                ]
+                """);
+            WritePayloadFont(fontPkgDir, "Art/2DArt/Fonts/Mods/font-mod/Custom.ttf");
+
+            var installer = new WaypointModInstaller();
+            var optionsWithoutStock = new InstallOptions
+            {
+                CurrentSdkVersion = new SemVer(1, 7, 2),
+                StockClientDirectory = null,
+            };
+
+            // Installing uiFonts alone without stock or a locale override must still fail loudly.
+            InstallAuditReport fontOnly = installer.Install(fontPkgDir, localExileRoot, optionsWithoutStock);
+            Assert.False(fontOnly.Succeeded);
+            Assert.Contains("UISettings.xml", fontOnly.FailureReason ?? string.Empty, StringComparison.Ordinal);
+
+            // Installing the locale pack first allows uiFonts to compose onto its UISettings.xml without stockDir.
+            InstallAuditReport localeReport = installer.Install(localePkgDir, localExileRoot, optionsWithoutStock);
+            Assert.True(localeReport.Succeeded, localeReport.FailureReason);
+
+            InstallAuditReport fontReport = installer.Install(fontPkgDir, localExileRoot, optionsWithoutStock);
+            Assert.True(fontReport.Succeeded, fontReport.FailureReason);
+
+            string mergedPath = Path.Combine(
+                localExileRoot, "Client", "Mods", ".merged-cache", "Metadata", "UI", "UISettings.xml");
+            Assert.True(File.Exists(mergedPath));
+            string mergedText = DecodeMergedUiSettings(mergedPath);
+            Assert.Contains("id=\"LocaleCjk\"", mergedText, StringComparison.Ordinal);
+            Assert.Contains("typeface=\"NotoSansSC\"", mergedText, StringComparison.Ordinal);
+            Assert.Contains("id=\"CustomUiFont\"", mergedText, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
     private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
     {
         try

@@ -348,7 +348,11 @@ public static class LeceCacheBridge
         conflicts.AddRange(DualModPackageValidator.DetectAnimationConflicts(animations));
         if (uiFonts.Count > 0)
         {
-            conflicts.AddRange(DualModPackageValidator.DetectConflicts(activeMods.Select(m => m.Manifest)).Where(c => c.Code == "CNF012"));
+            conflicts.AddRange(DualModPackageValidator.DetectConflicts(activeMods.Select(m => m.Manifest)).Where(c =>
+                c.Code == "CNF012" ||
+                (c.Code == "CNF002" &&
+                 DualModPackageValidator.NormalizeVirtualPath(c.Resource)
+                     .Equals(UiFontSettingsPatcher.UiSettingsVirtualPath, StringComparison.OrdinalIgnoreCase))));
         }
         if (shaderNodes.Count > 0)
         {
