@@ -1,0 +1,404 @@
+using System.Buffers.Binary;
+using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
+using LocalExile.Client.Sdk.Engine;
+using Xunit;
+
+namespace LocalExile.Client.Tests;
+
+public sealed class OverlayWorldDrawAndLatchTests
+{
+    private sealed class StubCameraService(
+        CameraState state,
+        Func<float, float, float, (bool Ok, float X, float Y)> projector) : ICameraService
+    {
+        public CameraState GetState() => state;
+
+        public bool TryWorldToScreen(float worldX, float worldY, float worldZ, out float screenX, out float screenY)
+        {
+            (bool ok, float sx, float sy) = projector(worldX, worldY, worldZ);
+            screenX = sx;
+            screenY = sy;
+            return ok;
+        }
+
+        public void SetZoomOverride(float? zoomOverride) { }
+    }
+
+    private sealed class RecordingOverlayDraw(OverlayState state) : IOverlayDraw
+    {
+        public OverlayState State => state;
+        public float Scale => 1f;
+        public List<(float X0, float Y0, float X1, float Y1)> Lines { get; } = [];
+        public List<(float Cx, float Cy, float Radius)> Circles { get; } = [];
+        public List<int> Polylines { get; } = [];
+        public List<(float X, float Y, string Text)> Texts { get; } = [];
+        public List<(float X0, float Y0, float X1, float Y1)> Images { get; } = [];
+
+        public void DrawLine(float x0, float y0, float x1, float y1, uint abgr, float thickness = 1f) =>
+            Lines.Add((x0, y0, x1, y1));
+
+        public void DrawCircle(
+            float cx, float cy, float radius, uint abgr, bool filled = true, float thickness = 1f, int segments = 0) =>
+            Circles.Add((cx, cy, radius));
+
+        public void DrawPolyline(
+            ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr, float thickness = 1f, bool closed = false) =>
+            Polylines.Add(xs.Length);
+
+        public void DrawText(float x, float y, uint abgr, string text, float fontScale = 1f) =>
+            Texts.Add((x, y, text));
+
+        public void DrawImage(
+            OverlayTextureHandle texture, float x0, float y0, float x1, float y1,
+            uint tintAbgr = 0xFFFFFFFFu, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f) =>
+            Images.Add((x0, y0, x1, y1));
+
+        // Unused interface members for this recording stub
+        public void SetPassthroughHotkeys(ReadOnlySpan<ushort> virtualKeys) { }
+        public void SetHotkeyCapture(bool capturing) { }
+        public void SetNextWindowPos(
+            float x, float y, OverlayCond cond = OverlayCond.FirstUseEver, float pivotX = 0f, float pivotY = 0f) { }
+        public void SetNextWindowSize(float width, float height, OverlayCond cond = OverlayCond.FirstUseEver) { }
+        public void SetNextWindowSizeConstraints(float minW, float minH, float maxW, float maxH) { }
+        public void SetNextWindowBgAlpha(float alpha) { }
+        public void SetNextItemWidth(float width) { }
+        public void SetKeyboardFocusHere(int offset = 0) { }
+        public void SetScrollHereY(float centerYRatio = 1.0f) { }
+        public bool BeginWindow(string title, ref bool open, OverlayWindowFlags flags = OverlayWindowFlags.None) =>
+            true;
+        public void BeginWindow(string title, OverlayWindowFlags flags = OverlayWindowFlags.None) { }
+        public void EndWindow() { }
+        public void BeginChild(
+            string id, float width = 0f, float height = 0f,
+            OverlayChildFlags childFlags = OverlayChildFlags.None,
+            OverlayWindowFlags windowFlags = OverlayWindowFlags.None) { }
+        public void EndChild() { }
+        public void BeginTabBar(string id, uint flags = 0) { }
+        public void EndTabBar() { }
+        public bool BeginTabItem(string label, OverlayTabItemFlags flags = OverlayTabItemFlags.None) => false;
+        public void EndTabItem() { }
+        public void BeginTable(
+            string id, int columns, OverlayTableFlags flags = OverlayTableFlags.DataTable,
+            float outerWidth = 0f, float outerHeight = 0f) { }
+        public void TableSetupColumn(
+            string label, OverlayTableColumnFlags flags = OverlayTableColumnFlags.None,
+            float initWidthOrWeight = 0f) { }
+        public void TableSetupScrollFreeze(int cols, int rows) { }
+        public void TableHeadersRow() { }
+        public void TableNextRow(uint flags = 0, float minRowHeight = 0f) { }
+        public void TableNextColumn() { }
+        public void TableSetColumnIndex(int column) { }
+        public void EndTable() { }
+        public bool BeginCollapsingHeader(
+            string label, OverlayTreeNodeFlags flags = OverlayTreeNodeFlags.None, bool? forceOpen = null) => false;
+        public void EndCollapsingHeader() { }
+        public void BeginPopupModal(string title, OverlayWindowFlags flags = OverlayWindowFlags.AlwaysAutoResize)
+        {
+            _ = this;
+        }
+        public bool BeginPopupModal(
+            string title, bool openNow = false, OverlayWindowFlags flags = OverlayWindowFlags.AlwaysAutoResize)
+        {
+            _ = this;
+            return false;
+        }
+        public void CloseCurrentPopup() { }
+        public void EndPopup() { }
+        public void BeginItemTooltip() { }
+        public void EndTooltip() { }
+        public void BeginGroup() { }
+        public void EndGroup() { }
+        public void BeginDisabled(bool disabled = true) { }
+        public void EndDisabled() { }
+        public void PushId(string id) { }
+        public void PushId(int id) { }
+        public void PopId() { }
+        public void PushStyleColor(int colorIndex, uint abgr) { }
+        public void PopStyleColor(int count = 1) { }
+        public void PushStyleVar(int varIndex, float val) { }
+        public void PushStyleVar(int varIndex, float x, float y) { }
+        public void PopStyleVar(int count = 1) { }
+        public void SameLine(float offsetFromStartX = 0f, float spacing = -1f) { }
+        public void Separator() { }
+        public void SeparatorText(string label) { }
+        public void Spacing() { }
+        public void Dummy(float width, float height) { }
+        public void Indent(float indentW = 0f) { }
+        public void Unindent(float indentW = 0f) { }
+        public void SetCursorPosX(float x) { }
+        public void SetCursorPosY(float y) { }
+        public void Text(string text) { }
+        public void TextColored(uint abgr, string text) { }
+        public void TextWrapped(string text, uint? abgr = null) { }
+        public void TextDisabled(string text) { }
+        public void BulletText(string text) { }
+        public void ProgressBar(float fraction, float width = -1f, float height = 0f, string? overlay = null) { }
+        public void BadgeChip(string label, uint backgroundAbgr, uint foregroundAbgr) { }
+        public bool Button(string label, float width = 0f, float height = 0f) => false;
+        public bool SmallButton(string label) => false;
+        public bool CopyButton(string label, string textToCopy) => false;
+        public bool Checkbox(string label, ref bool value) => false;
+        public bool RadioButton(string label, bool active) => false;
+        public bool SliderInt(string label, ref int value, int min, int max, string format = "%d") => false;
+        public bool SliderFloat(string label, ref float value, float min, float max, string format = "%.2f") => false;
+        public bool InputInt(string label, ref int value, int step = 1) => false;
+        public bool InputFloat(
+            string label, ref float value, float step = 0.1f, float stepFast = 1f, string format = "%.2f")
+        {
+            _ = this;
+            return false;
+        }
+        public OverlayInputTextResult InputText(
+            string label, ref string value, string? hint = null, int maxLength = 256,
+            OverlayInputTextFlags flags = OverlayInputTextFlags.None, bool forceSetBuffer = false) => default;
+        public bool Combo(string label, ref int selectedIndex, IReadOnlyList<string> items) => false;
+        public bool Selectable(
+            string label, bool selected = false, OverlaySelectableFlags flags = OverlaySelectableFlags.None,
+            float width = 0f, float height = 0f) => false;
+        public void Image(
+            OverlayTextureHandle texture, float width, float height,
+            float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f) { }
+        public void Tooltip(string text) { _ = this; }
+        public void HoverTooltip(string text) { _ = this; }
+        public OverlayCanvasInput BeginCanvas(string id, float width, float height, uint backgroundAbgr = 0u) =>
+            default;
+        public void CanvasLine(float x0, float y0, float x1, float y1, uint abgr, float thickness = 1f) { }
+        public void CanvasRect(
+            float x0, float y0, float x1, float y1, uint abgr, bool filled = false, float thickness = 1f) { }
+        public void CanvasCircle(
+            float cx, float cy, float radius, uint abgr, bool filled = true, float thickness = 1f) { }
+        public void CanvasTriangle(
+            float x0, float y0, float x1, float y1, float x2, float y2, uint abgr, bool filled = true) { }
+        public void CanvasText(float x, float y, uint abgr, string text) { }
+        public void CanvasImage(
+            OverlayTextureHandle texture, float x0, float y0, float x1, float y1,
+            uint tintAbgr = 0xFFFFFFFFu, float uv0X = 0f, float uv0Y = 0f, float uv1X = 1f, float uv1Y = 1f) { }
+        public void EndCanvas() { }
+        public void BeginPlot(
+            string title, float width = -1f, float height = 180f, string? xLabel = null, string? yLabel = null,
+            bool autoFit = true, double yMin = 0.0, double yMax = 0.0, uint flags = 0) { }
+        public void PlotLine(
+            string label, ReadOnlySpan<float> values, uint abgr,
+            bool shaded = false, float xStart = 0f, float xStep = 1f) { }
+        public void PlotLineXY(string label, ReadOnlySpan<float> xs, ReadOnlySpan<float> ys, uint abgr) { }
+        public void PlotHorizontalLine(string label, double yValue, uint abgr) { }
+        public void EndPlot() { }
+    }
+
+    [Fact]
+    public void OverlayWorldDrawExtensions_ProjectsAndCullsBehindCameraAndOffscreen()
+    {
+        CameraState camState = CameraState.Invalid with
+        {
+            IsValid = true,
+            ViewportWidth = 1000f,
+            ViewportHeight = 500f,
+        };
+        OverlayState ovState = OverlayState.Empty with { DisplayWidth = 2000u, DisplayHeight = 1000u };
+        var draw = new RecordingOverlayDraw(ovState);
+
+        // Simple orthographic-like stub: Z < 0 means behind camera; X, Y map directly to client pixels.
+        var cam = new StubCameraService(camState, (x, y, z) => z < 0f ? (false, 0f, 0f) : (true, x, y));
+
+        // On-screen circle scaled 2x from client (1000x500) to swapchain (2000x1000)
+        Assert.True(draw.DrawWorldCircle(cam, new WorldPosition3D(250f, 125f, 10f), 12f, 0xFF00FF00u));
+        Assert.Single(draw.Circles);
+        Assert.Equal((500f, 250f, 12f), draw.Circles[0]);
+
+        // Behind camera rejected
+        Assert.False(draw.DrawWorldCircle(cam, new WorldPosition3D(250f, 125f, -5f), 12f, 0xFF00FF00u));
+        Assert.Single(draw.Circles);
+
+        // Far offscreen culled
+        Assert.False(draw.DrawWorldCircle(cam, new WorldPosition3D(5000f, 250f, 10f), 12f, 0xFF00FF00u));
+        Assert.Single(draw.Circles);
+
+        // World line, text, ring, box, image
+        Assert.True(draw.DrawWorldLine(
+            cam, new WorldPosition3D(10f, 10f, 1f), new WorldPosition3D(100f, 100f, 1f), 0xFFFFFFFFu));
+        Assert.Single(draw.Lines);
+
+        Assert.True(draw.DrawWorldText(cam, new WorldPosition3D(100f, 100f, 1f), 0xFFFFFFFFu, "Boss"));
+        Assert.Single(draw.Texts);
+
+        Assert.True(draw.DrawWorldRing3D(cam, new WorldPosition3D(200f, 200f, 1f), 50f, 0xFF00FFFFu, segments: 16));
+        Assert.Single(draw.Polylines);
+        Assert.Equal(16, draw.Polylines[0]);
+
+        Assert.True(draw.DrawWorldBox(
+            cam, new WorldPosition3D(50f, 50f, 1f), new WorldPosition3D(80f, 80f, 20f), 0xFF00FFFFu));
+        Assert.Equal(1 + 12, draw.Lines.Count);
+
+        Assert.True(draw.DrawWorldImage(
+            cam, new WorldPosition3D(300f, 150f, 1f), new OverlayTextureHandle(1u), 40f, 20f));
+        Assert.Single(draw.Images);
+        Assert.Equal((580f, 290f, 620f, 310f), draw.Images[0]);
+    }
+
+    [Fact]
+    public void OverlayService_LatchesOneShotCommandsUntilRenderedFramesAdvances()
+    {
+        var bridge = new SimulatedNativeBridge();
+        bridge.SetSimulatedOverlayState(OverlayState.Empty with
+        {
+            IsInitialized = true,
+            IsVisible = true,
+            DisplayWidth = 1920,
+            DisplayHeight = 1080,
+            RenderedFrames = 10,
+        });
+
+        using var overlay = new OverlayService(bridge, (_, _, _) => { }, () => []);
+
+        int tick = 0;
+        string search = string.Empty;
+        using IDisposable reg = overlay.RegisterRenderer("latch-test", draw =>
+        {
+            tick++;
+            if (tick == 1)
+            {
+                draw.SetPassthroughHotkeys([0x70, 0x71]); // F1, F2
+                draw.SetHotkeyCapture(true);
+            }
+
+            if (draw.BeginPopupModal("Confirm", openNow: tick == 1))
+            {
+                draw.EndPopup();
+            }
+            else
+            {
+                draw.EndPopup();
+            }
+
+            if (tick == 1)
+            {
+                draw.SetKeyboardFocusHere(0);
+            }
+
+            _ = draw.InputText("Search", ref search);
+        }, drawWhenHidden: true);
+
+        // Tick 1 (RenderedFrames = 10): emits all 4 one-shot commands
+        overlay.Tick();
+        byte[] frame1 = bridge.LastSubmittedOverlayFrame;
+        Assert.True(StreamContainsOpcode(frame1, 0x01)); // SetPassthroughHotkeys
+        Assert.True(StreamContainsOpcode(frame1, 0x02)); // SetHotkeyCapture
+        Assert.True(StreamContainsOpcode(frame1, 0x08)); // SetKeyboardFocusHere
+        Assert.True(StreamContainsPopupOpenNow(frame1, expectedOpenNow: 1));
+
+        // Tick 2 (RenderedFrames STILL 10 — Present hasn't consumed Tick 1 yet!):
+        // Reset RenderedFrames back to 10 because SimulatedNativeBridge auto-increments it on submit.
+        // Mod did NOT re-call SetKeyboardFocusHere / openNow / SetPassthroughHotkeys / SetHotkeyCapture,
+        // but OverlayService latches them so Present still sees them.
+        bridge.SetSimulatedOverlayState(OverlayState.Empty with
+        {
+            IsInitialized = true,
+            IsVisible = true,
+            DisplayWidth = 1920,
+            DisplayHeight = 1080,
+            RenderedFrames = 10,
+        });
+        overlay.Tick();
+        byte[] frame2 = bridge.LastSubmittedOverlayFrame;
+        Assert.True(StreamContainsOpcode(frame2, 0x01)); // SetPassthroughHotkeys latched
+        Assert.True(StreamContainsOpcode(frame2, 0x02)); // SetHotkeyCapture latched
+        Assert.True(StreamContainsOpcode(frame2, 0x08)); // SetKeyboardFocusHere latched
+        Assert.True(StreamContainsPopupOpenNow(frame2, expectedOpenNow: 1));
+
+        // Advance RenderedFrames -> Present consumed the frame; Tick 3 clears latches!
+        bridge.SetSimulatedOverlayState(OverlayState.Empty with
+        {
+            IsInitialized = true,
+            IsVisible = true,
+            DisplayWidth = 1920,
+            DisplayHeight = 1080,
+            RenderedFrames = 11,
+        });
+        overlay.Tick();
+        byte[] frame3 = bridge.LastSubmittedOverlayFrame;
+        Assert.False(StreamContainsOpcode(frame3, 0x02)); // SetHotkeyCapture cleared
+        Assert.False(StreamContainsOpcode(frame3, 0x08)); // SetKeyboardFocusHere cleared
+        Assert.True(StreamContainsPopupOpenNow(frame3, expectedOpenNow: 0));
+    }
+
+    private static bool StreamContainsOpcode(ReadOnlySpan<byte> stream, byte targetOp)
+    {
+        if (stream.Length < 8) return false;
+        // Scan command stream headers where op matches; since we only check presence in a small
+        // controlled frame with known opcodes, parse exact command lengths or scan known patterns.
+        // We parse the exact header sequence for the commands emitted in this test.
+        return ScanStream(stream, targetOp, out _);
+    }
+
+    private static bool StreamContainsPopupOpenNow(ReadOnlySpan<byte> stream, byte expectedOpenNow)
+    {
+        if (!ScanStream(stream, 0x24, out byte openNow))
+        {
+            return false;
+        }
+
+        return openNow == expectedOpenNow;
+    }
+
+    private static bool ScanStream(ReadOnlySpan<byte> stream, byte targetOp, out byte popupOpenNow)
+    {
+        popupOpenNow = 0;
+        if (stream.Length < 8) return false;
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(stream.Slice(4, 4));
+        int pos = 8;
+        bool found = false;
+        for (uint i = 0; i < count && pos + 4 <= stream.Length; i++)
+        {
+            byte op = stream[pos];
+            pos += 4; // op + 3 pad bytes (WriteHdr)
+            if (op == targetOp)
+            {
+                found = true;
+            }
+
+            switch (op)
+            {
+                case 0x01: // SetPassthroughHotkeys: u8 count + u16[count]
+                {
+                    int n = stream[pos++];
+                    pos += n * 2;
+                    break;
+                }
+                case 0x02: // SetHotkeyCapture: u8
+                    pos += 1;
+                    break;
+                case 0x08: // SetKeyboardFocusHere: i32
+                    pos += 4;
+                    break;
+                case 0x24: // BeginPopupModal: u32 skip + u32 hid + u32 flags + u8 openNow + str
+                    pos += 12;
+                    popupOpenNow = stream[pos++];
+                    pos = SkipStr(stream, pos);
+                    break;
+                case 0x25: // EndPopup
+                case 0x38: // PopId
+                    break;
+                case 0x37: // PushId: u32 hash
+                    pos += 4;
+                    break;
+                case 0x54: // InputText: u32 id + u32 flags + u16 maxLen + u8 force + str label + str hint + str value
+                    pos += 11;
+                    pos = SkipStr(stream, pos);
+                    pos = SkipStr(stream, pos);
+                    pos = SkipStr(stream, pos);
+                    break;
+                default:
+                    return found;
+            }
+        }
+
+        return found;
+    }
+
+    private static int SkipStr(ReadOnlySpan<byte> stream, int pos)
+    {
+        ushort len = BinaryPrimitives.ReadUInt16LittleEndian(stream.Slice(pos, 2));
+        return pos + 2 + len;
+    }
+}

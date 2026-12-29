@@ -2477,14 +2477,8 @@ public sealed class ScreensService : IScreensService, IDisposable
             && (marker is not { NativeControlHandle: not 0 } || _bridge.FindNativeUiChild(handle, marker.Id) == marker.NativeControlHandle);
     }
 
-    private static void ClearNativeHandlesRecursive(UiControlNode node)
-    {
-        node.NativeControlHandle = nint.Zero;
-        foreach (UiControlNode child in node.MutableChildren)
-        {
-            ClearNativeHandlesRecursive(child);
-        }
-    }
+    private static void ClearNativeHandlesRecursive(UiControlNode node) =>
+        node.InvalidateNativeHandlesRecursive();
 
     /// <summary>
     /// Detaches the in-game slot attachments now if the InGameUI pointer changed (rebuilt or gone), so callers between

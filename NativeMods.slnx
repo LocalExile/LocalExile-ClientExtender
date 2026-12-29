@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/LocalExile.Client.Sdk/LocalExile.Client.Sdk.csproj" />
+    <Project Path="src/LocalExile.Client.Sdk.Analyzers/LocalExile.Client.Sdk.Analyzers.csproj" />
     <Project Path="src/LocalExile.Client.Host/LocalExile.Client.Host.csproj" />
     <Project Path="src/LocalExile.Client.ServerBridge/LocalExile.Client.ServerBridge.csproj" />
     <Project Path="src/LocalExile.Client.Patcher/LocalExile.Client.Patcher.csproj" />

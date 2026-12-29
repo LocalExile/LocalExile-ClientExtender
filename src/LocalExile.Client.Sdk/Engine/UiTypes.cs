@@ -74,6 +74,12 @@ public interface IUiControl
     /// <summary>Underlying native <c>UI::Control*</c> pointer, or <see cref="nint.Zero"/> when managed-only.</summary>
     nint NativeHandle => nint.Zero;
 
+    /// <summary>
+    /// Gets whether this control wrapper is still live (not destroyed and not invalidated by a HUD/InGameUI rebuild).
+    /// Mutators safely no-op when <c>false</c> due to native invalidation.
+    /// </summary>
+    bool IsValid => true;
+
     /// <summary>Native primary vtable address (<c>*(uint64_t*)NativeHandle</c>), or <c>0</c> if unavailable.</summary>
     ulong VtableAddress => 0;
 
@@ -495,6 +501,90 @@ public interface IUiService
     /// <param name="windowId">Optional explicit window identifier.</param>
     /// <returns>The loaded child window handle.</returns>
     IUiWindow CreateWindowInto(IUiControl parent, string virtualPath, string? windowId = null);
+
+    /// <summary>
+    /// Loads a <c>.ui</c> layout and attaches it as a child of <paramref name="parent"/>, returning <c>null</c>
+    /// if the parent is invalid, the layout file is missing, or native window creation fails
+    /// (<see cref="IUiControl.NativeHandle"/> is <see cref="nint.Zero"/> when a native parent was supplied).
+    /// </summary>
+    /// <param name="parent">Parent control receiving the loaded child window.</param>
+    /// <param name="virtualPath">Virtual path to the <c>.ui</c> layout.</param>
+    /// <param name="windowId">Optional explicit window identifier.</param>
+    /// <returns>The loaded child window handle, or <c>null</c> if creation failed.</returns>
+    IUiWindow? TryCreateWindowInto(IUiControl parent, string virtualPath, string? windowId = null)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        if (!parent.IsValid || string.IsNullOrWhiteSpace(virtualPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            IUiWindow window = CreateWindowInto(parent, virtualPath, windowId);
+            if (parent.NativeHandle != nint.Zero && window.NativeHandle == nint.Zero)
+            {
+                window.Close();
+                return null;
+            }
+
+            return window;
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Registers <paramref name="uiMarkup"/> under a unique monotonically-salted virtual <c>.ui</c> path with a
+    /// unique root <c>id</c>, attaches the resulting panel under <paramref name="parent"/>, and automatically
+    /// unregisters the temporary virtual file when the panel closes or fails to build.
+    /// </summary>
+    /// <param name="parent">Parent control receiving the freshly created panel.</param>
+    /// <param name="uiMarkup">Raw <c>.ui</c> layout markup.</param>
+    /// <param name="virtualPathPrefix">
+    /// Optional virtual path prefix (for example <c>Metadata/UI/Mods/MyMod/Panel</c>).
+    /// </param>
+    /// <param name="windowId">Optional explicit window identifier.</param>
+    /// <returns>The created panel window handle, or <c>null</c> if native creation failed.</returns>
+    IUiWindow? CreateFreshPanel(
+        IUiControl parent,
+        string uiMarkup,
+        string? virtualPathPrefix = null,
+        string? windowId = null) =>
+        throw new NotSupportedException("This IUiService implementation does not support CreateFreshPanel.");
+
+    /// <summary>
+    /// Actual width of the active viewport in Path of Exile's 1600-high virtual UI coordinate space
+    /// (<c>1600 * (ViewportWidth / ViewportHeight)</c>, e.g. <c>2844.44</c> at 16:9), or <c>2560</c> when unavailable.
+    /// </summary>
+    float VirtualScreenWidth => 2560f;
+
+    /// <summary>
+    /// Positions <paramref name="panel"/> so its top-left corner lands at <c>(x, y)</c> in 1600-high virtual UI
+    /// coordinates (accounting for center-relative panel anchoring).
+    /// </summary>
+    /// <param name="panel">Control or window to position.</param>
+    /// <param name="x">Desired top-left X coordinate in 1600-high virtual UI units.</param>
+    /// <param name="y">Desired top-left Y coordinate in 1600-high virtual UI units.</param>
+    /// <returns><c>true</c> if the panel is valid and was positioned; otherwise <c>false</c>.</returns>
+    bool SetPanelTopLeftPosition(IUiControl panel, float x, float y)
+    {
+        ArgumentNullException.ThrowIfNull(panel);
+        if (!panel.IsValid)
+        {
+            return false;
+        }
+
+        if (panel.NativeHandle == nint.Zero)
+        {
+            panel.SetPosition(x, y);
+            return true;
+        }
+
+        return panel.MoveTo(x, y);
+    }
 
     /// <summary>Retrieves an open window by its identifier, or <c>null</c> if not open.</summary>
     IUiWindow? GetWindow(string windowId);
