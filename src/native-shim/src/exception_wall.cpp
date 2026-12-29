@@ -560,18 +560,20 @@ struct VehSpinGuard {
 // The guard's frame is gone: without this the next fault on the thread would resume on a dead stack frame. The
 // establisher frame is the stack pointer nm_win64_veh_call saved.
 void pop_unwound_guards(uint64_t establisher) noexcept {
-    bool popped = false;
+    uint32_t popped_count = 0;
     size_t min_depth = tls_guard_cleanup_depth;
     while (tls_guard_top != nullptr && tls_guard_top->regs.rsp <= establisher) {
         if (tls_guard_top->saved_cleanup_depth < min_depth) {
             min_depth = tls_guard_top->saved_cleanup_depth;
         }
         tls_guard_top = tls_guard_top->prev;
-        g_active_veh_frames.fetch_sub(1, std::memory_order_acq_rel);
-        popped = true;
+        ++popped_count;
     }
-    if (popped) {
+    if (popped_count != 0) {
+        // Run cleanups BEFORE decrementing g_active_veh_frames so uninstall_veh_if_safe()
+        // cannot remove the VEH while a cleanup callback executes guarded_access.
         run_guard_cleanups_down_to(min_depth);
+        g_active_veh_frames.fetch_sub(popped_count, std::memory_order_acq_rel);
     }
 }
 
