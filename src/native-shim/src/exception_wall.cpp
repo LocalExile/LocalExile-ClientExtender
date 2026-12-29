@@ -220,6 +220,28 @@ namespace {
 std::atomic<uint64_t> g_msvc_cxx_passthrough_count{0};
 std::atomic<uint64_t> g_foreign_cxx_passthrough_count{0};
 
+struct GuardCleanupSlot {
+    GuardCleanupFn fn     = nullptr;
+    uintptr_t      arg0   = 0;
+    uint64_t       arg1   = 0;
+    bool           active = false;
+};
+
+constexpr size_t kMaxGuardCleanups = 64u;
+thread_local GuardCleanupSlot tls_guard_cleanups[kMaxGuardCleanups]{};
+thread_local size_t           tls_guard_cleanup_depth = 0u;
+
+void run_guard_cleanups_down_to(size_t target_depth) noexcept {
+    while (tls_guard_cleanup_depth > target_depth) {
+        const size_t idx = --tls_guard_cleanup_depth;
+        GuardCleanupSlot slot = tls_guard_cleanups[idx];
+        tls_guard_cleanups[idx].active = false;
+        if (slot.active && slot.fn) {
+            slot.fn(slot.arg0, slot.arg1);
+        }
+    }
+}
+
 void fill_exception(nm_exception_info_t* out, uint32_t code, uint64_t addr, const char* msg) {
     if (!out) return;
     std::memset(out, 0, sizeof(*out));
@@ -276,9 +298,11 @@ nm_status_t invoke_seh_wall(
     nm_exception_info_t* out_exception) {
     DWORD captured_code = 0;
     uint64_t captured_addr = 0;
+    const size_t saved_cleanups = tls_guard_cleanup_depth;
+    int32_t rc = 0;
     GuardCallCtx call_ctx{fn, context, out_result, out_exception};
     __try {
-        return run_guarded_cpp_inner(&call_ctx) == 0 ? NM_OK : NM_ERR_GAME_EXCEPTION;
+        rc = run_guarded_cpp_inner(&call_ctx);
     } __except (
         captured_code = GetExceptionCode(),
         captured_addr = reinterpret_cast<uint64_t>(GetExceptionInformation()->ExceptionRecord->ExceptionAddress),
@@ -295,15 +319,22 @@ nm_status_t invoke_seh_wall(
         } else {
             std::snprintf(buf, sizeof(buf), "Caught Win32 SEH exception (0x%08lX)", static_cast<unsigned long>(captured_code));
         }
+        run_guard_cleanups_down_to(saved_cleanups);
         fill_exception(out_exception, static_cast<uint32_t>(captured_code), captured_addr, buf);
         return NM_ERR_GAME_EXCEPTION;
     }
+    if (rc != 0) {
+        run_guard_cleanups_down_to(saved_cleanups);
+        return NM_ERR_GAME_EXCEPTION;
+    }
+    return NM_OK;
 }
 #elif defined(_WIN32) && defined(__x86_64__)
 
 struct VehGuardFrame {
     NmWin64GuardRegs regs{};
     VehGuardFrame*   prev = nullptr;
+    size_t           saved_cleanup_depth = 0;
     uint32_t         caught_code = 0;
     uint64_t         caught_address = 0;
     bool             triggered = false;
@@ -529,9 +560,20 @@ struct VehSpinGuard {
 // The guard's frame is gone: without this the next fault on the thread would resume on a dead stack frame. The
 // establisher frame is the stack pointer nm_win64_veh_call saved.
 void pop_unwound_guards(uint64_t establisher) noexcept {
+    uint32_t popped_count = 0;
+    size_t min_depth = tls_guard_cleanup_depth;
     while (tls_guard_top != nullptr && tls_guard_top->regs.rsp <= establisher) {
+        if (tls_guard_top->saved_cleanup_depth < min_depth) {
+            min_depth = tls_guard_top->saved_cleanup_depth;
+        }
         tls_guard_top = tls_guard_top->prev;
-        g_active_veh_frames.fetch_sub(1, std::memory_order_acq_rel);
+        ++popped_count;
+    }
+    if (popped_count != 0) {
+        // Run cleanups BEFORE decrementing g_active_veh_frames so uninstall_veh_if_safe()
+        // cannot remove the VEH while a cleanup callback executes guarded_access.
+        run_guard_cleanups_down_to(min_depth);
+        g_active_veh_frames.fetch_sub(popped_count, std::memory_order_acq_rel);
     }
 }
 
@@ -566,28 +608,35 @@ nm_status_t invoke_mingw_veh_wall(
 
     VehGuardFrame frame{};
     frame.prev = tls_guard_top;
+    frame.saved_cleanup_depth = tls_guard_cleanup_depth;
     tls_guard_top = &frame;
 
     GuardCallCtx call_ctx{fn, context, out_result, out_exception};
     const int32_t rc = nm_win64_veh_call(&frame.regs, &run_guarded_cpp_inner, &call_ctx);
 
     tls_guard_top = frame.prev;
-    g_active_veh_frames.fetch_sub(1, std::memory_order_acq_rel);
 
     if (rc == 0) {
+        g_active_veh_frames.fetch_sub(1, std::memory_order_acq_rel);
         return NM_OK;
-    }
-    if (rc == 2) {
-        return NM_ERR_GAME_EXCEPTION;
     }
 
     bool stkoflw_reset_failed = false;
-    if (frame.caught_code == EXCEPTION_STACK_OVERFLOW) {
+    if (rc != 2 && frame.caught_code == EXCEPTION_STACK_OVERFLOW) {
         // Restore PAGE_GUARD on this thread's stack now that Rsp is back in the outer frame.
         if (_resetstkoflw() == 0) {
             stkoflw_reset_failed = true;
             logger_logf("ERROR", "[GUARD] _resetstkoflw() failed after guarded STACK_OVERFLOW recovery");
         }
+    }
+
+    // Run cleanups BEFORE decrementing g_active_veh_frames so uninstall_veh_if_safe() cannot
+    // remove the VEH while a cleanup callback executes guarded_access.
+    run_guard_cleanups_down_to(frame.saved_cleanup_depth);
+    g_active_veh_frames.fetch_sub(1, std::memory_order_acq_rel);
+
+    if (rc == 2) {
+        return NM_ERR_GAME_EXCEPTION;
     }
 
     char buf[192];
@@ -798,6 +847,25 @@ uint64_t get_foreign_cxx_passthrough_count() noexcept {
     return g_foreign_cxx_passthrough_count.load(std::memory_order_relaxed);
 }
 
+size_t push_guard_cleanup(GuardCleanupFn fn, uintptr_t arg0, uint64_t arg1) noexcept {
+    if (!fn || tls_guard_cleanup_depth >= kMaxGuardCleanups) {
+        return kInvalidGuardCleanupToken;
+    }
+    const size_t idx = tls_guard_cleanup_depth++;
+    tls_guard_cleanups[idx] = GuardCleanupSlot{fn, arg0, arg1, true};
+    return idx;
+}
+
+void pop_guard_cleanup(size_t token) noexcept {
+    if (token >= tls_guard_cleanup_depth) {
+        return;
+    }
+    tls_guard_cleanups[token].active = false;
+    while (tls_guard_cleanup_depth > 0u && !tls_guard_cleanups[tls_guard_cleanup_depth - 1u].active) {
+        --tls_guard_cleanup_depth;
+    }
+}
+
 nm_status_t invoke_guarded(
     nm_guarded_fn_t      fn,
     void*                context,
@@ -815,6 +883,7 @@ nm_status_t invoke_guarded(
 #elif defined(_WIN32) && defined(__x86_64__)
     return invoke_mingw_veh_wall(fn, context, out_result, out_exception);
 #else
+    const size_t saved_cleanups = tls_guard_cleanup_depth;
     try {
         const int64_t res = fn(context);
         if (out_result) {
@@ -822,13 +891,17 @@ nm_status_t invoke_guarded(
         }
         return NM_OK;
     } catch (const SimulatedMsvcException& ex) {
+        run_guard_cleanups_down_to(saved_cleanups);
         fill_exception(out_exception, ex.code(), 0, ex.what());
         return NM_ERR_GAME_EXCEPTION;
     } catch (const std::exception& ex) {
+        run_guard_cleanups_down_to(saved_cleanups);
         fill_exception(out_exception, NM_MSVC_CXX_EXCEPTION_CODE, 0, ex.what());
         return NM_ERR_GAME_EXCEPTION;
     } catch (...) {
-        fill_exception(out_exception, NM_MSVC_CXX_EXCEPTION_CODE, 0, "Caught unknown C++ exception across native boundary");
+        run_guard_cleanups_down_to(saved_cleanups);
+        fill_exception(out_exception, NM_MSVC_CXX_EXCEPTION_CODE, 0,
+                       "Caught unknown C++ exception across native boundary");
         return NM_ERR_GAME_EXCEPTION;
     }
 #endif

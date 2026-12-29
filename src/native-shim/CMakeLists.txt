@@ -117,6 +117,7 @@ set(SHIM_SOURCES
     src/phase6_services.cpp
     src/action_services.cpp
     src/passive_tree_patch.cpp
+    src/passive_tree_class_patch.cpp
     src/atlas_cluster_jewels.cpp
     src/atlas_widgets_patch.cpp
     src/coreclr_bootstrap.cpp
@@ -201,6 +202,7 @@ if(BUILD_TESTING)
             src/phase6_services.cpp
             src/action_services.cpp
             src/passive_tree_patch.cpp
+            src/passive_tree_class_patch.cpp
             src/atlas_cluster_jewels.cpp
             src/atlas_widgets_patch.cpp
             src/coreclr_bootstrap.cpp

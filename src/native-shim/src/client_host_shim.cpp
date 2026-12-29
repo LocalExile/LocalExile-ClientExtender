@@ -16,6 +16,7 @@
 #include "overlay_and_channels.hpp"
 #include "overlay_runtime.hpp"
 #include "passive_tree_patch.hpp"
+#include "passive_tree_class_patch.hpp"
 #include "phase1_services.hpp"
 #include "phase2_services.hpp"
 #include "phase4_services.hpp"
@@ -611,6 +612,8 @@ static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_l
     // atlas_cluster_on_area_loading_enter() before Atlas cluster hooks tear down.
     const bool phase2_ok = s.phase2.reset(&s.hooks);
     if (!phase2_ok) teardown_ok = false;
+    const bool passive_class_ok = nativemods::passive_tree_class_patch::uninstall(&s.hooks);
+    if (!passive_class_ok) teardown_ok = false;
     // Uninstall passive_tree_patch before atlas_cluster_jewels so IsAllocated redirects drain first.
     const bool passive_ok = nativemods::passive_tree_patch::uninstall(&s.hooks);
     if (!passive_ok) teardown_ok = false;
@@ -3165,6 +3168,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         };
         if (detected_build == NM_BUILD_3_29_3D_328228 &&
             !install([&] { passive_tree_patch::install(base, s.hooks); })) return 0;
+        if (!install([&] { passive_tree_class_patch::install(detected_build, base, s.hooks); })) return 0;
         if (!install([&] { install_atlas_cluster_hooks(detected_build, base, s.hooks); })) return 0;
         if (!install([&] { install_atlas_widgets_patch(detected_build, base, s.hooks); })) return 0;
         auto stage = s.startup.enter(s.init_mutex, startup_epoch);
