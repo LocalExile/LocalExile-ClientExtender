@@ -494,6 +494,187 @@ public sealed class OverlayWorldDrawAndLatchTests
         }
     }
 
+    [Fact]
+    public void OverlayService_DoesNotSubmitControlOnlyFrameWhenNoRendererDraws()
+    {
+        var bridge = new SimulatedNativeBridge();
+        OverlayState visibleState = OverlayState.Empty with
+        {
+            IsInitialized = true,
+            IsVisible = true,
+            DisplayWidth = 1920,
+            DisplayHeight = 1080,
+            RenderedFrames = 40,
+        };
+        bridge.SetSimulatedOverlayState(visibleState);
+
+        using var overlay = new OverlayService(bridge, (_, _, _) => { }, () => []);
+
+        bool shouldDraw = true;
+        bool includePassthrough = false;
+        using IDisposable reg = overlay.RegisterRenderer("idle-clear", draw =>
+        {
+            if (!shouldDraw)
+            {
+                return;
+            }
+
+            draw.SetHotkeyCapture(true);
+            if (includePassthrough)
+            {
+                draw.SetPassthroughHotkeys([0x70]);
+            }
+
+            _ = draw.Button("Active");
+        }, drawWhenHidden: true);
+
+        // Tick 1: renderer draws with hotkey capture only.
+        overlay.Tick();
+        Assert.NotEmpty(bridge.LastSubmittedOverlayFrame);
+        Assert.True(StreamContainsOpcode(bridge.LastSubmittedOverlayFrame, 0x02));
+
+        // Tick 2 (RenderedFrames unchanged): renderer draws nothing; must clear to empty frame
+        // rather than submitting a capture-only frame.
+        shouldDraw = false;
+        bridge.SetSimulatedOverlayState(visibleState);
+        overlay.Tick();
+        Assert.Empty(bridge.LastSubmittedOverlayFrame);
+
+        // Tick 3: draw with both hotkey capture and passthrough hotkey, then stop drawing on Tick 4
+        // while RenderedFrames is unchanged. Must NOT replay latched capture/passthrough hotkeys;
+        // emits only the one-shot empty SetPassthroughHotkeys(count=0) clear frame, then empty on Tick 5.
+        shouldDraw = true;
+        includePassthrough = true;
+        bridge.SetSimulatedOverlayState(visibleState with { RenderedFrames = 41 });
+        overlay.Tick();
+        Assert.True(StreamContainsOpcode(bridge.LastSubmittedOverlayFrame, 0x01));
+        Assert.True(StreamContainsOpcode(bridge.LastSubmittedOverlayFrame, 0x02));
+
+        shouldDraw = false;
+        bridge.SetSimulatedOverlayState(visibleState with { RenderedFrames = 41 });
+        overlay.Tick();
+        byte[] clearFrame = bridge.LastSubmittedOverlayFrame;
+        Assert.False(StreamContainsOpcode(clearFrame, 0x02));
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(clearFrame.AsSpan(4, 4)));
+        Assert.Equal(0x01, clearFrame[8]);
+        Assert.Equal(0, clearFrame[12]);
+
+        bridge.SetSimulatedOverlayState(visibleState with { RenderedFrames = 41 });
+        overlay.Tick();
+        Assert.Empty(bridge.LastSubmittedOverlayFrame);
+    }
+
+    [Fact]
+    public void OverlayService_KeyboardFocusDoesNotLeakPastEmptyLabelsOrHashIdWidgets()
+    {
+        var bridge = new SimulatedNativeBridge();
+        OverlayState st = OverlayState.Empty with
+        {
+            IsInitialized = true,
+            IsVisible = true,
+            DisplayWidth = 1920,
+            DisplayHeight = 1080,
+            RenderedFrames = 50,
+        };
+        bridge.SetSimulatedOverlayState(st);
+
+        using var overlay = new OverlayService(bridge, (_, _, _) => { }, () => []);
+
+        // 1. Empty-label widget clears pending keyboard focus instead of leaking it to a later widget.
+        int tickEmpty = 0;
+        string afterEmpty = string.Empty;
+        using (overlay.RegisterRenderer("empty-label-focus", draw =>
+        {
+            tickEmpty++;
+            if (tickEmpty == 1)
+            {
+                draw.SetKeyboardFocusHere(0);
+            }
+
+            _ = draw.Button(string.Empty);
+            _ = draw.InputText("LaterAfterEmpty", ref afterEmpty);
+        }, drawWhenHidden: true))
+        {
+            overlay.Tick();
+            bridge.SetSimulatedOverlayState(st);
+            overlay.Tick();
+            Assert.False(StreamContainsOpcode(bridge.LastSubmittedOverlayFrame, 0x08));
+        }
+
+        // 2. BeginTabItem, BeginCollapsingHeader, BeginTreeNode, BeginMenu consume pending focus
+        // rather than leaking it onto a subsequent InputText.
+        bridge.SetSimulatedOverlayState(st with { RenderedFrames = 51 });
+        int tickWidgets = 0;
+        string afterWidgets = string.Empty;
+        using (overlay.RegisterRenderer("hash-widget-focus", draw =>
+        {
+            tickWidgets++;
+            if (tickWidgets == 1)
+            {
+                draw.SetKeyboardFocusHere(0);
+            }
+
+            draw.BeginTabBar("Tabs");
+            if (draw.BeginTabItem("TabA"))
+            {
+                draw.EndTabItem();
+            }
+            else
+            {
+                draw.EndTabItem();
+            }
+
+            draw.EndTabBar();
+
+            if (tickWidgets == 1)
+            {
+                draw.SetKeyboardFocusHere(0);
+            }
+
+            _ = draw.BeginCollapsingHeader("SectionA");
+            draw.EndCollapsingHeader();
+
+            if (tickWidgets == 1)
+            {
+                draw.SetKeyboardFocusHere(0);
+            }
+
+            _ = draw.BeginTreeNode("NodeA");
+            draw.EndTreeNode();
+
+            if (tickWidgets == 1)
+            {
+                draw.SetKeyboardFocusHere(0);
+            }
+
+            draw.BeginMenu("MenuA");
+            draw.EndMenu();
+
+            _ = draw.InputText("UnrelatedInput", ref afterWidgets);
+        }, drawWhenHidden: true))
+        {
+            overlay.Tick();
+            bridge.SetSimulatedOverlayState(st with { RenderedFrames = 51 });
+            overlay.Tick();
+
+            List<byte> ops = ReadOpcodes(bridge.LastSubmittedOverlayFrame);
+            // Expect 4 latched SetKeyboardFocusHere commands, each immediately preceding its own widget,
+            // and NONE immediately before InputText (0x54).
+            int focusCount = 0;
+            for (int i = 0; i < ops.Count; i++)
+            {
+                if (ops[i] == 0x08)
+                {
+                    focusCount++;
+                    Assert.True(i + 1 < ops.Count);
+                    Assert.NotEqual((byte)0x54, ops[i + 1]);
+                }
+            }
+
+            Assert.Equal(4, focusCount);
+        }
+    }
+
     private static bool StreamContainsOpcode(ReadOnlySpan<byte> stream, byte targetOp)
     {
         if (stream.Length < 8) return false;
@@ -513,6 +694,27 @@ public sealed class OverlayWorldDrawAndLatchTests
         return openNow == expectedOpenNow;
     }
 
+    private static List<byte> ReadOpcodes(ReadOnlySpan<byte> stream)
+    {
+        var ops = new List<byte>();
+        if (stream.Length < 8) return ops;
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(stream.Slice(4, 4));
+        int pos = 8;
+        for (uint i = 0; i < count && pos + 4 <= stream.Length; i++)
+        {
+            byte op = stream[pos];
+            pos += 4;
+            ops.Add(op);
+            pos = AdvancePayload(stream, op, pos, out _);
+            if (pos < 0)
+            {
+                break;
+            }
+        }
+
+        return ops;
+    }
+
     private static bool ScanStream(ReadOnlySpan<byte> stream, byte targetOp, out byte popupOpenNow)
     {
         popupOpenNow = 0;
@@ -529,47 +731,70 @@ public sealed class OverlayWorldDrawAndLatchTests
                 found = true;
             }
 
-            switch (op)
+            pos = AdvancePayload(stream, op, pos, out byte parsedOpenNow);
+            if (op == 0x24)
             {
-                case 0x01: // SetPassthroughHotkeys: u8 count + u16[count]
-                {
-                    int n = stream[pos++];
-                    pos += n * 2;
-                    break;
-                }
-                case 0x02: // SetHotkeyCapture: u8
-                    pos += 1;
-                    break;
-                case 0x08: // SetKeyboardFocusHere: i32
-                    pos += 4;
-                    break;
-                case 0x24: // BeginPopupModal: u32 skip + u32 hid + u32 flags + u8 openNow + str
-                    pos += 12;
-                    popupOpenNow = stream[pos++];
-                    pos = SkipStr(stream, pos);
-                    break;
-                case 0x25: // EndPopup
-                case 0x38: // PopId
-                    break;
-                case 0x37: // PushId: u32 hash
-                    pos += 4;
-                    break;
-                case 0x54: // InputText: u32 id + u32 flags + u16 maxLen + u8 force + str label + str hint + str value
-                    pos += 11;
-                    pos = SkipStr(stream, pos);
-                    pos = SkipStr(stream, pos);
-                    pos = SkipStr(stream, pos);
-                    break;
-                case 0xAD: // QueryTextSize: u32 qid + f32 wrapWidth + str text
-                    pos += 8;
-                    pos = SkipStr(stream, pos);
-                    break;
-                default:
-                    return found;
+                popupOpenNow = parsedOpenNow;
+            }
+
+            if (pos < 0)
+            {
+                return found;
             }
         }
 
         return found;
+    }
+
+    private static int AdvancePayload(ReadOnlySpan<byte> stream, byte op, int pos, out byte popupOpenNow)
+    {
+        popupOpenNow = 0;
+        switch (op)
+        {
+            case 0x01: // SetPassthroughHotkeys: u8 count + u16[count]
+            {
+                int n = stream[pos++];
+                return pos + n * 2;
+            }
+            case 0x02: // SetHotkeyCapture: u8
+                return pos + 1;
+            case 0x08: // SetKeyboardFocusHere: i32
+                return pos + 4;
+            case 0x14: // BeginTabBar: u32 skip + u32 flags + str id
+                return SkipStr(stream, pos + 8);
+            case 0x15: // EndTabBar
+            case 0x17: // EndTabItem
+            case 0x21: // EndCollapsingHeader
+            case 0x25: // EndPopup
+            case 0x38: // PopId
+            case 0x8A: // EndMenu
+            case 0x8D: // EndTreeNode
+                return pos;
+            case 0x16: // BeginTabItem: u32 skip + u32 hid + u32 flags + str label
+                return SkipStr(stream, pos + 12);
+            case 0x20: // BeginCollapsingHeader: u32 skip + u32 hid + u32 flags + i8 forceOpen + str label
+            case 0x8C: // BeginTreeNode: u32 skip + u32 hid + u32 flags + i8 forceOpen + str label
+                return SkipStr(stream, pos + 13);
+            case 0x24: // BeginPopupModal: u32 skip + u32 hid + u32 flags + u8 openNow + str
+                pos += 12;
+                popupOpenNow = stream[pos++];
+                return SkipStr(stream, pos);
+            case 0x2F: // BeginMenu: u32 skip + u8 enabled + str label
+                return SkipStr(stream, pos + 5);
+            case 0x37: // PushId: u32 hash
+                return pos + 4;
+            case 0x50: // Button: u32 id + f32 w + f32 h + str label
+                return SkipStr(stream, pos + 12);
+            case 0x54: // InputText: u32 id + u32 flags + u16 maxLen + u8 force + str label + str hint + str value
+                pos += 11;
+                pos = SkipStr(stream, pos);
+                pos = SkipStr(stream, pos);
+                return SkipStr(stream, pos);
+            case 0xAD: // QueryTextSize: u32 qid + f32 wrapWidth + str text
+                return SkipStr(stream, pos + 8);
+            default:
+                return -1;
+        }
     }
 
     private static int SkipStr(ReadOnlySpan<byte> stream, int pos)

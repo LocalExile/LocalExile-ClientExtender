@@ -174,4 +174,33 @@ public sealed class DdsCodecTests
         Assert.Equal(255, decoded[0]);
         Assert.Equal(255, decoded[3]);
     }
+
+    [Theory]
+    [InlineData(0xFFu)]
+    [InlineData(0u)]
+    public void TryDecodeRgba32_LegacyDdpfAlpha8BitRoutesToDecodeA8(uint aMask)
+    {
+        byte[] dds = new byte[128 + 2];
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(0, 4), 0x20534444u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(4, 4), 124u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(8, 4), 0x1007u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(12, 4), 1u); // height
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(16, 4), 2u); // width
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(76, 4), 32u); // pfSize
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(80, 4), 0x2u); // DDPF_ALPHA
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(88, 4), 8u); // rgbBitCount
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(104, 4), aMask); // aMask
+        dds[128] = 64;
+        dds[129] = 200;
+
+        Assert.True(DdsCodec.TryDecodeRgba32(dds, out int w, out int h, out byte[]? decoded));
+        Assert.Equal(2, w);
+        Assert.Equal(1, h);
+        Assert.Equal(new byte[] { 255, 255, 255, 64, 255, 255, 255, 200 }, decoded);
+
+        Assert.True(OverlayService.TryDecodeDdsRgba32(dds, out uint ow, out uint oh, out byte[]? ovDecoded));
+        Assert.Equal(2u, ow);
+        Assert.Equal(1u, oh);
+        Assert.Equal(decoded, ovDecoded);
+    }
 }

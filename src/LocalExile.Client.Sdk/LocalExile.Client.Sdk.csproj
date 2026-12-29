@@ -15,7 +15,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <_SdkAnalyzerDir>..\LocalExile.Client.Sdk.Analyzers\bin\$(Configuration)\netstandard2.0</_SdkAnalyzerDir>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_PackSdkAnalyzers</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
 
   <ItemGroup>
@@ -23,9 +23,18 @@
                       OutputItemType="Analyzer"
                       ReferenceOutputAssembly="false"
                       PrivateAssets="all" />
-    <None Include="$(_SdkAnalyzerDir)\LocalExile.Client.Sdk.Analyzers.dll"
-          Pack="true"
-          PackagePath="analyzers/dotnet/cs"
-          Visible="false" />
   </ItemGroup>
+
+  <Target Name="_PackSdkAnalyzers">
+    <MSBuild Projects="..\LocalExile.Client.Sdk.Analyzers\LocalExile.Client.Sdk.Analyzers.csproj"
+             Targets="GetTargetPath"
+             Properties="Configuration=$(Configuration)"
+             RemoveProperties="TargetFramework;RuntimeIdentifier">
+      <Output TaskParameter="TargetOutputs" ItemName="_SdkAnalyzerOutput" />
+    </MSBuild>
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_SdkAnalyzerOutput)"
+                              PackagePath="analyzers/dotnet/cs" />
+    </ItemGroup>
+  </Target>
 </Project>

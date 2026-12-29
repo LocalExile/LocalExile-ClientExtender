@@ -23,6 +23,12 @@ public sealed class UntrackedDisposableAnalyzer : DiagnosticAnalyzer
         "Install",
         "Attach",
         "Suppress",
+        "RunAfter",
+        "RunEvery",
+        "Observe",
+        "Declare",
+        "Override",
+        "Set",
     ];
 
     private static readonly DiagnosticDescriptor Rule = new(

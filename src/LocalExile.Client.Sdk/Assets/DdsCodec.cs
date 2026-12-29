@@ -179,6 +179,11 @@ public static class DdsCodec
             {
                 format = DdsFormat.Bgrx8;
             }
+            else if (rgbBitCount == 8u && (pfFlags & DdpfAlpha) != 0u
+                && (pfFlags & (DdpfRgb | DdpfLuminance)) == 0u)
+            {
+                format = DdsFormat.A8;
+            }
             else if (rgbBitCount is 8u or 16u or 24u or 32u)
             {
                 format = DdsFormat.Bitmask;

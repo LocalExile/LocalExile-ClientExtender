@@ -189,4 +189,52 @@ public sealed class SdkAnalyzersTests
         Assert.Contains(
             diags, d => d.GetMessage(CultureInfo.InvariantCulture).Contains("OnKey", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task Lece002_FlagsTimerObserverDeclarationAndOverrideSdkHandles()
+    {
+        const string source = """
+            using System;
+            using LocalExile.Client.Sdk;
+            using LocalExile.Client.Sdk.Engine;
+            using LocalExile.Client.Sdk.Extend;
+
+            public sealed class ExtraLeakyMod : IClientMod
+            {
+                public void Load(IClientContext context)
+                {
+                    context.Scheduler.RunAfter(TimeSpan.FromSeconds(1), () => { });
+                    context.Scheduler.RunEvery(TimeSpan.FromSeconds(1), () => { });
+                    context.Game.PacketObserver.ObservePackets(PacketObserverFlags.All, _ => { });
+                    context.Game.Content.DeclareOverlay(new ObjectOverlayDeclaration("test.ot", ""));
+                    context.Game.LeagueCategory.Override(LeagueCategoryUse.SentinelPanel, 1);
+                    context.Game.ActionPresentation.OverrideProjectileRow("fireball", 1);
+                    context.Game.ActionPresentation.SetProjectilePolicy("fireball", new ProjectilePresentationPolicy(ProjectilePolicyMode.SuppressClientPredicted));
+                    context.Game.ActionPresentation.SetAnimationOverride("fireball", new AnimationSelectionOverride());
+                }
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diags = await RunAnalyzersAsync(source, new UntrackedDisposableAnalyzer());
+
+        Assert.Equal(8, diags.Length);
+        Assert.All(diags, d => Assert.Equal("LECE002", d.Id));
+        string[] expectedMethods =
+        [
+            "RunAfter",
+            "RunEvery",
+            "ObservePackets",
+            "DeclareOverlay",
+            "Override",
+            "OverrideProjectileRow",
+            "SetProjectilePolicy",
+            "SetAnimationOverride",
+        ];
+        foreach (string method in expectedMethods)
+        {
+            Assert.Contains(
+                diags,
+                d => d.GetMessage(CultureInfo.InvariantCulture).Contains(method, StringComparison.Ordinal));
+        }
+    }
 }

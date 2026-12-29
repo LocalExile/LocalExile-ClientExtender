@@ -1228,6 +1228,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         _writer.BeginFrame(state, _events);
         bool drewAny = false;
+        bool rendererDrew = false;
 
         if (fontBatch is not null)
         {
@@ -1282,6 +1283,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 if (ptEnd > ptStart)
                 {
                     sawPassthrough = true;
+                    rendererDrew = true;
                     _writer.CopyPassthroughRange(ptStart, ptEnd, _framePassthroughVks, _framePassthroughSet);
                 }
 
@@ -1291,6 +1293,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 {
                     _writer.LeaveGuardedScope(cp);
                     drewAny = true;
+                    rendererDrew = true;
                 }
                 else
                 {
@@ -1317,10 +1320,9 @@ public sealed class OverlayService : IOverlayService, IDisposable
         {
             _latchedHotkeyCapture = true;
         }
-        else if (_latchedHotkeyCapture)
+        else if (_latchedHotkeyCapture && rendererDrew)
         {
             _writer.EmitLatchedHotkeyCapture();
-            drewAny = true;
         }
 
         if (sawPassthrough)
@@ -1340,17 +1342,25 @@ public sealed class OverlayService : IOverlayService, IDisposable
             _hadActivePassthroughHotkeys = _framePassthroughVks.Count > 0;
             drewAny = true;
         }
-        else if (_latchedPassthroughVks.Count > 0)
+        else if (rendererDrew && _latchedPassthroughVks.Count > 0)
         {
             _writer.EmitConsolidatedPassthroughHotkeys(CollectionsMarshal.AsSpan(_latchedPassthroughVks));
             _hadActivePassthroughHotkeys = true;
-            drewAny = true;
         }
         else if (_hadActivePassthroughHotkeys)
         {
+            // Emit one explicit empty SetPassthroughHotkeys clear frame before returning to empty frames
+            // so native clears active passthrough bindings immediately when the last hotkey producer stops.
             _writer.EmitConsolidatedPassthroughHotkeys([]);
             _hadActivePassthroughHotkeys = false;
             drewAny = true;
+        }
+
+        if (!rendererDrew)
+        {
+            _latchedHotkeyCapture = false;
+            _latchedPassthroughVks.Clear();
+            _writer.ClearOneShotLatches();
         }
 
         if (drewAny)
@@ -2320,6 +2330,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             uint id = HashId(label);
             if (string.IsNullOrEmpty(label))
             {
+                _pendingKeyboardFocusOffset = null;
                 return id;
             }
 
@@ -2511,7 +2522,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool BeginTabItem(string label, OverlayTabItemFlags flags = OverlayTabItemFlags.None)
         {
-            uint hid = HashId(label);
+            uint hid = HashWidgetId(label);
             _lastItemId = hid;
             WriteHdr(CmdOp.BeginTabItem);
             ReserveSkip();
@@ -2623,7 +2634,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool BeginCollapsingHeader(string label, OverlayTreeNodeFlags flags = OverlayTreeNodeFlags.None, bool? forceOpen = null)
         {
-            uint hid = HashId(label);
+            uint hid = HashWidgetId(label);
             _lastItemId = hid;
             WriteHdr(CmdOp.BeginCollapsingHeader);
             ReserveSkip();
@@ -2642,7 +2653,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool BeginTreeNode(string label, OverlayTreeNodeFlags flags = OverlayTreeNodeFlags.None, bool? forceOpen = null)
         {
-            uint hid = HashId(label);
+            uint hid = HashWidgetId(label);
             _lastItemId = hid;
             WriteHdr(CmdOp.BeginTreeNode);
             ReserveSkip();
@@ -2707,7 +2718,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public void BeginMenu(string label, bool enabled = true)
         {
-            uint hid = HashId(label);
+            uint hid = HashWidgetId(label);
             _lastItemId = hid;
             WriteHdr(CmdOp.BeginMenu);
             ReserveSkip();
