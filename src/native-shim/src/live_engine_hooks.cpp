@@ -2490,8 +2490,9 @@ bool LiveEngineHooks::in_pass_a_frame_tick() noexcept {
 bool LiveEngineHooks::path_triggers_hot_reload_all(std::string_view normalized_path) noexcept {
     // Disassembly of files.hot_reload_invalidate_ext (0x1010560) calls files.hot_reload_all (0x1011270) at:
     //   0x141010e92 (.ffx), 0x141010ef2 (.inc), and 0x141010f6e (Shaders/Include/*.hlsl).
-    // Canonicalize ASCII case, backslashes, leading/trailing ASCII whitespace, redundant slashes, and '.'/'..' segments
-    // so direct nm_files_invalidate callers cannot bypass the pass_a deadlock guard.
+    // Fail closed by checking BOTH the trimmed/lowercased/slash-folded non-collapsed path (matching raw
+    // prefix/suffix checks in 0x1010560) AND the '..'-collapsed canonical path so direct nm_files_invalidate
+    // callers cannot bypass the pass_a deadlock guard with '..' segments.
     try {
         size_t start = 0;
         size_t end = normalized_path.size();
@@ -2502,6 +2503,8 @@ bool LiveEngineHooks::path_triggers_hot_reload_all(std::string_view normalized_p
             --end;
         }
 
+        std::string folded;
+        folded.reserve(end - start);
         std::vector<std::string> segments;
         size_t pos = start;
         while (pos < end) {
@@ -2524,6 +2527,9 @@ bool LiveEngineHooks::path_triggers_hot_reload_all(std::string_view normalized_p
                 seg.push_back(static_cast<char>(ch));
             }
 
+            if (!folded.empty()) folded.push_back('/');
+            folded.append(seg);
+
             if (seg == ".") {
                 // Skip no-op current-directory segment.
             } else if (seg == "..") {
@@ -2536,23 +2542,31 @@ bool LiveEngineHooks::path_triggers_hot_reload_all(std::string_view normalized_p
             pos = seg_end;
         }
 
+        auto matches_trigger = [](std::string_view p) noexcept -> bool {
+            if (ends_with_sv(p, ".ffx") || ends_with_sv(p, ".inc")) {
+                return true;
+            }
+            if (ends_with_sv(p, ".hlsl") && starts_with_sv(p, "shaders/include/")) {
+                return true;
+            }
+            return false;
+        };
+
+        if (matches_trigger(folded)) {
+            return true;
+        }
         if (segments.empty()) {
             return false;
         }
 
         std::string canonical;
+        canonical.reserve(folded.size());
         for (size_t i = 0; i < segments.size(); ++i) {
             if (i > 0) canonical.push_back('/');
             canonical.append(segments[i]);
         }
 
-        if (ends_with_sv(canonical, ".ffx") || ends_with_sv(canonical, ".inc")) {
-            return true;
-        }
-        if (ends_with_sv(canonical, ".hlsl") && starts_with_sv(canonical, "shaders/include/")) {
-            return true;
-        }
-        return false;
+        return matches_trigger(canonical);
     } catch (...) {
         // Fail closed under OOM so pass_a cannot enter a JobSystem self-deadlock.
         return true;

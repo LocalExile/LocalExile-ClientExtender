@@ -16030,8 +16030,11 @@ static int test_abi_0120_files_hot_reload_all() {
     CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/foo.ffx "));
     CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("Shaders\\Common.INC\t\r\n"));
     CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/other/../include/lighting.hlsl"));
+    CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/include/../custom.hlsl"));
+    CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("Shaders\\Include\\\\..\\custom.hlsl "));
+    CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/include/sub/../../custom.hlsl"));
+    CHECK(nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/other/../include/sub/../lighting.hlsl"));
     CHECK(!nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/custom.hlsl"));
-    CHECK(!nativemods::LiveEngineHooks::path_triggers_hot_reload_all("shaders/include/../custom.hlsl"));
     CHECK(!nativemods::LiveEngineHooks::path_triggers_hot_reload_all("art/materials/a.mat"));
     CHECK(!nativemods::LiveEngineHooks::in_pass_a_frame_tick());
     nativemods::LiveEngineHooks::set_in_pass_a_frame_tick(true);
@@ -16043,6 +16046,8 @@ static int test_abi_0120_files_hot_reload_all() {
     CHECK(nm_files_invalidate("Shaders/Include/Lighting.hlsl") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(nm_files_invalidate("shaders//include/lighting.hlsl") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(nm_files_invalidate("shaders/./include/lighting.hlsl ") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_files_invalidate("shaders/include/../custom.hlsl") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+    CHECK(nm_files_invalidate("shaders/other/../include/lighting.hlsl") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     nativemods::LiveEngineHooks::set_in_pass_a_frame_tick(false);
     CHECK(!nativemods::LiveEngineHooks::in_pass_a_frame_tick());
 
