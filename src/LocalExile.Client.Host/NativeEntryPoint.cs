@@ -18,6 +18,7 @@ public static class NativeEntryPoint
 {
     private static readonly Lock Gate = new();
     private static readonly Lock LogGate = new();
+    private static FileStream? s_logStream;
 
     private static AudioService.PlaybackSession PlaybackFor(nint table) => new(table);
 
@@ -123,15 +124,36 @@ public static class NativeEntryPoint
             ActiveRuntime?.Dispose();
             ActiveRuntime = null;
         }
+
+        CloseLogStream();
     }
 
-    private static int InitializeForNativeHost(nint abiTablePtr)
+    private static void CloseLogStream()
+    {
+        lock (LogGate)
+        {
+            try
+            {
+                s_logStream?.Dispose();
+            }
+            catch
+            {
+                // Best-effort log stream cleanup on shutdown.
+            }
+            finally
+            {
+                s_logStream = null;
+            }
+        }
+    }
+
+    internal static int InitializeForNativeHost(nint abiTablePtr)
     {
         string hostDir = ResolveHostDirectory();
         string logPath = ResolveLogPath(hostDir);
         bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
 
-        FileStream? logStream = null;
+        CloseLogStream();
 
         void WriteLog(string level, string source, string message)
         {
@@ -148,15 +170,20 @@ public static class NativeEntryPoint
                 try
                 {
                     // One open stream: opening and closing the file per line (and the virus scan on close) cost ms on the game thread.
-                    logStream ??= new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 1);
+                    s_logStream ??= new FileStream(
+                        logPath,
+                        FileMode.Append,
+                        FileAccess.Write,
+                        FileShare.ReadWrite,
+                        bufferSize: 1);
                     byte[] utf8 = Encoding.UTF8.GetBytes(line);
-                    logStream.Write(utf8, 0, utf8.Length);
+                    s_logStream.Write(utf8, 0, utf8.Length);
                 }
                 catch
                 {
                     // Logging must never break native host bootstrap.
-                    logStream?.Dispose();
-                    logStream = null;
+                    s_logStream?.Dispose();
+                    s_logStream = null;
                 }
 
                 if (logToConsole)

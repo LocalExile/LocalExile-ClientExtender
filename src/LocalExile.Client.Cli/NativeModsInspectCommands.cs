@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
@@ -650,9 +651,11 @@ internal static class NativeModsInspectCommands
             ? envPort
             : 29090;
         string? token = Environment.GetEnvironmentVariable("LECE_CTL_TOKEN");
+        bool tokenFromAmbient = !string.IsNullOrWhiteSpace(token);
         string? tokenFile = null;
         int timeoutMs = 5000;
         bool jsonOutput = false;
+        bool allowRemoteToken = false;
         bool endpointSet = false;
 
         for (int i = 0; i < args.Length; i++)
@@ -660,10 +663,19 @@ internal static class NativeModsInspectCommands
             string arg = args[i];
             if (arg is "--port" or "-p") port = ParsePositiveInt(RequireValue(args, ref i, arg), arg);
             else if (arg is "--host") host = RequireValue(args, ref i, arg);
-            else if (arg is "--token") token = RequireValue(args, ref i, arg);
-            else if (arg is "--token-file") tokenFile = RequireValue(args, ref i, arg);
+            else if (arg is "--token")
+            {
+                token = RequireValue(args, ref i, arg);
+                tokenFromAmbient = false;
+            }
+            else if (arg is "--token-file")
+            {
+                tokenFile = RequireValue(args, ref i, arg);
+                tokenFromAmbient = false;
+            }
             else if (arg is "--timeout-ms") timeoutMs = ParsePositiveInt(RequireValue(args, ref i, arg), arg);
             else if (arg is "--json") jsonOutput = true;
+            else if (arg is "--allow-remote-token") allowRemoteToken = true;
             else if (arg.StartsWith('-')) throw new CliUsageException($"Unrecognized option '{arg}' for 'inspect ctl'.");
             else if (!endpointSet) { endpoint = arg; endpointSet = true; }
             else throw new CliUsageException($"Unexpected positional argument '{arg}' for 'inspect ctl'.");
@@ -679,7 +691,16 @@ internal static class NativeModsInspectCommands
             if (File.Exists(candidate))
             {
                 token = File.ReadAllText(candidate).Trim();
+                tokenFromAmbient = !string.IsNullOrWhiteSpace(token);
             }
+        }
+
+        if (tokenFromAmbient && !string.IsNullOrWhiteSpace(token) && !allowRemoteToken && !IsLoopbackHost(host))
+        {
+            stderr.WriteLine(
+                $"Error: Refusing to auto-send ambient control token to non-loopback host '{host}'. " +
+                "Pass --allow-remote-token or provide --token/--token-file explicitly.");
+            return NativeModsCliApp.ExitFailure;
         }
 
         string normalizedEndpoint = endpoint.TrimStart('/');
@@ -742,6 +763,27 @@ internal static class NativeModsInspectCommands
 
             return resp.IsSuccessStatusCode ? NativeModsCliApp.ExitSuccess : NativeModsCliApp.ExitFailure;
         }
+    }
+
+    internal static bool IsLoopbackHost(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        string trimmed = host.Trim();
+        if (trimmed.StartsWith('[') && trimmed.EndsWith(']') && trimmed.Length >= 2)
+        {
+            trimmed = trimmed[1..^1];
+        }
+
+        if (trimmed.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return IPAddress.TryParse(trimmed, out IPAddress? ip) && IPAddress.IsLoopback(ip);
     }
 
     private static object? ReadPreviewValue(Dat64Table table, int row, Dat64ColumnSchema col)

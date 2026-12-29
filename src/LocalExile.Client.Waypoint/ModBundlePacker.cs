@@ -61,6 +61,9 @@ public static class ModBundlePacker
 {
     public const int FormatVersion = 1;
     public const int StoredBlockSize = 0x40000; // 256 KiB, matching PoE bundle granule size
+    public const long MaxEntryUncompressedBytes = 128L * 1024 * 1024;
+    public const long MaxBundleUncompressedBytes = 512L * 1024 * 1024;
+    public const int MaxBlockCount = (int)((MaxEntryUncompressedBytes + StoredBlockSize - 1) / StoredBlockSize);
     public static readonly byte[] Magic = "NMB1"u8.ToArray();
     private static readonly byte[] OodleStoredBlockHeader = [0xCC, 0x06];
     private static readonly byte[] DeflateBlockHeader = [0xCC, 0x07];
@@ -323,12 +326,29 @@ public static class ModBundlePacker
         if (headerEntryCount != manifest.Files.Count)
             errors.Add($"Header file count ({headerEntryCount}) does not match manifest ({manifest.Files.Count}).");
 
+        long totalUncompressed = 0;
         foreach (var entry in manifest.Files)
         {
             if (!DualModPackageValidator.IsSafeRelativeVirtualPath(entry.VirtualPath))
             {
                 errors.Add($"Unsafe virtual path in manifest: '{entry.VirtualPath}'.");
                 continue;
+            }
+
+            if (entry.UncompressedSize < 0 || entry.UncompressedSize > MaxEntryUncompressedBytes)
+            {
+                errors.Add(
+                    $"Entry '{entry.VirtualPath}' uncompressedSize {entry.UncompressedSize} "
+                    + $"exceeds limit {MaxEntryUncompressedBytes}.");
+                continue;
+            }
+
+            totalUncompressed += entry.UncompressedSize;
+            if (totalUncompressed > MaxBundleUncompressedBytes)
+            {
+                errors.Add(
+                    $"Bundle total uncompressed size exceeds configured limit of {MaxBundleUncompressedBytes} bytes.");
+                break;
             }
 
             try
@@ -365,34 +385,125 @@ public static class ModBundlePacker
     }
 
     /// <summary>
-    /// Verifies and unpacks all files from a packed bundle into <paramref name="targetDir"/>.
+    /// Verifies and unpacks all files from a packed bundle into <paramref name="targetDir"/> in a single pass.
     /// </summary>
     public static IReadOnlyList<string> Unpack(string bundlePath, string manifestPath, string targetDir)
     {
-        var verification = Verify(bundlePath, manifestPath);
-        if (!verification.IsValid)
-            throw new InvalidDataException("Bundle verification failed: " + string.Join("; ", verification.Errors));
+        if (!File.Exists(bundlePath))
+            throw new InvalidDataException($"Bundle verification failed: Bundle file not found: {bundlePath}");
+        if (!File.Exists(manifestPath))
+            throw new InvalidDataException($"Bundle verification failed: Manifest file not found: {manifestPath}");
 
-        var manifest = LoadManifest(manifestPath);
-        byte[] bundleBytes = File.ReadAllBytes(bundlePath);
-        Directory.CreateDirectory(targetDir);
-        string fullRoot = Path.GetFullPath(targetDir);
-        string rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar) ? fullRoot : fullRoot + Path.DirectorySeparatorChar;
-
-        var extracted = new List<string>(manifest.Files.Count);
-        foreach (var entry in manifest.Files)
+        ModBundleManifest manifest;
+        try
         {
-            string dest = Path.GetFullPath(Path.Combine(fullRoot, Path.Combine(entry.VirtualPath.Split('/'))));
-            if (!dest.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Bundle entry '{entry.VirtualPath}' escapes target directory.");
-
-            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-            byte[] data = ReadEntryBytes(bundleBytes, entry);
-            File.WriteAllBytes(dest, data);
-            extracted.Add(dest);
+            manifest = LoadManifest(manifestPath);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
+        {
+            throw new InvalidDataException(
+                $"Bundle verification failed: Failed to parse bundle manifest: {ex.Message}", ex);
         }
 
-        return extracted;
+        if (manifest.FormatVersion != FormatVersion)
+        {
+            throw new InvalidDataException(
+                $"Bundle verification failed: Unsupported bundle format version "
+                + $"{manifest.FormatVersion}; expected {FormatVersion}.");
+        }
+
+        byte[] bundleBytes = File.ReadAllBytes(bundlePath);
+        string actualBundleSha = Convert.ToHexStringLower(SHA256.HashData(bundleBytes));
+        if (!actualBundleSha.Equals(manifest.BundleSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                $"Bundle verification failed: Bundle SHA-256 mismatch: "
+                + $"expected {manifest.BundleSha256}, actual {actualBundleSha}.");
+        }
+
+        if (bundleBytes.Length < 16 || !bundleBytes.AsSpan(0, 4).SequenceEqual(Magic))
+        {
+            throw new InvalidDataException(
+                "Bundle verification failed: Invalid bundle magic header (expected 'NMB1').");
+        }
+
+        int headerVersion = BinaryPrimitives.ReadInt32LittleEndian(bundleBytes.AsSpan(4, 4));
+        int headerEntryCount = BinaryPrimitives.ReadInt32LittleEndian(bundleBytes.AsSpan(8, 4));
+        if (headerVersion != FormatVersion)
+        {
+            throw new InvalidDataException(
+                $"Bundle verification failed: Header format version mismatch: {headerVersion}.");
+        }
+
+        if (headerEntryCount != manifest.Files.Count)
+        {
+            throw new InvalidDataException(
+                $"Bundle verification failed: Header file count ({headerEntryCount}) "
+                + $"does not match manifest ({manifest.Files.Count}).");
+        }
+
+        string fullRoot = Path.GetFullPath(targetDir);
+        string rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
+        string stageDir = Path.Combine(Path.GetTempPath(), $"nmb-unpack-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(stageDir);
+
+        try
+        {
+            long totalUncompressed = 0;
+            var stagedPairs = new List<(string StagedPath, string FinalPath)>(manifest.Files.Count);
+
+            foreach (var entry in manifest.Files)
+            {
+                if (!DualModPackageValidator.IsSafeRelativeVirtualPath(entry.VirtualPath))
+                {
+                    throw new InvalidDataException(
+                        $"Bundle verification failed: Unsafe virtual path in manifest: '{entry.VirtualPath}'.");
+                }
+
+                string relOsPath = Path.Combine(entry.VirtualPath.Split('/'));
+                string dest = Path.GetFullPath(Path.Combine(fullRoot, relOsPath));
+                if (!dest.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Bundle entry '{entry.VirtualPath}' escapes target directory.");
+
+                totalUncompressed += entry.UncompressedSize;
+                if (totalUncompressed > MaxBundleUncompressedBytes)
+                {
+                    throw new InvalidDataException(
+                        $"Bundle verification failed: Total uncompressed size exceeds "
+                        + $"limit of {MaxBundleUncompressedBytes} bytes.");
+                }
+
+                byte[] data = ReadEntryBytes(bundleBytes, entry);
+                string actualEntrySha = Convert.ToHexStringLower(SHA256.HashData(data));
+                if (!actualEntrySha.Equals(entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException(
+                        $"Bundle verification failed: Entry '{entry.VirtualPath}' SHA-256 mismatch.");
+                }
+
+                string staged = Path.Combine(stageDir, relOsPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                File.WriteAllBytes(staged, data);
+                stagedPairs.Add((staged, dest));
+            }
+
+            Directory.CreateDirectory(fullRoot);
+            var extracted = new List<string>(stagedPairs.Count);
+            foreach (var (staged, dest) in stagedPairs)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Move(staged, dest, overwrite: true);
+                extracted.Add(dest);
+            }
+
+            return extracted;
+        }
+        finally
+        {
+            try { Directory.Delete(stageDir, recursive: true); } catch { }
+        }
     }
 
     private static void WriteHeader(Stream stream, int entryCount)
@@ -519,10 +630,10 @@ public static class ModBundlePacker
         if (entry.Offset < 16 || entry.StoredSize < 0 || entry.Offset > bundleBytes.Length - entry.StoredSize)
             throw new InvalidDataException("Entry offset/size falls outside bundle bounds.");
 
-        if (entry.BlockCount <= 0)
-            throw new InvalidDataException($"Invalid NMB1 blockCount {entry.BlockCount}.");
+        if (entry.BlockCount <= 0 || entry.BlockCount > MaxBlockCount)
+            throw new InvalidDataException($"Invalid NMB1 blockCount {entry.BlockCount} (max {MaxBlockCount}).");
 
-        long maxAllowedUncompressed = (long)entry.BlockCount * StoredBlockSize;
+        long maxAllowedUncompressed = Math.Min((long)entry.BlockCount * StoredBlockSize, MaxEntryUncompressedBytes);
         if (entry.UncompressedSize < 0 || entry.UncompressedSize > maxAllowedUncompressed)
             throw new InvalidDataException($"Invalid NMB1 uncompressedSize {entry.UncompressedSize} for {entry.BlockCount} block(s) (max {maxAllowedUncompressed}).");
 

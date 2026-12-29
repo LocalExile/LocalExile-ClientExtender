@@ -717,6 +717,9 @@ public static class PureImageCodec
 
     #region BMP Decoder
 
+    private const int MaxImageDimension = 16384;
+    private const long MaxDecodedPixels = 64L * 1024 * 1024;
+
     /// <summary>
     /// Decodes a Windows BMP file (8-bit paletted, 16-bit, 24-bit BGR, 32-bit BGRA / BI_BITFIELDS; top-down or bottom-up).
     /// </summary>
@@ -727,12 +730,16 @@ public static class PureImageCodec
             throw new InvalidDataException("Invalid BMP header.");
         }
 
-        int pixelOffset = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(10, 4)));
-        int dibSize = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(14, 4)));
-        if (14 + dibSize > data.Length || pixelOffset > data.Length)
+        uint pixelOffsetU32 = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(10, 4));
+        uint dibSizeU32 = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(14, 4));
+        if (pixelOffsetU32 > (uint)data.Length || dibSizeU32 > (uint)data.Length ||
+            14L + dibSizeU32 > data.Length)
         {
             throw new InvalidDataException("Truncated BMP DIB header or pixel offset out of range.");
         }
+
+        int pixelOffset = (int)pixelOffsetU32;
+        int dibSize = (int)dibSizeU32;
 
         int width;
         int rawHeight;
@@ -780,34 +787,49 @@ public static class PureImageCodec
             throw new InvalidDataException($"Unsupported BMP DIB header size {dibSize}.");
         }
 
-        if (width <= 0 || rawHeight == 0)
+        if (width <= 0 || rawHeight == 0 || rawHeight == int.MinValue)
         {
             throw new InvalidDataException($"Invalid BMP dimensions {width}x{rawHeight}.");
         }
 
         if (compression is not (0 or 3 or 6))
         {
-            throw new NotSupportedException($"Unsupported BMP compression mode {compression} (only BI_RGB and BI_BITFIELDS are supported).");
+            throw new NotSupportedException(
+                $"Unsupported BMP compression mode {compression} (only BI_RGB and BI_BITFIELDS are supported).");
+        }
+
+        if (bpp is not (8 or 16 or 24 or 32))
+        {
+            throw new NotSupportedException($"Unsupported BMP bit depth {bpp}.");
         }
 
         bool topDown = rawHeight < 0;
         int height = Math.Abs(rawHeight);
-        int rowStride = ((width * bpp + 31) / 32) * 4;
+        if (width > MaxImageDimension || height > MaxImageDimension ||
+            (long)width * height > MaxDecodedPixels)
+        {
+            throw new InvalidDataException($"BMP dimensions {width}x{height} exceed supported limits.");
+        }
 
-        if (pixelOffset + (rowStride * height) > data.Length)
+        long rowStrideLong = (((long)width * bpp + 31L) / 32L) * 4L;
+        if (rowStrideLong <= 0 || rowStrideLong > int.MaxValue ||
+            pixelOffset + (rowStrideLong * height) > data.Length)
         {
             throw new InvalidDataException("Truncated BMP pixel data.");
         }
+
+        int rowStride = (int)rowStrideLong;
 
         byte[]? palette = null;
         int paletteEntrySize = dibSize == 12 ? 3 : 4;
         if (bpp == 8)
         {
             int palOffset = 14 + dibSize;
-            int palEntries = colorsUsed > 0 ? colorsUsed : 256;
-            if (palOffset + (palEntries * paletteEntrySize) <= data.Length)
+            int palEntries = colorsUsed is > 0 and <= 256 ? colorsUsed : 256;
+            long palBytes = (long)palEntries * paletteEntrySize;
+            if (palOffset + palBytes <= data.Length)
             {
-                palette = data.Slice(palOffset, palEntries * paletteEntrySize).ToArray();
+                palette = data.Slice(palOffset, (int)palBytes).ToArray();
             }
         }
 
@@ -973,7 +995,8 @@ public static class PureImageCodec
         bool topOrigin = (descriptor & 0x20) != 0;
         bool rightOrigin = (descriptor & 0x10) != 0;
 
-        if (width <= 0 || height <= 0)
+        if (width <= 0 || height <= 0 || width > MaxImageDimension || height > MaxImageDimension ||
+            (long)width * height > MaxDecodedPixels)
         {
             throw new InvalidDataException($"Invalid TGA dimensions {width}x{height}.");
         }
@@ -992,32 +1015,45 @@ public static class PureImageCodec
         }
 
         int pos = 18 + idLength;
+        if (pos > data.Length)
+        {
+            throw new InvalidDataException("Truncated TGA image ID.");
+        }
+
         byte[]? colorMap = null;
         int colorMapEntryBytes = (colorMapEntryBits + 7) / 8;
         if (colorMapType == 1 && colorMapLength > 0)
         {
-            int cmBytes = colorMapLength * colorMapEntryBytes;
-            if (pos + cmBytes > data.Length)
+            long cmBytesLong = (long)colorMapLength * colorMapEntryBytes;
+            if (cmBytesLong > data.Length - pos)
             {
                 throw new InvalidDataException("Truncated TGA color map.");
             }
 
-            colorMap = data.Slice(pos, cmBytes).ToArray();
-            pos += cmBytes;
+            colorMap = data.Slice(pos, (int)cmBytesLong).ToArray();
+            pos += (int)cmBytesLong;
         }
 
         int totalPixels = checked(width * height);
+        if (!isRle)
+        {
+            long requiredBytes = (long)totalPixels * bytesPerPixel;
+            if (requiredBytes > data.Length - pos)
+            {
+                throw new InvalidDataException("Truncated uncompressed TGA pixel data.");
+            }
+        }
+        else if (pos >= data.Length)
+        {
+            throw new InvalidDataException("Truncated RLE TGA packet.");
+        }
+
         byte[] decodedLinear = new byte[checked(totalPixels * 4)];
         int pixelIdx = 0;
         Span<byte> tmpPixel = stackalloc byte[4];
 
         if (!isRle)
         {
-            if (pos + (totalPixels * bytesPerPixel) > data.Length)
-            {
-                throw new InvalidDataException("Truncated uncompressed TGA pixel data.");
-            }
-
             for (int i = 0; i < totalPixels; i++)
             {
                 DecodeTgaPixel(data.Slice(pos, bytesPerPixel), baseType, bpp, colorMap, colorMapFirst, colorMapEntryBits, colorMapEntryBytes, decodedLinear.AsSpan(i * 4, 4));
@@ -1072,28 +1108,39 @@ public static class PureImageCodec
             }
         }
 
-        if (topOrigin && !rightOrigin)
+        if (!topOrigin)
         {
-            return new RgbaImage(width, height, decodedLinear);
-        }
-
-        byte[] reordered = new byte[decodedLinear.Length];
-        for (int y = 0; y < height; y++)
-        {
-            int dstY = topOrigin ? y : (height - 1 - y);
-            for (int x = 0; x < width; x++)
+            int rowBytes = width * 4;
+            byte[] rowBuf = new byte[rowBytes];
+            for (int y = 0; y < height / 2; y++)
             {
-                int dstX = rightOrigin ? (width - 1 - x) : x;
-                int si = ((y * width) + x) * 4;
-                int di = ((dstY * width) + dstX) * 4;
-                reordered[di] = decodedLinear[si];
-                reordered[di + 1] = decodedLinear[si + 1];
-                reordered[di + 2] = decodedLinear[si + 2];
-                reordered[di + 3] = decodedLinear[si + 3];
+                int topOff = y * rowBytes;
+                int botOff = (height - 1 - y) * rowBytes;
+                Buffer.BlockCopy(decodedLinear, topOff, rowBuf, 0, rowBytes);
+                Buffer.BlockCopy(decodedLinear, botOff, decodedLinear, topOff, rowBytes);
+                Buffer.BlockCopy(rowBuf, 0, decodedLinear, botOff, rowBytes);
             }
         }
 
-        return new RgbaImage(width, height, reordered);
+        if (rightOrigin)
+        {
+            int rowBytes = width * 4;
+            Span<byte> pxBuf = stackalloc byte[4];
+            for (int y = 0; y < height; y++)
+            {
+                int rowStart = y * rowBytes;
+                for (int x = 0; x < width / 2; x++)
+                {
+                    int leftOff = rowStart + (x * 4);
+                    int rightOff = rowStart + ((width - 1 - x) * 4);
+                    decodedLinear.AsSpan(leftOff, 4).CopyTo(pxBuf);
+                    decodedLinear.AsSpan(rightOff, 4).CopyTo(decodedLinear.AsSpan(leftOff, 4));
+                    pxBuf.CopyTo(decodedLinear.AsSpan(rightOff, 4));
+                }
+            }
+        }
+
+        return new RgbaImage(width, height, decodedLinear);
     }
 
     private static void DecodeTgaPixel(
@@ -1205,13 +1252,19 @@ public static class PureImageCodec
             throw new InvalidDataException("Invalid DDS_HEADER size (expected 124).");
         }
 
-        int height = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(12, 4)));
-        int width = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(16, 4)));
-        int mipCount = Math.Max(1, checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(28, 4))));
-        if (width <= 0 || height <= 0)
+        uint heightU32 = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(12, 4));
+        uint widthU32 = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(16, 4));
+        uint mipCountU32 = Math.Max(1u, BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(28, 4)));
+        if (widthU32 == 0 || heightU32 == 0 ||
+            widthU32 > MaxImageDimension || heightU32 > MaxImageDimension ||
+            (long)widthU32 * heightU32 > MaxDecodedPixels)
         {
-            throw new InvalidDataException($"Invalid DDS dimensions {width}x{height}.");
+            throw new InvalidDataException($"Invalid DDS dimensions {widthU32}x{heightU32}.");
         }
+
+        int width = (int)widthU32;
+        int height = (int)heightU32;
+        int mipCount = (int)Math.Min(mipCountU32, 32u);
 
         if ((uint)mipIndex >= (uint)mipCount)
         {
@@ -1289,24 +1342,31 @@ public static class PureImageCodec
         }
 
         // Advance to requested mip level
-        int mipOffset = payloadOffset;
+        long mipOffset = payloadOffset;
         int mw = width;
         int mh = height;
         for (int m = 0; m < mipIndex; m++)
         {
             mipOffset += ComputeDdsLevelBytes(mw, mh, bytesPerBlockOrPixel, isBlockCompressed);
+            if (mipOffset > data.Length)
+            {
+                throw new InvalidDataException(
+                    $"Truncated DDS mip {mipIndex}: offset {mipOffset} exceeds file length {data.Length}.");
+            }
+
             mw = Math.Max(1, mw >> 1);
             mh = Math.Max(1, mh >> 1);
         }
 
-        int levelBytes = ComputeDdsLevelBytes(mw, mh, bytesPerBlockOrPixel, isBlockCompressed);
-        if (mipOffset + levelBytes > data.Length)
+        long levelBytesLong = ComputeDdsLevelBytes(mw, mh, bytesPerBlockOrPixel, isBlockCompressed);
+        if (levelBytesLong <= 0 || levelBytesLong > data.Length - mipOffset)
         {
             throw new InvalidDataException(
-                $"Truncated DDS mip {mipIndex}: expected {levelBytes} bytes at offset {mipOffset}, file length is {data.Length}.");
+                $"Truncated DDS mip {mipIndex}: expected {levelBytesLong} bytes "
+                + $"at offset {mipOffset}, file length is {data.Length}.");
         }
 
-        ReadOnlySpan<byte> levelData = data.Slice(mipOffset, levelBytes);
+        ReadOnlySpan<byte> levelData = data.Slice((int)mipOffset, (int)levelBytesLong);
         byte[] rgba = new byte[checked(mw * mh * 4)];
 
         switch (kind)
@@ -1368,10 +1428,10 @@ public static class PureImageCodec
 
     private delegate void BlockDecoder(ReadOnlySpan<byte> block, Span<byte> rgba64);
 
-    private static int ComputeDdsLevelBytes(int width, int height, int bytesPerUnit, bool isBlockCompressed) =>
+    private static long ComputeDdsLevelBytes(int width, int height, int bytesPerUnit, bool isBlockCompressed) =>
         isBlockCompressed
-            ? ((width + 3) / 4) * ((height + 3) / 4) * bytesPerUnit
-            : width * height * bytesPerUnit;
+            ? (((long)width + 3L) / 4L) * (((long)height + 3L) / 4L) * bytesPerUnit
+            : (long)width * height * bytesPerUnit;
 
     private static void DecodeLegacyMaskedDds(
         ReadOnlySpan<byte> src,

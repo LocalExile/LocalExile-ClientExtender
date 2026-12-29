@@ -404,4 +404,55 @@ public sealed class ModBundlePackerTests
             Directory.Delete(work, recursive: true);
         }
     }
+
+    [Fact]
+    public void VerifyAndUnpack_RejectsOversizedBlockCountAndLeavesNoPartialFilesOnHashMismatch()
+    {
+        string work = Path.Combine(Path.GetTempPath(), $"nm-bundle-hardening-{Guid.NewGuid():N}");
+        string src = Path.Combine(work, "client");
+        string outDir = Path.Combine(work, "out");
+        string unpackDir = Path.Combine(work, "unpacked");
+        Directory.CreateDirectory(Path.Combine(src, "Art", "Mods", "Demo"));
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "a.bin"), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "b.bin"), [5, 6, 7, 8]);
+            var packed = ModBundlePacker.Pack("hardening-mod", "1.0.0", src, outDir);
+
+            // 1. Forge manifest with BlockCount > MaxBlockCount => Verify fails & Unpack throws without OOM.
+            var origEntry = packed.Manifest.Files[0];
+            var badBlockEntry = origEntry with
+            {
+                BlockCount = ModBundlePacker.MaxBlockCount + 1,
+                UncompressedSize = (int)ModBundlePacker.MaxEntryUncompressedBytes,
+            };
+            var badBlockManifest = packed.Manifest with { Files = [badBlockEntry, packed.Manifest.Files[1]] };
+            string badBlockManifestPath = Path.Combine(work, "bad-block-manifest.json");
+            File.WriteAllText(
+                badBlockManifestPath,
+                JsonSerializer.Serialize(badBlockManifest, DualModManifest.SerializerOptions));
+
+            var verifyOversized = ModBundlePacker.Verify(packed.BundlePath, badBlockManifestPath);
+            Assert.False(verifyOversized.IsValid);
+            Assert.Throws<InvalidDataException>(
+                () => ModBundlePacker.Unpack(packed.BundlePath, badBlockManifestPath, unpackDir));
+
+            // 2. Forge manifest where second entry has wrong SHA-256 => single-pass Unpack leaves zero partial files.
+            var badShaSecond = packed.Manifest.Files[1] with { Sha256 = new string('0', 64) };
+            var badShaManifest = packed.Manifest with { Files = [packed.Manifest.Files[0], badShaSecond] };
+            string badShaManifestPath = Path.Combine(work, "bad-sha-manifest.json");
+            File.WriteAllText(
+                badShaManifestPath,
+                JsonSerializer.Serialize(badShaManifest, DualModManifest.SerializerOptions));
+
+            Assert.Throws<InvalidDataException>(
+                () => ModBundlePacker.Unpack(packed.BundlePath, badShaManifestPath, unpackDir));
+            Assert.False(Directory.Exists(unpackDir));
+        }
+        finally
+        {
+            Directory.Delete(work, recursive: true);
+        }
+    }
 }

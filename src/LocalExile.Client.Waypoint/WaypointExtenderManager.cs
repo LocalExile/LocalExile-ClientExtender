@@ -248,57 +248,123 @@ public sealed class WaypointExtenderManager
             }
         }
 
-        // 1. Copy LocalExile.ClientHost.dll into Client/
         string destShim = GetNativeShimPath(localExileRoot);
-        CopyFileAtomically(options.NativeShimDllSourcePath, destShim);
-        string shimHash = DualModPackageValidator.ComputeFileSha256(destShim);
-
-        // 2. Copy managed host bundle (+ optional address library) into Client/nativemods-host/
         string destHostDir = GetManagedHostDir(localExileRoot);
-        string hostStaging = Path.Combine(clientDir, $".staging-host-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(hostStaging);
+        string? shimBackup = null;
+        string? hostBackup = null;
+        bool hadExistingShim = File.Exists(destShim);
+        bool hadExistingHost = Directory.Exists(destHostDir);
+        bool shimWritten = false;
+        bool hostSwapped = false;
+
+        void RollbackInstall()
+        {
+            if (hostBackup is not null && Directory.Exists(hostBackup))
+            {
+                try
+                {
+                    if (Directory.Exists(destHostDir))
+                        Directory.Delete(destHostDir, recursive: true);
+                    Directory.Move(hostBackup, destHostDir);
+                }
+                catch { }
+            }
+            else if (!hadExistingHost && hostSwapped && Directory.Exists(destHostDir))
+            {
+                try { Directory.Delete(destHostDir, recursive: true); } catch { }
+            }
+
+            if (shimBackup is not null && File.Exists(shimBackup))
+            {
+                try { File.Move(shimBackup, destShim, overwrite: true); } catch { }
+            }
+            else if (!hadExistingShim && shimWritten && File.Exists(destShim))
+            {
+                try { File.Delete(destShim); } catch { }
+            }
+        }
+
+        string shimHash;
         int hostFileCount = 0;
+        string? proxyHash = null;
         try
         {
-            hostFileCount += CopyDirectoryFiles(options.ManagedHostBundleDir, hostStaging);
-            if (!string.IsNullOrWhiteSpace(options.AddressLibraryDir) && Directory.Exists(options.AddressLibraryDir))
+            // 1. Backup and copy LocalExile.ClientHost.dll into Client/
+            if (hadExistingShim)
             {
-                hostFileCount += CopyDirectoryFiles(options.AddressLibraryDir, Path.Combine(hostStaging, AddressLibraryFolderName));
+                shimBackup = destShim + $".bak-{Guid.NewGuid():N}";
+                File.Copy(destShim, shimBackup, overwrite: true);
             }
 
-            if (Directory.Exists(destHostDir))
-                Directory.Delete(destHostDir, recursive: true);
-            Directory.Move(hostStaging, destHostDir);
-        }
-        finally
-        {
-            if (Directory.Exists(hostStaging))
-                try { Directory.Delete(hostStaging, recursive: true); } catch { }
-        }
+            CopyFileAtomically(options.NativeShimDllSourcePath, destShim);
+            shimWritten = true;
+            shimHash = DualModPackageValidator.ComputeFileSha256(destShim);
 
-        // 3. Apply either PE import patch or proxy version.dll
-        string? proxyHash = null;
-        if (options.Mode == ExtenderInstallMode.ImportTable && _patcher is not null)
-        {
-            var patchResult = await _patcher.PatchAsync(patchedExe, NativeShimFileName, cancellationToken);
-            if (!patchResult.Succeeded)
+            // 2. Stage managed host bundle (+ optional address library) and swap into Client/nativemods-host/
+            string hostStaging = Path.Combine(clientDir, $".staging-host-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(hostStaging);
+            try
             {
-                var status = await GetStatusAsync(localExileRoot, cancellationToken);
-                return new(false, $"PE patch failed: {patchResult.Message}", status);
-            }
-            detectedBuild ??= patchResult.DetectedBuild;
+                hostFileCount += CopyDirectoryFiles(options.ManagedHostBundleDir, hostStaging);
+                if (!string.IsNullOrWhiteSpace(options.AddressLibraryDir) &&
+                    Directory.Exists(options.AddressLibraryDir))
+                {
+                    hostFileCount += CopyDirectoryFiles(
+                        options.AddressLibraryDir,
+                        Path.Combine(hostStaging, AddressLibraryFolderName));
+                }
 
-            // Remove proxy DLL if previously installed in proxy mode
-            string oldProxy = GetProxyDllPath(localExileRoot);
-            if (File.Exists(oldProxy))
-                File.Delete(oldProxy);
+                if (hadExistingHost)
+                {
+                    hostBackup = Path.Combine(clientDir, $".backup-host-{Guid.NewGuid():N}");
+                    Directory.Move(destHostDir, hostBackup);
+                }
+
+                Directory.Move(hostStaging, destHostDir);
+                hostSwapped = true;
+            }
+            finally
+            {
+                if (Directory.Exists(hostStaging))
+                    try { Directory.Delete(hostStaging, recursive: true); } catch { }
+            }
+
+            // 3. Apply either PE import patch or proxy version.dll
+            if (options.Mode == ExtenderInstallMode.ImportTable && _patcher is not null)
+            {
+                var patchResult = await _patcher.PatchAsync(patchedExe, NativeShimFileName, cancellationToken);
+                if (!patchResult.Succeeded)
+                {
+                    RollbackInstall();
+                    var status = await GetStatusAsync(localExileRoot, cancellationToken);
+                    return new(false, $"PE patch failed: {patchResult.Message}", status);
+                }
+                detectedBuild ??= patchResult.DetectedBuild;
+
+                // Remove proxy DLL if previously installed in proxy mode
+                string oldProxy = GetProxyDllPath(localExileRoot);
+                if (File.Exists(oldProxy))
+                    File.Delete(oldProxy);
+            }
+            else if (options.Mode == ExtenderInstallMode.ProxyVersionDll &&
+                options.ProxyVersionDllSourcePath is not null)
+            {
+                string destProxy = GetProxyDllPath(localExileRoot);
+                CopyFileAtomically(options.ProxyVersionDllSourcePath, destProxy);
+                proxyHash = DualModPackageValidator.ComputeFileSha256(destProxy);
+            }
         }
-        else if (options.Mode == ExtenderInstallMode.ProxyVersionDll && options.ProxyVersionDllSourcePath is not null)
+        catch
         {
-            string destProxy = GetProxyDllPath(localExileRoot);
-            CopyFileAtomically(options.ProxyVersionDllSourcePath, destProxy);
-            proxyHash = DualModPackageValidator.ComputeFileSha256(destProxy);
+            RollbackInstall();
+            throw;
         }
+
+        // Clean up rollback backups only after all 3 steps succeeded.
+        if (shimBackup is not null && File.Exists(shimBackup))
+            try { File.Delete(shimBackup); } catch { }
+        if (hostBackup is not null && Directory.Exists(hostBackup))
+            try { Directory.Delete(hostBackup, recursive: true); } catch { }
 
         // 4. Write extender state record under Client/Mods/.extender-state.json
         var state = new ExtenderStateRecord(

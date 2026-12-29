@@ -739,12 +739,14 @@ public static class MessageCodec
 /// </summary>
 public sealed class EnvelopeChunkReassembler
 {
+    /// <summary>Default aggregate byte budget across all in-flight incomplete transfers (32 MiB).</summary>
+    public const long DefaultMaxTotalBufferedBytes = 32L * 1024 * 1024;
+
     private sealed class TransferBuffer
     {
         public required int TotalChunks { get; init; }
         public required int TotalBytes { get; init; }
-        public required byte[]?[] Chunks { get; init; }
-        public int ReceivedCount { get; set; }
+        public Dictionary<ushort, byte[]> Chunks { get; } = [];
         public long ReceivedBytes { get; set; }
         public long LastUpdatedTicks { get; set; }
     }
@@ -753,12 +755,24 @@ public sealed class EnvelopeChunkReassembler
     private readonly Lock _gate = new();
     private readonly int _maxConcurrentTransfers;
     private readonly TimeSpan _staleTransferTimeout;
+    private readonly long _maxTotalBufferedBytes;
+    private long _totalBufferedBytes;
 
     /// <summary>Creates a new <see cref="EnvelopeChunkReassembler"/>.</summary>
     public EnvelopeChunkReassembler(int maxConcurrentTransfers = 64, TimeSpan? staleTransferTimeout = null)
+        : this(maxConcurrentTransfers, staleTransferTimeout, DefaultMaxTotalBufferedBytes)
+    {
+    }
+
+    /// <summary>Creates a new <see cref="EnvelopeChunkReassembler"/> with an explicit aggregate byte budget.</summary>
+    public EnvelopeChunkReassembler(
+        int maxConcurrentTransfers,
+        TimeSpan? staleTransferTimeout,
+        long maxTotalBufferedBytes)
     {
         _maxConcurrentTransfers = Math.Max(1, maxConcurrentTransfers);
         _staleTransferTimeout = staleTransferTimeout ?? TimeSpan.FromSeconds(30);
+        _maxTotalBufferedBytes = Math.Max(1, maxTotalBufferedBytes);
     }
 
     /// <summary>Number of incomplete multi-frame transfers currently buffered.</summary>
@@ -812,7 +826,8 @@ public sealed class EnvelopeChunkReassembler
 
         if (totalChunks == 0 || chunkIndex >= totalChunks ||
             totalBytes == 0 || totalBytes > MessageCodec.MaxChunkedPayloadBytes ||
-            chunkLen > MessageCodec.MaxChunkedPayloadBytes ||
+            chunkLen == 0 || chunkLen > totalBytes || totalChunks > totalBytes ||
+            chunkLen > _maxTotalBufferedBytes ||
             MessageCodec.ChunkHeaderBytes + (long)chunkLen > frame.Length)
         {
             return false;
@@ -830,52 +845,53 @@ public sealed class EnvelopeChunkReassembler
             {
                 if (_inFlight.Count >= _maxConcurrentTransfers)
                 {
-                    // Evict oldest incomplete transfer to remain strictly bounded.
-                    uint oldestKey = 0;
-                    long oldestTs = long.MaxValue;
-                    foreach (KeyValuePair<uint, TransferBuffer> kv in _inFlight)
-                    {
-                        if (kv.Value.LastUpdatedTicks < oldestTs)
-                        {
-                            oldestTs = kv.Value.LastUpdatedTicks;
-                            oldestKey = kv.Key;
-                        }
-                    }
-
-                    _inFlight.Remove(oldestKey);
+                    EvictOldestLocked(excludeTransferId: null);
                 }
 
                 buf = new TransferBuffer
                 {
                     TotalChunks = totalChunks,
                     TotalBytes = (int)totalBytes,
-                    Chunks = new byte[totalChunks][],
                     LastUpdatedTicks = now,
                 };
                 _inFlight[transferId] = buf;
             }
             else if (buf.TotalChunks != totalChunks || buf.TotalBytes != (int)totalBytes)
             {
-                _inFlight.Remove(transferId);
+                RemoveTransferLocked(transferId);
                 return false;
             }
 
             buf.LastUpdatedTicks = now;
-            if (buf.Chunks[chunkIndex] is null)
+            if (!buf.Chunks.ContainsKey(chunkIndex))
             {
+                while (_totalBufferedBytes + chunkData.Length > _maxTotalBufferedBytes && _inFlight.Count > 1)
+                {
+                    if (!EvictOldestLocked(excludeTransferId: transferId))
+                    {
+                        break;
+                    }
+                }
+
+                if (_totalBufferedBytes + chunkData.Length > _maxTotalBufferedBytes)
+                {
+                    RemoveTransferLocked(transferId);
+                    return false;
+                }
+
                 buf.Chunks[chunkIndex] = chunkData;
-                buf.ReceivedCount++;
                 buf.ReceivedBytes += chunkData.Length;
+                _totalBufferedBytes += chunkData.Length;
                 if (buf.ReceivedBytes > buf.TotalBytes)
                 {
-                    _inFlight.Remove(transferId);
+                    RemoveTransferLocked(transferId);
                     return false;
                 }
             }
 
-            if (buf.ReceivedCount == buf.TotalChunks)
+            if (buf.Chunks.Count == buf.TotalChunks)
             {
-                _inFlight.Remove(transferId);
+                RemoveTransferLocked(transferId);
                 if (buf.ReceivedBytes != buf.TotalBytes)
                 {
                     return false;
@@ -885,7 +901,7 @@ public sealed class EnvelopeChunkReassembler
                 int dst = 0;
                 for (int i = 0; i < buf.TotalChunks; i++)
                 {
-                    byte[] part = buf.Chunks[i]!;
+                    byte[] part = buf.Chunks[(ushort)i];
                     Buffer.BlockCopy(part, 0, assembled, dst, part.Length);
                     dst += part.Length;
                 }
@@ -914,7 +930,44 @@ public sealed class EnvelopeChunkReassembler
         lock (_gate)
         {
             _inFlight.Clear();
+            _totalBufferedBytes = 0;
         }
+    }
+
+    private void RemoveTransferLocked(uint transferId)
+    {
+        if (_inFlight.Remove(transferId, out TransferBuffer? removed))
+        {
+            _totalBufferedBytes = Math.Max(0, _totalBufferedBytes - removed.ReceivedBytes);
+        }
+    }
+
+    private bool EvictOldestLocked(uint? excludeTransferId)
+    {
+        uint oldestKey = 0;
+        long oldestTs = long.MaxValue;
+        bool found = false;
+        foreach (KeyValuePair<uint, TransferBuffer> kv in _inFlight)
+        {
+            if (excludeTransferId.HasValue && kv.Key == excludeTransferId.Value)
+            {
+                continue;
+            }
+
+            if (kv.Value.LastUpdatedTicks < oldestTs)
+            {
+                oldestTs = kv.Value.LastUpdatedTicks;
+                oldestKey = kv.Key;
+                found = true;
+            }
+        }
+
+        if (found)
+        {
+            RemoveTransferLocked(oldestKey);
+        }
+
+        return found;
     }
 
     private void PruneStaleLocked(long nowTicks)
@@ -939,7 +992,7 @@ public sealed class EnvelopeChunkReassembler
         {
             foreach (uint id in expired)
             {
-                _inFlight.Remove(id);
+                RemoveTransferLocked(id);
             }
         }
     }

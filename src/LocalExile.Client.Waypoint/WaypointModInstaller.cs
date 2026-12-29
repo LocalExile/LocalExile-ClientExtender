@@ -470,8 +470,10 @@ public sealed class WaypointModInstaller
                         singlePrefix = candidate;
                 }
 
-                long totalUncompressed = 0;
+                long declaredTotalUncompressed = 0;
+                long actualTotalUncompressed = 0;
                 var extractedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                byte[] copyBuffer = new byte[81920];
                 foreach (var (entry, rawName) in entries)
                 {
                     string rel = singlePrefix is not null ? rawName[singlePrefix.Length..] : rawName;
@@ -480,13 +482,22 @@ public sealed class WaypointModInstaller
                     if (!extractedPaths.Add(rel))
                         throw new InvalidDataException($"Zip contains duplicate entry path '{rel}'.");
 
-                    totalUncompressed += entry.Length;
-                    if (valOpts.MaxPackageBytes > 0 && totalUncompressed > valOpts.MaxPackageBytes)
-                        throw new InvalidDataException($"Extracted mod size exceeds configured limit of {valOpts.MaxPackageBytes} bytes.");
+                    if (entry.Length < 0)
+                        throw new InvalidDataException($"Zip entry '{rawName}' has invalid negative length.");
+
+                    declaredTotalUncompressed += entry.Length;
+                    if (valOpts.MaxPackageBytes > 0 && declaredTotalUncompressed > valOpts.MaxPackageBytes)
+                        throw new InvalidDataException(
+                            $"Extracted mod size exceeds configured limit of {valOpts.MaxPackageBytes} bytes.");
 
                     string dest = Path.Combine(tempStage, Path.Combine(rel.Split('/')));
                     Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                    entry.ExtractToFile(dest, overwrite: false);
+                    ExtractEntryWithByteLimit(
+                        entry,
+                        dest,
+                        valOpts.MaxPackageBytes,
+                        copyBuffer,
+                        ref actualTotalUncompressed);
                 }
             }
 
@@ -495,6 +506,39 @@ public sealed class WaypointModInstaller
         finally
         {
             try { Directory.Delete(tempStage, recursive: true); } catch { }
+        }
+    }
+
+    private static void ExtractEntryWithByteLimit(
+        ZipArchiveEntry entry,
+        string destPath,
+        long maxPackageBytes,
+        byte[] buffer,
+        ref long actualTotalUncompressed)
+    {
+        using Stream src = entry.Open();
+        ExtractStreamWithByteLimit(src, destPath, maxPackageBytes, buffer, ref actualTotalUncompressed);
+    }
+
+    internal static void ExtractStreamWithByteLimit(
+        Stream src,
+        string destPath,
+        long maxPackageBytes,
+        byte[] buffer,
+        ref long actualTotalUncompressed)
+    {
+        using var dst = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        int read;
+        while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            actualTotalUncompressed += read;
+            if (maxPackageBytes > 0 && actualTotalUncompressed > maxPackageBytes)
+            {
+                throw new InvalidDataException(
+                    $"Extracted mod size exceeds configured limit of {maxPackageBytes} bytes.");
+            }
+
+            dst.Write(buffer, 0, read);
         }
     }
 

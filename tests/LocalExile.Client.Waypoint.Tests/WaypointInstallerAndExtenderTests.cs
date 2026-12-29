@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 using LocalExile.Client.Waypoint;
@@ -485,6 +486,113 @@ public sealed class WaypointInstallerAndExtenderTests
             AssertNoBomFile("art/models/mods/cat/cat.sm", "version 6\r\nBoneGroups 0\r\n");
             AssertNoBomFile("art/models/mods/cat/textures/cat.mat", "{\"version\":4}");
             AssertNoBomFile("art/models/mods/cat/cat.amd", "version 5\r\n0\r\nBoneGroups 0\r\n");
+        }
+        finally
+        {
+            Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void InstallFromZip_OversizedDecompressedStream_AbortsOnActualDecompressedBytes()
+    {
+        string workspace = Path.Combine(Path.GetTempPath(), $"nm-zipbomb-{Guid.NewGuid():N}");
+        string serverRoot = Path.Combine(workspace, "LocalExile");
+        Directory.CreateDirectory(Path.Combine(serverRoot, "Client"));
+        string zipPath = Path.Combine(workspace, "bomb.zip");
+
+        try
+        {
+            // 1. Streaming byte counter aborts regardless of declared header metadata.
+            string directDest = Path.Combine(workspace, "direct.bin");
+            using (var src = new MemoryStream(new byte[512 * 1024]))
+            {
+                long total = 0;
+                byte[] buf = new byte[16 * 1024];
+                var ex = Assert.Throws<InvalidDataException>(() =>
+                    WaypointModInstaller.ExtractStreamWithByteLimit(
+                        src, directDest, maxPackageBytes: 256 * 1024, buf, ref total));
+                Assert.Contains("exceeds configured limit", ex.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.True(new FileInfo(directDest).Length <= 256 * 1024);
+            }
+
+            // 2. End-to-end InstallFromZip rejects a highly-compressed archive whose payload exceeds MaxPackageBytes.
+            using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("client/payload.bin", CompressionLevel.SmallestSize);
+                using Stream s = entry.Open();
+                byte[] zeros = new byte[2 * 1024 * 1024];
+                s.Write(zeros, 0, zeros.Length);
+            }
+
+            Assert.True(new FileInfo(zipPath).Length < 64 * 1024);
+
+            var installer = new WaypointModInstaller();
+            var opts = new InstallOptions
+            {
+                ValidationOptions = new PackageValidationOptions(MaxPackageBytes: 256 * 1024),
+            };
+
+            Assert.Throws<InvalidDataException>(() => installer.InstallFromZip(zipPath, serverRoot, opts));
+        }
+        finally
+        {
+            Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExtenderInstallAsync_PatchFailure_RollsBackExistingShimAndHostDirectory()
+    {
+        string workspace = Path.Combine(Path.GetTempPath(), $"nm-ext-rollback-{Guid.NewGuid():N}");
+        string serverRoot = Path.Combine(workspace, "LocalExile");
+        string clientDir = Path.Combine(serverRoot, "Client");
+        string v1Dist = Path.Combine(workspace, "v1");
+        string v2Dist = Path.Combine(workspace, "v2");
+        Directory.CreateDirectory(clientDir);
+        Directory.CreateDirectory(Path.Combine(v1Dist, "host"));
+        Directory.CreateDirectory(Path.Combine(v2Dist, "host"));
+
+        try
+        {
+            File.WriteAllBytes(Path.Combine(clientDir, "Game.exe"), "STOCK_EXE"u8.ToArray());
+            File.WriteAllBytes(Path.Combine(clientDir, "Game.patched.exe"), "PATCHED_EXE"u8.ToArray());
+
+            byte[] v1Shim = "SHIM_V1"u8.ToArray();
+            byte[] v1Host = "HOST_V1"u8.ToArray();
+            byte[] v2Shim = "SHIM_V2"u8.ToArray();
+            byte[] v2Host = "HOST_V2"u8.ToArray();
+
+            File.WriteAllBytes(Path.Combine(v1Dist, "LocalExile.ClientHost.dll"), v1Shim);
+            File.WriteAllBytes(Path.Combine(v1Dist, "host", "LocalExile.Client.Host.dll"), v1Host);
+            File.WriteAllBytes(Path.Combine(v2Dist, "LocalExile.ClientHost.dll"), v2Shim);
+            File.WriteAllBytes(Path.Combine(v2Dist, "host", "LocalExile.Client.Host.dll"), v2Host);
+
+            var patcher = new FakePePatcherBridge();
+            var manager = new WaypointExtenderManager(patcher);
+
+            var first = await manager.InstallAsync(serverRoot, new ExtenderInstallOptions(
+                ExtenderVersion: "1.0.0",
+                NativeShimDllSourcePath: Path.Combine(v1Dist, "LocalExile.ClientHost.dll"),
+                ManagedHostBundleDir: Path.Combine(v1Dist, "host"),
+                Mode: ExtenderInstallMode.ImportTable));
+            Assert.True(first.Succeeded, first.Message);
+
+            // Inject failure during Step 3 (PatchAsync) on upgrade to v2.
+            patcher.FailNextPatch = true;
+            var upgrade = await manager.InstallAsync(serverRoot, new ExtenderInstallOptions(
+                ExtenderVersion: "2.0.0",
+                NativeShimDllSourcePath: Path.Combine(v2Dist, "LocalExile.ClientHost.dll"),
+                ManagedHostBundleDir: Path.Combine(v2Dist, "host"),
+                Mode: ExtenderInstallMode.ImportTable));
+
+            Assert.False(upgrade.Succeeded);
+            Assert.Equal(v1Shim, File.ReadAllBytes(Path.Combine(clientDir, "LocalExile.ClientHost.dll")));
+            Assert.Equal(
+                v1Host,
+                File.ReadAllBytes(Path.Combine(clientDir, "nativemods-host", "LocalExile.Client.Host.dll")));
+            Assert.Empty(Directory.GetFiles(clientDir, "*.bak-*"));
+            Assert.Empty(Directory.GetDirectories(clientDir, ".backup-host-*"));
         }
         finally
         {
