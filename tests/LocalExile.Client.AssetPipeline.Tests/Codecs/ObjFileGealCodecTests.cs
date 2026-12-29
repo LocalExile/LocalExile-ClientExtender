@@ -256,6 +256,12 @@ public sealed class ObjFileGealCodecTests
         Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepIndices));
         Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepCalls));
 
+        // GealAstCodec: >128 chained binary expressions must throw during Parse instead of crashing Format/Validate.
+        string deepAdd = "a" + string.Concat(Enumerable.Repeat(" + b", 200)) + ";";
+        string deepAnd = "a" + string.Concat(Enumerable.Repeat(" && b", 200)) + ";";
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepAdd));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepAnd));
+
         // GealAstCodec: mismatched delimiters inside call arguments must throw.
         Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("foo(a(b], c);"));
         Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("foo(a[b), c);"));

@@ -652,7 +652,7 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
         for (int i = 0; i < input.Length; i++)
         {
             char c = input[i];
-            if (c == '"' && (i == 0 || input[i - 1] != '\\'))
+            if (c == '"')
             {
                 inQuotes = !inQuotes;
                 sb.Append(' ');

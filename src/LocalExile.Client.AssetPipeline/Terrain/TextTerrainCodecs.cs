@@ -693,6 +693,15 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
         {
             ValidateTileKey(roomKeyCell, model.Dictionary.Count, diagnostics, path, "roomKey");
         }
+        else if (model.RoomKey is RoomFillSlotCell roomFillCell && (roomFillCell.TagIndex < 0 || roomFillCell.TagIndex > model.Dictionary.Count))
+        {
+            diagnostics.Add(new AssetDiagnostic(
+                AssetDiagnosticSeverity.Error,
+                "ARM005",
+                $"Fill slot dictionary index {roomFillCell.TagIndex} is out of range [0..{model.Dictionary.Count}].",
+                path,
+                "roomKey"));
+        }
 
         if (model.GridRows.Count != model.ExpectedHeight)
         {

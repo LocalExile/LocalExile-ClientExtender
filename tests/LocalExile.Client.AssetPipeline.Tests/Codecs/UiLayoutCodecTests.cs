@@ -148,6 +148,19 @@ public sealed class UiLayoutCodecTests
         Assert.DoesNotContain(quotedDiags, d => d.Code == "UI005");
         Assert.DoesNotContain(quotedDiags, d => d.Code == "UI006");
 
+        // Backslash-terminated quoted strings must still close at '"' (matching TokenRegex) so trailing tokens are validated.
+        UiLayoutDocument backslashQuotedDoc = UiLayoutCodec.ParseText("""
+            begin Label
+                text = "foo\\" rgba(255, 0, 0, 128) $MissingConst;
+                caption = "C:\" rgba(1, 2, 3, 4) $OtherMissing;
+            end
+            """);
+        IReadOnlyList<AssetDiagnostic> backslashDiags = Codec.Validate(backslashQuotedDoc, "backslash.ui");
+        Assert.Contains(backslashDiags, d => d.Code == "UI005" && d.Location == "root.begin[Label].text");
+        Assert.Contains(backslashDiags, d => d.Code == "UI006" && d.Location == "root.begin[Label].text");
+        Assert.Contains(backslashDiags, d => d.Code == "UI005" && d.Location == "root.begin[Label].caption");
+        Assert.Contains(backslashDiags, d => d.Code == "UI006" && d.Location == "root.begin[Label].caption");
+
         // Inline comments attached without whitespace must not be swallowed into tokens.
         UiLayoutDocument attachedCommentDoc = UiLayoutCodec.ParseText("""
             begin Frame

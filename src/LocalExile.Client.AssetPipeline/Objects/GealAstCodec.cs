@@ -659,6 +659,7 @@ public static partial class GealAstCodec
         public GealExpression ParseExpression(int minPrecedence = 0)
         {
             EnterDepth();
+            int chainDepth = 0;
             try
             {
                 GealExpression left = ParseUnary();
@@ -667,6 +668,8 @@ public static partial class GealAstCodec
                        && BinaryPrecedence.TryGetValue(op, out int prec)
                        && prec >= minPrecedence)
                 {
+                    EnterDepth();
+                    chainDepth++;
                     Next();
                     GealExpression right = ParseExpression(prec + 1);
                     left = new GealBinaryExpression(op, left, right);
@@ -676,6 +679,11 @@ public static partial class GealAstCodec
             }
             finally
             {
+                for (int k = 0; k < chainDepth; k++)
+                {
+                    ExitDepth();
+                }
+
                 ExitDepth();
             }
         }

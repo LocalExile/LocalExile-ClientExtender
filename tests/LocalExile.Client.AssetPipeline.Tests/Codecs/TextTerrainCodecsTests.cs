@@ -358,6 +358,23 @@ public sealed class TextTerrainCodecsTests
         Assert.Null(strayNoGridDoc.RoomKey);
         Assert.Contains(RoomFileCodec.Instance.Validate(strayNoGridDoc, "stray_no_grid.arm"),
             d => d.Code == "ARM001" && d.Severity == AssetDiagnosticSeverity.Error);
+
+        // RoomFileCodec.Validate must check RoomFillSlotCell.TagIndex (ARM005) on model.RoomKey as well as grid cells.
+        const string fillKeyHigh = """
+            version 34
+            1
+            "Metadata/Terrain/ground.gt"
+            f 99
+            n
+            """;
+        RoomFileDocument fillKeyHighDoc = RoomFileCodec.ParseText(fillKeyHigh);
+        Assert.IsType<RoomFillSlotCell>(fillKeyHighDoc.RoomKey);
+        Assert.Contains(RoomFileCodec.Instance.Validate(fillKeyHighDoc, "fill_key_high.arm"),
+            d => d.Code == "ARM005" && d.Severity == AssetDiagnosticSeverity.Error && d.Location == "roomKey");
+
+        RoomFileDocument fillKeyNegDoc = fillKeyHighDoc with { RoomKey = new RoomFillSlotCell(-1) };
+        Assert.Contains(RoomFileCodec.Instance.Validate(fillKeyNegDoc, "fill_key_neg.arm"),
+            d => d.Code == "ARM005" && d.Severity == AssetDiagnosticSeverity.Error && d.Location == "roomKey");
     }
 
     [Fact]
