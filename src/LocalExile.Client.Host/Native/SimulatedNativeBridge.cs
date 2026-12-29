@@ -364,6 +364,14 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         get { lock (_gate) { return [.. _knownOverlayPaths]; } }
     }
 
+    /// <summary>Number of times <see cref="SetFileOverlayKnownPaths"/> was called in simulation.</summary>
+    public int KnownOverlayPathsPublishCount
+    {
+        get { lock (_gate) { return _knownOverlayPathsPublishCount; } }
+    }
+
+    private int _knownOverlayPathsPublishCount;
+
     /// <inheritdoc/>
     public void SetFileOverlayKnownPaths(IReadOnlyCollection<string> normalizedPaths)
     {
@@ -371,6 +379,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         lock (_gate)
         {
             _knownOverlayPaths = new HashSet<string>(normalizedPaths, StringComparer.Ordinal);
+            _knownOverlayPathsPublishCount++;
         }
     }
 
@@ -1260,17 +1269,36 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <summary>Status returned by <see cref="HotReloadAllAssets"/> in simulation (defaults to <see cref="NmStatus.Ok"/>).</summary>
     public NmStatus HotReloadAllStatus { get { lock (_gate) return _hotReloadAllStatus; } set { lock (_gate) _hotReloadAllStatus = value; } }
 
+    /// <summary>Optional per-path status resolver for <see cref="InvalidateCachedAssetWithStatus"/> in simulation.</summary>
+    public Func<string, NmStatus>? InvalidateAssetStatusResolver { get { lock (_gate) return _invalidateAssetStatusResolver; } set { lock (_gate) _invalidateAssetStatusResolver = value; } }
+
     private int _hotReloadAllCallCount;
     private NmStatus _hotReloadAllStatus = NmStatus.Ok;
+    private Func<string, NmStatus>? _invalidateAssetStatusResolver;
 
     /// <inheritdoc/>
-    public void InvalidateCachedAsset(string virtualPath)
+    public void InvalidateCachedAsset(string virtualPath) => _ = InvalidateCachedAssetWithStatus(virtualPath);
+
+    /// <inheritdoc/>
+    public NmStatus InvalidateCachedAssetWithStatus(string virtualPath)
     {
         string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+        Func<string, NmStatus>? resolver;
         lock (_gate)
         {
-            _invalidatedPaths.Add(normalized);
+            resolver = _invalidateAssetStatusResolver;
         }
+
+        NmStatus status = resolver is not null ? resolver(normalized) : NmStatus.Ok;
+        if (status == NmStatus.Ok)
+        {
+            lock (_gate)
+            {
+                _invalidatedPaths.Add(normalized);
+            }
+        }
+
+        return status;
     }
 
     /// <inheritdoc/>

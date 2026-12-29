@@ -14,12 +14,23 @@ namespace LocalExile.Client.Tests;
 public sealed class OverlayControlServerSseAndMemoryTests
 {
     private static int _hotReloadStubCalls;
+    private static int _invalidateStubCalls;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
     private static NmStatus StubHotReloadAllOk()
     {
         Interlocked.Increment(ref _hotReloadStubCalls);
         return NmStatus.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static unsafe NmStatus StubFilesInvalidateRefuseFfx(byte* virtualPathUtf8)
+    {
+        Interlocked.Increment(ref _invalidateStubCalls);
+        string path = Marshal.PtrToStringUTF8((nint)virtualPathUtf8) ?? string.Empty;
+        return path.EndsWith(".ffx", StringComparison.OrdinalIgnoreCase)
+            ? NmStatus.ErrNotSupportedOnPlatform
+            : NmStatus.Ok;
     }
 
     [Fact]
@@ -33,24 +44,32 @@ public sealed class OverlayControlServerSseAndMemoryTests
         table.StructSize = (uint)sizeof(NmAbiTable);
         table.AbiVersion = NativeShimConstants.AbiVersion;
 
-        // Null slot returns ErrNotSupportedOnPlatform cleanly.
+        // Null slots return ErrNotSupportedOnPlatform cleanly.
         using (var bridgeNull = new NativeShimBridge((nint)(&table)))
         {
             Assert.Equal(NmStatus.ErrNotSupportedOnPlatform, bridgeNull.HotReloadAllAssets());
+            Assert.Equal(NmStatus.ErrNotSupportedOnPlatform, bridgeNull.InvalidateCachedAssetWithStatus("Art/Materials/a.mat"));
         }
 
-        // Wired slot 240 invokes the C export, and returns ErrNotInitialized after Dispose().
+        // Wired slot 240 and FilesInvalidate propagate native NmStatus, and return ErrNotInitialized after Dispose().
         Volatile.Write(ref _hotReloadStubCalls, 0);
+        Volatile.Write(ref _invalidateStubCalls, 0);
         table.FilesHotReloadAll = &StubHotReloadAllOk;
+        table.FilesInvalidate = &StubFilesInvalidateRefuseFfx;
         var bridgeWired = new NativeShimBridge((nint)(&table));
         using (bridgeWired)
         {
             Assert.Equal(NmStatus.Ok, bridgeWired.HotReloadAllAssets());
             Assert.Equal(1, Volatile.Read(ref _hotReloadStubCalls));
+            Assert.Equal(NmStatus.Ok, bridgeWired.InvalidateCachedAssetWithStatus("Art/Materials/a.mat"));
+            Assert.Equal(NmStatus.ErrNotSupportedOnPlatform, bridgeWired.InvalidateCachedAssetWithStatus("Shaders/Foo.ffx"));
+            Assert.Equal(2, Volatile.Read(ref _invalidateStubCalls));
         }
 
         Assert.Equal(NmStatus.ErrNotInitialized, bridgeWired.HotReloadAllAssets());
+        Assert.Equal(NmStatus.ErrNotInitialized, bridgeWired.InvalidateCachedAssetWithStatus("Art/Materials/a.mat"));
         Assert.Equal(1, Volatile.Read(ref _hotReloadStubCalls));
+        Assert.Equal(2, Volatile.Read(ref _invalidateStubCalls));
     }
 
     [Fact]
@@ -460,7 +479,17 @@ public sealed class OverlayControlServerSseAndMemoryTests
         Assert.Contains("art/materials/virtual_all.mat", bridge.InvalidatedPaths);
         Assert.Contains("art/textures/mem_all.dds", bridge.InvalidatedPaths);
 
-        // 3. scope: "paths" invalidates each listed path on game thread.
+        // 3. scope: "paths" invalidates each listed path on game thread and captures shader diagnostics emitted during reload.
+        bridge.InvalidateAssetStatusResolver = path =>
+        {
+            if (path == "art/materials/a.mat")
+            {
+                bridge.SimulateShaderDiagnostic(0xABCD1234u, 2u, "error X3004: undeclared identifier 'foo'");
+            }
+
+            return NmStatus.Ok;
+        };
+
         using (HttpResponseMessage respPaths = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"paths","paths":["Art/Materials/a.mat","Art/Textures/b.dds"]}"""))
         {
             Assert.Equal(HttpStatusCode.OK, respPaths.StatusCode);
@@ -468,8 +497,16 @@ public sealed class OverlayControlServerSseAndMemoryTests
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
             Assert.Equal("paths", doc.RootElement.GetProperty("scope").GetString());
             Assert.Equal(2, doc.RootElement.GetProperty("reloadedCount").GetInt32());
+            Assert.Equal("Ok", doc.RootElement.GetProperty("status").GetString());
+            JsonElement errs = doc.RootElement.GetProperty("shaderErrors");
+            Assert.Equal(1, errs.GetArrayLength());
+            Assert.Equal("0xABCD1234", errs[0].GetProperty("categoryHash").GetString());
+            Assert.Equal(2, errs[0].GetProperty("level").GetInt32());
+            Assert.Equal("error", errs[0].GetProperty("severity").GetString());
+            Assert.Equal("error X3004: undeclared identifier 'foo'", errs[0].GetProperty("message").GetString());
         }
 
+        bridge.InvalidateAssetStatusResolver = null;
         Assert.Contains("art/materials/a.mat", bridge.InvalidatedPaths);
         Assert.Contains("art/textures/b.dds", bridge.InvalidatedPaths);
 
@@ -487,6 +524,167 @@ public sealed class OverlayControlServerSseAndMemoryTests
         using (HttpResponseMessage rTraversal = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"paths","paths":["../secret.mat"]}"""))
         {
             Assert.Equal(HttpStatusCode.BadRequest, rTraversal.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task InvalidationRefusalPropagatesToHttpResponsesAndSseEvents()
+    {
+        var bridge = new SimulatedNativeBridge
+        {
+            InvalidateAssetStatusResolver = path =>
+                path.EndsWith(".ffx", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".inc", StringComparison.OrdinalIgnoreCase) ||
+                (path.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase) &&
+                 path.StartsWith("shaders/include/", StringComparison.OrdinalIgnoreCase))
+                    ? NmStatus.ErrNotSupportedOnPlatform
+                    : NmStatus.Ok,
+        };
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        using var pump = StartFramePump(runtime);
+        using var ctl = OverlayControlServer.Start(runtime, port: 0);
+        using var http = CreateAuthClient(ctl);
+
+        using OverlayEventStream.Subscription reloadSub = ctl.EventStream.Subscribe(
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "reload" });
+
+        // 1. POST /overlay/memory-file on a refused .ffx path reports invalidated=false + invalidateStatus.
+        string payloadB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("fragment test {}"));
+        using (HttpResponseMessage postResp = await PostJsonAsync(
+            http,
+            ctl.Port,
+            "/overlay/memory-file",
+            $$"""{"virtualPath":"Shaders/Foo.ffx","contentBase64":"{{payloadB64}}","invalidate":true}"""))
+        {
+            Assert.Equal(HttpStatusCode.OK, postResp.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await postResp.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("invalidated").GetBoolean());
+            Assert.Equal("ErrNotSupportedOnPlatform", doc.RootElement.GetProperty("invalidateStatus").GetString());
+        }
+
+        Assert.DoesNotContain("shaders/foo.ffx", bridge.InvalidatedPaths);
+        Assert.True(reloadSub.Reader.TryRead(out OverlayStreamEvent? postEv));
+        Assert.Equal("memory_file", postEv.EventType);
+        using (JsonDocument evDoc = JsonDocument.Parse(postEv.DataJson))
+        {
+            Assert.False(evDoc.RootElement.GetProperty("invalidated").GetBoolean());
+            Assert.Equal("ErrNotSupportedOnPlatform", evDoc.RootElement.GetProperty("invalidateStatus").GetString());
+        }
+
+        // 2. DELETE /overlay/memory-file on a refused .ffx path reports invalidated=false + invalidateStatus.
+        using (HttpResponseMessage delResp = await http.DeleteAsync(
+            $"http://127.0.0.1:{ctl.Port}/overlay/memory-file?virtualPath=Shaders/Foo.ffx"))
+        {
+            Assert.Equal(HttpStatusCode.OK, delResp.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await delResp.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("existed").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("invalidated").GetBoolean());
+            Assert.Equal("ErrNotSupportedOnPlatform", doc.RootElement.GetProperty("invalidateStatus").GetString());
+        }
+
+        Assert.True(reloadSub.Reader.TryRead(out OverlayStreamEvent? delEv));
+        Assert.Equal("memory_file", delEv.EventType);
+        using (JsonDocument evDoc = JsonDocument.Parse(delEv.DataJson))
+        {
+            Assert.True(evDoc.RootElement.GetProperty("cleared").GetBoolean());
+            Assert.False(evDoc.RootElement.GetProperty("invalidated").GetBoolean());
+            Assert.Equal("ErrNotSupportedOnPlatform", evDoc.RootElement.GetProperty("invalidateStatus").GetString());
+        }
+
+        // 3. POST /overlay/hot-reload (scope: "paths") excludes refused paths from reloadedCount and reports ok=false + refusedPaths.
+        using (HttpResponseMessage pathsResp = await PostJsonAsync(
+            http,
+            ctl.Port,
+            "/overlay/hot-reload",
+            """{"scope":"paths","paths":["Art/Materials/ok.mat","Shaders/Include/Lighting.hlsl"]}"""))
+        {
+            Assert.Equal(HttpStatusCode.OK, pathsResp.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await pathsResp.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(1, doc.RootElement.GetProperty("reloadedCount").GetInt32());
+            Assert.Equal("ErrNotSupportedOnPlatform", doc.RootElement.GetProperty("status").GetString());
+            JsonElement refused = doc.RootElement.GetProperty("refusedPaths");
+            Assert.Equal(1, refused.GetArrayLength());
+            Assert.Equal("shaders/include/lighting.hlsl", refused[0].GetProperty("virtualPath").GetString());
+            Assert.Equal("ErrNotSupportedOnPlatform", refused[0].GetProperty("status").GetString());
+        }
+
+        Assert.Contains("art/materials/ok.mat", bridge.InvalidatedPaths);
+        Assert.DoesNotContain("shaders/include/lighting.hlsl", bridge.InvalidatedPaths);
+        Assert.True(reloadSub.Reader.TryRead(out OverlayStreamEvent? pathsEv));
+        Assert.Equal("reload_done", pathsEv.EventType);
+        using (JsonDocument evDoc = JsonDocument.Parse(pathsEv.DataJson))
+        {
+            Assert.False(evDoc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(1, evDoc.RootElement.GetProperty("reloadedCount").GetInt32());
+            Assert.Equal("ErrNotSupportedOnPlatform", evDoc.RootElement.GetProperty("status").GetString());
+            Assert.Equal(1, evDoc.RootElement.GetProperty("refusedPaths").GetArrayLength());
+        }
+
+        // 4. POST /overlay/hot-reload (scope: "all") excludes refused overlays from reloadedCount and reports ok=false.
+        using IDisposable okReg = runtime.FileOverlayService.RegisterVirtualFile(
+            "Art/Materials/all_ok.mat",
+            Encoding.UTF8.GetBytes("ok"),
+            priority: 10);
+        runtime.FileOverlayService.SetMemoryOverlayFile(
+            "Shaders/Common.inc",
+            Encoding.UTF8.GetBytes("// inc"));
+
+        using (HttpResponseMessage allResp = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"all"}"""))
+        {
+            Assert.Equal(HttpStatusCode.OK, allResp.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await allResp.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("ErrNotSupportedOnPlatform", doc.RootElement.GetProperty("status").GetString());
+            JsonElement refused = doc.RootElement.GetProperty("refusedPaths");
+            Assert.Equal(1, refused.GetArrayLength());
+            Assert.Equal("shaders/common.inc", refused[0].GetProperty("virtualPath").GetString());
+            Assert.Equal("ErrNotSupportedOnPlatform", refused[0].GetProperty("status").GetString());
+        }
+
+        Assert.Contains("art/materials/all_ok.mat", bridge.InvalidatedPaths);
+        Assert.DoesNotContain("shaders/common.inc", bridge.InvalidatedPaths);
+    }
+
+    [Fact]
+    public async Task HotReloadPathsRefreshesLooseDirectoriesOnce()
+    {
+        var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        using var pump = StartFramePump(runtime);
+        using var ctl = OverlayControlServer.Start(runtime, port: 0);
+        using var http = CreateAuthClient(ctl);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"lece-hotreload-batch-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(tempDir, "Art", "Materials"));
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "Art", "Materials", "p0.mat"), "m0");
+            using IDisposable dirReg = runtime.FileOverlayService.RegisterDirectory(tempDir, priority: 50);
+
+            int publishBefore = bridge.KnownOverlayPathsPublishCount;
+            string[] paths = Enumerable.Range(0, 8).Select(i => $"Art/Materials/p{i}.mat").ToArray();
+            string body = JsonSerializer.Serialize(new { scope = "paths", paths });
+
+            using HttpResponseMessage resp = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", body);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(8, doc.RootElement.GetProperty("reloadedCount").GetInt32());
+
+            Assert.Equal(publishBefore + 1, bridge.KnownOverlayPathsPublishCount);
+            for (int i = 0; i < 8; i++)
+            {
+                Assert.Contains($"art/materials/p{i}.mat", bridge.InvalidatedPaths);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 

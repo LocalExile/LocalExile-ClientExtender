@@ -2474,6 +2474,9 @@ bool ends_with_sv(std::string_view s, std::string_view suffix) noexcept {
 bool starts_with_sv(std::string_view s, std::string_view prefix) noexcept {
     return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
 }
+bool is_ascii_ws(unsigned char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
 } // namespace
 
 void LiveEngineHooks::set_in_pass_a_frame_tick(bool active) noexcept {
@@ -2487,13 +2490,73 @@ bool LiveEngineHooks::in_pass_a_frame_tick() noexcept {
 bool LiveEngineHooks::path_triggers_hot_reload_all(std::string_view normalized_path) noexcept {
     // Disassembly of files.hot_reload_invalidate_ext (0x1010560) calls files.hot_reload_all (0x1011270) at:
     //   0x141010e92 (.ffx), 0x141010ef2 (.inc), and 0x141010f6e (Shaders/Include/*.hlsl).
-    if (ends_with_sv(normalized_path, ".ffx") || ends_with_sv(normalized_path, ".inc")) {
+    // Canonicalize ASCII case, backslashes, leading/trailing ASCII whitespace, redundant slashes, and '.'/'..' segments
+    // so direct nm_files_invalidate callers cannot bypass the pass_a deadlock guard.
+    try {
+        size_t start = 0;
+        size_t end = normalized_path.size();
+        while (start < end && is_ascii_ws(static_cast<unsigned char>(normalized_path[start]))) {
+            ++start;
+        }
+        while (end > start && is_ascii_ws(static_cast<unsigned char>(normalized_path[end - 1]))) {
+            --end;
+        }
+
+        std::vector<std::string> segments;
+        size_t pos = start;
+        while (pos < end) {
+            while (pos < end && (normalized_path[pos] == '/' || normalized_path[pos] == '\\')) {
+                ++pos;
+            }
+            if (pos >= end) break;
+            size_t seg_end = pos;
+            while (seg_end < end && normalized_path[seg_end] != '/' && normalized_path[seg_end] != '\\') {
+                ++seg_end;
+            }
+
+            std::string seg;
+            seg.reserve(seg_end - pos);
+            for (size_t i = pos; i < seg_end; ++i) {
+                unsigned char ch = static_cast<unsigned char>(normalized_path[i]);
+                if (ch >= 'A' && ch <= 'Z') {
+                    ch = static_cast<unsigned char>(ch + ('a' - 'A'));
+                }
+                seg.push_back(static_cast<char>(ch));
+            }
+
+            if (seg == ".") {
+                // Skip no-op current-directory segment.
+            } else if (seg == "..") {
+                if (!segments.empty()) {
+                    segments.pop_back();
+                }
+            } else if (!seg.empty()) {
+                segments.push_back(std::move(seg));
+            }
+            pos = seg_end;
+        }
+
+        if (segments.empty()) {
+            return false;
+        }
+
+        std::string canonical;
+        for (size_t i = 0; i < segments.size(); ++i) {
+            if (i > 0) canonical.push_back('/');
+            canonical.append(segments[i]);
+        }
+
+        if (ends_with_sv(canonical, ".ffx") || ends_with_sv(canonical, ".inc")) {
+            return true;
+        }
+        if (ends_with_sv(canonical, ".hlsl") && starts_with_sv(canonical, "shaders/include/")) {
+            return true;
+        }
+        return false;
+    } catch (...) {
+        // Fail closed under OOM so pass_a cannot enter a JobSystem self-deadlock.
         return true;
     }
-    if (ends_with_sv(normalized_path, ".hlsl") && starts_with_sv(normalized_path, "shaders/include/")) {
-        return true;
-    }
-    return false;
 }
 
 nm_status_t LiveEngineHooks::files_invalidate(const char* virtual_path_utf8) {

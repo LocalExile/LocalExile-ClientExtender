@@ -809,32 +809,76 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         return removed;
     }
 
+    /// <summary>Per-path refusal record returned when <c>nm_files_invalidate</c> returns a non-OK <see cref="NmStatus"/>.</summary>
+    public readonly record struct OverlayPathInvalidationResult(string VirtualPath, NmStatus Status);
+
+    /// <summary>Aggregate result of invalidating one or more virtual overlay paths via <c>nm_files_invalidate</c>.</summary>
+    public sealed record OverlayInvalidationBatchResult(
+        int ReloadedCount,
+        IReadOnlyList<OverlayPathInvalidationResult> RefusedPaths)
+    {
+        /// <summary><c>true</c> when every requested path invalidated cleanly with <see cref="NmStatus.Ok"/>.</summary>
+        public bool AllSucceeded => RefusedPaths.Count == 0;
+
+        /// <summary>First non-OK status encountered, or <see cref="NmStatus.Ok"/> when all paths succeeded.</summary>
+        public NmStatus AggregateStatus => RefusedPaths.Count == 0 ? NmStatus.Ok : RefusedPaths[0].Status;
+    }
+
     /// <summary>Invalidates a single virtual overlay path in both the file overlay cache and native engine (<c>nm_files_invalidate</c>).</summary>
-    public void InvalidateOverlayPath(string virtualPath) => Invalidate(virtualPath);
+    public NmStatus InvalidateOverlayPath(string virtualPath)
+    {
+        string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+        RefreshDirectoryIndexesIfNeeded();
+        NmStatus status = _bridge.InvalidateCachedAssetWithStatus(normalized);
+        if (status == NmStatus.Ok)
+        {
+            AssetInvalidated?.Invoke(normalized);
+        }
+
+        return status;
+    }
+
+    /// <summary>Refreshes loose-directory overlay indexes once, then invalidates each listed virtual path via <c>nm_files_invalidate</c>.</summary>
+    public OverlayInvalidationBatchResult InvalidateOverlayPaths(IReadOnlyList<string> virtualPaths)
+    {
+        ArgumentNullException.ThrowIfNull(virtualPaths);
+        RefreshDirectoryIndexesIfNeeded();
+
+        int reloadedCount = 0;
+        List<OverlayPathInvalidationResult>? refused = null;
+        foreach (string virtualPath in virtualPaths)
+        {
+            string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
+            NmStatus status = _bridge.InvalidateCachedAssetWithStatus(normalized);
+            if (status == NmStatus.Ok)
+            {
+                reloadedCount++;
+                AssetInvalidated?.Invoke(normalized);
+            }
+            else
+            {
+                refused ??= [];
+                refused.Add(new OverlayPathInvalidationResult(normalized, status));
+            }
+        }
+
+        return new OverlayInvalidationBatchResult(
+            reloadedCount,
+            refused is null ? Array.Empty<OverlayPathInvalidationResult>() : refused);
+    }
 
     /// <summary>
     /// Refreshes loose-directory overlay indexes once and invalidates every active overlay path
     /// (in-memory overrides, virtual files, loose-directory files, and bundle overlays) via <c>nm_files_invalidate</c>
     /// (<c>0x1010560</c>), avoiding <c>files.hot_reload_all</c> (<c>0x1011270</c>) which self-deadlocks inside <c>pass_a</c>.
     /// </summary>
-    public int InvalidateAllOverlays()
+    public OverlayInvalidationBatchResult InvalidateAllOverlays()
     {
-        bool refreshed = false;
+        bool refreshed;
         string[] paths;
         lock (_gate)
         {
-            if (_directories.Count > 0)
-            {
-                for (int i = 0; i < _directories.Count; i++)
-                {
-                    DirectoryLayer d = _directories[i];
-                    _directories[i] = d with { IndexedFiles = IndexDirectory(d.RootDirectory, d.ExcludedNormalizedPaths) };
-                }
-
-                RebuildResolvedIndexLocked();
-                refreshed = true;
-            }
-
+            refreshed = RefreshDirectoryIndexesLocked();
             Dictionary<string, Func<byte[]?>> index = Volatile.Read(ref _resolvedIndex);
             paths = new string[index.Count];
             index.Keys.CopyTo(paths, 0);
@@ -845,45 +889,63 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             PublishKnownPaths();
         }
 
+        int reloadedCount = 0;
+        List<OverlayPathInvalidationResult>? refused = null;
         foreach (string path in paths)
         {
-            _bridge.InvalidateCachedAsset(path);
-            AssetInvalidated?.Invoke(path);
+            NmStatus status = _bridge.InvalidateCachedAssetWithStatus(path);
+            if (status == NmStatus.Ok)
+            {
+                reloadedCount++;
+                AssetInvalidated?.Invoke(path);
+            }
+            else
+            {
+                refused ??= [];
+                refused.Add(new OverlayPathInvalidationResult(path, status));
+            }
         }
 
-        return paths.Length;
+        return new OverlayInvalidationBatchResult(
+            reloadedCount,
+            refused is null ? Array.Empty<OverlayPathInvalidationResult>() : refused);
     }
 
     /// <summary>Invokes the native engine's full hot-reload routine (<c>nm_files_hot_reload_all</c>, <c>0x1011270</c>).</summary>
     public NmStatus HotReloadAll() => _bridge.HotReloadAllAssets();
 
     /// <inheritdoc/>
-    public void Invalidate(string virtualPath)
+    public void Invalidate(string virtualPath) => _ = InvalidateOverlayPath(virtualPath);
+
+    private void RefreshDirectoryIndexesIfNeeded()
     {
-        string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
-        bool refreshed = false;
+        bool refreshed;
         lock (_gate)
         {
-            if (_directories.Count > 0)
-            {
-                for (int i = 0; i < _directories.Count; i++)
-                {
-                    DirectoryLayer d = _directories[i];
-                    _directories[i] = d with { IndexedFiles = IndexDirectory(d.RootDirectory, d.ExcludedNormalizedPaths) };
-                }
-
-                RebuildResolvedIndexLocked();
-                refreshed = true;
-            }
+            refreshed = RefreshDirectoryIndexesLocked();
         }
 
         if (refreshed)
         {
             PublishKnownPaths();
         }
+    }
 
-        _bridge.InvalidateCachedAsset(normalized);
-        AssetInvalidated?.Invoke(normalized);
+    private bool RefreshDirectoryIndexesLocked()
+    {
+        if (_directories.Count == 0)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < _directories.Count; i++)
+        {
+            DirectoryLayer d = _directories[i];
+            _directories[i] = d with { IndexedFiles = IndexDirectory(d.RootDirectory, d.ExcludedNormalizedPaths) };
+        }
+
+        RebuildResolvedIndexLocked();
+        return true;
     }
 
     /// <inheritdoc/>

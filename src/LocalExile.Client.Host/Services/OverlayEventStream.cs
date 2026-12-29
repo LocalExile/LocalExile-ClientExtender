@@ -249,7 +249,8 @@ public sealed class OverlayEventStream : IDisposable
         bool ok,
         long elapsedMs,
         string? nativeStatus = null,
-        IReadOnlyList<string>? paths = null)
+        IReadOnlyList<string>? paths = null,
+        IReadOnlyList<FileOverlayService.OverlayPathInvalidationResult>? refusedPaths = null)
     {
         string json = WriteJson(w =>
         {
@@ -275,6 +276,21 @@ public sealed class OverlayEventStream : IDisposable
                 w.WriteEndArray();
             }
 
+            if (refusedPaths is { Count: > 0 })
+            {
+                w.WritePropertyName("refusedPaths");
+                w.WriteStartArray();
+                foreach (FileOverlayService.OverlayPathInvalidationResult refused in refusedPaths)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("virtualPath", refused.VirtualPath);
+                    w.WriteString("status", refused.Status.ToString());
+                    w.WriteEndObject();
+                }
+
+                w.WriteEndArray();
+            }
+
             w.WriteEndObject();
         });
 
@@ -287,7 +303,8 @@ public sealed class OverlayEventStream : IDisposable
         int bytes,
         bool cleared,
         bool invalidated,
-        long elapsedMs)
+        long elapsedMs,
+        string? invalidateStatus = null)
     {
         string json = WriteJson(w =>
         {
@@ -296,6 +313,11 @@ public sealed class OverlayEventStream : IDisposable
             w.WriteNumber("bytes", bytes);
             w.WriteBoolean("cleared", cleared);
             w.WriteBoolean("invalidated", invalidated);
+            if (!string.IsNullOrEmpty(invalidateStatus))
+            {
+                w.WriteString("invalidateStatus", invalidateStatus);
+            }
+
             w.WriteNumber("elapsedMs", elapsedMs);
             w.WriteEndObject();
         });

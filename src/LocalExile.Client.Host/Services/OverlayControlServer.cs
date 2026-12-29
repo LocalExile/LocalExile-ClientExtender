@@ -1699,17 +1699,19 @@ public sealed class OverlayControlServer : IDisposable
             return (413, "Payload Too Large", """{"ok":false,"error":"memory_overlay_budget_exceeded"}""");
         }
 
+        NmStatus invalidateStatus = NmStatus.Ok;
+        bool invalidated = false;
         if (invalidate)
         {
-            await OnGameThreadAsync(() =>
-            {
-                _runtime.FileOverlayService.InvalidateOverlayPath(normalizedPath);
-                return true;
-            }, ct).ConfigureAwait(false);
+            invalidateStatus = await OnGameThreadAsync(
+                () => _runtime.FileOverlayService.InvalidateOverlayPath(normalizedPath),
+                ct).ConfigureAwait(false);
+            invalidated = invalidateStatus == NmStatus.Ok;
         }
 
+        string? invalidateStatusStr = invalidate ? invalidateStatus.ToString() : null;
         sw.Stop();
-        _eventStream.PublishMemoryFile(normalizedPath, decoded.Length, cleared: false, invalidated: invalidate, sw.ElapsedMilliseconds);
+        _eventStream.PublishMemoryFile(normalizedPath, decoded.Length, cleared: false, invalidated, sw.ElapsedMilliseconds, invalidateStatusStr);
 
         return (200, "OK", WriteJson(w =>
         {
@@ -1717,7 +1719,12 @@ public sealed class OverlayControlServer : IDisposable
             w.WriteBoolean("ok", true);
             w.WriteString("virtualPath", normalizedPath);
             w.WriteNumber("bytes", decoded.Length);
-            w.WriteBoolean("invalidated", invalidate);
+            w.WriteBoolean("invalidated", invalidated);
+            if (!string.IsNullOrEmpty(invalidateStatusStr))
+            {
+                w.WriteString("invalidateStatus", invalidateStatusStr);
+            }
+
             w.WriteNumber("elapsedMs", sw.ElapsedMilliseconds);
             w.WriteEndObject();
         }));
@@ -1774,17 +1781,19 @@ public sealed class OverlayControlServer : IDisposable
         CancellationToken ct)
     {
         bool existed = _runtime.FileOverlayService.RemoveMemoryOverlayFile(normalizedPath, out string canonicalPath);
+        NmStatus invalidateStatus = NmStatus.Ok;
+        bool invalidated = false;
         if (invalidate)
         {
-            await OnGameThreadAsync(() =>
-            {
-                _runtime.FileOverlayService.InvalidateOverlayPath(canonicalPath);
-                return true;
-            }, ct).ConfigureAwait(false);
+            invalidateStatus = await OnGameThreadAsync(
+                () => _runtime.FileOverlayService.InvalidateOverlayPath(canonicalPath),
+                ct).ConfigureAwait(false);
+            invalidated = invalidateStatus == NmStatus.Ok;
         }
 
+        string? invalidateStatusStr = invalidate ? invalidateStatus.ToString() : null;
         sw.Stop();
-        _eventStream.PublishMemoryFile(canonicalPath, 0, cleared: true, invalidated: invalidate, sw.ElapsedMilliseconds);
+        _eventStream.PublishMemoryFile(canonicalPath, 0, cleared: true, invalidated, sw.ElapsedMilliseconds, invalidateStatusStr);
 
         return (200, "OK", WriteJson(w =>
         {
@@ -1794,7 +1803,12 @@ public sealed class OverlayControlServer : IDisposable
             w.WriteNumber("bytes", 0);
             w.WriteBoolean("cleared", true);
             w.WriteBoolean("existed", existed);
-            w.WriteBoolean("invalidated", invalidate);
+            w.WriteBoolean("invalidated", invalidated);
+            if (!string.IsNullOrEmpty(invalidateStatusStr))
+            {
+                w.WriteString("invalidateStatus", invalidateStatusStr);
+            }
+
             w.WriteNumber("elapsedMs", sw.ElapsedMilliseconds);
             w.WriteEndObject();
         }));
@@ -1869,36 +1883,27 @@ public sealed class OverlayControlServer : IDisposable
         }
 
         long diagSeqBefore = _eventStream.CurrentSequence;
-        bool ok;
-        int reloadedCount;
-        string? statusStr = null;
+        FileOverlayService.OverlayInvalidationBatchResult batch;
 
         if (scope == "all")
         {
             // files.hot_reload_all (0x1011270) spins on JobSystem::in_flight_jobs (+0x5f8) == 0, which
             // self-deadlocks when invoked inside the frame.state_stack_pass_a JobSystem job. Invalidate
             // every registered + in-memory overlay path via the proven nm_files_invalidate (0x1010560) path.
-            reloadedCount = await OnGameThreadAsync(() => _runtime.FileOverlayService.InvalidateAllOverlays(), ct).ConfigureAwait(false);
-            ok = true;
-            statusStr = NmStatus.Ok.ToString();
+            batch = await OnGameThreadAsync(() => _runtime.FileOverlayService.InvalidateAllOverlays(), ct).ConfigureAwait(false);
         }
         else
         {
-            reloadedCount = await OnGameThreadAsync(() =>
-            {
-                foreach (string p in validatedPaths)
-                {
-                    _runtime.FileOverlayService.InvalidateOverlayPath(p);
-                }
-
-                return validatedPaths.Count;
-            }, ct).ConfigureAwait(false);
-            ok = true;
+            batch = await OnGameThreadAsync(() => _runtime.FileOverlayService.InvalidateOverlayPaths(validatedPaths), ct).ConfigureAwait(false);
         }
+
+        bool ok = batch.AllSucceeded;
+        int reloadedCount = batch.ReloadedCount;
+        string statusStr = batch.AggregateStatus.ToString();
 
         sw.Stop();
         IReadOnlyList<ShaderDiagnosticSnapshot> shaderErrors = _eventStream.GetShaderErrorsAfter(diagSeqBefore);
-        _eventStream.PublishReloadDone(scope, reloadedCount, ok, sw.ElapsedMilliseconds, statusStr, validatedPaths);
+        _eventStream.PublishReloadDone(scope, reloadedCount, ok, sw.ElapsedMilliseconds, statusStr, validatedPaths, batch.RefusedPaths);
 
         return (200, "OK", WriteJson(w =>
         {
@@ -1907,9 +1912,20 @@ public sealed class OverlayControlServer : IDisposable
             w.WriteString("scope", scope);
             w.WriteNumber("reloadedCount", reloadedCount);
             w.WriteNumber("elapsedMs", sw.ElapsedMilliseconds);
-            if (!string.IsNullOrEmpty(statusStr))
+            w.WriteString("status", statusStr);
+            if (batch.RefusedPaths.Count > 0)
             {
-                w.WriteString("status", statusStr);
+                w.WritePropertyName("refusedPaths");
+                w.WriteStartArray();
+                foreach (FileOverlayService.OverlayPathInvalidationResult refused in batch.RefusedPaths)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("virtualPath", refused.VirtualPath);
+                    w.WriteString("status", refused.Status.ToString());
+                    w.WriteEndObject();
+                }
+
+                w.WriteEndArray();
             }
 
             w.WritePropertyName("shaderErrors");
