@@ -468,18 +468,20 @@ public sealed class ModBundlePackerTests
         try
         {
             File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "a.bin"), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "b.bin"), [5, 6, 7, 8]);
             var packed = ModBundlePacker.Pack("dup-mod", "1.0.0", src, outDir);
 
             var first = packed.Manifest.Files[0];
-            var dup = first with { VirtualPath = first.VirtualPath.ToUpperInvariant() };
+            var dup = packed.Manifest.Files[1] with { VirtualPath = first.VirtualPath.ToUpperInvariant() };
             var dupManifest = packed.Manifest with { Files = [first, dup] };
             string dupManifestPath = Path.Combine(work, "dup-manifest.json");
             File.WriteAllText(
                 dupManifestPath,
                 JsonSerializer.Serialize(dupManifest, DualModManifest.SerializerOptions));
 
-            Assert.Throws<InvalidDataException>(
+            var ex = Assert.Throws<InvalidDataException>(
                 () => ModBundlePacker.Unpack(packed.BundlePath, dupManifestPath, unpackDir));
+            Assert.Contains("Duplicate virtual path", ex.Message, StringComparison.Ordinal);
             Assert.False(Directory.Exists(unpackDir));
         }
         finally
@@ -500,18 +502,20 @@ public sealed class ModBundlePackerTests
         try
         {
             File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "a.bin"), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(src, "Art", "Mods", "Demo", "b.bin"), [5, 6, 7, 8]);
             var packed = ModBundlePacker.Pack("sep-mod", "1.0.0", src, outDir);
 
             var first = packed.Manifest.Files[0];
-            var dup = first with { VirtualPath = first.VirtualPath.Replace('/', '\\') };
+            var dup = packed.Manifest.Files[1] with { VirtualPath = first.VirtualPath.Replace('/', '\\') };
             var dupManifest = packed.Manifest with { Files = [first, dup] };
             string dupManifestPath = Path.Combine(work, "sep-manifest.json");
             File.WriteAllText(
                 dupManifestPath,
                 JsonSerializer.Serialize(dupManifest, DualModManifest.SerializerOptions));
 
-            Assert.Throws<InvalidDataException>(
+            var ex = Assert.Throws<InvalidDataException>(
                 () => ModBundlePacker.Unpack(packed.BundlePath, dupManifestPath, unpackDir));
+            Assert.Contains("Duplicate virtual path", ex.Message, StringComparison.Ordinal);
             Assert.False(Directory.Exists(unpackDir));
         }
         finally
