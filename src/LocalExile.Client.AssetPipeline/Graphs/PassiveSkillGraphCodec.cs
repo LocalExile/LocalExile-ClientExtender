@@ -334,7 +334,7 @@ public sealed class PassiveSkillGraphCodec : IAssetCodec<PassiveSkillGraphDocume
                         $"groups[{g}].nodes[{n}]"));
                 }
 
-                if (orbitCount > 0 && node.Orbit >= (uint)orbitCount)
+                if (model.Orbits is not null && node.Orbit >= (uint)orbitCount)
                 {
                     diagnostics.Add(new AssetDiagnostic(
                         AssetDiagnosticSeverity.Warning,

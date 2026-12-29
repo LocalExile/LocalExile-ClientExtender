@@ -308,6 +308,59 @@ public sealed class TextTerrainCodecsTests
     }
 
     [Fact]
+    public void ReviewRegressions_VersionExtraTokensLeadingCommentsAndRoomCodecGaps()
+    {
+        // Extra trailing tokens on version line must be rejected (not silently dropped).
+        Assert.Throws<InvalidDataException>(() => TerrainGraphCodec.ParseText("version 18 extra\nNodes: 0\nEdges: 0\n"));
+        Assert.Throws<InvalidDataException>(() => RoomFileCodec.ParseText("version 34 extra\n0\n"));
+        Assert.Throws<InvalidDataException>(() => TsiFileCodec.ParseText("version 1 extra\nRoomSet \"a.rs\"\n"));
+
+        // TerrainLineCodec preserves lines with extra tokens after 'version N' instead of dropping them.
+        TerrainLineDocument extraVerLine = TerrainLineCodec.ParseText("version 7 extra\nSize 1 1\n", "extra.tst");
+        Assert.Null(extraVerLine.Version);
+        Assert.Contains("version 7 extra", TerrainLineCodec.Format(extraVerLine), StringComparison.Ordinal);
+
+        // TerrainLineCodec must not reorder leading comments below 'version N'.
+        const string commentedTst = "// leading comment\nversion 1\n10 \"a.tdt\"\n";
+        TerrainLineDocument commentedDoc = TerrainLineCodec.ParseText(commentedTst, "commented.tst");
+        Assert.Equal(1, commentedDoc.Version);
+        Assert.Equal(commentedTst, TerrainLineCodec.Format(commentedDoc));
+
+        // RoomFileCodec.Validate must check negative version.
+        var negVersionRoom = new RoomFileDocument(-1, [], [], new RoomSimpleSlotCell("s"), [new RoomSlotRow([new RoomSimpleSlotCell("n")])], []);
+        Assert.Contains(RoomFileCodec.Instance.Validate(negVersionRoom, "neg.arm"),
+            d => d.Code == "ARM006" && d.Severity == AssetDiagnosticSeverity.Error);
+
+        // RoomFileCodec.ParseText must not let a stray 's' or 'f <int>' hijack a real 'k' room key.
+        const string strayBeforeK = """
+            version 34
+            1
+            "Metadata/Terrain/ground.gt"
+            s
+            f 0
+            k 2 1 0 0 0 0 3 3 3 3 3 3 3 3 1 1 1 1 0 0 0 0 0
+            -1
+            n n
+            """;
+        RoomFileDocument strayDoc = RoomFileCodec.ParseText(strayBeforeK);
+        Assert.IsType<RoomKeySlotCell>(strayDoc.RoomKey);
+        Assert.Equal(2, strayDoc.ExpectedWidth);
+        Assert.Empty(RoomFileCodec.Instance.Validate(strayDoc, "stray_before_k.arm"));
+
+        // Stray 's' or 'f <int>' with no following valid grid must not be accepted as RoomKey.
+        const string strayNoGrid = """
+            version 34
+            0
+            s
+            not_a_grid_row
+            """;
+        RoomFileDocument strayNoGridDoc = RoomFileCodec.ParseText(strayNoGrid);
+        Assert.Null(strayNoGridDoc.RoomKey);
+        Assert.Contains(RoomFileCodec.Instance.Validate(strayNoGridDoc, "stray_no_grid.arm"),
+            d => d.Code == "ARM001" && d.Severity == AssetDiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public void RoundTrip_Real329Bundles2TerrainAndEnvFiles_WhenClientPresent()
     {
         string? clientDir = PassiveSkillGraphCodecTests.ResolveStockClientDir();

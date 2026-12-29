@@ -5,7 +5,7 @@
 
 Complete deterministic API reference generated directly from the C# public declarations
 and `///` XML documentation comments across all **4 public NativeMods assemblies**
-(`865` public types, `7309` public members/parameters, `25` namespaces).
+(`865` public types, `7310` public members/parameters, `25` namespaces).
 
 [← Documentation Home](../README.md) · [Capabilities & Limits](../guides/capabilities-and-limits.md) · [Getting Started](../guides/getting-started.md)
 
@@ -742,8 +742,8 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`RawAccessDeniedException`](sdk-core.md#rawaccessdeniedexception) | `class` | `LocalExile.Client.Sdk` | [sdk-core.md](sdk-core.md) | Exception thrown when a client mod attempts to access `IRawMemory` without declaring `rawAccess: true` in its manifest. |
 | [`RgbaImage`](asset-pipeline.md#rgbaimage) | `class` | `LocalExile.Client.AssetPipeline.Dds` | [asset-pipeline.md](asset-pipeline.md) | Row-major RGBA8 image (straight alpha, top-left origin). |
 | [`RigContacts`](asset-pipeline.md#rigcontacts) | `record` | `LocalExile.Client.AssetPipeline.Animation` | [asset-pipeline.md](asset-pipeline.md) | — |
-| [`RoomFileCodec`](asset-pipeline.md#roomfilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.arm` room files. |
-| [`RoomFileDocument`](asset-pipeline.md#roomfiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Lossless structured representation of a PoE `.arm` room layout file. |
+| [`RoomFileCodec`](asset-pipeline.md#roomfilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.arm` room files (preserves all data tokens and structure; strips `//` comment and blank lines). |
+| [`RoomFileDocument`](asset-pipeline.md#roomfiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Structured representation of a PoE `.arm` room layout file (preserves data tokens and structure; strips `//` comment and blank lines). |
 | [`RoomFillSlotCell`](asset-pipeline.md#roomfillslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | A fill tag slot (`f tagIndex`). |
 | [`RoomKeySlotCell`](asset-pipeline.md#roomkeyslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | A tile key slot (`k width height ...values...`). |
 | [`RoomSimpleSlotCell`](asset-pipeline.md#roomsimpleslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | A simple single-letter slot (`n`, `s`, or `o`). |
@@ -828,8 +828,8 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`StructOffsetEntry`](sdk-core.md#structoffsetentry) | `record` | `LocalExile.Client.Sdk.Addresses` | [sdk-core.md](sdk-core.md) | Struct field offset entry parsed from `data/addresses/*.json`. |
 | [`SupportGemBuilder`](asset-pipeline.md#supportgembuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | [asset-pipeline.md](asset-pipeline.md) | — |
 | [`SupportGemSpec`](asset-pipeline.md#supportgemspec) | `record` | `LocalExile.Client.AssetPipeline.Skills` | [asset-pipeline.md](asset-pipeline.md) | — |
-| [`TerrainGraphCodec`](asset-pipeline.md#terraingraphcodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.dgr` and `.tgr` terrain graphs. |
-| [`TerrainGraphDocument`](asset-pipeline.md#terraingraphdocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Lossless structured representation of a PoE `.dgr` or `.tgr` terrain graph file. |
+| [`TerrainGraphCodec`](asset-pipeline.md#terraingraphcodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.dgr` and `.tgr` terrain graphs (preserves all data tokens and structure; strips `//` comment and blank lines). |
+| [`TerrainGraphDocument`](asset-pipeline.md#terraingraphdocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Structured representation of a PoE `.dgr` or `.tgr` terrain graph file (preserves data tokens and structure; strips `//` comment and blank lines). |
 | [`TerrainGraphEdge`](asset-pipeline.md#terraingraphedge) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | An edge row in a `.dgr`/`.tgr` terrain graph. |
 | [`TerrainGraphHeaderEntry`](asset-pipeline.md#terraingraphheaderentry) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | A header key/value entry in a `.dgr`/`.tgr` terrain graph (e.g. `Size: 4 4`). |
 | [`TerrainGraphNode`](asset-pipeline.md#terraingraphnode) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | A node row in a `.dgr`/`.tgr` terrain graph. |
@@ -855,8 +855,8 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`TrlDocument`](asset-pipeline.md#trldocument) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Represents a parsed Path of Exile 3.29 `.trl` trail effect definition: the trail count line, an optional `version N` line (`Version`, 0 when the file has none), the trail blocks, and an optional trailing JSON block (`{"gpu_emitters": [...]}`) kept in `GpuJson`. |
 | [`TrlTrailBlock`](asset-pipeline.md#trltrailblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Represents one trail block inside a Path of Exile 3.29 `.trl` ribbon/trail definition. |
 | [`TsiEntry`](asset-pipeline.md#tsientry) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | A single key-value entry in a PoE `.tsi` terrain settings file. |
-| [`TsiFileCodec`](asset-pipeline.md#tsifilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.tsi` files. |
-| [`TsiFileDocument`](asset-pipeline.md#tsifiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Lossless structured representation of a PoE `.tsi` file. |
+| [`TsiFileCodec`](asset-pipeline.md#tsifilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.tsi` files (preserves all data tokens and structure; strips `//` comment and blank lines). |
+| [`TsiFileDocument`](asset-pipeline.md#tsifiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | [asset-pipeline.md](asset-pipeline.md) | Structured representation of a PoE `.tsi` file (preserves data tokens and structure; strips `//` comment and blank lines). |
 | [`UiBlockNode`](asset-pipeline.md#uiblocknode) | `record` | `LocalExile.Client.AssetPipeline.UI` | [asset-pipeline.md](asset-pipeline.md) | A `begin Type [based on Base] ... end` or `template Name [based on Base] ... end` block. |
 | [`UiBorderBuildResult`](asset-pipeline.md#uiborderbuildresult) | `record` | `LocalExile.Client.AssetPipeline.UI` | [asset-pipeline.md](asset-pipeline.md) | Result of building an eight-sprite 9-slice border atlas for PoE 3.29 UI `border = normal, ...;`. |
 | [`UiButtonImageState`](sdk-ui-screens.md#uibuttonimagestate) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-ui-screens.md](sdk-ui-screens.md) | Button state art slot used by `SetButtonImage`. |

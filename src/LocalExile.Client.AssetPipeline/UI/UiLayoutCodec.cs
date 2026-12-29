@@ -171,10 +171,10 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
         "draw_mode", "normal_image", "hover_image", "pressed_image", "mode", "virtual_keyboard_title",
         "password", "list", "textfield_margin", "combo", "combo_mode", "tab_index", "propagate_properties",
         "vertical", "horizontal", "orb_mode", "shield_mode", "experience_bar_mode", "pbr_textures",
-        "video_path", "map_properties", "play_when_fully_visible", "loop", "title",
+        "video_path", "map_properties", "play_when_fully_visible", "loop",
     };
 
-    [GeneratedRegex(@"(?<ws>\s+)|//[^\r\n]*|/\*[\s\S]*?\*/|""[^""]*""|<[A-Za-z_][A-Za-z0-9_]*>|[=;]|[^\s=;""]+", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<ws>\s+)|//[^\r\n]*|/\*[\s\S]*?\*/|""[^""]*""|<[A-Za-z_][A-Za-z0-9_]*>|[=;]|(?:(?!//|/\*)[^\s=;""])+", RegexOptions.CultureInvariant)]
     private static partial Regex TokenRegex();
 
     [GeneratedRegex(@"\brgba\s*\(", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
@@ -608,7 +608,8 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                             $"{scope}.{prop.Key}"));
                     }
 
-                    if (InvalidRgbaRegex().IsMatch(prop.Value))
+                    string unquoted = StripQuotedLiterals(prop.Value);
+                    if (InvalidRgbaRegex().IsMatch(unquoted))
                     {
                         diagnostics.Add(new AssetDiagnostic(
                             AssetDiagnosticSeverity.Error,
@@ -619,7 +620,7 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                             "Replace rgba(r, g, b, a) with argb(a, r, g, b)."));
                     }
 
-                    foreach (Match m in ConstRefRegex().Matches(prop.Value))
+                    foreach (Match m in ConstRefRegex().Matches(unquoted))
                     {
                         string name = m.Groups["name"].Value;
                         if (!declaredConsts.Contains(name))
@@ -637,6 +638,34 @@ public sealed partial class UiLayoutCodec : IAssetCodec<UiLayoutDocument>
                 }
             }
         }
+    }
+
+    private static string StripQuotedLiterals(string input)
+    {
+        if (!input.Contains('"', StringComparison.Ordinal))
+        {
+            return input;
+        }
+
+        var sb = new StringBuilder(input.Length);
+        bool inQuotes = false;
+        for (int i = 0; i < input.Length; i++)
+        {
+            char c = input[i];
+            if (c == '"' && (i == 0 || input[i - 1] != '\\'))
+            {
+                inQuotes = !inQuotes;
+                sb.Append(' ');
+                continue;
+            }
+
+            if (!inQuotes)
+            {
+                sb.Append(c);
+            }
+        }
+
+        return sb.ToString();
     }
 
     private static void FormatNodes(StringBuilder sb, IReadOnlyList<UiNode> nodes, int depth)

@@ -118,6 +118,19 @@ public sealed class PassiveSkillGraphCodecTests
         var nullGroups = new PassiveSkillGraphDocument(3, 0, [1], [], null!);
         Assert.Throws<ArgumentNullException>(() => Codec.Write(nullGroups));
         Assert.Contains(Codec.Validate(nullGroups, "null.psg"), d => d.Code == "PSG008" && d.Severity == AssetDiagnosticSeverity.Error);
+
+        // Empty Orbits table must still emit PSG007 when a node references any orbit.
+        var emptyOrbits = new PassiveSkillGraphDocument(
+            Version: 3,
+            Kind: 0,
+            Orbits: [],
+            Roots: [1u],
+            Groups:
+            [
+                new PassiveSkillGraphGroup(0f, 0f, 0u, 0u, 0, [new PassiveSkillGraphNode(1u, 0u, 0u, [])]),
+            ]);
+        Assert.Contains(Codec.Validate(emptyOrbits, "empty_orbits.psg"),
+            d => d.Code == "PSG007" && d.Severity == AssetDiagnosticSeverity.Warning);
     }
 
     [Fact]

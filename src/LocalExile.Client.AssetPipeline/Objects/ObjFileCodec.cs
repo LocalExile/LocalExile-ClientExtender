@@ -55,7 +55,7 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
     private readonly record struct Token(TokenKind Kind, string Value, int Start, int End);
 
     [GeneratedRegex(
-        @"(?<ws>\s+)|(?<comment>//[^\r\n]*|/\*[\s\S]*?\*/)|(?<str>""[^""]*""|'[^']*')|(?<op>[{}=])|(?<word>[^\s{}=""']+)",
+        @"(?<ws>\s+)|(?<comment>//[^\r\n]*|/\*[\s\S]*?\*/)|(?<str>""[^""]*""|'[^']*')|(?<op>[{}=])|(?<word>(?:(?!//|/\*)[^\s{}=""'])+)",
         RegexOptions.CultureInvariant)]
     private static partial Regex TokenRegex();
 
@@ -96,19 +96,19 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
                 version = parsedVersion;
                 reader.Advance(2);
             }
-            else if (reader.Kind() == TokenKind.Word && v == "abstract")
+            else if (reader.Kind() == TokenKind.Word && v == "abstract" && reader.NextNonCommentKind(1) != TokenKind.Operator)
             {
                 isAbstract = true;
                 reader.Advance();
             }
-            else if (reader.Kind() == TokenKind.Word && v == "extends")
+            else if (reader.Kind() == TokenKind.Word && v == "extends" && reader.NextNonCommentKind(1) != TokenKind.Operator)
             {
-                string? target = reader.Value(1);
-                if (target is null)
+                if (reader.Kind(1) is not (TokenKind.String or TokenKind.Word))
                 {
                     throw new InvalidDataException("Expected parent path after 'extends'.");
                 }
 
+                string target = reader.Value(1)!;
                 extends.Add(target.Trim('"', '\''));
                 reader.Advance(2);
             }
@@ -499,6 +499,12 @@ public sealed partial class ObjFileCodec : IAssetCodec<ObjFileDocument>
         public TokenKind? Kind(int offset = 0)
         {
             int j = _index + offset;
+            return j < _tokens.Count ? _tokens[j].Kind : null;
+        }
+
+        public TokenKind? NextNonCommentKind(int offset = 0)
+        {
+            int j = NextNonCommentIndex(_index + offset);
             return j < _tokens.Count ? _tokens[j].Kind : null;
         }
 

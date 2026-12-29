@@ -204,6 +204,83 @@ public sealed class ObjFileGealCodecTests
     }
 
     [Fact]
+    public void ReviewRegressions_AttachedCommentsHeaderGuardsGealDepthPostfixDelimitersAndDanglingElse()
+    {
+        // ObjFileCodec: inline comment attached without whitespace must not expose '}' and truncate GEAL body.
+        const string attachedCommentObj = """
+            GEAL
+            {
+                on_spawn =
+                {
+                    local x = 1;//comment with }
+                    PlayEffect("a", x);
+                }
+            }
+            """;
+        ObjFileDocument objDoc = ObjFileCodec.ParseText(attachedCommentObj);
+        ObjSectionEntry gealSec = Assert.IsType<ObjSectionEntry>(Assert.Single(objDoc.Entries));
+        ObjScriptEntry scriptEntry = Assert.IsType<ObjScriptEntry>(Assert.Single(gealSec.Entries));
+        Assert.Equal(2, scriptEntry.Script.Statements.Count);
+        Assert.Contains("PlayEffect", GealAstCodec.Format(scriptEntry.Script), StringComparison.Ordinal);
+        Assert.Empty(ObjCodec.Validate(objDoc, "attached.ot"));
+
+        // ObjFileCodec: 'abstract' / 'extends' followed by '=' or '{' must parse as entries, not header directives.
+        ObjFileDocument abstractKv = ObjFileCodec.ParseText("abstract = true\n");
+        Assert.False(abstractKv.IsAbstract);
+        Assert.IsType<ObjKeyValueEntry>(Assert.Single(abstractKv.Entries));
+
+        ObjFileDocument abstractSec = ObjFileCodec.ParseText("abstract { k = 1 }\n");
+        Assert.False(abstractSec.IsAbstract);
+        Assert.IsType<ObjSectionEntry>(Assert.Single(abstractSec.Entries));
+
+        ObjFileDocument extendsKv = ObjFileCodec.ParseText("extends = \"foo\"\n");
+        Assert.Empty(extendsKv.Extends);
+        Assert.IsType<ObjKeyValueEntry>(Assert.Single(extendsKv.Entries));
+
+        ObjFileDocument extendsSec = ObjFileCodec.ParseText("extends { k = 1 }\n");
+        Assert.Empty(extendsSec.Extends);
+        Assert.IsType<ObjSectionEntry>(Assert.Single(extendsSec.Entries));
+
+        Assert.Throws<InvalidDataException>(() => ObjFileCodec.ParseText("extends\n"));
+        Assert.Throws<InvalidDataException>(() => ObjFileCodec.ParseText("extends // comment\n"));
+
+        // GealAstCodec: MaxNestingDepth inside call arguments must throw instead of falling back to GealRawTokensExpression.
+        string deepArg = "foo(" + new string('(', 200) + "1" + new string(')', 200) + ");";
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepArg));
+
+        // GealAstCodec: >128 chained postfixes must throw during Parse instead of crashing Format/Validate.
+        string deepMembers = "a" + string.Concat(Enumerable.Repeat(".b", 200)) + ";";
+        string deepIndices = "a" + string.Concat(Enumerable.Repeat("[0]", 200)) + ";";
+        string deepCalls = "a" + string.Concat(Enumerable.Repeat("()", 200)) + ";";
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepMembers));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepIndices));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse(deepCalls));
+
+        // GealAstCodec: mismatched delimiters inside call arguments must throw.
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("foo(a(b], c);"));
+        Assert.Throws<InvalidDataException>(() => GealAstCodec.Parse("foo(a[b), c);"));
+
+        // GealAstCodec: dangling-else AST must brace inner 'if' so 'else' stays bound to outer 'if' on re-parse.
+        var danglingElse = new GealScript(
+        [
+            new GealIfStatement(
+                new GealNameExpression("a"),
+                new GealIfStatement(
+                    new GealNameExpression("b"),
+                    new GealExprStatement(new GealNameExpression("c")),
+                    Else: null),
+                Else: new GealExprStatement(new GealNameExpression("d"))),
+        ]);
+        string formatted = GealAstCodec.Format(danglingElse);
+        GealScript reparsed = GealAstCodec.Parse(formatted);
+        GealIfStatement outerIf = Assert.IsType<GealIfStatement>(Assert.Single(reparsed.Statements));
+        Assert.NotNull(outerIf.Else);
+        GealBlockStatement wrappedThen = Assert.IsType<GealBlockStatement>(outerIf.Then);
+        GealIfStatement innerIf = Assert.IsType<GealIfStatement>(Assert.Single(wrappedThen.Body));
+        Assert.Null(innerIf.Else);
+    }
+
+    [Fact]
     public void RoundTrip_Real329Bundles2ObjFiles_WhenClientPresent()
     {
         string? clientDir = PassiveSkillGraphCodecTests.ResolveStockClientDir();

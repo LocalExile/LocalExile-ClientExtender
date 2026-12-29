@@ -126,6 +126,43 @@ public sealed class UiLayoutCodecTests
     }
 
     [Fact]
+    public void ReviewRegressions_TitlePropertyQuotedLiteralsAndAttachedComments()
+    {
+        // Unverified "title" property must not be in KnownProperties and must emit UI003 on stock controls.
+        Assert.DoesNotContain("title", UiLayoutCodec.KnownProperties);
+        UiLayoutDocument titleDoc = UiLayoutCodec.ParseText("""
+            begin Frame
+                title = "Window";
+            end
+            """);
+        Assert.Contains(Codec.Validate(titleDoc, "title.ui"),
+            d => d.Code == "UI003" && d.Severity == AssetDiagnosticSeverity.Error);
+
+        // Quoted string literals containing rgba(...) or $const must not trigger UI005 or UI006.
+        UiLayoutDocument quotedDoc = UiLayoutCodec.ParseText("""
+            begin Label
+                text = "Use rgba(255,0,0,1) for $price";
+            end
+            """);
+        IReadOnlyList<AssetDiagnostic> quotedDiags = Codec.Validate(quotedDoc, "quoted.ui");
+        Assert.DoesNotContain(quotedDiags, d => d.Code == "UI005");
+        Assert.DoesNotContain(quotedDiags, d => d.Code == "UI006");
+
+        // Inline comments attached without whitespace must not be swallowed into tokens.
+        UiLayoutDocument attachedCommentDoc = UiLayoutCodec.ParseText("""
+            begin Frame
+                width = 100/*inline*/;
+                height = 50;//trailing
+            end//close
+            """);
+        UiBlockNode block = Assert.IsType<UiBlockNode>(Assert.Single(attachedCommentDoc.Items, static n => n is UiBlockNode));
+        Assert.Equal("Frame", block.TypeName);
+        Assert.Contains(block.Items, static n => n is UiPropertyNode p && p.Key == "width" && p.Value == "100");
+        Assert.Contains(block.Items, static n => n is UiPropertyNode p && p.Key == "height" && p.Value == "50");
+        Assert.Empty(Codec.Validate(attachedCommentDoc, "attached.ui"));
+    }
+
+    [Fact]
     public void RoundTrip_Real329Bundles2UiFiles_WhenClientPresent()
     {
         string? clientDir = PassiveSkillGraphCodecTests.ResolveStockClientDir();
@@ -150,7 +187,13 @@ public sealed class UiLayoutCodecTests
 
             UiLayoutDocument doc = Codec.Parse(raw, path);
             IReadOnlyList<AssetDiagnostic> valDiags = Codec.Validate(doc, path);
-            Assert.DoesNotContain(valDiags, d => d.Code == "UI003" && d.Severity == AssetDiagnosticSeverity.Error);
+            // Stock metadata/ui/ingamestate/tutorials/*.ui files contain legacy 'title' on TutorialArticle,
+            // which is intentionally absent from the 3.29.3d scanner keyword table (matching UiLayoutLinter).
+            Assert.DoesNotContain(valDiags, d =>
+                d.Code == "UI003"
+                && d.Severity == AssetDiagnosticSeverity.Error
+                && !(path.StartsWith("metadata/ui/ingamestate/tutorials/", StringComparison.OrdinalIgnoreCase)
+                     && d.Location == "root.begin[TutorialArticle].title"));
 
             byte[] written = Codec.Write(doc);
             Assert.Empty(AssetTextEncoding.ValidateUtf16LeCrlf(written, expectBom: true, path));

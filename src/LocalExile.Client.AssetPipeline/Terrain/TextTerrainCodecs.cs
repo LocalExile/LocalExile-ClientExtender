@@ -96,7 +96,7 @@ public sealed record TerrainGraphNode(
 /// <summary>An edge row in a <c>.dgr</c>/<c>.tgr</c> terrain graph.</summary>
 public sealed record TerrainGraphEdge(IReadOnlyList<TerrainToken> Tokens);
 
-/// <summary>Lossless structured representation of a PoE <c>.dgr</c> or <c>.tgr</c> terrain graph file.</summary>
+/// <summary>Structured representation of a PoE <c>.dgr</c> or <c>.tgr</c> terrain graph file (preserves data tokens and structure; strips <c>//</c> comment and blank lines).</summary>
 public sealed record TerrainGraphDocument(
     int? Version,
     IReadOnlyList<TerrainGraphHeaderEntry> Headers,
@@ -107,7 +107,8 @@ public sealed record TerrainGraphDocument(
     IReadOnlyList<IReadOnlyList<TerrainToken>> TrailingLines);
 
 /// <summary>
-/// Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE <c>.dgr</c> and <c>.tgr</c> terrain graphs.
+/// Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE <c>.dgr</c> and <c>.tgr</c> terrain graphs
+/// (preserves all data tokens and structure; strips <c>//</c> comment and blank lines).
 /// </summary>
 public sealed class TerrainGraphCodec : IAssetCodec<TerrainGraphDocument>
 {
@@ -142,7 +143,7 @@ public sealed class TerrainGraphCodec : IAssetCodec<TerrainGraphDocument>
         int? version = null;
         if (i < nonEmptyLines.Count && !nonEmptyLines[i][0].Quoted && nonEmptyLines[i][0].Value == "version")
         {
-            if (nonEmptyLines[i].Count < 2 || !nonEmptyLines[i][1].IsInt)
+            if (nonEmptyLines[i].Count != 2 || !nonEmptyLines[i][1].IsInt)
             {
                 throw new InvalidDataException("Invalid 'version' line in terrain graph.");
             }
@@ -405,7 +406,7 @@ public sealed record RoomSimpleSlotCell(string Kind) : RoomSlotCell;
 /// <summary>A single row of slot cells in an <c>.arm</c> room file.</summary>
 public sealed record RoomSlotRow(IReadOnlyList<RoomSlotCell> Cells);
 
-/// <summary>Lossless structured representation of a PoE <c>.arm</c> room layout file.</summary>
+/// <summary>Structured representation of a PoE <c>.arm</c> room layout file (preserves data tokens and structure; strips <c>//</c> comment and blank lines).</summary>
 public sealed record RoomFileDocument(
     int? Version,
     IReadOnlyList<string> Dictionary,
@@ -433,7 +434,8 @@ public sealed record RoomFileDocument(
 }
 
 /// <summary>
-/// Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE <c>.arm</c> room files.
+/// Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE <c>.arm</c> room files
+/// (preserves all data tokens and structure; strips <c>//</c> comment and blank lines).
 /// </summary>
 public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
 {
@@ -444,7 +446,7 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
     public RoomFileDocument Parse(ReadOnlyMemory<byte> bytes, string path)
         => ParseText(AssetTextEncoding.Decode(bytes.Span));
 
-    /// <summary>Parses decoded <c>.arm</c> text into a lossless <see cref="RoomFileDocument"/>.</summary>
+    /// <summary>Parses decoded <c>.arm</c> text into a <see cref="RoomFileDocument"/>.</summary>
     public static RoomFileDocument ParseText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -468,7 +470,7 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
         int? version = null;
         if (at < lines.Count && !lines[at][0].Quoted && lines[at][0].Value == "version")
         {
-            if (lines[at].Count < 2 || !lines[at][1].IsInt)
+            if (lines[at].Count != 2 || !lines[at][1].IsInt)
             {
                 throw new InvalidDataException("Invalid 'version' line in .arm file.");
             }
@@ -500,52 +502,77 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
             dict.Add(lines[at++][0].Value);
         }
 
-        // Locate the room key line (first slot line after the tag line).
+        // Locate the room key line and its contiguous slot grid.
+        // Prefer a 'k' tile key with a matching grid, then 's'/'f' with a matching 1x1 grid,
+        // and only fall back to a gridless 'k' tile key (never a stray 's'/'f' line).
         RoomSlotCell? roomKey = null;
         int roomKeyLineIdx = -1;
-        int keyValueCount = 0;
-        for (int k = at; k < lines.Count; k++)
+        int gridStart = -1;
+        List<RoomSlotRow>? gridRows = null;
+
+        int firstGridlessKIdx = -1;
+        RoomKeySlotCell? firstGridlessK = null;
+
+        for (int pass = 0; pass < 2 && roomKey is null; pass++)
         {
-            if (TryParseSingleRoomKey(lines[k], out RoomSlotCell? parsedKey))
+            bool matchTileKeyPass = pass == 0;
+            for (int k = at; k < lines.Count; k++)
             {
-                roomKey = parsedKey;
-                roomKeyLineIdx = k;
-                if (parsedKey is RoomKeySlotCell kCell)
+                if (!TryParseSingleRoomKey(lines[k], out RoomSlotCell? parsedKey) || parsedKey is null)
                 {
-                    keyValueCount = kCell.Values.Count;
+                    continue;
                 }
-                break;
+
+                bool isTileKey = parsedKey is RoomKeySlotCell;
+                if (isTileKey != matchTileKeyPass)
+                {
+                    continue;
+                }
+
+                if (isTileKey && firstGridlessK is null)
+                {
+                    firstGridlessK = (RoomKeySlotCell)parsedKey;
+                    firstGridlessKIdx = k;
+                }
+
+                int expectedWidth = parsedKey is RoomKeySlotCell kCell ? kCell.Width : 1;
+                int expectedHeight = parsedKey is RoomKeySlotCell kCell2 ? kCell2.Height : 1;
+                int keyValueCount = parsedKey is RoomKeySlotCell kCell3 ? kCell3.Values.Count : 0;
+
+                if (expectedWidth > 0 && expectedHeight > 0)
+                {
+                    for (int g = k + 1; expectedHeight <= lines.Count - g; g++)
+                    {
+                        if (TryParseGrid(lines, g, expectedWidth, expectedHeight, keyValueCount, out List<RoomSlotRow>? candidate))
+                        {
+                            roomKey = parsedKey;
+                            roomKeyLineIdx = k;
+                            gridStart = g;
+                            gridRows = candidate;
+                            break;
+                        }
+                    }
+                }
+
+                if (roomKey is not null)
+                {
+                    break;
+                }
             }
         }
 
-        int expectedWidth = roomKey switch
+        if (roomKey is null && firstGridlessK is not null)
         {
-            RoomKeySlotCell k => k.Width,
-            RoomFillSlotCell or RoomSimpleSlotCell => 1,
-            _ => 0,
-        };
-        int expectedHeight = roomKey switch
+            roomKey = firstGridlessK;
+            roomKeyLineIdx = firstGridlessKIdx;
+        }
+
+        int expectedHeightFinal = roomKey switch
         {
             RoomKeySlotCell k => k.Height,
             RoomFillSlotCell or RoomSimpleSlotCell => 1,
             _ => 0,
         };
-
-        // Locate the contiguous slot grid after the room key line.
-        int gridStart = -1;
-        List<RoomSlotRow>? gridRows = null;
-        if (roomKey is not null && expectedWidth > 0 && expectedHeight > 0)
-        {
-            for (int k = roomKeyLineIdx + 1; expectedHeight <= lines.Count - k; k++)
-            {
-                if (TryParseGrid(lines, k, expectedWidth, expectedHeight, keyValueCount, out List<RoomSlotRow>? candidate))
-                {
-                    gridStart = k;
-                    gridRows = candidate;
-                    break;
-                }
-            }
-        }
 
         var preGrid = new List<IReadOnlyList<TerrainToken>>();
         var postKeyPreGrid = new List<IReadOnlyList<TerrainToken>>();
@@ -564,7 +591,7 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
                     postKeyPreGrid.Add(lines[k]);
                 }
 
-                for (int k = gridStart + expectedHeight; k < lines.Count; k++)
+                for (int k = gridStart + expectedHeightFinal; k < lines.Count; k++)
                 {
                     postGrid.Add(lines[k]);
                 }
@@ -645,6 +672,11 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
     {
         ArgumentNullException.ThrowIfNull(model);
         var diagnostics = new List<AssetDiagnostic>();
+
+        if (model.Version is < 0)
+        {
+            diagnostics.Add(new AssetDiagnostic(AssetDiagnosticSeverity.Error, "ARM006", $"Negative .arm version {model.Version}.", path, "header.version"));
+        }
 
         if (model.RoomKey is null || model.ExpectedWidth <= 0 || model.ExpectedHeight <= 0)
         {
@@ -902,11 +934,12 @@ public sealed class RoomFileCodec : IAssetCodec<RoomFileDocument>
 /// <summary>A single key-value entry in a PoE <c>.tsi</c> terrain settings file.</summary>
 public sealed record TsiEntry(string Key, IReadOnlyList<TerrainToken> Values);
 
-/// <summary>Lossless structured representation of a PoE <c>.tsi</c> file.</summary>
+/// <summary>Structured representation of a PoE <c>.tsi</c> file (preserves data tokens and structure; strips <c>//</c> comment and blank lines).</summary>
 public sealed record TsiFileDocument(int? Version, IReadOnlyList<TsiEntry> Entries);
 
 /// <summary>
-/// Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE <c>.tsi</c> files.
+/// Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE <c>.tsi</c> files
+/// (preserves all data tokens and structure; strips <c>//</c> comment and blank lines).
 /// </summary>
 public sealed class TsiFileCodec : IAssetCodec<TsiFileDocument>
 {
@@ -941,7 +974,7 @@ public sealed class TsiFileCodec : IAssetCodec<TsiFileDocument>
 
             if (!seenFirst && !tokens[0].Quoted && tokens[0].Value == "version")
             {
-                if (tokens.Count < 2 || !tokens[1].IsInt)
+                if (tokens.Count != 2 || !tokens[1].IsInt)
                 {
                     throw new InvalidDataException("Invalid 'version' line in .tsi file.");
                 }
@@ -1037,7 +1070,8 @@ public sealed record TerrainLine(IReadOnlyList<TerrainToken> Tokens, string? Com
 public sealed record TerrainLineDocument(
     string VirtualPath,
     int? Version,
-    IReadOnlyList<TerrainLine> Lines);
+    IReadOnlyList<TerrainLine> Lines,
+    IReadOnlyList<string>? LeadingComments = null);
 
 /// <summary>
 /// Lossless parser, writer, and validator for PoE line-based text terrain files
@@ -1075,6 +1109,7 @@ public sealed class TerrainLineCodec : IAssetCodec<TerrainLineDocument>
         }
 
         int? version = null;
+        var leadingComments = new List<string>();
         var parsedLines = new List<TerrainLine>(lineCount);
         bool seenNonBlank = false;
 
@@ -1093,23 +1128,50 @@ public sealed class TerrainLineCodec : IAssetCodec<TerrainLineDocument>
 
             if (trimmed.StartsWith("//", StringComparison.Ordinal))
             {
-                parsedLines.Add(new TerrainLine([], Comment: trimmed));
+                if (!seenNonBlank)
+                {
+                    leadingComments.Add(trimmed);
+                }
+                else
+                {
+                    parsedLines.Add(new TerrainLine([], Comment: trimmed));
+                }
                 continue;
             }
 
             List<TerrainToken> tokens = TerrainTextTokenizer.TokenizeLine(rawLine);
-            if (!seenNonBlank && tokens.Count >= 2 && !tokens[0].Quoted && tokens[0].Value == "version" && tokens[1].IsInt)
+            if (!seenNonBlank && tokens.Count == 2 && !tokens[0].Quoted && tokens[0].Value == "version" && tokens[1].IsInt)
             {
                 version = tokens[1].AsInt();
                 seenNonBlank = true;
                 continue;
             }
 
+            if (!seenNonBlank && leadingComments.Count > 0)
+            {
+                foreach (string c in leadingComments)
+                {
+                    parsedLines.Add(new TerrainLine([], Comment: c));
+                }
+
+                leadingComments.Clear();
+            }
+
             seenNonBlank = true;
             parsedLines.Add(new TerrainLine(tokens));
         }
 
-        return new TerrainLineDocument(path, version, parsedLines);
+        if (!version.HasValue && leadingComments.Count > 0)
+        {
+            foreach (string c in leadingComments)
+            {
+                parsedLines.Add(new TerrainLine([], Comment: c));
+            }
+
+            leadingComments.Clear();
+        }
+
+        return new TerrainLineDocument(path, version, parsedLines, leadingComments.Count > 0 ? leadingComments : null);
     }
 
     /// <summary>Formats a <see cref="TerrainLineDocument"/> back to canonical text (LF newlines).</summary>
@@ -1117,6 +1179,14 @@ public sealed class TerrainLineCodec : IAssetCodec<TerrainLineDocument>
     {
         ArgumentNullException.ThrowIfNull(model);
         var sb = new StringBuilder();
+        if (model.LeadingComments is not null)
+        {
+            foreach (string comment in model.LeadingComments)
+            {
+                sb.Append(comment).Append('\n');
+            }
+        }
+
         if (model.Version.HasValue)
         {
             sb.Append("version ").Append(model.Version.Value.ToString(CultureInfo.InvariantCulture)).Append('\n');

@@ -401,7 +401,10 @@ public static partial class GealAstCodec
 
             case GealIfStatement ifStmt:
                 sb.Append(pad).Append("if (").Append(FormatExpression(ifStmt.Condition, depth + 1)).Append(")\n");
-                AppendStatement(sb, ifStmt.Then, indent, pad, depth + 1);
+                GealStatement thenStmt = ifStmt.Else is not null && ifStmt.Then is GealIfStatement
+                    ? new GealBlockStatement([ifStmt.Then])
+                    : ifStmt.Then;
+                AppendStatement(sb, thenStmt, indent, pad, depth + 1);
                 if (ifStmt.Else is not null)
                 {
                     sb.Append(pad).Append("else\n");
@@ -446,6 +449,15 @@ public static partial class GealAstCodec
         }
     }
 
+    private static readonly object DepthExceededDataKey = new();
+
+    private static InvalidDataException CreateDepthExceededException()
+    {
+        var ex = new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+        ex.Data[DepthExceededDataKey] = true;
+        return ex;
+    }
+
     private sealed class Parser
     {
         private readonly IReadOnlyList<GealToken> _tokens;
@@ -458,7 +470,7 @@ public static partial class GealAstCodec
             _depth = initialDepth;
             if (_depth > MaxNestingDepth)
             {
-                throw new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+                throw CreateDepthExceededException();
             }
         }
 
@@ -466,7 +478,7 @@ public static partial class GealAstCodec
         {
             if (++_depth > MaxNestingDepth)
             {
-                throw new InvalidDataException($"GEAL nesting depth exceeds maximum of {MaxNestingDepth}.");
+                throw CreateDepthExceededException();
             }
         }
 
@@ -824,7 +836,7 @@ public static partial class GealAstCodec
                         throw new InvalidDataException("Trailing tokens after argument expression.");
                     }
                 }
-                catch (InvalidDataException)
+                catch (InvalidDataException ex) when (!ex.Data.Contains(DepthExceededDataKey))
                 {
                     for (int k = start; k < end; k++)
                     {
@@ -865,7 +877,7 @@ public static partial class GealAstCodec
 
         private int FindArgumentEnd()
         {
-            int depth = 0;
+            var stack = new Stack<char>();
             for (int j = _index; j < _tokens.Count; j++)
             {
                 if (_tokens[j].Kind == GealTokenKind.Operator)
@@ -873,27 +885,34 @@ public static partial class GealAstCodec
                     string v = _tokens[j].Value;
                     if (v is "(" or "{" or "[")
                     {
-                        depth++;
+                        stack.Push(v[0]);
                     }
-                    else if (v == ")")
+                    else if (v is ")" or "}" or "]")
                     {
-                        if (depth == 0)
+                        if (stack.Count == 0)
                         {
-                            return j;
-                        }
+                            if (v == ")")
+                            {
+                                return j;
+                            }
 
-                        depth--;
-                    }
-                    else if (v is "}" or "]")
-                    {
-                        if (depth == 0)
-                        {
                             throw new InvalidDataException($"Unexpected '{v}' in GEAL call arguments near {Context()}.");
                         }
 
-                        depth--;
+                        char open = stack.Pop();
+                        char expectedClose = open switch
+                        {
+                            '(' => ')',
+                            '{' => '}',
+                            '[' => ']',
+                            _ => '\0',
+                        };
+                        if (v[0] != expectedClose)
+                        {
+                            throw new InvalidDataException($"Mismatched delimiter '{v}' (expected '{expectedClose}') in GEAL call arguments near {Context()}.");
+                        }
                     }
-                    else if (v == "," && depth == 0)
+                    else if (v == "," && stack.Count == 0)
                     {
                         return j;
                     }
@@ -905,39 +924,56 @@ public static partial class GealAstCodec
 
         private GealExpression ParsePostfix(GealExpression expr)
         {
-            while (Kind() == GealTokenKind.Operator)
+            int postfixDepth = 0;
+            try
             {
-                if (At("."))
+                while (Kind() == GealTokenKind.Operator)
                 {
-                    Next();
-                    if (Kind() != GealTokenKind.Identifier)
+                    if (At("."))
                     {
-                        throw new InvalidDataException($"Expected member identifier after '.' in GEAL script, found {Context()}.");
-                    }
+                        EnterDepth();
+                        postfixDepth++;
+                        Next();
+                        if (Kind() != GealTokenKind.Identifier)
+                        {
+                            throw new InvalidDataException($"Expected member identifier after '.' in GEAL script, found {Context()}.");
+                        }
 
-                    expr = new GealMemberExpression(expr, Next());
+                        expr = new GealMemberExpression(expr, Next());
+                    }
+                    else if (At("["))
+                    {
+                        EnterDepth();
+                        postfixDepth++;
+                        Next();
+                        GealExpression idx = ParseExpression();
+                        Expect("]");
+                        expr = new GealIndexExpression(expr, idx);
+                    }
+                    else if (At("("))
+                    {
+                        EnterDepth();
+                        postfixDepth++;
+                        Next();
+                        IReadOnlyList<GealExpression> args = ParseArguments();
+                        GealBlockStatement? trailingBlock = At("{") ? ParseBlock() : null;
+                        expr = new GealCallExpression(expr, args, trailingBlock);
+                    }
+                    else
+                    {
+                        break;
+                    }
                 }
-                else if (At("["))
+
+                return expr;
+            }
+            finally
+            {
+                for (int k = 0; k < postfixDepth; k++)
                 {
-                    Next();
-                    GealExpression idx = ParseExpression();
-                    Expect("]");
-                    expr = new GealIndexExpression(expr, idx);
-                }
-                else if (At("("))
-                {
-                    Next();
-                    IReadOnlyList<GealExpression> args = ParseArguments();
-                    GealBlockStatement? trailingBlock = At("{") ? ParseBlock() : null;
-                    expr = new GealCallExpression(expr, args, trailingBlock);
-                }
-                else
-                {
-                    break;
+                    ExitDepth();
                 }
             }
-
-            return expr;
         }
     }
 }

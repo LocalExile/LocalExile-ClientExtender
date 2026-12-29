@@ -244,18 +244,18 @@
 | [`TerrainGraphHeaderEntry`](#terraingraphheaderentry) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A header key/value entry in a `.dgr`/`.tgr` terrain graph (e.g. `Size: 4 4`). |
 | [`TerrainGraphNode`](#terraingraphnode) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A node row in a `.dgr`/`.tgr` terrain graph. |
 | [`TerrainGraphEdge`](#terraingraphedge) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | An edge row in a `.dgr`/`.tgr` terrain graph. |
-| [`TerrainGraphDocument`](#terraingraphdocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless structured representation of a PoE `.dgr` or `.tgr` terrain graph file. |
-| [`TerrainGraphCodec`](#terraingraphcodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.dgr` and `.tgr` terrain graphs. |
+| [`TerrainGraphDocument`](#terraingraphdocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Structured representation of a PoE `.dgr` or `.tgr` terrain graph file (preserves data tokens and structure; strips `//` comment and blank lines). |
+| [`TerrainGraphCodec`](#terraingraphcodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.dgr` and `.tgr` terrain graphs (preserves all data tokens and structure; strips `//` comment and blank lines). |
 | [`RoomSlotCell`](#roomslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Base record for a single slot cell in an `.arm` room grid row. |
 | [`RoomKeySlotCell`](#roomkeyslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A tile key slot (`k width height ...values...`). |
 | [`RoomFillSlotCell`](#roomfillslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A fill tag slot (`f tagIndex`). |
 | [`RoomSimpleSlotCell`](#roomsimpleslotcell) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A simple single-letter slot (`n`, `s`, or `o`). |
 | [`RoomSlotRow`](#roomslotrow) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A single row of slot cells in an `.arm` room file. |
-| [`RoomFileDocument`](#roomfiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless structured representation of a PoE `.arm` room layout file. |
-| [`RoomFileCodec`](#roomfilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.arm` room files. |
+| [`RoomFileDocument`](#roomfiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Structured representation of a PoE `.arm` room layout file (preserves data tokens and structure; strips `//` comment and blank lines). |
+| [`RoomFileCodec`](#roomfilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.arm` room files (preserves all data tokens and structure; strips `//` comment and blank lines). |
 | [`TsiEntry`](#tsientry) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A single key-value entry in a PoE `.tsi` terrain settings file. |
-| [`TsiFileDocument`](#tsifiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless structured representation of a PoE `.tsi` file. |
-| [`TsiFileCodec`](#tsifilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.tsi` files. |
+| [`TsiFileDocument`](#tsifiledocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Structured representation of a PoE `.tsi` file (preserves data tokens and structure; strips `//` comment and blank lines). |
+| [`TsiFileCodec`](#tsifilecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.tsi` files (preserves all data tokens and structure; strips `//` comment and blank lines). |
 | [`TerrainLine`](#terrainline) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | A single line in a general PoE text terrain file (blank line, comment, or tokenized row). |
 | [`TerrainLineDocument`](#terrainlinedocument) | `record` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless structured representation for PoE line-based terrain text formats (`.rs`, `.tst`, `.gft`, `.et`, `.gt`, `.ddt`, `.cht`, `.ecf`, `.dct`, `.clt`, `.tmo`, `.tgt`). |
 | [`TerrainLineCodec`](#terrainlinecodec) | `class` | `LocalExile.Client.AssetPipeline.Terrain` | Lossless parser, writer, and validator for PoE line-based text terrain files (`.rs`, `.tst`, `.gft`, `.et`, `.gt`, `.ddt`, `.cht`, `.ecf`, `.dct`, `.clt`, `.tmo`, `.tgt`). Automatically emits UTF-16LE no-BOM + CRLF for `.tgt` and UTF-16LE BOM + CRLF for all others. |
@@ -6118,7 +6118,7 @@ public sealed record TerrainGraphEdge(IReadOnlyList<TerrainToken> Tokens)
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
 
-Lossless structured representation of a PoE `.dgr` or `.tgr` terrain graph file.
+Structured representation of a PoE `.dgr` or `.tgr` terrain graph file (preserves data tokens and structure; strips `//` comment and blank lines).
 
 ```csharp
 public sealed record TerrainGraphDocument(int? Version, IReadOnlyList<TerrainGraphHeaderEntry> Headers, IReadOnlyList<IReadOnlyList<TerrainToken>> StringLines, IReadOnlyList<IReadOnlyList<TerrainToken>> DefaultLines, IReadOnlyList<TerrainGraphNode> Nodes, IReadOnlyList<TerrainGraphEdge> Edges, IReadOnlyList<IReadOnlyList<TerrainToken>> TrailingLines)
@@ -6142,7 +6142,7 @@ public sealed record TerrainGraphDocument(int? Version, IReadOnlyList<TerrainGra
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
 
-Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.dgr` and `.tgr` terrain graphs.
+Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.dgr` and `.tgr` terrain graphs (preserves all data tokens and structure; strips `//` comment and blank lines).
 
 ```csharp
 public sealed class TerrainGraphCodec: IAssetCodec<TerrainGraphDocument>
@@ -6261,7 +6261,7 @@ public sealed record RoomSlotRow(IReadOnlyList<RoomSlotCell> Cells)
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
 
-Lossless structured representation of a PoE `.arm` room layout file.
+Structured representation of a PoE `.arm` room layout file (preserves data tokens and structure; strips `//` comment and blank lines).
 
 ```csharp
 public sealed record RoomFileDocument(int? Version, IReadOnlyList<string> Dictionary, IReadOnlyList<IReadOnlyList<TerrainToken>> PreGridLines, RoomSlotCell? RoomKey, IReadOnlyList<RoomSlotRow> GridRows, IReadOnlyList<IReadOnlyList<TerrainToken>> PostGridLines, IReadOnlyList<IReadOnlyList<TerrainToken>>? PostKeyPreGridLines = null)
@@ -6292,7 +6292,7 @@ public sealed record RoomFileDocument(int? Version, IReadOnlyList<string> Dictio
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
 
-Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.arm` room files.
+Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.arm` room files (preserves all data tokens and structure; strips `//` comment and blank lines).
 
 ```csharp
 public sealed class RoomFileCodec: IAssetCodec<RoomFileDocument>
@@ -6309,7 +6309,7 @@ public sealed class RoomFileCodec: IAssetCodec<RoomFileDocument>
 | Method | Summary |
 |---|---|
 | `public RoomFileDocument Parse(ReadOnlyMemory<byte> bytes, string path)` | — |
-| `public static RoomFileDocument ParseText(string text)` | Parses decoded `.arm` text into a lossless `RoomFileDocument`. |
+| `public static RoomFileDocument ParseText(string text)` | Parses decoded `.arm` text into a `RoomFileDocument`. |
 | `public static string Format(RoomFileDocument model)` | Formats a `RoomFileDocument` back to canonical `.arm` text (LF newlines). |
 | `public byte[] Write(RoomFileDocument model)` | — |
 | `public IReadOnlyList<AssetDiagnostic> Validate(RoomFileDocument model, string? path = null)` | — |
@@ -6339,7 +6339,7 @@ public sealed record TsiEntry(string Key, IReadOnlyList<TerrainToken> Values)
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
 
-Lossless structured representation of a PoE `.tsi` file.
+Structured representation of a PoE `.tsi` file (preserves data tokens and structure; strips `//` comment and blank lines).
 
 ```csharp
 public sealed record TsiFileDocument(int? Version, IReadOnlyList<TsiEntry> Entries)
@@ -6358,7 +6358,7 @@ public sealed record TsiFileDocument(int? Version, IReadOnlyList<TsiEntry> Entri
 
 **Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Terrain` · **Source:** `LocalExile.Client.AssetPipeline/Terrain/TextTerrainCodecs.cs`
 
-Lossless UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.tsi` files.
+Structured UTF-16LE BOM + CRLF parser, writer, and validator for PoE `.tsi` files (preserves all data tokens and structure; strips `//` comment and blank lines).
 
 ```csharp
 public sealed class TsiFileCodec: IAssetCodec<TsiFileDocument>
@@ -6414,7 +6414,7 @@ public sealed record TerrainLine(IReadOnlyList<TerrainToken> Tokens, string? Com
 Lossless structured representation for PoE line-based terrain text formats (`.rs`, `.tst`, `.gft`, `.et`, `.gt`, `.ddt`, `.cht`, `.ecf`, `.dct`, `.clt`, `.tmo`, `.tgt`).
 
 ```csharp
-public sealed record TerrainLineDocument(string VirtualPath, int? Version, IReadOnlyList<TerrainLine> Lines)
+public sealed record TerrainLineDocument(string VirtualPath, int? Version, IReadOnlyList<TerrainLine> Lines, IReadOnlyList<string>? LeadingComments = null)
 ```
 
 **Parameters / Properties:**
@@ -6424,6 +6424,7 @@ public sealed record TerrainLineDocument(string VirtualPath, int? Version, IRead
 | `string VirtualPath` | — |
 | `int? Version` | — |
 | `IReadOnlyList<TerrainLine> Lines` | — |
+| `IReadOnlyList<string>? LeadingComments = null` | — |
 
 ---
 
