@@ -127,8 +127,12 @@ public:
 
     // Backend lifecycle & rendering (called exclusively on the backend render thread)
     void start_live_hooks(HookEngine* hooks);
-    void shutdown(bool in_loader_lock = false);
+    bool shutdown(bool in_loader_lock = false);
     void reset_for_tests();
+#if defined(_WIN32) && defined(NATIVEMODS_SHIM_STATIC)
+    void set_hook_thread_for_tests(void* thread_handle, uint32_t shutdown_wait_ms);
+    bool has_hook_thread_for_tests() const noexcept { return hook_thread_ != nullptr; }
+#endif
 
     void ensure_imgui_context();
     void destroy_imgui_context();
@@ -342,6 +346,9 @@ private:
     // Background hook discovery thread handle (Win32)
     void*                 hook_thread_ = nullptr;
     HookEngine*           hooks_ref_ = nullptr;
+#if defined(_WIN32)
+    uint32_t              hook_shutdown_wait_ms_ = 5000;
+#endif
 };
 
 } // namespace overlay

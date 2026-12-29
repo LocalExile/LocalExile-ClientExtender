@@ -580,7 +580,7 @@ static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_l
         // Under LdrpLoaderLock (DllMain DLL_PROCESS_DETACH): never wait on worker threads or
         // suspend threads via HookEngine::remove/remove_all, and never construct OverlayRuntime.
         if (auto* rt = overlay::OverlayRuntime::try_instance()) {
-            rt->shutdown(true);
+            (void)rt->shutdown(true);
         }
         return false;
     }
@@ -597,7 +597,7 @@ static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_l
     if (!s.phase6.reset(&s.hooks)) teardown_ok = false;
     if (!s.phase5.reset(&s.hooks)) teardown_ok = false;
     if (auto* rt = overlay::OverlayRuntime::try_instance()) {
-        rt->shutdown(false);
+        if (!rt->shutdown(false)) teardown_ok = false;
     }
     if (!s.phase4.reset(&s.hooks)) teardown_ok = false;
     // Reset phase2 BEFORE uninstall_atlas_cluster_hooks so frame.area_loading_enter stops calling
@@ -3272,7 +3272,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         uninstall_unhandled_filter(true);
         (void)uninstall_veh_if_safe(true);
         if (auto* rt = overlay::OverlayRuntime::try_instance()) {
-            rt->shutdown(true);
+            (void)rt->shutdown(true);
         }
         ::nativemods::trace::detach_for_process_exit();
     } else if (reason == DLL_PROCESS_DETACH && reserved != nullptr) {

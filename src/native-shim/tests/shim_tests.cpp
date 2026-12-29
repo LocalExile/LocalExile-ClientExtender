@@ -15663,6 +15663,12 @@ static int64_t burn_stack_for_pr_a2(int depth) {
     return burn_stack_for_pr_a2(depth + 1) + pad[0];
 }
 
+static DWORD WINAPI wait_event_thread_for_pr_a2(void* param) {
+    HANDLE ev = static_cast<HANDLE>(param);
+    (void)WaitForSingleObject(ev, INFINITE);
+    return 0;
+}
+
 static DWORD WINAPI repeated_overflow_thread(void* param) {
     std::unique_ptr<std::shared_ptr<RepeatedOverflowRun>> holder(
         static_cast<std::shared_ptr<RepeatedOverflowRun>*>(param));
@@ -15902,6 +15908,76 @@ int test_pr_a2_native_hardening() {
 #endif
     }
 #endif
+
+    // 4. OverlayRuntime::shutdown() returns false on loader-lock / discovery-thread timeout,
+    //    preventing teardown_locked() from racing s.hooks.remove_all() or wedging start_live_hooks().
+    {
+        auto& rt = nativemods::overlay::OverlayRuntime::instance();
+        CHECK(!rt.shutdown(true));
+        CHECK(rt.shutdown(false));
+        CHECK(rt.is_enabled());
+#if defined(_WIN32) && defined(NATIVEMODS_SHIM_STATIC)
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x140000000ull, 0x100000u, nullptr) == NM_OK);
+        HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        CHECK(ev != nullptr);
+        HANDLE th = CreateThread(nullptr, 0, &wait_event_thread_for_pr_a2, ev, 0, nullptr);
+        CHECK(th != nullptr);
+        HANDLE dup = nullptr;
+        CHECK(DuplicateHandle(GetCurrentProcess(), th, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS));
+
+        struct OverlayShutdownGuard {
+            nativemods::overlay::OverlayRuntime& rt;
+            HANDLE ev;
+            HANDLE dup;
+            ~OverlayShutdownGuard() {
+                if (ev != nullptr) {
+                    SetEvent(ev);
+                }
+                if (dup != nullptr) {
+                    (void)WaitForSingleObject(dup, 5000);
+                    CloseHandle(dup);
+                }
+                (void)rt.shutdown(false);
+                rt.set_hook_thread_for_tests(nullptr, 5000);
+                if (ev != nullptr) CloseHandle(ev);
+            }
+        } guard{rt, ev, dup};
+
+        rt.set_hook_thread_for_tests(th, 25);
+        // Discovery thread is still blocked -> nm_shutdown() must fail cleanly without racing hooks.
+        CHECK(nm_shutdown() == NM_ERR_ALLOC_FAILED);
+        CHECK(rt.has_hook_thread_for_tests());
+        CHECK(!rt.is_enabled());
+        // Live thread is still running -> start_live_hooks() must not reap or spawn a duplicate.
+        rt.start_live_hooks(nullptr);
+        CHECK(rt.has_hook_thread_for_tests());
+
+        // Let the thread exit and verify retry of nm_shutdown() reaps it and completes cleanly.
+        SetEvent(ev);
+        CHECK(WaitForSingleObject(dup, 5000) == WAIT_OBJECT_0);
+        CHECK(nm_shutdown() == NM_OK);
+        CHECK(!rt.has_hook_thread_for_tests());
+        CHECK(rt.is_enabled());
+
+        // Verify start_live_hooks() reaps a previously signaled handle instead of staying wedged.
+        HANDLE th2 = CreateThread(nullptr, 0, &wait_event_thread_for_pr_a2, ev, 0, nullptr);
+        CHECK(th2 != nullptr);
+        HANDLE dup2 = nullptr;
+        CHECK(DuplicateHandle(GetCurrentProcess(), th2, GetCurrentProcess(), &dup2, 0, FALSE, DUPLICATE_SAME_ACCESS));
+        CHECK(WaitForSingleObject(dup2, 5000) == WAIT_OBJECT_0);
+        CloseHandle(dup2);
+
+        wchar_t prev_env[32] = {};
+        const DWORD prev_len = GetEnvironmentVariableW(L"LECE_DISABLE_OVERLAY", prev_env, 32);
+        SetEnvironmentVariableW(L"LECE_DISABLE_OVERLAY", L"1");
+        rt.set_hook_thread_for_tests(th2, 25);
+        rt.start_live_hooks(nullptr);
+        SetEnvironmentVariableW(L"LECE_DISABLE_OVERLAY", prev_len > 0 ? prev_env : nullptr);
+        CHECK(!rt.has_hook_thread_for_tests());
+        CHECK(rt.shutdown(false));
+        CHECK(rt.is_enabled());
+#endif
+    }
 
     ++g_tests_passed;
     return 0;
