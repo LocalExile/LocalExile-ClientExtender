@@ -15,9 +15,11 @@ public sealed class WaypointInstallerAndExtenderTests
         public string? PatchedHostDll { get; private set; }
         public byte[]? OriginalBytes { get; private set; }
         public bool FailNextPatch { get; set; }
+        public Action? OnCheck { get; set; }
 
         public Task<PePatchResult> CheckAsync(string patchedExePath, CancellationToken ct = default)
         {
+            OnCheck?.Invoke();
             if (!File.Exists(patchedExePath))
                 return Task.FromResult(new PePatchResult(false, "Executable missing."));
             return Task.FromResult(new PePatchResult(true, "Valid 3.29.3d executable.", IsPatched, "3.29.3d",
@@ -626,7 +628,8 @@ public sealed class WaypointInstallerAndExtenderTests
             File.WriteAllBytes(v2ShimSrc, v2Shim);
             File.WriteAllBytes(Path.Combine(v2Dist, "host", "LocalExile.Client.Host.dll"), "HOST_V2"u8.ToArray());
 
-            var manager = new WaypointExtenderManager(new FakePePatcherBridge());
+            var patcher = new FakePePatcherBridge();
+            var manager = new WaypointExtenderManager(patcher);
             var first = await manager.InstallAsync(serverRoot, new ExtenderInstallOptions(
                 ExtenderVersion: "1.0.0",
                 NativeShimDllSourcePath: v1ShimSrc,
@@ -636,28 +639,50 @@ public sealed class WaypointInstallerAndExtenderTests
 
             string destShim = Path.Combine(clientDir, "LocalExile.ClientHost.dll");
 
-            // Case 1: Backup File.Copy fails because destShim is exclusively locked -> shimBackupReady stays false.
-            using (new FileStream(destShim, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            // Case 1: Backup File.Copy fails -> shimBackupReady stays false.
+            if (OperatingSystem.IsWindows())
             {
-                await Assert.ThrowsAsync<IOException>(() => manager.InstallAsync(serverRoot, new ExtenderInstallOptions(
-                    ExtenderVersion: "2.0.0",
-                    NativeShimDllSourcePath: v2ShimSrc,
-                    ManagedHostBundleDir: Path.Combine(v2Dist, "host"),
-                    Mode: ExtenderInstallMode.ImportTable)));
+                using (new FileStream(destShim, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    await Assert.ThrowsAsync<IOException>(() => manager.InstallAsync(serverRoot, new ExtenderInstallOptions(
+                        ExtenderVersion: "2.0.0",
+                        NativeShimDllSourcePath: v2ShimSrc,
+                        ManagedHostBundleDir: Path.Combine(v2Dist, "host"),
+                        Mode: ExtenderInstallMode.ImportTable)));
+                }
+            }
+            else if (!Environment.IsPrivilegedProcess)
+            {
+                File.SetUnixFileMode(destShim, UnixFileMode.None);
+                try
+                {
+                    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => manager.InstallAsync(serverRoot, new ExtenderInstallOptions(
+                        ExtenderVersion: "2.0.0",
+                        NativeShimDllSourcePath: v2ShimSrc,
+                        ManagedHostBundleDir: Path.Combine(v2Dist, "host"),
+                        Mode: ExtenderInstallMode.ImportTable)));
+                }
+                finally
+                {
+                    File.SetUnixFileMode(destShim, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
             }
 
             Assert.Equal(v1Shim, File.ReadAllBytes(destShim));
             Assert.Empty(Directory.GetFiles(clientDir, "*.bak-*"));
 
             // Case 2: Backup succeeds (shimBackupReady = true), then source copy fails before shimWritten = true.
-            using (new FileStream(v2ShimSrc, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            // Remove v2ShimSrc during CheckAsync (after the upfront File.Exists check) for a cross-platform IOException.
+            patcher.OnCheck = () =>
             {
-                await Assert.ThrowsAsync<IOException>(() => manager.InstallAsync(serverRoot, new ExtenderInstallOptions(
-                    ExtenderVersion: "2.0.0",
-                    NativeShimDllSourcePath: v2ShimSrc,
-                    ManagedHostBundleDir: Path.Combine(v2Dist, "host"),
-                    Mode: ExtenderInstallMode.ImportTable)));
-            }
+                patcher.OnCheck = null;
+                File.Delete(v2ShimSrc);
+            };
+            await Assert.ThrowsAsync<FileNotFoundException>(() => manager.InstallAsync(serverRoot, new ExtenderInstallOptions(
+                ExtenderVersion: "2.0.0",
+                NativeShimDllSourcePath: v2ShimSrc,
+                ManagedHostBundleDir: Path.Combine(v2Dist, "host"),
+                Mode: ExtenderInstallMode.ImportTable)));
 
             Assert.Equal(v1Shim, File.ReadAllBytes(destShim));
             Assert.Empty(Directory.GetFiles(clientDir, "*.bak-*"));

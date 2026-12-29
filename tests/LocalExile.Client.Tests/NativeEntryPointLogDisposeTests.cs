@@ -94,4 +94,45 @@ public sealed class NativeEntryPointLogDisposeTests
             }
         }
     }
+
+    [Fact]
+    public void InitializeForNativeHost_CaseOnlyLogPathChangeOnNonWindows_RotatesLogStream()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"lece-log-case-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string logUpper = Path.Combine(tempDir, "LogA.log");
+        string logLower = Path.Combine(tempDir, "loga.log");
+        string? priorLogPath = Environment.GetEnvironmentVariable("LECE_MANAGED_LOG_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", logUpper);
+            int status1 = NativeEntryPoint.InitializeForNativeHost(nint.Zero);
+            Assert.Equal((int)NmStatus.ErrInvalidArg, status1);
+
+            Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", logLower);
+            int status2 = NativeEntryPoint.InitializeForNativeHost(nint.Zero);
+            Assert.Equal((int)NmStatus.ErrInvalidArg, status2);
+
+            NativeEntryPoint.Shutdown();
+
+            Assert.True(File.Exists(logUpper));
+            Assert.True(File.Exists(logLower));
+            Assert.True(new FileInfo(logUpper).Length > 0);
+            Assert.True(new FileInfo(logLower).Length > 0);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", priorLogPath);
+            NativeEntryPoint.Shutdown();
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

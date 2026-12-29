@@ -170,7 +170,10 @@ public static class NativeEntryPoint
                 try
                 {
                     if (s_logStream is not null &&
-                        !string.Equals(s_logPath, logPath, StringComparison.OrdinalIgnoreCase))
+                        !string.Equals(
+                            s_logPath,
+                            logPath,
+                            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     {
                         try { s_logStream.Dispose(); } catch { }
                         s_logStream = null;

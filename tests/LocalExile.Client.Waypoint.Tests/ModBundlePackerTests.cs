@@ -555,15 +555,19 @@ public sealed class ModBundlePackerTests
             string fileA = Path.Combine(unpackDir, "art", "mods", "demo", "a.bin");
             string fileB = Path.Combine(unpackDir, "art", "mods", "demo", "b.bin");
 
-            // Lock b.bin so replacing the second file fails after a.bin has already been swapped.
-            using (new FileStream(fileB, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            {
-                Assert.Throws<IOException>(() =>
-                    ModBundlePacker.Unpack(packedV2.BundlePath, packedV2.ManifestPath, unpackDir));
-            }
+            // Replace b.bin with a non-empty directory so moving the second staged file into place
+            // fails cross-platform (ERROR_ALREADY_EXISTS on Windows, EISDIR on Unix) after a.bin is swapped.
+            File.Delete(fileB);
+            Directory.CreateDirectory(fileB);
+            string sentinel = Path.Combine(fileB, "keep.bin");
+            File.WriteAllBytes(sentinel, bV1);
+
+            Assert.Throws<IOException>(() =>
+                ModBundlePacker.Unpack(packedV2.BundlePath, packedV2.ManifestPath, unpackDir));
 
             Assert.Equal(aV1, File.ReadAllBytes(fileA));
-            Assert.Equal(bV1, File.ReadAllBytes(fileB));
+            Assert.True(Directory.Exists(fileB));
+            Assert.Equal(bV1, File.ReadAllBytes(sentinel));
             Assert.Empty(Directory.GetDirectories(work, ".nmb-unpack-*"));
             Assert.Empty(Directory.GetDirectories(work, ".nmb-backup-*"));
         }
