@@ -463,13 +463,14 @@ public static class ModBundlePacker
                         $"Bundle verification failed: Unsafe virtual path in manifest: '{entry.VirtualPath}'.");
                 }
 
-                if (!seenPaths.Add(entry.VirtualPath))
+                string normalizedPath = entry.VirtualPath.Replace('\\', '/');
+                if (!seenPaths.Add(normalizedPath))
                 {
                     throw new InvalidDataException(
                         $"Bundle verification failed: Duplicate virtual path in manifest: '{entry.VirtualPath}'.");
                 }
 
-                string relOsPath = Path.Combine(entry.VirtualPath.Split('/'));
+                string relOsPath = Path.Combine(normalizedPath.Split('/'));
                 string dest = Path.GetFullPath(Path.Combine(fullRoot, relOsPath));
                 if (!dest.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Bundle entry '{entry.VirtualPath}' escapes target directory.");
