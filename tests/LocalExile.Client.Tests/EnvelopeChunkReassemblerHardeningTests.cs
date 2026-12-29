@@ -57,9 +57,9 @@ public sealed class EnvelopeChunkReassemblerHardeningTests
             staleTransferTimeout: TimeSpan.FromSeconds(30),
             maxTotalBufferedBytes: 512);
 
-        // Buffer 300 bytes in transfer 1 (incomplete).
+        // Buffer 300 bytes in transfer 1 (incomplete, within 512-byte budget).
         byte[] staleChunk = BuildRawChunk(
-            transferId: 1, chunkIndex: 0, totalChunks: 2, totalBytes: 600, payloadLen: 300);
+            transferId: 1, chunkIndex: 0, totalChunks: 2, totalBytes: 400, payloadLen: 300);
         Assert.False(reassembler.TryProcessFrame(staleChunk, out _));
         Assert.Equal(1, reassembler.PendingTransferCount);
 
@@ -91,6 +91,50 @@ public sealed class EnvelopeChunkReassemblerHardeningTests
         Assert.Equal(original.Channel, reassembled!.Channel);
         Assert.Equal(original.MessageType, reassembled.MessageType);
         Assert.Equal(original.PayloadJson, reassembled.PayloadJson);
+        Assert.Equal(0, reassembler.PendingTransferCount);
+    }
+
+    [Fact]
+    public void TryProcessFrame_TotalBytesExceedingMaxTotalBufferedBytes_RejectedImmediately()
+    {
+        var reassembler = new EnvelopeChunkReassembler(
+            maxConcurrentTransfers: 64,
+            staleTransferTimeout: TimeSpan.FromSeconds(30),
+            maxTotalBufferedBytes: 512);
+
+        byte[] chunk = BuildRawChunk(
+            transferId: 7, chunkIndex: 0, totalChunks: 6, totalBytes: 600, payloadLen: 100);
+        Assert.False(reassembler.TryProcessFrame(chunk, out ModEnvelope? env));
+        Assert.Null(env);
+        Assert.Equal(0, reassembler.PendingTransferCount);
+    }
+
+    [Fact]
+    public void TryProcessFrame_MaxTotalBufferedBytesLongMax_DoesNotOverflow()
+    {
+        var reassembler = new EnvelopeChunkReassembler(
+            maxConcurrentTransfers: 64,
+            staleTransferTimeout: TimeSpan.FromSeconds(30),
+            maxTotalBufferedBytes: long.MaxValue);
+
+        var original = new ModEnvelope("overflow-mod", "ping", new string('z', 256));
+        IReadOnlyList<byte[]> chunks = MessageCodec.EncodeChunkedFrames(
+            original,
+            maxSingleFrameBytes: 120,
+            maxChunkSliceBytes: 120,
+            transferId: 11);
+
+        ModEnvelope? reassembled = null;
+        foreach (byte[] chunk in chunks)
+        {
+            if (reassembler.TryProcessFrame(chunk, out ModEnvelope? env))
+            {
+                reassembled = env;
+            }
+        }
+
+        Assert.NotNull(reassembled);
+        Assert.Equal(original.PayloadJson, reassembled!.PayloadJson);
         Assert.Equal(0, reassembler.PendingTransferCount);
     }
 

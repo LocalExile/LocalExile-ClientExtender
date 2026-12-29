@@ -27,6 +27,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
     private const int MaxDirectoryCount = 1_000_000;
     private const int MaxBundleNameBytes = 4096;
     private const int MaxSliceBytes = 256 * 1024 * 1024;
+    private const int MaxBundleDecompressedBytes = 1024 * 1024 * 1024;
 
     private readonly Func<string, byte[]?> _bundleLoader;
     private readonly string[] _bundleFiles;
@@ -904,7 +905,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
         }
 
         int decompressedSize = BinaryPrimitives.ReadInt32LittleEndian(bundle[..4]);
-        if (decompressedSize < 0 || decompressedSize > MaxSliceBytes)
+        if (decompressedSize < 0 || decompressedSize > MaxBundleDecompressedBytes)
         {
             throw new InvalidDataException($"Invalid Bundles2 decompressed size {decompressedSize}.");
         }
@@ -985,7 +986,7 @@ public sealed class Bundles2Reader : IGameArchiveReader
         chunkCount = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(36, 4));
         granularity = BinaryPrimitives.ReadInt32LittleEndian(bundle.Slice(40, 4));
 
-        if (decompressedSize < 0 || decompressedSize > MaxSliceBytes)
+        if (decompressedSize < 0 || decompressedSize > MaxBundleDecompressedBytes)
         {
             throw new InvalidDataException($"Invalid Bundles2 decompressed size {decompressedSize}.");
         }

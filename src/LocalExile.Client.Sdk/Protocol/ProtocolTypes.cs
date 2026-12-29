@@ -826,6 +826,7 @@ public sealed class EnvelopeChunkReassembler
 
         if (totalChunks == 0 || chunkIndex >= totalChunks ||
             totalBytes == 0 || totalBytes > MessageCodec.MaxChunkedPayloadBytes ||
+            totalBytes > _maxTotalBufferedBytes ||
             chunkLen == 0 || chunkLen > totalBytes || totalChunks > totalBytes ||
             chunkLen > _maxTotalBufferedBytes ||
             MessageCodec.ChunkHeaderBytes + (long)chunkLen > frame.Length)
@@ -865,7 +866,7 @@ public sealed class EnvelopeChunkReassembler
             buf.LastUpdatedTicks = now;
             if (!buf.Chunks.ContainsKey(chunkIndex))
             {
-                while (_totalBufferedBytes + chunkData.Length > _maxTotalBufferedBytes && _inFlight.Count > 1)
+                while (chunkData.Length > _maxTotalBufferedBytes - _totalBufferedBytes && _inFlight.Count > 1)
                 {
                     if (!EvictOldestLocked(excludeTransferId: transferId))
                     {
@@ -873,7 +874,7 @@ public sealed class EnvelopeChunkReassembler
                     }
                 }
 
-                if (_totalBufferedBytes + chunkData.Length > _maxTotalBufferedBytes)
+                if (chunkData.Length > _maxTotalBufferedBytes - _totalBufferedBytes)
                 {
                     RemoveTransferLocked(transferId);
                     return false;

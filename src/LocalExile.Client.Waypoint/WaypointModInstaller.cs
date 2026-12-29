@@ -485,10 +485,13 @@ public sealed class WaypointModInstaller
                     if (entry.Length < 0)
                         throw new InvalidDataException($"Zip entry '{rawName}' has invalid negative length.");
 
-                    declaredTotalUncompressed += entry.Length;
-                    if (valOpts.MaxPackageBytes > 0 && declaredTotalUncompressed > valOpts.MaxPackageBytes)
-                        throw new InvalidDataException(
-                            $"Extracted mod size exceeds configured limit of {valOpts.MaxPackageBytes} bytes.");
+                    if (valOpts.MaxPackageBytes > 0)
+                    {
+                        if (entry.Length > valOpts.MaxPackageBytes - declaredTotalUncompressed)
+                            throw new InvalidDataException(
+                                $"Extracted mod size exceeds configured limit of {valOpts.MaxPackageBytes} bytes.");
+                        declaredTotalUncompressed += entry.Length;
+                    }
 
                     string dest = Path.Combine(tempStage, Path.Combine(rel.Split('/')));
                     Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
@@ -531,12 +534,12 @@ public sealed class WaypointModInstaller
         int read;
         while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
         {
-            actualTotalUncompressed += read;
-            if (maxPackageBytes > 0 && actualTotalUncompressed > maxPackageBytes)
+            if (maxPackageBytes > 0 && read > maxPackageBytes - actualTotalUncompressed)
             {
                 throw new InvalidDataException(
                     $"Extracted mod size exceeds configured limit of {maxPackageBytes} bytes.");
             }
+            actualTotalUncompressed += read;
 
             dst.Write(buffer, 0, read);
         }

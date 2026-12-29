@@ -443,16 +443,29 @@ public static class ModBundlePacker
         }
 
         string fullRoot = Path.GetFullPath(targetDir);
+        string trimmedRoot = fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrEmpty(trimmedRoot))
+            trimmedRoot = fullRoot;
+
+        if (!DualModPackageValidator.IsPhysicalPath(trimmedRoot))
+            throw new InvalidDataException($"Bundle target directory '{targetDir}' traverses a symbolic link or reparse point.");
+
         string rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar)
             ? fullRoot
             : fullRoot + Path.DirectorySeparatorChar;
-        string stageDir = Path.Combine(Path.GetTempPath(), $"nmb-unpack-{Guid.NewGuid():N}");
+
+        string? stageParent = FindNearestExistingDirectory(Path.GetDirectoryName(trimmedRoot) ?? trimmedRoot);
+        if (stageParent is null)
+            throw new DirectoryNotFoundException($"Unable to resolve staging volume for target directory '{targetDir}'.");
+
+        string stageDir = Path.Combine(stageParent, $".nmb-unpack-{Guid.NewGuid():N}");
+        string? backupDir = null;
         Directory.CreateDirectory(stageDir);
 
         try
         {
             long totalUncompressed = 0;
-            var stagedPairs = new List<(string StagedPath, string FinalPath)>(manifest.Files.Count);
+            var stagedPairs = new List<(string RelOsPath, string StagedPath, string FinalPath)>(manifest.Files.Count);
             var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var entry in manifest.Files)
@@ -474,14 +487,18 @@ public static class ModBundlePacker
                 string dest = Path.GetFullPath(Path.Combine(fullRoot, relOsPath));
                 if (!dest.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Bundle entry '{entry.VirtualPath}' escapes target directory.");
+                if (!DualModPackageValidator.IsPhysicalPath(dest))
+                    throw new InvalidDataException(
+                        $"Bundle entry '{entry.VirtualPath}' targets a symbolic link or reparse point.");
 
-                totalUncompressed += entry.UncompressedSize;
-                if (totalUncompressed > MaxBundleUncompressedBytes)
+                if (entry.UncompressedSize < 0 ||
+                    entry.UncompressedSize > MaxBundleUncompressedBytes - totalUncompressed)
                 {
                     throw new InvalidDataException(
                         $"Bundle verification failed: Total uncompressed size exceeds "
                         + $"limit of {MaxBundleUncompressedBytes} bytes.");
                 }
+                totalUncompressed += entry.UncompressedSize;
 
                 byte[] data = ReadEntryBytes(bundleBytes, entry);
                 string actualEntrySha = Convert.ToHexStringLower(SHA256.HashData(data));
@@ -494,24 +511,91 @@ public static class ModBundlePacker
                 string staged = Path.Combine(stageDir, relOsPath);
                 Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
                 File.WriteAllBytes(staged, data);
-                stagedPairs.Add((staged, dest));
+                stagedPairs.Add((relOsPath, staged, dest));
             }
 
-            Directory.CreateDirectory(fullRoot);
-            var extracted = new List<string>(stagedPairs.Count);
-            foreach (var (staged, dest) in stagedPairs)
+            if (!Directory.Exists(trimmedRoot))
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                File.Move(staged, dest, overwrite: true);
-                extracted.Add(dest);
+                string? targetParent = Path.GetDirectoryName(trimmedRoot);
+                if (!string.IsNullOrEmpty(targetParent))
+                {
+                    Directory.CreateDirectory(targetParent);
+                    if (!DualModPackageValidator.IsPhysicalPath(targetParent))
+                        throw new InvalidDataException(
+                            $"Bundle target directory '{targetDir}' traverses a symbolic link or reparse point.");
+                }
+
+                Directory.Move(stageDir, trimmedRoot);
+                return stagedPairs.Select(p => p.FinalPath).ToList();
+            }
+
+            backupDir = Path.Combine(stageParent, $".nmb-backup-{Guid.NewGuid():N}");
+            var movedFiles = new List<(string DestPath, string? BackupPath)>(stagedPairs.Count);
+            var extracted = new List<string>(stagedPairs.Count);
+            try
+            {
+                foreach (var (relOsPath, staged, dest) in stagedPairs)
+                {
+                    string destParent = Path.GetDirectoryName(dest)!;
+                    Directory.CreateDirectory(destParent);
+                    if (!DualModPackageValidator.IsPhysicalPath(dest))
+                        throw new InvalidDataException(
+                            $"Bundle entry '{relOsPath}' targets a symbolic link or reparse point.");
+
+                    if (File.Exists(dest))
+                    {
+                        string backupPath = Path.Combine(backupDir, relOsPath);
+                        Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
+                        File.Move(dest, backupPath, overwrite: true);
+                        movedFiles.Add((dest, backupPath));
+                        File.Move(staged, dest, overwrite: false);
+                    }
+                    else
+                    {
+                        File.Move(staged, dest, overwrite: false);
+                        movedFiles.Add((dest, null));
+                    }
+
+                    extracted.Add(dest);
+                }
+            }
+            catch
+            {
+                for (int i = movedFiles.Count - 1; i >= 0; i--)
+                {
+                    var (destPath, backupPath) = movedFiles[i];
+                    try
+                    {
+                        if (backupPath is not null && File.Exists(backupPath))
+                            File.Move(backupPath, destPath, overwrite: true);
+                        else if (File.Exists(destPath))
+                            File.Delete(destPath);
+                    }
+                    catch { }
+                }
+                throw;
             }
 
             return extracted;
         }
         finally
         {
-            try { Directory.Delete(stageDir, recursive: true); } catch { }
+            if (Directory.Exists(stageDir))
+                try { Directory.Delete(stageDir, recursive: true); } catch { }
+            if (backupDir is not null && Directory.Exists(backupDir))
+                try { Directory.Delete(backupDir, recursive: true); } catch { }
         }
+    }
+
+    private static string? FindNearestExistingDirectory(string? startDir)
+    {
+        for (string? current = startDir; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+        {
+            if (Directory.Exists(current))
+                return current;
+        }
+
+        return null;
     }
 
     private static void WriteHeader(Stream stream, int entryCount)

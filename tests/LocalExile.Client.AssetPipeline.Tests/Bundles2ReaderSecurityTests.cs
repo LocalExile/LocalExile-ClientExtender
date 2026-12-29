@@ -125,6 +125,92 @@ public sealed class Bundles2ReaderSecurityTests
         Assert.Empty(reader.ListPaths());
     }
 
+    [Fact]
+    public void ReadFile_BundleHeaderDecompressedSizeAboveMaxSliceBytes_ReadsValidSlice()
+    {
+        const int totalDecompressed = 480_000_000; // ~458 MiB, comparable to stock PoE 3.29.3 bundles
+        const int granularity = 4096;
+        byte[] payload = "stock-329-slice!"u8.ToArray();
+        byte[] largeHeaderBundle = BuildLargeHeaderSyntheticBundle(totalDecompressed, granularity, payload);
+
+        const string vpath = "Art/Models/Test.fmt";
+        byte[] indexBundle = BuildSingleFileIndexBundle("large", totalDecompressed, vpath, 0, payload.Length);
+
+        using var reader = Bundles2Reader.OpenFromLoader(indexBundle, _ => largeHeaderBundle);
+        Assert.Equal(payload, reader.ReadFile(vpath));
+    }
+
+    [Fact]
+    public void ReadFile_BundleHeaderDecompressedSizeAboveMaxBundleCap_IsRejected()
+    {
+        byte[] payload = "too-big"u8.ToArray();
+        byte[] oversizedBundle = new byte[64 + payload.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(oversizedBundle.AsSpan(0, 4), int.MaxValue);
+        BinaryPrimitives.WriteInt32LittleEndian(oversizedBundle.AsSpan(36, 4), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(oversizedBundle.AsSpan(40, 4), payload.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(oversizedBundle.AsSpan(60, 4), payload.Length);
+        payload.CopyTo(oversizedBundle, 64);
+
+        const string vpath = "Art/Models/TooBig.fmt";
+        byte[] indexBundle = BuildSingleFileIndexBundle("huge", payload.Length, vpath, 0, payload.Length);
+
+        using var reader = Bundles2Reader.OpenFromLoader(indexBundle, _ => oversizedBundle);
+        Assert.Throws<InvalidDataException>(() => reader.ReadFile(vpath));
+    }
+
+    [Fact]
+    public void ReadFile_SliceSizeAboveMaxSliceBytes_IsRejected()
+    {
+        const int totalDecompressed = 480_000_000;
+        const int granularity = 4096;
+        byte[] payload = "slice-cap"u8.ToArray();
+        byte[] largeHeaderBundle = BuildLargeHeaderSyntheticBundle(totalDecompressed, granularity, payload);
+
+        const string vpath = "Art/Models/OversizedSlice.fmt";
+        byte[] indexBundle = BuildSingleFileIndexBundle(
+            "large", totalDecompressed, vpath, 0, 300 * 1024 * 1024);
+
+        using var reader = Bundles2Reader.OpenFromLoader(indexBundle, _ => largeHeaderBundle);
+        Assert.Throws<InvalidDataException>(() => reader.ReadFile(vpath));
+    }
+
+    private static byte[] BuildLargeHeaderSyntheticBundle(int totalDecompressed, int granularity, byte[] firstChunkPrefix)
+    {
+        int chunkCount = (totalDecompressed + granularity - 1) / granularity;
+        byte[] bundle = new byte[60 + (chunkCount * 4) + granularity];
+        BinaryPrimitives.WriteInt32LittleEndian(bundle.AsSpan(0, 4), totalDecompressed);
+        BinaryPrimitives.WriteInt32LittleEndian(bundle.AsSpan(36, 4), chunkCount);
+        BinaryPrimitives.WriteInt32LittleEndian(bundle.AsSpan(40, 4), granularity);
+        // Chunk 0 is stored uncompressed (chunkSize == granularity); remaining chunks are never read for slice [0, prefix.Length).
+        BinaryPrimitives.WriteInt32LittleEndian(bundle.AsSpan(60, 4), granularity);
+        firstChunkPrefix.CopyTo(bundle, 60 + (chunkCount * 4));
+        return bundle;
+    }
+
+    private static byte[] BuildSingleFileIndexBundle(
+        string bundleName, int bundleUncompressedSize, string vpath, int fileOffset, int fileSize)
+    {
+        ulong hash = PoeHashing.HashBundlePath(vpath);
+        byte[] nameBytes = Encoding.UTF8.GetBytes(bundleName);
+        byte[] indexContent = new byte[4 + 4 + nameBytes.Length + 4 + 4 + 20];
+        int off = 0;
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(off, 4), 1); // bundleCount
+        off += 4;
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(off, 4), nameBytes.Length);
+        off += 4;
+        nameBytes.CopyTo(indexContent, off);
+        off += nameBytes.Length;
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(off, 4), bundleUncompressedSize);
+        off += 4;
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(off, 4), 1); // fileCount
+        off += 4;
+        BinaryPrimitives.WriteUInt64LittleEndian(indexContent.AsSpan(off, 8), hash);
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(off + 8, 4), 0); // bundleIdx
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(off + 12, 4), fileOffset);
+        BinaryPrimitives.WriteInt32LittleEndian(indexContent.AsSpan(off + 16, 4), fileSize);
+        return WrapUncompressedBundle(indexContent);
+    }
+
     private static byte[] WrapUncompressedBundle(byte[] payload)
     {
         // Minimal PoE Bundles2 header: 60 bytes + 1 chunk size (4 bytes) + raw chunk payload.

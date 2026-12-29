@@ -254,6 +254,7 @@ public sealed class WaypointExtenderManager
         string? hostBackup = null;
         bool hadExistingShim = File.Exists(destShim);
         bool hadExistingHost = Directory.Exists(destHostDir);
+        bool shimBackupReady = false;
         bool shimWritten = false;
         bool hostSwapped = false;
 
@@ -274,13 +275,21 @@ public sealed class WaypointExtenderManager
                 try { Directory.Delete(destHostDir, recursive: true); } catch { }
             }
 
-            if (shimBackup is not null && File.Exists(shimBackup))
+            if (shimWritten && shimBackupReady && shimBackup is not null && File.Exists(shimBackup))
             {
                 try { File.Move(shimBackup, destShim, overwrite: true); } catch { }
             }
-            else if (!hadExistingShim && shimWritten && File.Exists(destShim))
+            else
             {
-                try { File.Delete(destShim); } catch { }
+                if (shimBackup is not null && File.Exists(shimBackup))
+                {
+                    try { File.Delete(shimBackup); } catch { }
+                }
+
+                if (!hadExistingShim && shimWritten && File.Exists(destShim))
+                {
+                    try { File.Delete(destShim); } catch { }
+                }
             }
         }
 
@@ -293,7 +302,19 @@ public sealed class WaypointExtenderManager
             if (hadExistingShim)
             {
                 shimBackup = destShim + $".bak-{Guid.NewGuid():N}";
-                File.Copy(destShim, shimBackup, overwrite: true);
+                try
+                {
+                    File.Copy(destShim, shimBackup, overwrite: true);
+                    shimBackupReady = true;
+                }
+                catch
+                {
+                    if (File.Exists(shimBackup))
+                    {
+                        try { File.Delete(shimBackup); } catch { }
+                    }
+                    throw;
+                }
             }
 
             CopyFileAtomically(options.NativeShimDllSourcePath, destShim);

@@ -19,6 +19,7 @@ public static class NativeEntryPoint
     private static readonly Lock Gate = new();
     private static readonly Lock LogGate = new();
     private static FileStream? s_logStream;
+    private static string? s_logPath;
 
     private static AudioService.PlaybackSession PlaybackFor(nint table) => new(table);
 
@@ -103,6 +104,7 @@ public static class NativeEntryPoint
             lock (Gate)
             {
                 ActiveRuntime?.Dispose();
+                CloseLogStream();
                 var bridge = new NativeShimBridge(abiTablePtr);
                 var runtime = new ClientHostRuntime(bridge, options, PlaybackFor(abiTablePtr));
                 runtime.Start();
@@ -123,9 +125,8 @@ public static class NativeEntryPoint
         {
             ActiveRuntime?.Dispose();
             ActiveRuntime = null;
+            CloseLogStream();
         }
-
-        CloseLogStream();
     }
 
     private static void CloseLogStream()
@@ -143,6 +144,7 @@ public static class NativeEntryPoint
             finally
             {
                 s_logStream = null;
+                s_logPath = null;
             }
         }
     }
@@ -152,8 +154,6 @@ public static class NativeEntryPoint
         string hostDir = ResolveHostDirectory();
         string logPath = ResolveLogPath(hostDir);
         bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
-
-        CloseLogStream();
 
         void WriteLog(string level, string source, string message)
         {
@@ -169,6 +169,14 @@ public static class NativeEntryPoint
             {
                 try
                 {
+                    if (s_logStream is not null &&
+                        !string.Equals(s_logPath, logPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { s_logStream.Dispose(); } catch { }
+                        s_logStream = null;
+                        s_logPath = null;
+                    }
+
                     // One open stream: opening and closing the file per line (and the virus scan on close) cost ms on the game thread.
                     s_logStream ??= new FileStream(
                         logPath,
@@ -176,6 +184,7 @@ public static class NativeEntryPoint
                         FileAccess.Write,
                         FileShare.ReadWrite,
                         bufferSize: 1);
+                    s_logPath = logPath;
                     byte[] utf8 = Encoding.UTF8.GetBytes(line);
                     s_logStream.Write(utf8, 0, utf8.Length);
                 }
@@ -193,6 +202,7 @@ public static class NativeEntryPoint
                     finally
                     {
                         s_logStream = null;
+                        s_logPath = null;
                     }
                 }
 
@@ -224,6 +234,7 @@ public static class NativeEntryPoint
             lock (Gate)
             {
                 ActiveRuntime?.Dispose();
+                CloseLogStream();
                 var bridge = new NativeShimBridge(abiTablePtr);
                 WriteLog("INFO", "bootstrap", $"NativeShimBridge attached (build={bridge.BuildVersion}, imageBase=0x{(ulong)bridge.ImageBase:X}, sha256={bridge.ExecutableSha256 ?? "<none>"}).");
 
