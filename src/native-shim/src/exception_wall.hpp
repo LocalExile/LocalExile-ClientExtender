@@ -2,6 +2,7 @@
 
 #include "nativemods_abi.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <string>
@@ -47,6 +48,15 @@ void reset_unhandled_filter_detach_for_tests() noexcept;
 uint64_t get_msvc_cxx_passthrough_count() noexcept;
 // Returns count of C++ exceptions thrown by other modules (CoreCLR, a DLL) inside guarded calls and left to their own handlers.
 uint64_t get_foreign_cxx_passthrough_count() noexcept;
+
+using GuardCleanupFn = void (*)(uintptr_t arg0, uint64_t arg1) noexcept;
+inline constexpr size_t kInvalidGuardCleanupToken = static_cast<size_t>(-1);
+
+// Registers a zero-allocation thread-local cleanup callback that runs in LIFO order
+// if an enclosing invoke_guarded() / invoke_native_guarded() recovers via Win64 VEH/SEH
+// without executing C++ destructors. Normal exit must call pop_guard_cleanup(token).
+size_t push_guard_cleanup(GuardCleanupFn fn, uintptr_t arg0, uint64_t arg1) noexcept;
+void   pop_guard_cleanup(size_t token) noexcept;
 
 nm_status_t invoke_guarded(
     nm_guarded_fn_t      fn,

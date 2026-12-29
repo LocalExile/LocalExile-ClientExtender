@@ -7,6 +7,7 @@
 #include "atlas_cluster_jewels.hpp"
 #include "atlas_widgets_patch.hpp"
 #include "passive_tree_patch.hpp"
+#include "passive_tree_class_patch.hpp"
 #include <map>
 #include "exception_wall.hpp"
 #include "extreme_trace.hpp"
@@ -10885,6 +10886,261 @@ int test_pre_area_pending_connection_selection_and_token_continuity() {
     return 0;
 }
 
+static int test_passive_tree_class_reconcile() {
+    using namespace nativemods::passive_tree_class_patch;
+
+    // 1. should_reconcile_class_byte guards.
+    CHECK(!should_reconcile_class_byte(0x05u, 0x00u, 0u));    // pre-0x0033 uninitialized
+    CHECK(!should_reconcile_class_byte(0x05u, 0x00u, 101u));  // invalid level > 100
+    CHECK(!should_reconcile_class_byte(0x05u, 0x07u, 50u));   // invalid base class 7
+    CHECK(!should_reconcile_class_byte(0x05u, 0x47u, 50u));   // invalid base class 7 + ascendancy
+    CHECK(!should_reconcile_class_byte(0x00u, 0x00u, 50u));   // unswapped Marauder no-op
+    CHECK(!should_reconcile_class_byte(0x46u, 0x46u, 80u));   // unswapped Ascendant no-op
+    CHECK(should_reconcile_class_byte(0x05u, 0x00u, 1u));     // Shadow visual vs Marauder lvl 1
+    CHECK(should_reconcile_class_byte(0x00u, 0x40u, 75u));    // Marauder visual vs Juggernaut
+    CHECK(should_reconcile_class_byte(0x02u, 0xC6u, 90u));    // Ranger visual vs ascended Scion (bits 6..7)
+    CHECK(should_reconcile_class_byte(0x00u, 0x20u, 100u));   // bit 5 (ascendancy bit 2)
+    CHECK(should_reconcile_class_byte(0x05u, 0x46u, 60u));    // Shadow visual vs Ascendant
+
+    // 2. ScopedByteSwap restore, no-op, LIFO nesting, and guard-cleanup recovery.
+    {
+        uint8_t byte_val = 0x05u;
+        {
+            ScopedByteSwap outer;
+            CHECK(!outer.active());
+            CHECK(!outer.try_apply(nullptr, 0x05u, 0x40u));
+            CHECK(!outer.try_apply(&byte_val, 0x05u, 0x05u));
+            CHECK(outer.try_apply(&byte_val, 0x05u, 0x40u));
+            CHECK(outer.active());
+            CHECK(byte_val == 0x40u);
+            {
+                ScopedByteSwap inner;
+                CHECK(!should_reconcile_class_byte(byte_val, 0x40u, 75u));
+                CHECK(!inner.try_apply(&byte_val, byte_val, 0x40u));
+                CHECK(!inner.active());
+            }
+            CHECK(byte_val == 0x40u);
+        }
+        CHECK(byte_val == 0x05u);
+
+        struct FaultCtx { uint8_t* ptr; };
+        FaultCtx fctx{&byte_val};
+        nm_status_t fault_st = nativemods::invoke_guarded([](void* raw) -> int64_t {
+            auto* c = static_cast<FaultCtx*>(raw);
+            ScopedByteSwap swap;
+            if (!swap.try_apply(c->ptr, *c->ptr, 0x40u)) {
+                return 0;
+            }
+#if defined(_WIN32)
+            *static_cast<volatile int*>(nullptr) = 1;
+#else
+            throw nativemods::SimulatedMsvcException("simulated fault");
+#endif
+            return 1;
+        }, &fctx, nullptr, nullptr);
+        CHECK(fault_st == NM_ERR_GAME_EXCEPTION);
+        CHECK(byte_val == 0x05u);
+    }
+
+    // 2a. Direct push_guard_cleanup / pop_guard_cleanup LIFO recovery, non-LIFO reclaim,
+    //     and capacity limit checks.
+    {
+        struct OrderLog {
+            int count    = 0;
+            int items[4] = {};
+        };
+        static OrderLog s_log;
+        s_log = OrderLog{};
+        auto log_cb = [](uintptr_t arg0, uint64_t arg1) noexcept {
+            auto* log = reinterpret_cast<OrderLog*>(arg0);
+            if (log && log->count < 4) {
+                log->items[log->count++] = static_cast<int>(arg1);
+            }
+        };
+        auto noop_cb = [](uintptr_t, uint64_t) noexcept {};
+
+        struct LifoCtx {
+            nativemods::GuardCleanupFn cb = nullptr;
+            bool t1_ok = false;
+            bool t2_ok = false;
+        };
+        LifoCtx lctx{+log_cb, false, false};
+
+        nm_status_t lifo_st = nativemods::invoke_guarded([](void* raw) -> int64_t {
+            auto* ctx = static_cast<LifoCtx*>(raw);
+            const size_t t1 = nativemods::push_guard_cleanup(
+                ctx->cb, reinterpret_cast<uintptr_t>(&s_log), 1u);
+            const size_t t2 = nativemods::push_guard_cleanup(
+                ctx->cb, reinterpret_cast<uintptr_t>(&s_log), 2u);
+            ctx->t1_ok = (t1 != nativemods::kInvalidGuardCleanupToken);
+            ctx->t2_ok = (t2 != nativemods::kInvalidGuardCleanupToken);
+#if defined(_WIN32)
+            *static_cast<volatile int*>(nullptr) = 1;
+#else
+            throw nativemods::SimulatedMsvcException("simulated cleanup fault");
+#endif
+            return 0;
+        }, &lctx, nullptr, nullptr);
+        CHECK(lctx.t1_ok);
+        CHECK(lctx.t2_ok);
+        CHECK(lifo_st == NM_ERR_GAME_EXCEPTION);
+        CHECK(s_log.count == 2);
+        CHECK(s_log.items[0] == 2);
+        CHECK(s_log.items[1] == 1);
+
+        // Non-LIFO pop must reclaim the entire stack once both entries are deactivated.
+        const size_t ta = nativemods::push_guard_cleanup(noop_cb, 0u, 0u);
+        const size_t tb = nativemods::push_guard_cleanup(noop_cb, 0u, 0u);
+        CHECK(ta != nativemods::kInvalidGuardCleanupToken);
+        CHECK(tb != nativemods::kInvalidGuardCleanupToken);
+        nativemods::pop_guard_cleanup(ta);
+        nativemods::pop_guard_cleanup(tb);
+
+        size_t tokens[64] = {};
+        for (size_t i = 0; i < 64u; ++i) {
+            tokens[i] = nativemods::push_guard_cleanup(noop_cb, 0u, i);
+            CHECK(tokens[i] != nativemods::kInvalidGuardCleanupToken);
+        }
+        CHECK(nativemods::push_guard_cleanup(noop_cb, 0u, 64u) ==
+              nativemods::kInvalidGuardCleanupToken);
+        for (size_t i = 64u; i > 0u; --i) {
+            nativemods::pop_guard_cleanup(tokens[i - 1u]);
+        }
+    }
+
+    // 2b. verify_target_span_in_range bounds and wraparound checks.
+    CHECK(verify_target_span_in_range(0x1000u, 0x1000u, 0x1010u, "48895c2420488954"));
+    CHECK(!verify_target_span_in_range(0x100Cu, 0x1000u, 0x1010u, "48895c2420488954"));
+    CHECK(!verify_target_span_in_range(0x1000u, 0x1000u, 0x1010u, nullptr));
+    CHECK(!verify_target_span_in_range(0x1000u, 0x1000u, 0x1010u, ""));
+    CHECK(!verify_target_span_in_range(0x1000u, 0x1000u, 0x1010u, "abc"));
+    CHECK(!verify_target_span_in_range(0x0FFFu, 0x1000u, 0x1010u, "9090"));
+    CHECK(!verify_target_span_in_range(0x1000u, 0x1010u, 0x1000u, "9090"));
+
+    // 3. find_passive_tree_class_locations uniqueness and fail-closed behavior.
+    const std::vector<uint8_t> set_session_pat = {
+        0x48, 0x89, 0x5C, 0x24, 0x20, 0x48, 0x89, 0x54, 0x24, 0x10,
+        0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+        0x48, 0x8D, 0xAC, 0x24, 0x10, 0xFF, 0xFF,
+    };
+    const std::vector<uint8_t> can_alloc_pat = {
+        0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10,
+        0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x41, 0x56, 0x41, 0x57,
+        0x48, 0x83, 0xEC, 0x40, 0x49, 0x8B, 0xF8, 0x48, 0x8B, 0xF2, 0x4C, 0x8B,
+    };
+    const std::vector<uint8_t> center_pat = {
+        0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x70, 0x20,
+        0x57, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00,
+        0x0F, 0x29, 0x70, 0xE8, 0x0F, 0x29, 0x78, 0xD8,
+    };
+    PassiveTreeClassLocations loc{};
+    CHECK(!find_passive_tree_class_locations(nullptr, 128u, loc));
+    std::vector<uint8_t> tiny(16u, 0xCCu);
+    CHECK(!find_passive_tree_class_locations(tiny.data(), tiny.size(), loc));
+
+    std::vector<uint8_t> code(256u, 0xCCu);
+    const size_t off_ss = 16u;
+    const size_t off_ca = 80u;
+    const size_t off_cs = 160u;
+    std::memcpy(code.data() + off_ss, set_session_pat.data(), set_session_pat.size());
+    std::memcpy(code.data() + off_ca, can_alloc_pat.data(), can_alloc_pat.size());
+    CHECK(!find_passive_tree_class_locations(code.data(), code.size(), loc)); // missing 3rd
+
+    std::memcpy(code.data() + off_cs, center_pat.data(), center_pat.size());
+    CHECK(find_passive_tree_class_locations(code.data(), code.size(), loc));
+    CHECK(loc.set_session_offset == off_ss);
+    CHECK(loc.node_can_allocate_offset == off_ca);
+    CHECK(loc.center_on_start_offset == off_cs);
+
+    // Duplicate pattern must fail closed.
+    std::vector<uint8_t> dup = code;
+    dup.resize(320u, 0xCCu);
+    std::memcpy(dup.data() + 260u, center_pat.data(), center_pat.size());
+    CHECK(!find_passive_tree_class_locations(dup.data(), dup.size(), loc));
+
+    // 4. Raw detour (body=nullptr, UntilUnload) composes cleanly with install_inline_chain
+    //    PRE/POST hooks using a 19-byte hex spanning stolen prefix + live tail.
+    {
+        using nativemods::HookEngine;
+        using TestFn = int (*)(int);
+        static nativemods::HookOriginal<TestFn> s_orig;
+        static int s_raw_hits  = 0;
+        static int s_pre_hits  = 0;
+        static int s_post_hits = 0;
+        s_orig.reset();
+        s_raw_hits  = 0;
+        s_pre_hits  = 0;
+        s_post_hits = 0;
+
+        void* page = HookEngine::alloc_exec_page(4096u);
+        CHECK(page != nullptr);
+        auto* fn_bytes = static_cast<uint8_t*>(page);
+        std::memset(fn_bytes, 0x90, 12u);
+        fn_bytes[12] = 0x48u; fn_bytes[13] = 0x89u; fn_bytes[14] = 0xC0u; // mov rax, rax
+#if defined(_WIN32)
+        // lea eax, [rcx+5]; ret
+        fn_bytes[15] = 0x8Du; fn_bytes[16] = 0x41u;
+        fn_bytes[17] = 0x05u; fn_bytes[18] = 0xC3u;
+        FlushInstructionCache(GetCurrentProcess(), page, 4096u);
+        const char* kFullHex = "9090909090909090909090904889c08d4105c3";
+#else
+        // lea eax, [rdi+5]; ret
+        fn_bytes[15] = 0x8Du; fn_bytes[16] = 0x47u;
+        fn_bytes[17] = 0x05u; fn_bytes[18] = 0xC3u;
+        __builtin___clear_cache(static_cast<char*>(page), static_cast<char*>(page) + 4096u);
+        const char* kFullHex = "9090909090909090909090904889c08d4705c3";
+#endif
+        uint8_t pristine[19];
+        std::memcpy(pristine, fn_bytes, sizeof(pristine));
+        const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(page));
+
+        auto raw_detour = [](int x) -> int {
+            ++s_raw_hits;
+            TestFn orig = s_orig.load();
+            return orig ? orig(x) : -1;
+        };
+        auto pre_cb  = [](nm_hook_context_t*, void*) { ++s_pre_hits; };
+        auto post_cb = [](nm_hook_context_t*, void*) { ++s_post_hits; };
+
+        HookEngine engine;
+        nm_hook_handle_t raw_h  = NM_HOOK_INVALID;
+        nm_hook_handle_t pre_h  = NM_HOOK_INVALID;
+        nm_hook_handle_t post_h = NM_HOOK_INVALID;
+        CHECK(engine.install_inline(
+                  addr, kFullHex, reinterpret_cast<void*>(+raw_detour),
+                  s_orig.slot(), &raw_h, nullptr,
+                  HookEngine::ContinuationLifetime::UntilUnload) == NM_OK);
+        CHECK(engine.install_inline_chain(
+                  addr, kFullHex, NM_HOOK_PHASE_PRE, 0, pre_cb, nullptr, &pre_h) == NM_OK);
+        CHECK(engine.install_inline_chain(
+                  addr, kFullHex, NM_HOOK_PHASE_POST, 0, post_cb, nullptr, &post_h) == NM_OK);
+
+        uint8_t readback[19] = {};
+        engine.read_original_bytes(addr, readback, sizeof(readback));
+        CHECK(std::memcmp(readback, pristine, sizeof(pristine)) == 0);
+
+        auto fn = reinterpret_cast<TestFn>(page);
+        CHECK(fn(10) == 15);
+        CHECK(s_raw_hits == 1);
+        CHECK(s_pre_hits == 1);
+        CHECK(s_post_hits == 1);
+
+        CHECK(engine.remove(post_h) == NM_OK);
+        CHECK(engine.remove(pre_h) == NM_OK);
+        CHECK(engine.remove(raw_h) == NM_OK);
+        // Non-unload sweep must retain UntilUnload continuation for late callers.
+        engine.sweep_retired_now(false);
+        TestFn retained_orig = s_orig.load();
+        CHECK(retained_orig != nullptr && retained_orig(10) == 15);
+        s_orig.reset();
+        engine.sweep_retired_now(true);
+        HookEngine::free_exec_page(page, 4096u);
+    }
+
+    ++g_tests_passed;
+    return 0;
+}
+
 static int test_passive_tree_find_connected_nodes_patch() {
     using namespace nativemods::passive_tree_patch;
 
@@ -16152,6 +16408,7 @@ int main(int argc, char** argv) {
     if (test_startup_overlay_readiness_barrier() != 0) return 1;
     if (test_pre_area_pending_connection_selection_and_token_continuity() != 0) return 1;
     if (test_passive_tree_find_connected_nodes_patch() != 0) return 1;
+    if (test_passive_tree_class_reconcile() != 0) return 1;
     if (test_atlas_cluster_jewels() != 0) return 1;
     if (test_atlas_cluster_registration_api() != 0) return 1;
     if (test_atlas_cluster_hardening_guards() != 0) return 1;
