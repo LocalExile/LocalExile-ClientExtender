@@ -18,6 +18,7 @@ using Xunit;
 
 namespace LocalExile.Client.Waypoint.Tests;
 
+[Collection("LeceCacheBridgeSerial")]
 public sealed class HarvestGardenEndToEndTests
 {
     [Theory]

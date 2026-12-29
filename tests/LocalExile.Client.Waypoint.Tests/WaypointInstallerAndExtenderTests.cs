@@ -5,6 +5,7 @@ using Xunit;
 
 namespace LocalExile.Client.Waypoint.Tests;
 
+[Collection("LeceCacheBridgeSerial")]
 public sealed class WaypointInstallerAndExtenderTests
 {
     private sealed class FakePePatcherBridge : IPePatcherBridge

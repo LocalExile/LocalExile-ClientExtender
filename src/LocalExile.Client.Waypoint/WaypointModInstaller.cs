@@ -1321,6 +1321,14 @@ public sealed class WaypointModInstaller
 
             if (stockDir is null)
             {
+                if (uiFonts.Count > 0 && TryReadInstalledUiSettingsOverride(localExileRoot, installedMods, out _) is null)
+                {
+                    throw new InvalidDataException(
+                        "Cannot merge nativeClient.uiFonts into Metadata/UI/UISettings.xml: " +
+                        "no stock client directory containing Metadata/UI/UISettings.xml was found. " +
+                        "Pass InstallOptions.StockClientDirectory or rebuild with RebuildMergedCache(localExileRoot, stockClientDirectory).");
+                }
+
                 return ClearMergedCache(mergedCacheDir, deployment);
             }
 

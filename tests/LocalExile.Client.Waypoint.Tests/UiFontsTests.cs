@@ -1324,6 +1324,55 @@ public sealed class UiFontsTests
         }
     }
 
+    [Fact]
+    public void WaypointInstaller_UiFontsWithDatPatchesAndNoStockOrOverride_FailsLoudly()
+    {
+        string tempRoot = CreateTempDir("installer-uifonts-datpatches-no-stock");
+        string localExileRoot = Path.Combine(tempRoot, "LocalExile");
+        string modPkgDir = Path.Combine(tempRoot, "font-and-dat-mod");
+        try
+        {
+            WriteModPackage(modPkgDir, "font-and-dat-mod", """
+                "datPatches": ["patch.datpatch.json"],
+                "uiFonts": [
+                  { "id": "CustomUiFont", "typeface": "Custom Face", "file": "Art/2DArt/Fonts/Mods/font-and-dat-mod/Custom.ttf" }
+                ]
+                """);
+            File.WriteAllText(Path.Combine(modPkgDir, "client", "patch.datpatch.json"), """
+            {
+              "schemaVersion": 1,
+              "modId": "font-and-dat-mod",
+              "tables": {
+                "BaseItemTypes": {
+                  "modify": [
+                    {
+                      "rowIndex": 0,
+                      "fields": { "Name": "Patched Orb" }
+                    }
+                  ]
+                }
+              }
+            }
+            """, new UTF8Encoding(false));
+            WritePayloadFont(modPkgDir, "Art/2DArt/Fonts/Mods/font-and-dat-mod/Custom.ttf");
+
+            var installer = new WaypointModInstaller();
+            var optionsWithoutStock = new InstallOptions
+            {
+                CurrentSdkVersion = new SemVer(1, 7, 2),
+                StockClientDirectory = null,
+            };
+
+            InstallAuditReport report = installer.Install(modPkgDir, localExileRoot, optionsWithoutStock);
+            Assert.False(report.Succeeded);
+            Assert.Contains("Metadata/UI/UISettings.xml", report.FailureReason ?? string.Empty, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDir(tempRoot);
+        }
+    }
+
     private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
     {
         try
