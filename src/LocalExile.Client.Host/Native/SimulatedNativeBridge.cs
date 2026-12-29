@@ -1254,6 +1254,15 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         }
     }
 
+    /// <summary>Number of times <see cref="HotReloadAllAssets"/> was invoked in simulation.</summary>
+    public int HotReloadAllCallCount { get { lock (_gate) return _hotReloadAllCallCount; } }
+
+    /// <summary>Status returned by <see cref="HotReloadAllAssets"/> in simulation (defaults to <see cref="NmStatus.Ok"/>).</summary>
+    public NmStatus HotReloadAllStatus { get { lock (_gate) return _hotReloadAllStatus; } set { lock (_gate) _hotReloadAllStatus = value; } }
+
+    private int _hotReloadAllCallCount;
+    private NmStatus _hotReloadAllStatus = NmStatus.Ok;
+
     /// <inheritdoc/>
     public void InvalidateCachedAsset(string virtualPath)
     {
@@ -1261,6 +1270,16 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         lock (_gate)
         {
             _invalidatedPaths.Add(normalized);
+        }
+    }
+
+    /// <inheritdoc/>
+    public NmStatus HotReloadAllAssets()
+    {
+        lock (_gate)
+        {
+            _hotReloadAllCallCount++;
+            return _hotReloadAllStatus;
         }
     }
 
@@ -5173,6 +5192,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             new("files.read_whole_file", 0x0E564D0ul, "files", staticStatus, "48895c241848895424105556574156", SourceDoc: "08-deep-analysis.md §1"),
             new("files.text_stream_open", 0x21D5B50ul, "files", liveStatus, "48895c241048896c", SourceDoc: "spikes/agent.js"),
             new("files.hot_reload_invalidate_ext", 0x1010560ul, "files", staticStatus, "488bc44889581048", SourceDoc: "10-verification.md §2"),
+            new("files.hot_reload_all", 0x1011270ul, "files", staticStatus, "48895c2410488974", SourceDoc: "10-verification.md §2"),
             new("files.hash_to_wstring_view", 0x0E40AF0ul, "files", staticStatus, "48895c24184889742420574883ec30", SourceDoc: "Game.exe 3.29.3d"),
             new("files.hash_and_register_path", 0x0E40A90ul, "files", staticStatus, "48895c2408574883ec3048837a0800", SourceDoc: "Game.exe 3.29.3d"),
             new("files.filesystem_holder_get", 0x0E571D0ul, "files", staticStatus, "48895c2410574883ec3033db65488b04", SourceDoc: "Game.exe 3.29.3d"),

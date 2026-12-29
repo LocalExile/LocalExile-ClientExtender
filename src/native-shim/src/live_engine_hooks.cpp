@@ -2505,6 +2505,50 @@ nm_status_t LiveEngineHooks::files_invalidate(const char* virtual_path_utf8) {
 #endif
 }
 
+nm_status_t LiveEngineHooks::files_hot_reload_all() {
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+    const EmbeddedSymbol* sym_mgr = find_symbol(build_id_, "files.hot_reload_singleton");
+    const EmbeddedSymbol* sym_all = find_symbol(build_id_, "files.hot_reload_all");
+    if (!sym_mgr || !sym_all || sym_mgr->rva == 0 || sym_all->rva == 0) {
+        return NM_ERR_SYMBOL_NOT_FOUND;
+    }
+
+    struct ReloadAllCtx {
+        uint64_t    mgr_addr;
+        uint64_t    all_addr;
+        const char* mgr_bytes;
+        const char* all_bytes;
+    } ctx{image_base_ + sym_mgr->rva, image_base_ + sym_all->rva,
+          sym_mgr->expected_bytes_hex, sym_all->expected_bytes_hex};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<ReloadAllCtx*>(raw);
+        if (c->mgr_bytes && verify_memory_bytes(c->mgr_addr, c->mgr_bytes) != NM_OK) {
+            return -2;
+        }
+        if (c->all_bytes && verify_memory_bytes(c->all_addr, c->all_bytes) != NM_OK) {
+            return -2;
+        }
+        using GetMgrFn    = void*(NM_CALL*)();
+        using ReloadAllFn = void(NM_CALL*)(void*);
+        void* mgr = reinterpret_cast<GetMgrFn>(static_cast<uintptr_t>(c->mgr_addr))();
+        if (!mgr) return -1;
+        reinterpret_cast<ReloadAllFn>(static_cast<uintptr_t>(c->all_addr))(mgr);
+        return 0;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    if (st != NM_OK) return st;
+    if (rc == -2) return NM_ERR_BYTE_MISMATCH;
+    return (rc == 0) ? NM_OK : NM_ERR_GAME_EXCEPTION;
+#else
+    return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
+#endif
+}
+
 nm_status_t LiveEngineHooks::get_active_connection_token(uint64_t* out_token) const {
     if (!out_token) return NM_ERR_INVALID_ARG;
     *out_token = 0;

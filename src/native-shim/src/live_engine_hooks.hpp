@@ -115,6 +115,7 @@ public:
         uint8_t**           out_data,
         size_t*             out_size);
     nm_status_t files_invalidate(const char* virtual_path_utf8);
+    nm_status_t files_hot_reload_all();
     nm_status_t files_oodle_decompress(
         const uint8_t* compressed,
         size_t         compressed_len,

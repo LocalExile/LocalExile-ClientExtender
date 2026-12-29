@@ -36,7 +36,7 @@ extern "C" {
 
 /* Semantic ABI version encoded as (major << 16) | (minor << 8) | patch. */
 #define NM_ABI_VERSION_MAJOR 0u
-#define NM_ABI_VERSION_MINOR 11u
+#define NM_ABI_VERSION_MINOR 12u
 #define NM_ABI_VERSION_PATCH 0u
 #define NM_ABI_VERSION ((NM_ABI_VERSION_MAJOR << 16) | (NM_ABI_VERSION_MINOR << 8) | NM_ABI_VERSION_PATCH)
 
@@ -2291,7 +2291,15 @@ typedef struct nm_abi_table_t {
         float*      out_x,
         float*      out_y,
         float*      out_z);
+
+    /* ABI 0.12.0: full asset hot-reload (1; slot 240) */
+    nm_status_t (NM_CALL *files_hot_reload_all)(void);
 } nm_abi_table_t;
+
+/* ABI 0.12.0 exports */
+/* Invokes the client's dormant reload-everything routine (files.hot_reload_all 0x1011270) under
+ * the exception wall after verifying symbol prologues. Must be called on the main game thread. */
+NM_API nm_status_t NM_CALL nm_files_hot_reload_all(void);
 
 /* ABI 0.11.0 exports */
 NM_API nm_status_t NM_CALL nm_world_play_effect_ex(

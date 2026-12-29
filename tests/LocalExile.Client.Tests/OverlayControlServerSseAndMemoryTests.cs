@@ -1,0 +1,521 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using LocalExile.Client.Host;
+using LocalExile.Client.Host.Native;
+using LocalExile.Client.Host.Services;
+using Xunit;
+
+namespace LocalExile.Client.Tests;
+
+public sealed class OverlayControlServerSseAndMemoryTests
+{
+    private static int _hotReloadStubCalls;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static NmStatus StubHotReloadAllOk()
+    {
+        Interlocked.Increment(ref _hotReloadStubCalls);
+        return NmStatus.Ok;
+    }
+
+    [Fact]
+    public unsafe void Abi0120Slot240AndHotReloadBridgeContract()
+    {
+        Assert.Equal(0x00000C00u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1936, sizeof(NmAbiTable));
+        Assert.Equal((nint)(8 + 240 * 8), Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.FilesHotReloadAll)));
+
+        NmAbiTable table = default;
+        table.StructSize = (uint)sizeof(NmAbiTable);
+        table.AbiVersion = NativeShimConstants.AbiVersion;
+
+        // Null slot returns ErrNotSupportedOnPlatform cleanly.
+        using (var bridgeNull = new NativeShimBridge((nint)(&table)))
+        {
+            Assert.Equal(NmStatus.ErrNotSupportedOnPlatform, bridgeNull.HotReloadAllAssets());
+        }
+
+        // Wired slot 240 invokes the C export.
+        Volatile.Write(ref _hotReloadStubCalls, 0);
+        table.FilesHotReloadAll = &StubHotReloadAllOk;
+        using (var bridgeWired = new NativeShimBridge((nint)(&table)))
+        {
+            Assert.Equal(NmStatus.Ok, bridgeWired.HotReloadAllAssets());
+            Assert.Equal(1, Volatile.Read(ref _hotReloadStubCalls));
+        }
+    }
+
+    [Fact]
+    public void OverlayEventStreamBoundedBackpressureTopicFilterAndReplay()
+    {
+        using var stream = new OverlayEventStream(subscriberCapacity: 4);
+
+        using OverlayEventStream.Subscription shaderSub = stream.Subscribe(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "shader" });
+        using OverlayEventStream.Subscription allSub = stream.Subscribe();
+        Assert.Equal(2, stream.SubscriberCount);
+
+        for (int i = 1; i <= 10; i++)
+        {
+            stream.Publish("shader", "shader_error", $"{{\"i\":{i}}}");
+        }
+
+        stream.Publish("reload", "reload_done", "{\"ok\":true}");
+
+        // Shader subscriber has capacity 4 + DropOldest -> keeps newest 4 shader events (7..10) and never saw reload.
+        List<OverlayStreamEvent> shaderEvents = [];
+        while (shaderSub.Reader.TryRead(out OverlayStreamEvent? ev))
+        {
+            shaderEvents.Add(ev);
+        }
+
+        Assert.Equal(4, shaderEvents.Count);
+        Assert.Equal("{\"i\":7}", shaderEvents[0].DataJson);
+        Assert.Equal("{\"i\":10}", shaderEvents[^1].DataJson);
+        Assert.All(shaderEvents, e => Assert.Equal("shader", e.Topic));
+
+        // Replay via afterSequence delivers buffered events after seq 9.
+        using OverlayEventStream.Subscription replaySub = stream.Subscribe(topics: null, afterSequence: 9);
+        List<OverlayStreamEvent> replayed = [];
+        while (replaySub.Reader.TryRead(out OverlayStreamEvent? ev))
+        {
+            replayed.Add(ev);
+        }
+
+        Assert.Equal(2, replayed.Count);
+        Assert.Equal(10, replayed[0].Sequence);
+        Assert.Equal(11, replayed[1].Sequence);
+        Assert.Equal("reload_done", replayed[1].EventType);
+
+        shaderSub.Dispose();
+        allSub.Dispose();
+        replaySub.Dispose();
+        Assert.Equal(0, stream.SubscriberCount);
+    }
+
+    [Fact]
+    public async Task SseEventsStreamDeliversShaderDiagnosticsMultiSubscriberAndDisconnectCleanup()
+    {
+        var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        using var pump = StartFramePump(runtime);
+        using var ctl = OverlayControlServer.Start(runtime, port: 0);
+        using var http = CreateAuthClient(ctl);
+
+        using var cts1 = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var cts2 = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        using HttpResponseMessage respAll = await http.GetAsync(
+            $"http://127.0.0.1:{ctl.Port}/events/stream",
+            HttpCompletionOption.ResponseHeadersRead,
+            cts1.Token);
+        Assert.Equal(HttpStatusCode.OK, respAll.StatusCode);
+        Assert.Equal("text/event-stream", respAll.Content.Headers.ContentType?.MediaType);
+
+        using HttpResponseMessage respShader = await http.GetAsync(
+            $"http://127.0.0.1:{ctl.Port}/events/stream?topics=shader",
+            HttpCompletionOption.ResponseHeadersRead,
+            cts2.Token);
+        Assert.Equal(HttpStatusCode.OK, respShader.StatusCode);
+
+        using var readerAll = new StreamReader(await respAll.Content.ReadAsStreamAsync(cts1.Token), Encoding.UTF8);
+        using var readerShader = new StreamReader(await respShader.Content.ReadAsStreamAsync(cts2.Token), Encoding.UTF8);
+
+        // Initial ": connected" comment confirms both streams are active.
+        Assert.Equal(": connected", await readerAll.ReadLineAsync(cts1.Token));
+        Assert.Equal(string.Empty, await readerAll.ReadLineAsync(cts1.Token));
+        Assert.Equal(": connected", await readerShader.ReadLineAsync(cts2.Token));
+        Assert.Equal(string.Empty, await readerShader.ReadLineAsync(cts2.Token));
+        Assert.Equal(2, ctl.EventStream.SubscriberCount);
+
+        // Trigger a reload event (only respAll should receive it) and a shader diagnostic (both receive it).
+        using HttpResponseMessage reloadResp = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"all"}""");
+        Assert.Equal(HttpStatusCode.OK, reloadResp.StatusCode);
+
+        bridge.SimulateShaderDiagnostic(0x13CB2F72u, 2u, "[DXC] Shader compiled with errors: undeclared identifier 'foo'");
+
+        // All-topics stream receives reload_done then shader_error.
+        (string ev1, string data1) = await ReadSseEventAsync(readerAll, cts1.Token);
+        Assert.Equal("reload_done", ev1);
+        Assert.Contains("\"scope\":\"all\"", data1, StringComparison.Ordinal);
+
+        (string ev2, string data2) = await ReadSseEventAsync(readerAll, cts1.Token);
+        Assert.Equal("shader_error", ev2);
+        using (JsonDocument diagDoc = JsonDocument.Parse(data2))
+        {
+            Assert.Contains("undeclared identifier 'foo'", diagDoc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+        }
+
+        // Shader-only stream skips reload_done and receives shader_error directly.
+        (string sev1, string sdata1) = await ReadSseEventAsync(readerShader, cts2.Token);
+        Assert.Equal("shader_error", sev1);
+        Assert.Contains("0x13CB2F72", sdata1, StringComparison.Ordinal);
+
+        // Close both clients and verify server cleans up subscriber registrations promptly.
+        respAll.Dispose();
+        respShader.Dispose();
+
+        await WaitUntilAsync(() => ctl.EventStream.SubscriberCount == 0, TimeSpan.FromSeconds(3));
+        Assert.Equal(0, ctl.EventStream.SubscriberCount);
+    }
+
+    [Fact]
+    public async Task SseEventsStreamEnforcesAuthOriginCapAndKeepalive()
+    {
+        var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        using var pump = StartFramePump(runtime);
+        using var ctl = OverlayControlServer.Start(runtime, port: 0);
+        ctl.SseKeepaliveInterval = TimeSpan.FromMilliseconds(80);
+
+        // Unauthenticated SSE request -> 401
+        using (var unauth = new HttpClient())
+        {
+            using HttpResponseMessage r401 = await unauth.GetAsync($"http://127.0.0.1:{ctl.Port}/events/stream");
+            Assert.Equal(HttpStatusCode.Unauthorized, r401.StatusCode);
+        }
+
+        // Browser Origin header -> 403
+        using (var httpOrigin = CreateAuthClient(ctl))
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{ctl.Port}/events/stream");
+            req.Headers.Add("Origin", "https://evil.example");
+            using HttpResponseMessage r403 = await httpOrigin.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Forbidden, r403.StatusCode);
+        }
+
+        using var http = CreateAuthClient(ctl);
+        List<HttpResponseMessage> activeStreams = [];
+        try
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                HttpResponseMessage resp = await http.GetAsync(
+                    $"http://127.0.0.1:{ctl.Port}/events/stream",
+                    HttpCompletionOption.ResponseHeadersRead);
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                activeStreams.Add(resp);
+            }
+
+            // First stream emits a ": ping" keepalive comment within ~200ms.
+            using var pingCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var reader = new StreamReader(await activeStreams[0].Content.ReadAsStreamAsync(pingCts.Token), Encoding.UTF8);
+            bool sawPing = false;
+            for (int i = 0; i < 6; i++)
+            {
+                string? line = await reader.ReadLineAsync(pingCts.Token);
+                if (line == ": ping")
+                {
+                    sawPing = true;
+                    break;
+                }
+            }
+
+            Assert.True(sawPing, "Expected ': ping' SSE keepalive comment.");
+
+            // 5th concurrent SSE client is rejected with 503 sse_limit_reached.
+            using HttpResponseMessage r503 = await http.GetAsync($"http://127.0.0.1:{ctl.Port}/events/stream");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, r503.StatusCode);
+            Assert.Contains("sse_limit_reached", await r503.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+            // Regular HTTP control endpoints are NOT starved by 4 active SSE connections.
+            using HttpResponseMessage health = await http.GetAsync($"http://127.0.0.1:{ctl.Port}/health");
+            Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+        }
+        finally
+        {
+            foreach (HttpResponseMessage r in activeStreams)
+            {
+                r.Dispose();
+            }
+        }
+
+        await WaitUntilAsync(() => ctl.EventStream.SubscriberCount == 0, TimeSpan.FromSeconds(3));
+        Assert.Equal(0, ctl.EventStream.SubscriberCount);
+    }
+
+    [Fact]
+    public async Task MemoryFilePostAndDeletePrecedenceInvalidationAndValidation()
+    {
+        var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        using var pump = StartFramePump(runtime);
+        using var ctl = OverlayControlServer.Start(runtime, port: 0);
+        using var http = CreateAuthClient(ctl);
+
+        // Register a lower-precedence virtual file first.
+        byte[] baseBytes = Encoding.UTF8.GetBytes("base-material");
+        using IDisposable baseReg = runtime.FileOverlayService.RegisterVirtualFile("Art/Materials/test.mat", baseBytes, priority: 500);
+        Assert.Equal(baseBytes, runtime.FileOverlayService.ReadAllBytes("Art/Materials/test.mat"));
+
+        // Push in-memory override with invalidate: true -> takes highest precedence and invokes nm_files_invalidate.
+        byte[] overrideBytes = Encoding.UTF8.GetBytes("live-override-material");
+        string payload = JsonSerializer.Serialize(new
+        {
+            virtualPath = "Art\\Materials\\test.mat",
+            contentBase64 = Convert.ToBase64String(overrideBytes),
+            invalidate = true,
+        });
+        using (HttpResponseMessage resp = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", payload))
+        {
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("art/materials/test.mat", doc.RootElement.GetProperty("virtualPath").GetString());
+            Assert.Equal(overrideBytes.Length, doc.RootElement.GetProperty("bytes").GetInt32());
+            Assert.True(doc.RootElement.GetProperty("invalidated").GetBoolean());
+        }
+
+        Assert.Equal(overrideBytes, runtime.FileOverlayService.ReadAllBytes("Art/Materials/test.mat"));
+        Assert.Contains("art/materials/test.mat", bridge.InvalidatedPaths);
+
+        // DELETE /overlay/memory-file removes override and falls back to base virtual file.
+        using (HttpResponseMessage delResp = await http.DeleteAsync($"http://127.0.0.1:{ctl.Port}/overlay/memory-file?virtualPath=Art/Materials/test.mat"))
+        {
+            Assert.Equal(HttpStatusCode.OK, delResp.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await delResp.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("cleared").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("existed").GetBoolean());
+        }
+
+        Assert.Equal(baseBytes, runtime.FileOverlayService.ReadAllBytes("Art/Materials/test.mat"));
+
+        // Push again, then clear via POST { clear: true }.
+        using (HttpResponseMessage resp2 = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", payload))
+        {
+            Assert.Equal(HttpStatusCode.OK, resp2.StatusCode);
+        }
+
+        Assert.Equal(overrideBytes, runtime.FileOverlayService.ReadAllBytes("Art/Materials/test.mat"));
+
+        using (HttpResponseMessage clearResp = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", """{"virtualPath":"Art/Materials/test.mat","clear":true,"invalidate":false}"""))
+        {
+            Assert.Equal(HttpStatusCode.OK, clearResp.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await clearResp.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("cleared").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("invalidated").GetBoolean());
+        }
+
+        Assert.Equal(baseBytes, runtime.FileOverlayService.ReadAllBytes("Art/Materials/test.mat"));
+
+        // Path traversal, leading slash, drive letter, NUL byte -> 400.
+        string[] badPaths =
+        [
+            "../evil.mat",
+            "Art/../../evil.mat",
+            "/Art/Materials/test.mat",
+            "\\Art\\Materials\\test.mat",
+            "C:\\Windows\\win.ini",
+            "C:/Art/test.mat",
+            "Art/bad\0name.mat",
+            "",
+        ];
+        foreach (string badPath in badPaths)
+        {
+            string badJson = JsonSerializer.Serialize(new { virtualPath = badPath, contentBase64 = "AA==" });
+            using HttpResponseMessage badResp = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", badJson);
+            Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
+        }
+
+        // Invalid base64 -> 400.
+        using (HttpResponseMessage b64Resp = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", """{"virtualPath":"Art/Materials/test.mat","contentBase64":"!!!not-base64!!!"}"""))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, b64Resp.StatusCode);
+            Assert.Contains("invalid_base64", await b64Resp.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+
+        // Body > 1 MiB (e.g. 1.5 MiB raw -> 2 MiB base64) is allowed ONLY on /overlay/memory-file (8 MiB cap),
+        // while > 1 MiB on /overlay is still rejected with 400.
+        byte[] largeBytes = new byte[1536 * 1024];
+        largeBytes[0] = 0x5A;
+        largeBytes[^1] = 0xA5;
+        string largePayload = JsonSerializer.Serialize(new
+        {
+            virtualPath = "Art/Textures/large.dds",
+            contentBase64 = Convert.ToBase64String(largeBytes),
+            invalidate = false,
+        });
+        using (HttpResponseMessage largeResp = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", largePayload))
+        {
+            Assert.Equal(HttpStatusCode.OK, largeResp.StatusCode);
+        }
+
+        Assert.Equal(largeBytes.Length, runtime.FileOverlayService.ReadAllBytes("Art/Textures/large.dds")?.Length);
+
+        using (var tcp = new System.Net.Sockets.TcpClient())
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, ctl.Port);
+            using System.Net.Sockets.NetworkStream ns = tcp.GetStream();
+            string rawReq =
+                $"POST /overlay HTTP/1.1\r\n" +
+                $"Host: 127.0.0.1:{ctl.Port}\r\n" +
+                $"Authorization: Bearer {ctl.BearerToken}\r\n" +
+                $"Content-Type: application/json\r\n" +
+                $"Content-Length: {1100 * 1024}\r\n\r\n";
+            byte[] reqBytes = Encoding.ASCII.GetBytes(rawReq);
+            await ns.WriteAsync(reqBytes);
+            using var sr = new StreamReader(ns, Encoding.ASCII);
+            string? statusLine = await sr.ReadLineAsync();
+            Assert.NotNull(statusLine);
+            Assert.Contains("400", statusLine, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task HotReloadPostDispatchesAllAndPathsAndCapturesShaderErrors()
+    {
+        var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        using var pump = StartFramePump(runtime);
+        using var ctl = OverlayControlServer.Start(runtime, port: 0);
+        using var http = CreateAuthClient(ctl);
+
+        // 1. scope: "all" calls HotReloadAllAssets on game thread.
+        using (HttpResponseMessage respAll = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"all"}"""))
+        {
+            Assert.Equal(HttpStatusCode.OK, respAll.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await respAll.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("all", doc.RootElement.GetProperty("scope").GetString());
+            Assert.Equal(1, doc.RootElement.GetProperty("reloadedCount").GetInt32());
+            Assert.Equal("Ok", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal(0, doc.RootElement.GetProperty("shaderErrors").GetArrayLength());
+        }
+
+        Assert.Equal(1, bridge.HotReloadAllCallCount);
+
+        // 2. Native failure status propagates cleanly as ok: false.
+        bridge.HotReloadAllStatus = NmStatus.ErrNotSupportedOnPlatform;
+        using (HttpResponseMessage respFail = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"all"}"""))
+        {
+            Assert.Equal(HttpStatusCode.OK, respFail.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await respFail.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(0, doc.RootElement.GetProperty("reloadedCount").GetInt32());
+            Assert.Equal("ErrNotSupportedOnPlatform", doc.RootElement.GetProperty("status").GetString());
+        }
+
+        bridge.HotReloadAllStatus = NmStatus.Ok;
+
+        // 3. scope: "paths" invalidates each listed path on game thread.
+        using (HttpResponseMessage respPaths = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"paths","paths":["Art/Materials/a.mat","Art/Textures/b.dds"]}"""))
+        {
+            Assert.Equal(HttpStatusCode.OK, respPaths.StatusCode);
+            using JsonDocument doc = JsonDocument.Parse(await respPaths.Content.ReadAsStringAsync());
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("paths", doc.RootElement.GetProperty("scope").GetString());
+            Assert.Equal(2, doc.RootElement.GetProperty("reloadedCount").GetInt32());
+        }
+
+        Assert.Contains("art/materials/a.mat", bridge.InvalidatedPaths);
+        Assert.Contains("art/textures/b.dds", bridge.InvalidatedPaths);
+
+        // 4. Invalid scope, missing paths, and traversal paths return 400.
+        using (HttpResponseMessage rBadScope = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"bogus"}"""))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, rBadScope.StatusCode);
+        }
+
+        using (HttpResponseMessage rEmptyPaths = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"paths","paths":[]}"""))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, rEmptyPaths.StatusCode);
+        }
+
+        using (HttpResponseMessage rTraversal = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"paths","paths":["../secret.mat"]}"""))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, rTraversal.StatusCode);
+        }
+    }
+
+    private static HttpClient CreateAuthClient(OverlayControlServer ctl)
+    {
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ctl.BearerToken);
+        return http;
+    }
+
+    private static Task<HttpResponseMessage> PostJsonAsync(HttpClient http, int port, string path, string json)
+    {
+        var content = new StringContent(json, Encoding.UTF8, "application/json");
+        return http.PostAsync($"http://127.0.0.1:{port}{path}", content);
+    }
+
+    private static async Task<(string EventType, string Data)> ReadSseEventAsync(StreamReader reader, CancellationToken ct)
+    {
+        string eventType = string.Empty;
+        string data = string.Empty;
+        while (true)
+        {
+            string? line = await reader.ReadLineAsync(ct);
+            if (line is null)
+            {
+                throw new EndOfStreamException("SSE stream ended before completing an event frame.");
+            }
+
+            if (line.Length == 0)
+            {
+                if (data.Length > 0)
+                {
+                    return (eventType, data);
+                }
+
+                continue;
+            }
+
+            if (line.StartsWith(':'))
+            {
+                continue;
+            }
+
+            if (line.StartsWith("event: ", StringComparison.Ordinal))
+            {
+                eventType = line[7..];
+            }
+            else if (line.StartsWith("data: ", StringComparison.Ordinal))
+            {
+                data = line[6..];
+            }
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
+    {
+        long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+        while (!predicate() && Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(15);
+        }
+    }
+
+    private static PumpHandle StartFramePump(ClientHostRuntime runtime)
+    {
+        var cts = new CancellationTokenSource();
+        Task task = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                runtime.TickFrame();
+                await Task.Delay(5);
+            }
+        });
+        return new PumpHandle(cts, task);
+    }
+
+    private sealed class PumpHandle(CancellationTokenSource cts, Task task) : IDisposable
+    {
+        public void Dispose()
+        {
+            cts.Cancel();
+            try { task.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+            cts.Dispose();
+        }
+    }
+}

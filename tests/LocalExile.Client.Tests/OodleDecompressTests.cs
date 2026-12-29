@@ -73,8 +73,8 @@ public sealed unsafe class OodleDecompressTests
     [Fact]
     public void AbiLayout_SlotAndStatusMatchNativeHeader()
     {
-        Assert.Equal(0x00000B00u, NativeShimConstants.AbiVersion);
-        Assert.Equal(1928, sizeof(NmAbiTable));
+        Assert.Equal(0x00000C00u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1936, sizeof(NmAbiTable));
         Assert.Equal(8 + (223 * 8), (int)Marshal.OffsetOf<NmAbiTable>(nameof(NmAbiTable.FilesOodleDecompress)));
         Assert.Equal(-18, (int)NmStatus.ErrInvalidData);
         Assert.Equal(16 * 1024 * 1024, NativeShimConstants.OodleMaxDecompressedBytes);

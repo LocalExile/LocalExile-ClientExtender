@@ -17,7 +17,7 @@ public sealed class ActionServicesTests
     [Fact]
     public unsafe void Abi0100IsAppendOnly()
     {
-        Assert.Equal(1928, sizeof(NmAbiTable));
+        Assert.Equal(1936, sizeof(NmAbiTable));
         Assert.Equal(16, sizeof(NmProjectilePolicy));
         Assert.Equal(80, sizeof(NmAnimationOverride));
         Assert.Equal(56, sizeof(NmActionDiagnostics));

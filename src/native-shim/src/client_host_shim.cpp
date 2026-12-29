@@ -350,6 +350,8 @@ const nm_abi_table_t kAbiTable = {
     &nm_world_preload_effect,
     &nm_set_shader_diag_callback,
     &nm_world_get_bone_world_position,
+    /* ABI 0.12.0: slot 240 */
+    &nm_files_hot_reload_all,
 };
 
 #if defined(_WIN32)
@@ -1088,6 +1090,11 @@ NM_API nm_status_t NM_CALL nm_files_invalidate(const char* virtual_path_utf8) {
     auto& s = state();
     s.channels.invalidate_disk_path(virtual_path_utf8);
     return s.live_hooks.files_invalidate(virtual_path_utf8);
+}
+
+NM_API nm_status_t NM_CALL nm_files_hot_reload_all(void) {
+    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return state().live_hooks.files_hot_reload_all();
 }
 
 NM_API nm_status_t NM_CALL nm_audio_play_ogg(
@@ -2187,8 +2194,9 @@ NM_API nm_status_t NM_CALL nm_world_list_player_quest_flags(
 
 static_assert(sizeof(nm_overlay_state_t) == 64u, "nm_overlay_state_t must be 64 bytes");
 static_assert(sizeof(nm_overlay_config_t) == 32u, "nm_overlay_config_t must be 32 bytes");
-static_assert(NM_ABI_VERSION == 0x00000B00u, "NM_ABI_VERSION must be 0.11.0");
-static_assert(sizeof(nm_abi_table_t) == 1928u, "nm_abi_table_t must be 1928 bytes (8 + 240*8)");
+static_assert(NM_ABI_VERSION == 0x00000C00u, "NM_ABI_VERSION must be 0.12.0");
+static_assert(sizeof(nm_abi_table_t) == 1936u, "nm_abi_table_t must be 1936 bytes (8 + 241*8)");
+static_assert(offsetof(nm_abi_table_t, files_hot_reload_all) == 8u + 240u * 8u, "ABI 0.12.0 slot 240");
 
 NM_API nm_status_t NM_CALL nm_overlay_get_state(nm_overlay_state_t* out_state) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;

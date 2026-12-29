@@ -18,8 +18,8 @@ public sealed class LiveEffectsRuntimeTests
     [Fact]
     public unsafe void Abi0110_LayoutAndOffsetsMatchNativeHeader()
     {
-        Assert.Equal(0x00000B00u, NativeShimConstants.AbiVersion);
-        Assert.Equal(1928, sizeof(NmAbiTable));
+        Assert.Equal(0x00000C00u, NativeShimConstants.AbiVersion);
+        Assert.Equal(1936, sizeof(NmAbiTable));
         Assert.Equal(64, sizeof(NmActorState));
         Assert.Equal(40, sizeof(NmEffectPlacement));
         Assert.Equal(0x30, (int)Marshal.OffsetOf<NmActorState>(nameof(NmActorState.AnimationElapsedTime)));

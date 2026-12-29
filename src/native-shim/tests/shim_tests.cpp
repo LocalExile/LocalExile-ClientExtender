@@ -95,7 +95,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(nm_get_abi_table(&table) == NM_OK);
     CHECK(table != nullptr);
     CHECK(table->struct_size == sizeof(nm_abi_table_t));
-    CHECK(sizeof(nm_abi_table_t) == 1928u);
+    CHECK(sizeof(nm_abi_table_t) == 1936u);
     CHECK(sizeof(nm_screens_state_t) == 280u);
     CHECK(sizeof(nm_screens_extra_t) == 16u);
     CHECK(offsetof(nm_screens_extra_t, active_stash_tab_flags) == 4u);
@@ -121,7 +121,7 @@ int test_abi_table_and_build_recognition() {
     CHECK(sizeof(nm_native_ruleset_callbacks_t) == 64u);
     CHECK(sizeof(nm_custom_ui_control_callbacks_t) == 32u);
     CHECK(table->abi_version == NM_ABI_VERSION);
-    CHECK(NM_ABI_VERSION == 0x00000B00u);
+    CHECK(NM_ABI_VERSION == 0x00000C00u);
     CHECK(table->get_host_info != nullptr);
     CHECK(table->lookup_symbol != nullptr);
     CHECK(table->install_inline_hook != nullptr);
@@ -7274,8 +7274,8 @@ int test_abi_090_stage1_services() {
     using nativemods::Phase6Services;
 
     // 1. Exact ABI 0.9.0 Stage 1 struct sizes, flag bits, and tail slot offsets (slots 162..200)
-    CHECK(NM_ABI_VERSION == 0x00000B00u);
-    CHECK(sizeof(nm_abi_table_t) == 1928u);
+    CHECK(NM_ABI_VERSION == 0x00000C00u);
+    CHECK(sizeof(nm_abi_table_t) == 1936u);
     CHECK(NM_PANEL_ESCAPE_MENU == (1u << 17));
     CHECK(sizeof(nm_inventory_info_t) == 24u);
     CHECK(sizeof(nm_item_extra_t) == 32u);
@@ -8030,8 +8030,8 @@ int test_abi_090_stage2_gamestate() {
     using nativemods::Phase6Services;
 
     // 1. Exact ABI 0.9.0 Stage 2 struct layouts & appended slot offsets (slots 201..222; table is 233 slots, 1872 bytes)
-    CHECK(NM_ABI_VERSION == 0x00000B00u);
-    CHECK(sizeof(nm_abi_table_t) == 1928u);
+    CHECK(NM_ABI_VERSION == 0x00000C00u);
+    CHECK(sizeof(nm_abi_table_t) == 1936u);
     CHECK(sizeof(nm_item_details_t) == 320u);
     CHECK(sizeof(nm_item_mod_t) == 192u);
     CHECK(sizeof(nm_item_sockets_t) == 80u);
@@ -8897,7 +8897,7 @@ int test_action_detours() {
 
 int test_action_services() {
     const nm_abi_table_t* table = nullptr;
-    CHECK(nm_get_abi_table(&table) == NM_OK && table->abi_version == 0x00000B00u);
+    CHECK(nm_get_abi_table(&table) == NM_OK && table->abi_version == 0x00000C00u);
     CHECK(sizeof(nm_projectile_policy_t) == 16 && sizeof(nm_animation_override_t) == 80);
     CHECK(sizeof(nm_action_diagnostics_t) == 56);
     CHECK(offsetof(nm_abi_table_t, action_register_alias) == 1800);
@@ -14392,8 +14392,8 @@ int test_audio_lifecycle() {
 
 int test_abi_0110_live_effects_bones_and_shader_diag() {
     // 1. ABI 0.11.0 layout & struct sizes
-    CHECK(NM_ABI_VERSION == 0x00000B00u);
-    CHECK(sizeof(nm_abi_table_t) == 1928u);
+    CHECK(NM_ABI_VERSION == 0x00000C00u);
+    CHECK(sizeof(nm_abi_table_t) == 1936u);
     CHECK(sizeof(nm_actor_state_t) == 64u);
     CHECK(sizeof(nm_effect_placement_t) == 40u);
     CHECK(offsetof(nm_actor_state_t, animation_elapsed_time) == 0x30u);
@@ -15983,6 +15983,48 @@ int test_pr_a2_native_hardening() {
     return 0;
 }
 
+static int test_abi_0120_files_hot_reload_all() {
+    nm_shutdown();
+
+    // 1. ABI 0.12.0 layout & slot 240 parity
+    CHECK(NM_ABI_VERSION == 0x00000C00u);
+    CHECK(sizeof(nm_abi_table_t) == 1936u);
+    CHECK(offsetof(nm_abi_table_t, files_hot_reload_all) == 8u + 240u * 8u);
+
+    const nm_abi_table_t* table = nullptr;
+    CHECK(nm_get_abi_table(&table) == NM_OK && table != nullptr);
+    CHECK(table->abi_version == 0x00000C00u);
+    CHECK(table->struct_size == sizeof(nm_abi_table_t));
+    CHECK(table->files_hot_reload_all == &nm_files_hot_reload_all);
+
+    // 2. Uninitialized gate
+    CHECK(nm_files_hot_reload_all() == NM_ERR_NOT_INITIALIZED);
+
+    // 3. Synthetic build gate returns NM_ERR_NOT_SUPPORTED_ON_PLATFORM
+    CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x140000000ull, 0x100000u, nullptr) == NM_OK);
+    CHECK(nm_files_hot_reload_all() == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+
+    // 4. Symbol table has files.hot_reload_all (0x1011270) and files.hot_reload_singleton (0x10062A0) on 3.29.3d
+    nm_shutdown();
+    CHECK(nm_initialize_for_build(NM_BUILD_3_29_3D_328228, 0x140000000ull, 0x10000u, nullptr) == NM_OK);
+    nm_symbol_info_t sym_all{};
+    CHECK(nm_lookup_symbol("files.hot_reload_all", &sym_all) == NM_OK);
+    CHECK(sym_all.rva == 0x1011270ull);
+    nm_symbol_info_t sym_mgr{};
+    CHECK(nm_lookup_symbol("files.hot_reload_singleton", &sym_mgr) == NM_OK);
+    CHECK(sym_mgr.rva == 0x10062A0ull);
+    // Unmapped synthetic image_base on real build is rejected cleanly via SEH / platform guard
+    const nm_status_t hr_st = nm_files_hot_reload_all();
+#if defined(_WIN32)
+    CHECK(hr_st == NM_ERR_GAME_EXCEPTION || hr_st == NM_ERR_BYTE_MISMATCH || hr_st == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+#else
+    CHECK(hr_st == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
+#endif
+
+    nm_shutdown();
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--audio-lifecycle") == 0) return test_audio_lifecycle();
 #if defined(_WIN32)
@@ -16086,6 +16128,7 @@ int main(int argc, char** argv) {
     if (test_atlas_central_widgets_registry_and_abi() != 0) return 1;
     if (test_audio_lifecycle() != 0) return 1;
     if (test_abi_0110_live_effects_bones_and_shader_diag() != 0) return 1;
+    if (test_abi_0120_files_hot_reload_all() != 0) return 1;
     if (test_extreme_trace() != 0) return 1;
     if (test_pr_a2_native_hardening() != 0) return 1;
 

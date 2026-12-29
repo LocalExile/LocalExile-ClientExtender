@@ -4,12 +4,12 @@ using LocalExile.Client.Sdk.Addresses;
 namespace LocalExile.Client.Host.Native;
 
 /// <summary>
-/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.11.0).
+/// C ABI constants matching <c>src/native-shim/include/nativemods_abi.h</c> (ABI 0.12.0).
 /// </summary>
 public static class NativeShimConstants
 {
-    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (11 &lt;&lt; 8) | 0</c>.</summary>
-    public const uint AbiVersion = 0x00000B00u;
+    /// <summary>Packed ABI version <c>(0 &lt;&lt; 16) | (12 &lt;&lt; 8) | 0</c>.</summary>
+    public const uint AbiVersion = 0x00000C00u;
 
     /// <summary>Largest decompressed (and compressed) size <c>nm_files_oodle_decompress</c> accepts (<c>NM_OODLE_MAX_DECOMPRESSED_BYTES</c>).</summary>
     public const int OodleMaxDecompressedBytes = 16 * 1024 * 1024;
@@ -1872,6 +1872,9 @@ public unsafe struct NmAbiTable
     public delegate* unmanaged[Cdecl]<
         delegate* unmanaged[Cdecl]<uint, uint, byte*, void*, void>, void*, NmStatus> SetShaderDiagCallback;
     public delegate* unmanaged[Cdecl]<uint, byte*, float*, float*, float*, NmStatus> WorldGetBoneWorldPosition;
+
+    // ABI 0.12.0, slot 240.
+    public delegate* unmanaged[Cdecl]<NmStatus> FilesHotReloadAll;
 }
 
 /// <summary>Matches <c>nm_atlas_widget_desc_t</c> (672 bytes, zero hidden padding).</summary>
