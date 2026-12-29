@@ -9,6 +9,30 @@ public sealed partial class SimulatedNativeBridge
     private readonly List<(string SourcePrefix, string TargetNodeId)> _simAtlasEmptyNodeRewrites = [];
     private readonly List<uint> _simAtlasClusterMarkerStack = [];
 
+    /// <summary>
+    /// Controls whether <see cref="SupportsAtlasClusterRegistration"/> reports supported in simulated host tests.
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool EnableSimulatedAtlasClusterRegistration { get; set; } = true;
+
+    /// <summary>Returns a snapshot of currently registered simulated Atlas cluster also-grant pairs.</summary>
+    public IReadOnlyList<(uint ReusedStatId, uint TargetStatId)> GetSimulatedAtlasAlsoGrants()
+    {
+        lock (_gate)
+        {
+            return [.. _simAtlasAlsoGrants];
+        }
+    }
+
+    /// <summary>Returns a snapshot of currently registered simulated Atlas cluster empty-node rewrite rules.</summary>
+    public IReadOnlyList<(string SourcePrefix, string TargetNodeId)> GetSimulatedAtlasEmptyNodeRewrites()
+    {
+        lock (_gate)
+        {
+            return [.. _simAtlasEmptyNodeRewrites];
+        }
+    }
+
     private void ClearSimAtlasClusterStateLocked()
     {
         _simAtlasAlsoGrants.Clear();
@@ -50,7 +74,8 @@ public sealed partial class SimulatedNativeBridge
     }
 
     /// <inheritdoc/>
-    public bool SupportsAtlasClusterRegistration => !Volatile.Read(ref _disposed);
+    public bool SupportsAtlasClusterRegistration =>
+        EnableSimulatedAtlasClusterRegistration && !Volatile.Read(ref _disposed);
 
     /// <inheritdoc/>
     public NmStatus RegisterAtlasClusterAlsoGrant(uint reusedStatId, uint targetStatId)

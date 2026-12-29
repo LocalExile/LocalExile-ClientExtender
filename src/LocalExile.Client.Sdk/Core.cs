@@ -624,6 +624,9 @@ public interface IClientContext
     /// <summary>Structured mod registry exposing loaded mod metadata, health/fault diagnostics, and profiler stats (SDK 1.6.0+).</summary>
     IModRegistryService Mods => Game.Mods;
 
+    /// <summary>Atlas cluster jewel extension registration service.</summary>
+    IAtlasExtensionService AtlasExtensions => Game.AtlasExtensions;
+
     /// <summary>ALC-safe state preservation bag retained across hot reloads of this mod (SDK 1.6.0+).</summary>
     IModReloadState ReloadState => NullModReloadState.Instance;
 
@@ -778,6 +781,9 @@ public interface IGameServices
 
     /// <summary>Native Atlas ascendancy wheels in the Atlas passive tree (unreleased, requires matching SDK, host and shim; 3.29.3d).</summary>
     IAtlasAscendancyService AtlasAscendancy => NullAtlasAscendancyService.Instance;
+
+    /// <summary>Atlas cluster jewel extension registration service.</summary>
+    IAtlasExtensionService AtlasExtensions => NullAtlasExtensionService.Instance;
 
     /// <summary>League category overrides for single parts of the client (SDK 1.9.0+).</summary>
     ILeagueCategoryService LeagueCategory => NullLeagueCategoryService.Instance;

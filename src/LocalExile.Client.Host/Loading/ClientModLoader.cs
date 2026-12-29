@@ -2191,6 +2191,7 @@ internal sealed class ScopedClientContext : IClientContext
     public IServiceRegistry Services { get; }
     public IModEventBus Events { get; }
     public IModRegistryService Mods => _runtime.Mods;
+    public IAtlasExtensionService AtlasExtensions => Game.AtlasExtensions;
     public IModReloadState ReloadState => _mod.ReloadState;
 
     public IRawMemory Raw
@@ -2614,6 +2615,9 @@ internal sealed class ScopedGameServices : IGameServices
         var atlasAscendancy = new TrackedAtlasAscendancyService(runtime.AtlasAscendancy, loader, mod, track);
         track(atlasAscendancy);
         AtlasAscendancy = atlasAscendancy;
+        var atlasExtensions = new TrackedAtlasExtensionService(runtime.AtlasExtensions, mod);
+        track(atlasExtensions);
+        AtlasExtensions = atlasExtensions;
         LeagueCategory = new TrackedLeagueCategoryService(runtime.LeagueCategory, mod);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
@@ -2691,6 +2695,7 @@ internal sealed class ScopedGameServices : IGameServices
     public IPassiveTreeService PassiveTree => _runtime.PassiveTree;
     public IAtlasWidgetService AtlasWidgets { get; }
     public IAtlasAscendancyService AtlasAscendancy { get; }
+    public IAtlasExtensionService AtlasExtensions { get; }
     public ILeagueCategoryService LeagueCategory { get; }
     public IPacketObserverService PacketObserver { get; }
 
@@ -2737,6 +2742,139 @@ internal sealed class ScopedGameServices : IGameServices
                 handle.Dispose();
                 lock (mod.SyncRoot) mod.TrackedDisposables.Remove(this);
             }
+        }
+    }
+
+    internal sealed class TrackedAtlasExtensionService(
+        AtlasExtensionService inner,
+        LoadedClientMod mod) : IAtlasExtensionService, IDisposable
+    {
+        private readonly object _gate = new();
+        private readonly List<IAtlasExtensionHandle> _handles = [];
+        private bool _disposed;
+
+        public bool IsSupported => !Volatile.Read(ref _disposed) && inner.IsSupported;
+
+        public IAtlasExtensionHandle RegisterAlsoGrant(AtlasAlsoGrantRegistration registration)
+        {
+            IAtlasExtensionHandle inert = NullAtlasExtensionService.Instance.RegisterAlsoGrant(registration);
+            if (!CanAcceptRegistration())
+            {
+                return inert;
+            }
+
+            return Track(inner.RegisterAlsoGrant(registration), inert);
+        }
+
+        public IAtlasExtensionHandle RegisterEmptyNodeRewrite(AtlasEmptyNodeRewriteRegistration registration)
+        {
+            IAtlasExtensionHandle inert = NullAtlasExtensionService.Instance.RegisterEmptyNodeRewrite(registration);
+            if (!CanAcceptRegistration())
+            {
+                return inert;
+            }
+
+            return Track(inner.RegisterEmptyNodeRewrite(registration), inert);
+        }
+
+        public IAtlasExtensionHandle SetMarkerStatId(uint statId)
+        {
+            IAtlasExtensionHandle inert = NullAtlasExtensionService.Instance.SetMarkerStatId(statId);
+            if (!CanAcceptRegistration())
+            {
+                return inert;
+            }
+
+            return Track(inner.SetMarkerStatId(statId), inert);
+        }
+
+        public uint GetMarkerStatId() => Volatile.Read(ref _disposed) ? 0u : inner.GetMarkerStatId();
+
+        private bool CanAcceptRegistration()
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                return false;
+            }
+
+            lock (mod.SyncRoot)
+            {
+                return !mod.IsUnloading && !mod.IsDisabled && !mod.ResourcesDisposed;
+            }
+        }
+
+        private IAtlasExtensionHandle Track(IAtlasExtensionHandle innerHandle, IAtlasExtensionHandle inert)
+        {
+            if (!innerHandle.IsRegistered)
+            {
+                return innerHandle;
+            }
+
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    innerHandle.Unregister();
+                    return inert;
+                }
+
+                _handles.Add(innerHandle);
+                return new TrackedExtensionHandle(this, innerHandle);
+            }
+        }
+
+        private void RemoveAndUnregister(IAtlasExtensionHandle innerHandle)
+        {
+            bool removed;
+            lock (_gate)
+            {
+                removed = _handles.Remove(innerHandle);
+            }
+
+            if (removed)
+            {
+                innerHandle.Unregister();
+            }
+        }
+
+        public void Dispose()
+        {
+            List<IAtlasExtensionHandle> snapshot;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                snapshot = [.. _handles];
+                _handles.Clear();
+            }
+
+            if (snapshot.Count > 0)
+            {
+                inner.UnregisterBatch(snapshot);
+            }
+        }
+
+        private sealed class TrackedExtensionHandle(
+            TrackedAtlasExtensionService owner,
+            IAtlasExtensionHandle innerHandle) : IAtlasExtensionHandle
+        {
+            private int _unregistered;
+
+            public bool IsRegistered => Volatile.Read(ref _unregistered) == 0 && innerHandle.IsRegistered;
+
+            public void Unregister()
+            {
+                if (Interlocked.Exchange(ref _unregistered, 1) == 0)
+                {
+                    owner.RemoveAndUnregister(innerHandle);
+                }
+            }
+
+            public void Dispose() => Unregister();
         }
     }
 
