@@ -2360,6 +2360,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     /// <inheritdoc/>
     public NmStatus HotReloadAllAssets()
     {
+        if (Volatile.Read(ref _disposed))
+        {
+            return NmStatus.ErrNotInitialized;
+        }
+
         if (_table->FilesHotReloadAll is null)
         {
             return NmStatus.ErrNotSupportedOnPlatform;

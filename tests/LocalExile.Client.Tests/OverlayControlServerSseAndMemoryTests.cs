@@ -39,14 +39,18 @@ public sealed class OverlayControlServerSseAndMemoryTests
             Assert.Equal(NmStatus.ErrNotSupportedOnPlatform, bridgeNull.HotReloadAllAssets());
         }
 
-        // Wired slot 240 invokes the C export.
+        // Wired slot 240 invokes the C export, and returns ErrNotInitialized after Dispose().
         Volatile.Write(ref _hotReloadStubCalls, 0);
         table.FilesHotReloadAll = &StubHotReloadAllOk;
-        using (var bridgeWired = new NativeShimBridge((nint)(&table)))
+        var bridgeWired = new NativeShimBridge((nint)(&table));
+        using (bridgeWired)
         {
             Assert.Equal(NmStatus.Ok, bridgeWired.HotReloadAllAssets());
             Assert.Equal(1, Volatile.Read(ref _hotReloadStubCalls));
         }
+
+        Assert.Equal(NmStatus.ErrNotInitialized, bridgeWired.HotReloadAllAssets());
+        Assert.Equal(1, Volatile.Read(ref _hotReloadStubCalls));
     }
 
     [Fact]
@@ -305,20 +309,27 @@ public sealed class OverlayControlServerSseAndMemoryTests
 
         Assert.Equal(baseBytes, runtime.FileOverlayService.ReadAllBytes("Art/Materials/test.mat"));
 
-        // Path traversal, leading slash, drive letter, NUL byte -> 400.
+        // Path traversal, whitespace-padded traversal, leading slash, drive letter, NUL/control bytes -> 400.
         string[] badPaths =
         [
             "../evil.mat",
+            " ../evil.mat",
+            "Art/.. ",
+            "\u00A0../evil.mat",
+            " /Art/test.mat",
+            "Art/ /test.mat",
             "Art/../../evil.mat",
             "/Art/Materials/test.mat",
             "\\Art\\Materials\\test.mat",
             "C:\\Windows\\win.ini",
             "C:/Art/test.mat",
             "Art/bad\0name.mat",
+            "Art/bad\x7Fname.mat",
             "",
         ];
         foreach (string badPath in badPaths)
         {
+            Assert.False(FileOverlayService.TryValidateMemoryOverlayPath(badPath, out _, out _), $"Expected invalid path: '{badPath}'");
             string badJson = JsonSerializer.Serialize(new { virtualPath = badPath, contentBase64 = "AA==" });
             using HttpResponseMessage badResp = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", badJson);
             Assert.Equal(HttpStatusCode.BadRequest, badResp.StatusCode);
@@ -331,23 +342,54 @@ public sealed class OverlayControlServerSseAndMemoryTests
             Assert.Contains("invalid_base64", await b64Resp.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         }
 
-        // Body > 1 MiB (e.g. 1.5 MiB raw -> 2 MiB base64) is allowed ONLY on /overlay/memory-file (8 MiB cap),
-        // while > 1 MiB on /overlay is still rejected with 400.
-        byte[] largeBytes = new byte[1536 * 1024];
-        largeBytes[0] = 0x5A;
-        largeBytes[^1] = 0xA5;
-        string largePayload = JsonSerializer.Serialize(new
+        // 7 MiB raw upload (~9.33 MiB Base64) succeeds on /overlay/memory-file (12 MiB HTTP body cap, 8 MiB decoded cap).
+        byte[] sevenMibBytes = new byte[7 * 1024 * 1024];
+        sevenMibBytes[0] = 0x5A;
+        sevenMibBytes[^1] = 0xA5;
+        string sevenMibPayload = JsonSerializer.Serialize(new
         {
-            virtualPath = "Art/Textures/large.dds",
-            contentBase64 = Convert.ToBase64String(largeBytes),
+            virtualPath = "Art/Textures/large7m.dds",
+            contentBase64 = Convert.ToBase64String(sevenMibBytes),
             invalidate = false,
         });
-        using (HttpResponseMessage largeResp = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", largePayload))
+        using (HttpResponseMessage largeResp = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", sevenMibPayload))
         {
             Assert.Equal(HttpStatusCode.OK, largeResp.StatusCode);
         }
 
-        Assert.Equal(largeBytes.Length, runtime.FileOverlayService.ReadAllBytes("Art/Textures/large.dds")?.Length);
+        Assert.Equal(sevenMibBytes.Length, runtime.FileOverlayService.ReadAllBytes("Art/Textures/large7m.dds")?.Length);
+
+        // 8 MiB + 1 byte raw upload returns 413 file_too_large.
+        byte[] overCapBytes = new byte[FileOverlayService.MaxMemoryOverlayFileBytes + 1];
+        string overCapPayload = JsonSerializer.Serialize(new
+        {
+            virtualPath = "Art/Textures/overcap.dds",
+            contentBase64 = Convert.ToBase64String(overCapBytes),
+            invalidate = false,
+        });
+        using (HttpResponseMessage overResp = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", overCapPayload))
+        {
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, overResp.StatusCode);
+            Assert.Contains("file_too_large", await overResp.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+
+        // Body > 12 MiB HTTP cap on /overlay/memory-file returns 413 file_too_large, and > 1 MiB on /overlay returns 413.
+        using (var tcp = new System.Net.Sockets.TcpClient())
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, ctl.Port);
+            using System.Net.Sockets.NetworkStream ns = tcp.GetStream();
+            string rawReq =
+                $"POST /overlay/memory-file HTTP/1.1\r\n" +
+                $"Host: 127.0.0.1:{ctl.Port}\r\n" +
+                $"Authorization: Bearer {ctl.BearerToken}\r\n" +
+                $"Content-Type: application/json\r\n" +
+                $"Content-Length: {13 * 1024 * 1024}\r\n\r\n";
+            await ns.WriteAsync(Encoding.ASCII.GetBytes(rawReq));
+            using var sr = new StreamReader(ns, Encoding.ASCII);
+            string? statusLine = await sr.ReadLineAsync();
+            Assert.NotNull(statusLine);
+            Assert.Contains("413", statusLine, StringComparison.Ordinal);
+        }
 
         using (var tcp = new System.Net.Sockets.TcpClient())
         {
@@ -364,7 +406,7 @@ public sealed class OverlayControlServerSseAndMemoryTests
             using var sr = new StreamReader(ns, Encoding.ASCII);
             string? statusLine = await sr.ReadLineAsync();
             Assert.NotNull(statusLine);
-            Assert.Contains("400", statusLine, StringComparison.Ordinal);
+            Assert.Contains("413", statusLine, StringComparison.Ordinal);
         }
     }
 
@@ -432,6 +474,147 @@ public sealed class OverlayControlServerSseAndMemoryTests
         using (HttpResponseMessage rTraversal = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", """{"scope":"paths","paths":["../secret.mat"]}"""))
         {
             Assert.Equal(HttpStatusCode.BadRequest, rTraversal.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task StalledSsePeerTimesOutAndReleasesSseGateSlot()
+    {
+        var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        using var ctl = OverlayControlServer.Start(runtime, port: 0);
+        ctl.SseWriteTimeout = TimeSpan.FromMilliseconds(150);
+        ctl.SseKeepaliveInterval = TimeSpan.FromMilliseconds(40);
+
+        using var stalledTcp = new System.Net.Sockets.TcpClient { ReceiveBufferSize = 4096 };
+        await stalledTcp.ConnectAsync(IPAddress.Loopback, ctl.Port);
+        using System.Net.Sockets.NetworkStream stalledStream = stalledTcp.GetStream();
+        string rawReq =
+            $"GET /events/stream HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{ctl.Port}\r\n" +
+            $"Authorization: Bearer {ctl.BearerToken}\r\n\r\n";
+        await stalledStream.WriteAsync(Encoding.ASCII.GetBytes(rawReq));
+        await stalledStream.FlushAsync();
+
+        await WaitUntilAsync(() => ctl.EventStream.SubscriberCount == 1, TimeSpan.FromSeconds(3));
+        Assert.Equal(1, ctl.EventStream.SubscriberCount);
+
+        // Flood large events without reading from stalledTcp so the OS send buffer fills and WriteAsync hits SseWriteTimeout.
+        string bigPayload = "{\"pad\":\"" + new string('x', 32 * 1024) + "\"}";
+        long deadline = Environment.TickCount64 + 6000;
+        while (ctl.EventStream.SubscriberCount > 0 && Environment.TickCount64 < deadline)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                ctl.EventStream.Publish("test", "fill", bigPayload);
+            }
+
+            await Task.Delay(25);
+        }
+
+        Assert.Equal(0, ctl.EventStream.SubscriberCount);
+
+        // All 4 SSE slots must now be free.
+        using var http = CreateAuthClient(ctl);
+        List<HttpResponseMessage> active = [];
+        try
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                HttpResponseMessage resp = await http.GetAsync(
+                    $"http://127.0.0.1:{ctl.Port}/events/stream",
+                    HttpCompletionOption.ResponseHeadersRead);
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                active.Add(resp);
+            }
+        }
+        finally
+        {
+            foreach (HttpResponseMessage r in active)
+            {
+                r.Dispose();
+            }
+        }
+    }
+
+    [Fact]
+    public void OverlayEventStreamSanitizesEventTypeAndMaintainsMonotonicConcurrentOrdering()
+    {
+        using var stream = new OverlayEventStream();
+
+        OverlayStreamEvent sanitized = stream.Publish("reload\r\n", "a\r\nb\x01c", "{\"ok\":true}");
+        string frame = OverlayEventStream.FormatSseFrame(sanitized);
+        Assert.Equal("reload", sanitized.Topic);
+        Assert.DoesNotContain('\n', sanitized.EventType);
+        Assert.DoesNotContain('\r', sanitized.EventType);
+        Assert.DoesNotContain('\x01', sanitized.EventType);
+        string[] frameLines = frame.Split('\n');
+        Assert.Equal($"id: {sanitized.Sequence}", frameLines[0]);
+        Assert.Equal($"event: {sanitized.EventType}", frameLines[1]);
+        Assert.StartsWith("data: ", frameLines[2], StringComparison.Ordinal);
+
+        // Concurrent publishers must produce strictly monotonic sequences in _recentRing and shader error snapshots.
+        Parallel.For(0, 64, i =>
+        {
+            if ((i & 1) == 0)
+            {
+                stream.Publish("reload", "reload_done", $"{{\"i\":{i}}}");
+            }
+            else
+            {
+                stream.PublishShaderDiagnostic(0x13CB2F72u, 2u, $"err-{i}", i);
+            }
+        });
+
+        using OverlayEventStream.Subscription replay = stream.Subscribe(topics: null, afterSequence: sanitized.Sequence);
+        long prev = sanitized.Sequence;
+        int count = 0;
+        while (replay.Reader.TryRead(out OverlayStreamEvent? ev))
+        {
+            Assert.True(ev.Sequence > prev, $"Out-of-order replay sequence: {ev.Sequence} after {prev}");
+            prev = ev.Sequence;
+            count++;
+        }
+
+        Assert.Equal(64, count);
+        IReadOnlyList<ShaderDiagnosticSnapshot> shaderErrors = stream.GetShaderErrorsAfter(sanitized.Sequence);
+        Assert.Equal(32, shaderErrors.Count);
+        for (int i = 1; i < shaderErrors.Count; i++)
+        {
+            Assert.True(shaderErrors[i].Sequence > shaderErrors[i - 1].Sequence);
+        }
+    }
+
+    [Fact]
+    public async Task LoneSurrogateJsonBodiesReturn400MalformedBody()
+    {
+        var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+        using var ctl = OverlayControlServer.Start(runtime, port: 0);
+        using var http = CreateAuthClient(ctl);
+
+        using (HttpResponseMessage r1 = await PostJsonAsync(http, ctl.Port, "/overlay/memory-file", "{\"virtualPath\":\"\\uD800\",\"contentBase64\":\"AA==\"}"))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, r1.StatusCode);
+            Assert.Contains("malformed_body", await r1.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+
+        using (HttpResponseMessage r2 = await PostJsonAsync(http, ctl.Port, "/overlay/hot-reload", "{\"scope\":\"\\uD800\"}"))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, r2.StatusCode);
+            Assert.Contains("malformed_body", await r2.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+
+        using var delReq = new HttpRequestMessage(HttpMethod.Delete, $"http://127.0.0.1:{ctl.Port}/overlay/memory-file")
+        {
+            Content = new StringContent("{\"virtualPath\":\"\\uD800\"}", Encoding.UTF8, "application/json"),
+        };
+        using (HttpResponseMessage r3 = await http.SendAsync(delReq))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, r3.StatusCode);
+            Assert.Contains("malformed_body", await r3.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         }
     }
 

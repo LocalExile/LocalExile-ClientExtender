@@ -647,7 +647,7 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 
     /// <summary>
     /// Validates and canonicalizes a virtual overlay path, rejecting traversal segments, leading slashes,
-    /// drive letters/colons, NUL/control characters, and empty segments.
+    /// leading/trailing whitespace, drive letters/colons, NUL/control characters, and empty segments.
     /// </summary>
     public static bool TryValidateMemoryOverlayPath(string? virtualPath, out string normalizedPath, out string error)
     {
@@ -665,9 +665,15 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
             return false;
         }
 
+        if (char.IsWhiteSpace(virtualPath[0]) || char.IsWhiteSpace(virtualPath[^1]))
+        {
+            error = "invalid_virtual_path";
+            return false;
+        }
+
         foreach (char c in virtualPath)
         {
-            if (c == '\0' || c < 0x20 || c == ':')
+            if (c == '\0' || c < 0x20 || c == 0x7F || char.IsControl(c) || c == ':')
             {
                 error = "invalid_virtual_path";
                 return false;
@@ -681,27 +687,56 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         }
 
         string replaced = virtualPath.Replace('\\', '/');
-        string[] segments = replaced.Split('/');
-        if (segments.Length == 0)
+        if (!ValidateVirtualPathSegments(replaced))
         {
             error = "invalid_virtual_path";
             return false;
         }
 
-        foreach (string seg in segments)
+        string candidate = ClientTextEncoding.NormalizeVirtualPath(replaced);
+        if (string.IsNullOrEmpty(candidate) ||
+            char.IsWhiteSpace(candidate[0]) ||
+            char.IsWhiteSpace(candidate[^1]) ||
+            candidate[0] is '/' or '\\')
         {
-            if (seg.Length == 0 || seg is "." or "..")
+            error = "invalid_virtual_path";
+            return false;
+        }
+
+        foreach (char c in candidate)
+        {
+            if (c == '\0' || c < 0x20 || c == 0x7F || char.IsControl(c) || c == ':')
             {
                 error = "invalid_virtual_path";
                 return false;
             }
         }
 
-        normalizedPath = ClientTextEncoding.NormalizeVirtualPath(replaced);
-        if (string.IsNullOrEmpty(normalizedPath))
+        if (!ValidateVirtualPathSegments(candidate))
         {
             error = "invalid_virtual_path";
             return false;
+        }
+
+        normalizedPath = candidate;
+        return true;
+    }
+
+    private static bool ValidateVirtualPathSegments(string path)
+    {
+        string[] segments = path.Split('/');
+        if (segments.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (string seg in segments)
+        {
+            string trimmed = seg.Trim();
+            if (seg.Length == 0 || trimmed.Length == 0 || trimmed is "." or "..")
+            {
+                return false;
+            }
         }
 
         return true;

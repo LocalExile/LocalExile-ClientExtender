@@ -1093,7 +1093,8 @@ NM_API nm_status_t NM_CALL nm_files_invalidate(const char* virtual_path_utf8) {
 }
 
 NM_API nm_status_t NM_CALL nm_files_hot_reload_all(void) {
-    if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
     return state().live_hooks.files_hot_reload_all();
 }
 

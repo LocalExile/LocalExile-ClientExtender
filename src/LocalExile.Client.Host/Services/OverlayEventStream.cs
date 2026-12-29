@@ -156,19 +156,38 @@ public sealed class OverlayEventStream : IDisposable
     }
 
     /// <summary>Publishes a structured event to the bounded ring and all matching subscribers without blocking.</summary>
-    public OverlayStreamEvent Publish(string topic, string eventType, string dataJson)
+    public OverlayStreamEvent Publish(string topic, string eventType, string dataJson) =>
+        PublishCore(topic, eventType, dataJson, buildShaderDiag: null);
+
+    private OverlayStreamEvent PublishCore(
+        string topic,
+        string eventType,
+        string dataJson,
+        Func<long, long, ShaderDiagnosticSnapshot>? buildShaderDiag)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topic);
         ArgumentException.ThrowIfNullOrWhiteSpace(eventType);
 
-        string singleLineJson = SanitizeSingleLine(dataJson ?? "{}");
-        long seq = Interlocked.Increment(ref _nextSeq);
-        long tsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var ev = new OverlayStreamEvent(seq, tsMs, topic.Trim().ToLowerInvariant(), eventType.Trim(), singleLineJson);
+        string cleanTopic = SanitizeControlChars(topic).ToLowerInvariant();
+        string cleanEventType = SanitizeControlChars(eventType);
+        if (cleanTopic.Length == 0)
+        {
+            throw new ArgumentException("Topic must contain non-control characters.", nameof(topic));
+        }
 
-        SubscriberEntry[]? targets = null;
+        if (cleanEventType.Length == 0)
+        {
+            throw new ArgumentException("Event type must contain non-control characters.", nameof(eventType));
+        }
+
+        string singleLineJson = SanitizeSingleLine(dataJson ?? "{}");
+        long tsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
         lock (_gate)
         {
+            long seq = _nextSeq + 1;
+            Volatile.Write(ref _nextSeq, seq);
+            var ev = new OverlayStreamEvent(seq, tsMs, cleanTopic, cleanEventType, singleLineJson);
             if (_disposed)
             {
                 return ev;
@@ -180,29 +199,25 @@ public sealed class OverlayEventStream : IDisposable
                 _recentRing.Dequeue();
             }
 
-            if (_subscribers.Count > 0)
+            if (buildShaderDiag is not null)
             {
-                targets = new SubscriberEntry[_subscribers.Count];
-                int i = 0;
-                foreach (SubscriberEntry sub in _subscribers.Values)
+                _recentShaderErrors.Enqueue(buildShaderDiag(seq, tsMs));
+                while (_recentShaderErrors.Count > RecentRingCapacity)
                 {
-                    targets[i++] = sub;
+                    _recentShaderErrors.Dequeue();
                 }
             }
-        }
 
-        if (targets is not null)
-        {
-            foreach (SubscriberEntry sub in targets)
+            foreach (SubscriberEntry sub in _subscribers.Values)
             {
                 if (MatchesFilter(sub.Topics, ev.Topic))
                 {
                     sub.Channel.Writer.TryWrite(ev);
                 }
             }
-        }
 
-        return ev;
+            return ev;
+        }
     }
 
     /// <summary>Publishes a <c>Log::WriteMessage</c> shader/effect-graph diagnostic onto topic <c>shader</c>.</summary>
@@ -220,21 +235,11 @@ public sealed class OverlayEventStream : IDisposable
             w.WriteEndObject();
         });
 
-        OverlayStreamEvent ev = Publish("shader", "shader_error", json);
-        var snap = new ShaderDiagnosticSnapshot(ev.Sequence, ev.TimestampMs, categoryHash, level, severity, message, frameCount);
-        lock (_gate)
-        {
-            if (!_disposed)
-            {
-                _recentShaderErrors.Enqueue(snap);
-                while (_recentShaderErrors.Count > RecentRingCapacity)
-                {
-                    _recentShaderErrors.Dequeue();
-                }
-            }
-        }
-
-        return ev;
+        return PublishCore(
+            "shader",
+            "shader_error",
+            json,
+            (seq, tsMs) => new ShaderDiagnosticSnapshot(seq, tsMs, categoryHash, level, severity, message, frameCount));
     }
 
     /// <summary>Publishes a hot-reload completion event onto topic <c>reload</c>.</summary>
@@ -347,6 +352,34 @@ public sealed class OverlayEventStream : IDisposable
         }
 
         return value.Replace('\r', ' ').Replace('\n', ' ');
+    }
+
+    private static string SanitizeControlChars(string value)
+    {
+        string trimmed = value.Trim();
+        bool needsClean = false;
+        foreach (char c in trimmed)
+        {
+            if (c == '\r' || c == '\n' || c < 0x20 || c == 0x7F || char.IsControl(c))
+            {
+                needsClean = true;
+                break;
+            }
+        }
+
+        if (!needsClean)
+        {
+            return trimmed;
+        }
+
+        char[] buf = new char[trimmed.Length];
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            char c = trimmed[i];
+            buf[i] = (c == '\r' || c == '\n' || c < 0x20 || c == 0x7F || char.IsControl(c)) ? ' ' : c;
+        }
+
+        return new string(buf).Trim();
     }
 
     private static string WriteJson(Action<Utf8JsonWriter> write)
