@@ -127,21 +127,61 @@ public sealed class UiServiceErgonomicsTests
         var controls = new UiControlRegistry();
         var ui = new UiService(files, controls, bridge);
 
+        const string guardPanelMarkup = """
+            begin Frame
+                id = my_panel
+                width = 300
+                height = 200
+                begin Label
+                    id = title
+                    text = "Hello"
+                end
+                begin TextBox
+                    id = search_box
+                end
+                begin CheckBox
+                    id = opt_toggle
+                end
+            end
+            """;
+
         IUiControl root = ui.GetRootControl()!;
-        IUiWindow? win = ui.CreateFreshPanel(root, SamplePanelMarkup, "Metadata/UI/Mods/Test/Guard");
+        IUiWindow? win = ui.CreateFreshPanel(root, guardPanelMarkup, "Metadata/UI/Mods/Test/Guard");
         Assert.NotNull(win);
         IUiControl? title = win.Find("title");
+        ITextBox? textBox = win.Find("search_box") as ITextBox;
+        ICheckBox? checkBox = win.Find("opt_toggle") as ICheckBox;
         Assert.NotNull(title);
+        Assert.NotNull(textBox);
+        Assert.NotNull(checkBox);
         Assert.True(win.IsValid);
         Assert.True(title.IsValid);
+        Assert.True(textBox.IsValid);
+        Assert.True(checkBox.IsValid);
+
+        textBox.Text = "initial";
+        textBox.Placeholder = "initial_hint";
+        checkBox.IsChecked = true;
+        Assert.True(checkBox.IsChecked);
+
+        int textChangedCount = 0;
+        int submittedCount = 0;
+        int checkedChangedCount = 0;
+        textBox.TextChanged += _ => textChangedCount++;
+        textBox.Submitted += _ => submittedCount++;
+        checkBox.CheckedChanged += _ => checkedChangedCount++;
 
         // Simulate InGameUI/HUD rebuild invalidating native handles recursively
         ((UiControlNode)win).InvalidateNativeHandlesRecursive();
 
         Assert.False(win.IsValid);
         Assert.False(title.IsValid);
+        Assert.False(textBox.IsValid);
+        Assert.False(checkBox.IsValid);
         Assert.Equal(nint.Zero, win.NativeHandle);
         Assert.Equal(nint.Zero, title.NativeHandle);
+        Assert.Equal(nint.Zero, textBox.NativeHandle);
+        Assert.Equal(nint.Zero, checkBox.NativeHandle);
 
         // Stale mutators and getters safely no-op without throwing or dereferencing native handles
         title.Visible = false;
@@ -154,6 +194,23 @@ public sealed class UiServiceErgonomicsTests
         Assert.Equal(default, title.Rect);
         Assert.False(ui.SetPanelTopLeftPosition(title, 10f, 20f));
         Assert.False(((UiControlNode)title).IsEffectivelyVisible());
+
+        // Stale TextBox/CheckBox mutators and getters no-op without mutating state or firing events
+        textBox.Text = "stale";
+        textBox.Placeholder = "stale_hint";
+        textBox.Submit();
+        Assert.Equal(string.Empty, textBox.Text);
+        Assert.Equal("initial_hint", textBox.Placeholder);
+        Assert.Equal("initial_hint", textBox.GetProperty("empty_text"));
+        Assert.Equal(0, textChangedCount);
+        Assert.Equal(0, submittedCount);
+
+        Assert.False(checkBox.IsChecked);
+        checkBox.IsChecked = false;
+        checkBox.IsChecked = true;
+        Assert.False(checkBox.IsChecked);
+        Assert.Equal("true", checkBox.GetProperty("checked"));
+        Assert.Equal(0, checkedChangedCount);
 
         // Style and property mutators also no-op and return false without mutating Properties
         Assert.False(title.SetFont("Fontin-SmallCaps", 18f));

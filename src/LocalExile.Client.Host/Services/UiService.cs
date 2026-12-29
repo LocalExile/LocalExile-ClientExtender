@@ -442,6 +442,7 @@ public class UiControlNode : IUiControl
     internal UiService? OwningUiService { get; set; }
     internal bool IsNativeStockControl { get; set; }
     internal bool IsDestroyed => _destroyed;
+    internal bool IsNativeInvalidated => _nativeInvalidated;
     internal bool IsCustomDestroyed => _customDestroyed;
     internal UiControlRegistry? CustomRegistry { get; init; }
 
@@ -1858,6 +1859,11 @@ public sealed class UiTextBoxNode(string id, UiControlNode? parent) : UiControlN
         set
         {
             ThrowIfDestroyed();
+            if (IsNativeInvalidated)
+            {
+                return;
+            }
+
             string normalized = value ?? string.Empty;
             if (string.Equals(_placeholder, normalized, StringComparison.Ordinal))
             {
@@ -1901,6 +1907,11 @@ public sealed class UiTextBoxNode(string id, UiControlNode? parent) : UiControlN
         set
         {
             ThrowIfDestroyed();
+            if (IsNativeInvalidated)
+            {
+                return;
+            }
+
             string next = ClampText(value ?? string.Empty);
             string current = RawBaseText;
             if (string.Equals(current, next, StringComparison.Ordinal))
@@ -1930,6 +1941,11 @@ public sealed class UiTextBoxNode(string id, UiControlNode? parent) : UiControlN
     public void Submit()
     {
         ThrowIfDestroyed();
+        if (IsNativeInvalidated)
+        {
+            return;
+        }
+
         Submitted?.Invoke(Text);
     }
 
@@ -2008,6 +2024,11 @@ public sealed class UiCheckBoxNode(string id, UiControlNode? parent) : UiControl
         get
         {
             ThrowIfDestroyed();
+            if (IsNativeInvalidated)
+            {
+                return false;
+            }
+
             if (NativeControlHandle != nint.Zero && NativeBridge is not null)
             {
                 bool? nativeChecked = NativeBridge.GetNativeUiCheckBoxChecked(NativeControlHandle);
@@ -2022,6 +2043,11 @@ public sealed class UiCheckBoxNode(string id, UiControlNode? parent) : UiControl
         set
         {
             ThrowIfDestroyed();
+            if (IsNativeInvalidated)
+            {
+                return;
+            }
+
             if (_isChecked != value)
             {
                 _isChecked = value;

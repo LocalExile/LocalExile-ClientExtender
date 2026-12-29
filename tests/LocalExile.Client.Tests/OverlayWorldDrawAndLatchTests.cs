@@ -280,6 +280,13 @@ public sealed class OverlayWorldDrawAndLatchTests
         Assert.False(OverlayWorldDrawExtensions.TryProjectToOverlayScreen(draw, infCam, new(5000f, 250f, 1f),
             out _, out _));
 
+        // Extreme-finite float32 additions that overflow to Infinity rejected cleanly
+        Assert.False(draw.DrawWorldText(
+            cam, new WorldPosition3D(2e38f, 250f, 1f), 0xFFFFFFFFu, "Overflow", offsetX: 2e38f));
+        Assert.False(draw.DrawWorldImage(
+            cam, new WorldPosition3D(1e38f, 250f, 1f), new OverlayTextureHandle(1u),
+            width: 2e38f, height: 20f, offsetX: 2e38f));
+
         Assert.Empty(draw.Lines);
         Assert.Empty(draw.Circles);
         Assert.Empty(draw.Polylines);

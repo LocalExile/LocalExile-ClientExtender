@@ -301,7 +301,14 @@ public static class OverlayWorldDrawExtensions
             return false;
         }
 
-        draw.DrawText(sx + offsetX, sy + offsetY, abgr, text, fontScale);
+        float x = sx + offsetX;
+        float y = sy + offsetY;
+        if (!float.IsFinite(x) || !float.IsFinite(y))
+        {
+            return false;
+        }
+
+        draw.DrawText(x, y, abgr, text, fontScale);
         return true;
     }
 
@@ -389,7 +396,16 @@ public static class OverlayWorldDrawExtensions
 
         float cx = sx + offsetX;
         float cy = sy + offsetY;
-        draw.DrawImage(texture, cx - halfW, cy - halfH, cx + halfW, cy + halfH, tintAbgr);
+        float x0 = cx - halfW;
+        float y0 = cy - halfH;
+        float x1 = cx + halfW;
+        float y1 = cy + halfH;
+        if (!float.IsFinite(x0) || !float.IsFinite(y0) || !float.IsFinite(x1) || !float.IsFinite(y1))
+        {
+            return false;
+        }
+
+        draw.DrawImage(texture, x0, y0, x1, y1, tintAbgr);
         return true;
     }
 
