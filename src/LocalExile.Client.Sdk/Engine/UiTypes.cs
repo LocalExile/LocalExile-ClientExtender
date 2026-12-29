@@ -572,7 +572,7 @@ public interface IUiService
     bool SetPanelTopLeftPosition(IUiControl panel, float x, float y)
     {
         ArgumentNullException.ThrowIfNull(panel);
-        if (!panel.IsValid)
+        if (!panel.IsValid || !float.IsFinite(x) || !float.IsFinite(y))
         {
             return false;
         }

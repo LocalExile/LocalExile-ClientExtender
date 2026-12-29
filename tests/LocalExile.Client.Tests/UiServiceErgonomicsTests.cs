@@ -1,6 +1,7 @@
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk.Engine;
+using LocalExile.Client.Sdk.Extend;
 using Xunit;
 
 namespace LocalExile.Client.Tests;
@@ -152,8 +153,142 @@ public sealed class UiServiceErgonomicsTests
         Assert.Equal(string.Empty, title.Text);
         Assert.Equal(default, title.Rect);
         Assert.False(ui.SetPanelTopLeftPosition(title, 10f, 20f));
+        Assert.False(((UiControlNode)title).IsEffectivelyVisible());
+
+        // Style and property mutators also no-op and return false without mutating Properties
+        Assert.False(title.SetFont("Fontin-SmallCaps", 18f));
+        Assert.False(title.SetFontSize(18f));
+        Assert.False(title.SetBackgroundColorRgba(0x112233FFu));
+        Assert.False(title.SetBorderColorRgba(0x112233FFu));
+        Assert.False(title.SetForegroundColorRgba(0x112233FFu));
+        Assert.False(title.SetOutlineColorRgba(0x112233FFu));
+        Assert.False(title.SetGlowColorRgba(0x112233FFu));
+        Assert.False(title.SetBackgroundTexture("Art/Textures/test.dds"));
+        Assert.False(title.SetBorderSprites(["Art/Textures/border.dds"]));
+        Assert.False(title.SetAutoSize(true, true));
+        Assert.False(title.SetTextAlign(UiTextAlign.MiddleCentre));
+        Assert.False(title.SetButtonImage(UiButtonImageState.Normal, "Art/Textures/btn.dds"));
+        title.SetProperty("custom_key", "should_not_set");
+        Assert.Null(title.GetProperty("custom_key"));
+        Assert.Null(title.GetProperty("font"));
+        Assert.Null(title.GetProperty("background_colour"));
+        Assert.Null(title.GetProperty("background"));
+        Assert.Null(title.GetProperty("text_align"));
 
         // Closing after invalidation completes cleanly
         win.Close();
+    }
+
+    private sealed class CallbackCustomControl(
+        string typeName,
+        Action<IUiControl>? onInit = null,
+        Action? onDestroy = null) : ICustomUiControl
+    {
+        public string ControlTypeName => typeName;
+        public void OnInitialize(IUiControl hostControl) => onInit?.Invoke(hostControl);
+        public void OnPropertyChanged(string propertyName, string value) { }
+        public void OnFrame(float deltaSeconds) { }
+        public void OnDestroy() => onDestroy?.Invoke();
+    }
+
+    [Fact]
+    public void ClosedWindow_IsInvalid_AndSetPanelTopLeftPosition_RejectsNonFinite()
+    {
+        var files = new FileOverlayService(new SimulatedNativeBridge());
+        var controls = new UiControlRegistry();
+        var ui = new UiService(files, controls, bridge: null);
+
+        files.RegisterVirtualTextFile("Metadata/UI/Mods/CloseValid.ui", SamplePanelMarkup);
+        IUiWindow win = ui.Load("Metadata/UI/Mods/CloseValid.ui");
+        IUiControl? title = win.Find("title");
+        Assert.NotNull(title);
+        Assert.True(win.IsValid);
+        Assert.True(title.IsValid);
+
+        // Non-finite coordinates rejected and Rect preserved
+        Assert.True(ui.SetPanelTopLeftPosition(win, 40f, 60f));
+        Assert.False(ui.SetPanelTopLeftPosition(win, float.NaN, 60f));
+        Assert.False(ui.SetPanelTopLeftPosition(win, 40f, float.PositiveInfinity));
+        Assert.Equal(40f, win.Rect.X);
+        Assert.Equal(60f, win.Rect.Y);
+
+        win.Close();
+        Assert.False(win.IsValid);
+        Assert.False(title.IsValid);
+    }
+
+    [Fact]
+    public void CreateFreshPanel_CleansUpVirtualFileOnThrowAndSelfClose_AndReplaceDoesNotDeadlock()
+    {
+        var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        var files = new FileOverlayService(bridge);
+        var controls = new UiControlRegistry();
+        var ui = new UiService(files, controls, bridge);
+        IUiControl root = ui.GetRootControl()!;
+
+        // 1. Throwing TryCreateWindowInto (via SyncInGameUi) cleans up salted virtual file
+        ui.SyncInGameUi = () => throw new InvalidOperationException("sync fail");
+        try
+        {
+            Assert.Throws<InvalidOperationException>(
+                () => ui.CreateFreshPanel(root, SamplePanelMarkup, "Metadata/UI/Mods/Test/ThrowPanel"));
+        }
+        finally
+        {
+            ui.SyncInGameUi = null;
+        }
+
+        Assert.False(files.Exists("Metadata/UI/Mods/Test/ThrowPanel_1.ui"));
+
+        // 2. Self-closing OnInitialize cleans up salted virtual file
+        controls.RegisterFactory(
+            "SelfCloseCtrl",
+            () => new CallbackCustomControl("SelfCloseCtrl", host =>
+            {
+                IUiControl? cur = host;
+                while (cur is not null && cur is not IUiWindow)
+                {
+                    cur = cur.Parent;
+                }
+
+                (cur as IUiWindow)?.Close();
+            }));
+        const string selfCloseMarkup = """
+            begin Frame
+                id = close_panel
+                begin SelfCloseCtrl
+                    id = inner
+                end
+            end
+            """;
+        IUiWindow? closedWin = ui.CreateFreshPanel(root, selfCloseMarkup, "Metadata/UI/Mods/Test/SelfClosePanel");
+        Assert.NotNull(closedWin);
+        Assert.False(closedWin.IsOpen);
+        Assert.False(files.Exists(closedWin.SourcePath));
+
+        // 3. Replacing a window whose OnDestroy queries UiService from another thread does not deadlock
+        bool workerCompleted = false;
+        controls.RegisterFactory(
+            "ReplaceCtrl",
+            () => new CallbackCustomControl("ReplaceCtrl", onDestroy: () =>
+            {
+                Task t = Task.Run(() => _ = ui.GetWindow("shared_win"));
+                workerCompleted = t.Wait(TimeSpan.FromSeconds(5));
+            }));
+        const string replaceMarkup = """
+            begin Frame
+                id = rep_panel
+                begin ReplaceCtrl
+                    id = inner
+                end
+            end
+            """;
+        files.RegisterVirtualTextFile("Metadata/UI/Mods/Test/Replace.ui", replaceMarkup);
+        IUiWindow? first = ui.TryCreateWindowInto(root, "Metadata/UI/Mods/Test/Replace.ui", "shared_win");
+        Assert.NotNull(first);
+        IUiWindow? second = ui.TryCreateWindowInto(root, "Metadata/UI/Mods/Test/Replace.ui", "shared_win");
+        Assert.NotNull(second);
+        Assert.True(workerCompleted);
+        second.Close();
     }
 }

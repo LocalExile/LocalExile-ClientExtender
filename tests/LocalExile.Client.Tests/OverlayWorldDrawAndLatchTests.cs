@@ -237,6 +237,63 @@ public sealed class OverlayWorldDrawAndLatchTests
     }
 
     [Fact]
+    public void OverlayWorldDrawExtensions_RejectsNonFiniteInputsAndDrawsViewportCrossingRing()
+    {
+        CameraState camState = CameraState.Invalid with
+        {
+            IsValid = true,
+            ViewportWidth = 1000f,
+            ViewportHeight = 500f,
+        };
+        OverlayState ovState = OverlayState.Empty with { DisplayWidth = 1000u, DisplayHeight = 500u };
+        var draw = new RecordingOverlayDraw(ovState);
+        var cam = new StubCameraService(camState, (x, y, z) => (true, x, y));
+        var center = new WorldPosition3D(500f, 250f, 1f);
+
+        Assert.False(OverlayWorldDrawExtensions.TryProjectToOverlayScreen(
+            draw, cam, center, out _, out _, cullMarginPixels: float.NaN));
+        Assert.False(draw.DrawWorldLine(cam, center, new WorldPosition3D(600f, 250f, 1f), 0xFFFFFFFFu, float.NaN));
+        Assert.False(draw.DrawWorldLine(
+            cam, center, new WorldPosition3D(600f, 250f, 1f), 0xFFFFFFFFu, float.PositiveInfinity));
+        Assert.False(draw.DrawWorldCircle(cam, center, float.NaN, 0xFFFFFFFFu));
+        Assert.False(draw.DrawWorldCircle(cam, center, 10f, 0xFFFFFFFFu, thickness: float.PositiveInfinity));
+        Assert.False(draw.DrawWorldRing3D(cam, center, 100f, 0xFFFFFFFFu, thickness: float.NaN));
+        Assert.False(draw.DrawWorldText(cam, center, 0xFFFFFFFFu, "Hi", offsetX: float.NaN));
+        Assert.False(draw.DrawWorldText(cam, center, 0xFFFFFFFFu, "Hi", fontScale: float.PositiveInfinity));
+        Assert.False(draw.DrawWorldBox(cam, center, new WorldPosition3D(510f, 260f, 5f), 0xFFFFFFFFu, float.NaN));
+        Assert.False(draw.DrawWorldImage(cam, center, new OverlayTextureHandle(1u), float.NaN, 20f));
+        Assert.False(draw.DrawWorldImage(
+            cam, center, new OverlayTextureHandle(1u), 20f, float.PositiveInfinity));
+        Assert.False(draw.DrawWorldImage(
+            cam, center, new OverlayTextureHandle(1u), 20f, 20f, offsetY: float.NaN));
+
+        // Overflow during client-to-swapchain scaling rejected
+        var tinyCam = new StubCameraService(
+            camState with { ViewportWidth = 1e-38f, ViewportHeight = 500f },
+            (_, _, _) => (true, 1e38f, 250f));
+        Assert.False(draw.DrawWorldCircle(tinyCam, center, 10f, 0xFFFFFFFFu));
+
+        // Infinite viewport rejected rather than collapsing points to (0, 0)
+        var infCam = new StubCameraService(
+            camState with { ViewportWidth = float.PositiveInfinity, ViewportHeight = 500f },
+            (x, y, _) => (true, x, y));
+        Assert.False(OverlayWorldDrawExtensions.TryProjectToOverlayScreen(draw, infCam, new(5000f, 250f, 1f),
+            out _, out _));
+
+        Assert.Empty(draw.Lines);
+        Assert.Empty(draw.Circles);
+        Assert.Empty(draw.Polylines);
+        Assert.Empty(draw.Texts);
+        Assert.Empty(draw.Images);
+
+        // Large ring centered on viewport: every vertex lies outside [0..1000]x[0..500],
+        // yet its segments surround and cross the viewport and must still draw.
+        Assert.True(draw.DrawWorldRing3D(cam, center, 2000f, 0xFF00FFFFu, segments: 16));
+        Assert.Single(draw.Polylines);
+        Assert.Equal(16, draw.Polylines[0]);
+    }
+
+    [Fact]
     public void OverlayService_LatchesOneShotCommandsUntilRenderedFramesAdvances()
     {
         var bridge = new SimulatedNativeBridge();
@@ -322,6 +379,121 @@ public sealed class OverlayWorldDrawAndLatchTests
         Assert.True(StreamContainsPopupOpenNow(frame3, expectedOpenNow: 0));
     }
 
+    [Fact]
+    public void OverlayService_RollsBackLatchesOnFault_IsolatesFocusAcrossRenderers_AndClearsOnUnregister()
+    {
+        var bridge = new SimulatedNativeBridge();
+        OverlayState st = OverlayState.Empty with
+        {
+            IsInitialized = true,
+            IsVisible = true,
+            DisplayWidth = 1920,
+            DisplayHeight = 1080,
+            RenderedFrames = 20,
+        };
+        bridge.SetSimulatedOverlayState(st);
+
+        using var overlay = new OverlayService(bridge, (_, _, _) => { }, () => []);
+
+        // 1. Throwing renderer must not latch hotkey capture, modal openNow, or keyboard focus
+        bool shouldThrow = true;
+        string s1 = string.Empty;
+        using (overlay.RegisterRenderer("faulty", draw =>
+        {
+            if (shouldThrow)
+            {
+                draw.SetHotkeyCapture(true);
+                _ = draw.BeginPopupModal("FaultModal", openNow: true);
+                draw.EndPopup();
+                draw.SetKeyboardFocusHere(0);
+                _ = draw.InputText("FaultInput", ref s1);
+                throw new InvalidOperationException("boom");
+            }
+
+            _ = draw.BeginPopupModal("FaultModal", openNow: false);
+            draw.EndPopup();
+            _ = draw.InputText("FaultInput", ref s1);
+        }, drawWhenHidden: true))
+        {
+            overlay.Tick();
+            shouldThrow = false;
+            bridge.SetSimulatedOverlayState(st);
+            overlay.Tick();
+            byte[] afterFault = bridge.LastSubmittedOverlayFrame;
+            Assert.False(StreamContainsOpcode(afterFault, 0x02)); // SetHotkeyCapture not latched
+            Assert.False(StreamContainsOpcode(afterFault, 0x08)); // SetKeyboardFocusHere not latched
+            Assert.True(StreamContainsPopupOpenNow(afterFault, expectedOpenNow: 0));
+        }
+
+        // 2. Trailing SetKeyboardFocusHere in Renderer A must not leak into Renderer B
+        bridge.SetSimulatedOverlayState(st with { RenderedFrames = 21 });
+        int tick2 = 0;
+        string sb = string.Empty;
+        using (overlay.RegisterRenderer("a-trailing", draw =>
+        {
+            tick2++;
+            if (tick2 == 1)
+            {
+                draw.SetKeyboardFocusHere(0);
+            }
+        }, priority: 0, drawWhenHidden: true))
+        using (overlay.RegisterRenderer("b-clean", draw =>
+        {
+            _ = draw.InputText("OtherInput", ref sb);
+        }, priority: 1, drawWhenHidden: true))
+        {
+            overlay.Tick();
+            bridge.SetSimulatedOverlayState(st with { RenderedFrames = 21 });
+            overlay.Tick();
+            byte[] frameB = bridge.LastSubmittedOverlayFrame;
+            Assert.False(StreamContainsOpcode(frameB, 0x08));
+        }
+
+        // 3. CalcTextSize between SetKeyboardFocusHere and InputText must not hijack the latch
+        bridge.SetSimulatedOverlayState(st with { RenderedFrames = 22 });
+        int tick3 = 0;
+        string sc = string.Empty;
+        using (overlay.RegisterRenderer("calc-text", draw =>
+        {
+            tick3++;
+            if (tick3 == 1)
+            {
+                draw.SetKeyboardFocusHere(0);
+            }
+
+            _ = draw.CalcTextSize("measure-me");
+            _ = draw.InputText("TargetInput", ref sc);
+        }, drawWhenHidden: true))
+        {
+            overlay.Tick();
+            bridge.SetSimulatedOverlayState(st with { RenderedFrames = 22 });
+            overlay.Tick();
+            byte[] frameCalc = bridge.LastSubmittedOverlayFrame;
+            Assert.True(StreamContainsOpcode(frameCalc, 0x08));
+        }
+
+        // 4. Unregistering renderer clears stale latches even when RenderedFrames is unchanged
+        bridge.SetSimulatedOverlayState(st with { RenderedFrames = 23 });
+        IDisposable tempReg = overlay.RegisterRenderer("unreg-src", draw =>
+        {
+            draw.SetHotkeyCapture(true);
+        }, drawWhenHidden: true);
+        overlay.Tick();
+        tempReg.Dispose();
+
+        bridge.SetSimulatedOverlayState(st with { RenderedFrames = 23 });
+        string sd = string.Empty;
+        using (overlay.RegisterRenderer("unreg-next", draw =>
+        {
+            _ = draw.InputText("Fresh", ref sd);
+        }, drawWhenHidden: true))
+        {
+            overlay.Tick();
+            byte[] frameNext = bridge.LastSubmittedOverlayFrame;
+            Assert.False(StreamContainsOpcode(frameNext, 0x02));
+        }
+    }
+
     private static bool StreamContainsOpcode(ReadOnlySpan<byte> stream, byte targetOp)
     {
         if (stream.Length < 8) return false;
@@ -386,6 +558,10 @@ public sealed class OverlayWorldDrawAndLatchTests
                     pos += 11;
                     pos = SkipStr(stream, pos);
                     pos = SkipStr(stream, pos);
+                    pos = SkipStr(stream, pos);
+                    break;
+                case 0xAD: // QueryTextSize: u32 qid + f32 wrapWidth + str text
+                    pos += 8;
                     pos = SkipStr(stream, pos);
                     break;
                 default:

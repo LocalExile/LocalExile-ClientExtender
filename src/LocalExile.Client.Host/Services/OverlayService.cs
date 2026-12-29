@@ -44,6 +44,11 @@ public sealed class OverlayService : IOverlayService, IDisposable
         int ClipperDepth,
         int PassthroughCount,
         uint LastItemId,
+        int PopupLatchLogCount,
+        int FocusLatchLogCount,
+        int EmittedFocusLogCount,
+        bool PrevLatchedHotkeyCaptureActive,
+        bool PrevSawHotkeyCaptureTrueThisFrame,
         int PrevMinSkip,
         int PrevMinId,
         int PrevMinTableId,
@@ -322,6 +327,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
     private ulong _lastObservedRenderedFrames;
     private bool _hasObservedRenderedFrame;
     private bool _latchedHotkeyCapture;
+    private int _latchesDirty;
     private ulong _nativeLogCursor;
     private long _logSeq;
     private int _controlPort;
@@ -475,7 +481,10 @@ public sealed class OverlayService : IOverlayService, IDisposable
         {
             lock (_gate)
             {
-                _renderers.RemoveAll(r => r.Token == token);
+                if (_renderers.RemoveAll(r => r.Token == token) > 0)
+                {
+                    Interlocked.Exchange(ref _latchesDirty, 1);
+                }
             }
         });
     }
@@ -553,6 +562,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 if (_tabs.RemoveAll(t => t.Token == token) > 0)
                 {
                     RebuildSortedTabsLocked();
+                    Interlocked.Exchange(ref _latchesDirty, 1);
                 }
             }
         });
@@ -1190,6 +1200,10 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         if (snapshot.Length == 0 && (fontBatch is null || fontBatch.Count == 0))
         {
+            _latchedPassthroughVks.Clear();
+            _latchedHotkeyCapture = false;
+            _writer.ClearOneShotLatches();
+            Interlocked.Exchange(ref _latchesDirty, 0);
             if (_lastSubmittedNonEmpty && _bridge.OverlaySubmitFrame([], ++_frameSeq))
             {
                 _lastSubmittedNonEmpty = false;
@@ -1200,7 +1214,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
         }
 
         OverlayState state = _bridge.OverlayGetState();
-        if (!_hasObservedRenderedFrame || state.RenderedFrames != _lastObservedRenderedFrames)
+        bool latchesDirty = Interlocked.Exchange(ref _latchesDirty, 0) != 0;
+        if (!_hasObservedRenderedFrame || state.RenderedFrames != _lastObservedRenderedFrames || latchesDirty)
         {
             _hasObservedRenderedFrame = true;
             _lastObservedRenderedFrames = state.RenderedFrames;
@@ -1721,6 +1736,10 @@ public sealed class OverlayService : IOverlayService, IDisposable
             _bridge.OverlayDestroyTexture(h.Id);
         }
 
+        _latchedPassthroughVks.Clear();
+        _latchedHotkeyCapture = false;
+        _writer.ClearOneShotLatches();
+        Interlocked.Exchange(ref _latchesDirty, 0);
         _events.ClearAll();
     }
 
@@ -1817,6 +1836,9 @@ public sealed class OverlayService : IOverlayService, IDisposable
         private readonly HashSet<uint> _latchedPopupModalOpens = [];
         private readonly Dictionary<uint, int> _latchedKeyboardFocusByItem = [];
         private readonly HashSet<uint> _emittedKeyboardFocusItemsThisFrame = [];
+        private readonly List<uint> _popupLatchLog = [];
+        private readonly List<(uint Id, bool HadPrev, int PrevOffset)> _focusLatchLog = [];
+        private readonly List<uint> _emittedFocusLog = [];
         private int? _pendingKeyboardFocusOffset;
         private bool _latchedHotkeyCaptureActive;
         private int _groupDepth;
@@ -1852,6 +1874,9 @@ public sealed class OverlayService : IOverlayService, IDisposable
             _latchedPopupModalOpens.Clear();
             _latchedKeyboardFocusByItem.Clear();
             _emittedKeyboardFocusItemsThisFrame.Clear();
+            _popupLatchLog.Clear();
+            _focusLatchLog.Clear();
+            _emittedFocusLog.Clear();
             _pendingKeyboardFocusOffset = null;
             _latchedHotkeyCaptureActive = false;
         }
@@ -1942,6 +1967,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 _skipPatchStack.Count, _idStack.Count, _tableIdStack.Count, _plotIdStack.Count,
                 _groupDepth, _disabledDepth, _colorDepth, _varDepth, _fontDepth, _clipperDepth,
                 _passthroughScratch.Count, _lastItemId,
+                _popupLatchLog.Count, _focusLatchLog.Count, _emittedFocusLog.Count,
+                _latchedHotkeyCaptureActive, SawHotkeyCaptureTrueThisFrame,
                 _minSkipDepth, _minIdDepth, _minTableIdDepth, _minPlotIdDepth,
                 _minGroupDepth, _minDisabledDepth, _minColorDepth, _minVarDepth, _minFontDepth, _minClipperDepth,
                 _scopeFault);
@@ -1985,6 +2012,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             _minFontDepth = cp.PrevMinFont;
             _minClipperDepth = cp.PrevMinClipper;
             _scopeFault = cp.PrevScopeFault;
+            _pendingKeyboardFocusOffset = null;
         }
 
         public void Rollback(WriterCheckpoint cp)
@@ -2017,6 +2045,47 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 _passthroughScratch.RemoveRange(cp.PassthroughCount, _passthroughScratch.Count - cp.PassthroughCount);
             }
 
+            for (int i = _popupLatchLog.Count - 1; i >= cp.PopupLatchLogCount; i--)
+            {
+                _latchedPopupModalOpens.Remove(_popupLatchLog[i]);
+            }
+
+            if (_popupLatchLog.Count > cp.PopupLatchLogCount)
+            {
+                _popupLatchLog.RemoveRange(cp.PopupLatchLogCount, _popupLatchLog.Count - cp.PopupLatchLogCount);
+            }
+
+            for (int i = _focusLatchLog.Count - 1; i >= cp.FocusLatchLogCount; i--)
+            {
+                (uint id, bool hadPrev, int prevOffset) = _focusLatchLog[i];
+                if (hadPrev)
+                {
+                    _latchedKeyboardFocusByItem[id] = prevOffset;
+                }
+                else
+                {
+                    _latchedKeyboardFocusByItem.Remove(id);
+                }
+            }
+
+            if (_focusLatchLog.Count > cp.FocusLatchLogCount)
+            {
+                _focusLatchLog.RemoveRange(cp.FocusLatchLogCount, _focusLatchLog.Count - cp.FocusLatchLogCount);
+            }
+
+            for (int i = _emittedFocusLog.Count - 1; i >= cp.EmittedFocusLogCount; i--)
+            {
+                _emittedKeyboardFocusItemsThisFrame.Remove(_emittedFocusLog[i]);
+            }
+
+            if (_emittedFocusLog.Count > cp.EmittedFocusLogCount)
+            {
+                _emittedFocusLog.RemoveRange(cp.EmittedFocusLogCount, _emittedFocusLog.Count - cp.EmittedFocusLogCount);
+            }
+
+            _latchedHotkeyCaptureActive = cp.PrevLatchedHotkeyCaptureActive;
+            SawHotkeyCaptureTrueThisFrame = cp.PrevSawHotkeyCaptureTrueThisFrame;
+
             _groupDepth = cp.GroupDepth;
             _disabledDepth = cp.DisabledDepth;
             _colorDepth = cp.ColorDepth;
@@ -2037,6 +2106,9 @@ public sealed class OverlayService : IOverlayService, IDisposable
             Overflowed = false;
             SawHotkeyCaptureTrueThisFrame = false;
             _emittedKeyboardFocusItemsThisFrame.Clear();
+            _popupLatchLog.Clear();
+            _focusLatchLog.Clear();
+            _emittedFocusLog.Clear();
             _pendingKeyboardFocusOffset = null;
             _skipPatchStack.Clear();
             _idStack.Clear();
@@ -2240,16 +2312,33 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 h *= 16777619u;
             }
 
-            uint id = h == 0 ? 1u : h;
+            return h == 0 ? 1u : h;
+        }
+
+        private uint HashWidgetId(string label)
+        {
+            uint id = HashId(label);
+            if (string.IsNullOrEmpty(label))
+            {
+                return id;
+            }
+
             if (_pendingKeyboardFocusOffset is int pendingOffset)
             {
+                bool hadPrev = _latchedKeyboardFocusByItem.TryGetValue(id, out int prevOffset);
+                _focusLatchLog.Add((id, hadPrev, prevOffset));
                 _latchedKeyboardFocusByItem[id] = pendingOffset;
-                _emittedKeyboardFocusItemsThisFrame.Add(id);
+                if (_emittedKeyboardFocusItemsThisFrame.Add(id))
+                {
+                    _emittedFocusLog.Add(id);
+                }
+
                 _pendingKeyboardFocusOffset = null;
             }
             else if (_latchedKeyboardFocusByItem.TryGetValue(id, out int latchedOffset)
                 && _emittedKeyboardFocusItemsThisFrame.Add(id))
             {
+                _emittedFocusLog.Add(id);
                 WriteHdr(CmdOp.SetKeyboardFocusHere);
                 WriteI32(latchedOffset);
             }
@@ -2637,7 +2726,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool MenuItem(string label, string? shortcut = null, bool selected = false, bool enabled = true)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             WriteHdr(CmdOp.MenuItem);
             WriteU32(id);
@@ -2662,9 +2751,9 @@ public sealed class OverlayService : IOverlayService, IDisposable
         public bool BeginPopupModal(string title, bool openNow = false, OverlayWindowFlags flags = OverlayWindowFlags.AlwaysAutoResize)
         {
             uint hid = HashId(title);
-            if (openNow)
+            if (openNow && _latchedPopupModalOpens.Add(hid))
             {
-                _latchedPopupModalOpens.Add(hid);
+                _popupLatchLog.Add(hid);
             }
 
             bool effectiveOpen = openNow || _latchedPopupModalOpens.Contains(hid);
@@ -3044,7 +3133,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool Button(string label, float width = 0f, float height = 0f)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             WriteHdr(CmdOp.Button);
             WriteU32(id);
@@ -3056,7 +3145,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool SmallButton(string label)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             WriteHdr(CmdOp.SmallButton);
             WriteU32(id);
@@ -3066,7 +3155,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool CopyButton(string label, string textToCopy)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             WriteHdr(CmdOp.CopyButton);
             WriteU32(id);
@@ -3077,7 +3166,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool Checkbox(string label, ref bool value)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Bools.TryGetValue(id, out bool next))
@@ -3103,7 +3192,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             float width = 0f,
             float height = 0f)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             WriteHdr(CmdOp.Selectable);
             WriteU32(id);
@@ -3118,7 +3207,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool RadioButton(string label, bool active)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             WriteHdr(CmdOp.RadioButton);
             WriteU32(id);
@@ -3146,7 +3235,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             OverlayInputTextFlags flags = OverlayInputTextFlags.None,
             bool forceSetBuffer = false)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             OverlayInputTextResult res = ReadInputTextEvents(id, ref value);
             WriteHdr(CmdOp.InputText);
@@ -3169,7 +3258,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             OverlayInputTextFlags flags = OverlayInputTextFlags.None,
             bool forceSetBuffer = false)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             OverlayInputTextResult res = ReadInputTextEvents(id, ref value);
             WriteHdr(CmdOp.InputTextMultiline);
@@ -3218,7 +3307,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool SliderFloat(string label, ref float value, float min, float max, string format = "%.2f")
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Floats.TryGetValue(id, out float next))
@@ -3239,7 +3328,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool SliderInt(string label, ref int value, int min, int max, string format = "%d")
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Ints.TryGetValue(id, out int next))
@@ -3260,7 +3349,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool InputInt(string label, ref int value, int step = 1)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Ints.TryGetValue(id, out int next))
@@ -3285,7 +3374,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             string format = "%.3f",
             OverlayInputTextFlags flags = OverlayInputTextFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Floats.TryGetValue(id, out float next))
@@ -3313,7 +3402,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             string format = "%.6f",
             OverlayInputTextFlags flags = OverlayInputTextFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Doubles.TryGetValue(id, out double next))
@@ -3342,7 +3431,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             string format = "%.3f",
             OverlaySliderFlags flags = OverlaySliderFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Floats.TryGetValue(id, out float next))
@@ -3372,7 +3461,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             string format = "%d",
             OverlaySliderFlags flags = OverlaySliderFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Ints.TryGetValue(id, out int next))
@@ -3403,7 +3492,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             string format = "%.3f",
             OverlaySliderFlags flags = OverlaySliderFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Vec2s.TryGetValue(id, out (float X, float Y) next))
@@ -3434,7 +3523,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             string format = "%.3f",
             OverlaySliderFlags flags = OverlaySliderFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Vec3s.TryGetValue(id, out (float X, float Y, float Z) next))
@@ -3464,7 +3553,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             string format = "%.2f",
             OverlaySliderFlags flags = OverlaySliderFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Vec2s.TryGetValue(id, out (float X, float Y) next))
@@ -3494,7 +3583,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             string format = "%.2f",
             OverlaySliderFlags flags = OverlaySliderFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Vec3s.TryGetValue(id, out (float X, float Y, float Z) next))
@@ -3522,7 +3611,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             ref float b,
             OverlayColorEditFlags flags = OverlayColorEditFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Vec3s.TryGetValue(id, out (float X, float Y, float Z) next))
@@ -3549,7 +3638,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             ref float a,
             OverlayColorEditFlags flags = OverlayColorEditFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Vec4s.TryGetValue(id, out (float X, float Y, float Z, float W) next))
@@ -3577,7 +3666,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             ref float a,
             OverlayColorEditFlags flags = OverlayColorEditFlags.None)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Vec4s.TryGetValue(id, out (float X, float Y, float Z, float W) next))
@@ -3607,7 +3696,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             float width = 0f,
             float height = 0f)
         {
-            uint hid = HashId(id);
+            uint hid = HashWidgetId(id);
             _lastItemId = hid;
             WriteHdr(CmdOp.ColorButton);
             WriteU32(hid);
@@ -3620,7 +3709,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool Combo(string label, ref int selectedIndex, IReadOnlyList<string> items)
         {
-            uint id = HashId(label);
+            uint id = HashWidgetId(label);
             _lastItemId = id;
             bool changed = false;
             if (_events.Ints.TryGetValue(id, out int next) && next >= 0 && next < items.Count)
@@ -3684,7 +3773,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             float uv1X = 1f,
             float uv1Y = 1f)
         {
-            uint hid = HashId(id);
+            uint hid = HashWidgetId(id);
             _lastItemId = hid;
             WriteHdr(CmdOp.ImageButton);
             WriteU32(hid);
@@ -3699,7 +3788,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
         public bool ArrowButton(string id, OverlayDir direction)
         {
-            uint hid = HashId(id);
+            uint hid = HashWidgetId(id);
             _lastItemId = hid;
             WriteHdr(CmdOp.ArrowButton);
             WriteU32(hid);

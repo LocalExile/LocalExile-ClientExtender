@@ -501,7 +501,9 @@ public static class DdsCodec
             int shift = BitOperations.TrailingZeroCount(mask);
             uint max = mask >> shift;
             uint val = (px & mask) >> shift;
-            return max == 255u ? (byte)val : (byte)((val * 255u + (max >> 1)) / max);
+            return max == 255u
+                ? (byte)val
+                : (byte)(((ulong)val * 255ul + ((ulong)max >> 1)) / (ulong)max);
         }
 
         for (int i = 0; i < pixels; i++)

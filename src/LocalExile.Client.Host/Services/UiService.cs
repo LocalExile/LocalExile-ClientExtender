@@ -446,7 +446,8 @@ public class UiControlNode : IUiControl
     internal UiControlRegistry? CustomRegistry { get; init; }
 
     /// <inheritdoc/>
-    public bool IsValid => !_destroyed && !_nativeInvalidated;
+    public virtual bool IsValid =>
+        !_destroyed && !_nativeInvalidated && OwningWindow is not { IsOpen: false };
 
     internal void InvalidateNativeHandlesRecursive()
     {
@@ -776,6 +777,11 @@ public class UiControlNode : IUiControl
         ThrowIfDestroyed();
         ArgumentException.ThrowIfNullOrWhiteSpace(fontId);
         uint rounded = NormalizeFontSize(fontSize, allowZero: true);
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         string normalized = fontId.Trim();
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiFont(NativeControlHandle, normalized, rounded))
@@ -801,6 +807,11 @@ public class UiControlNode : IUiControl
     {
         ThrowIfDestroyed();
         uint rounded = NormalizeFontSize(fontSize, allowZero: false);
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiFont(NativeControlHandle, string.Empty, rounded))
         {
@@ -848,6 +859,11 @@ public class UiControlNode : IUiControl
     private bool SetStyleColor(string propertyName, int nativeSlot, uint rgba)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
             bool applied = nativeSlot switch
@@ -878,6 +894,11 @@ public class UiControlNode : IUiControl
     public bool SetBackgroundTexture(string texturePath)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         string normalized = (texturePath ?? string.Empty).Trim();
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiBackgroundTexture(NativeControlHandle, normalized))
@@ -906,6 +927,11 @@ public class UiControlNode : IUiControl
         if (count is not (0 or 1 or 8))
         {
             throw new ArgumentException("Pass zero, one, or eight border sprite paths.", nameof(texturePaths));
+        }
+
+        if (_nativeInvalidated)
+        {
+            return false;
         }
 
         string[] normalized = new string[count];
@@ -939,6 +965,11 @@ public class UiControlNode : IUiControl
     public bool SetAutoSize(bool autoWidth, bool autoHeight)
     {
         ThrowIfDestroyed();
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiAutoSize(NativeControlHandle, autoWidth, autoHeight))
         {
@@ -969,6 +1000,11 @@ public class UiControlNode : IUiControl
             throw new ArgumentOutOfRangeException(nameof(align), align, "Unknown text alignment.");
         }
 
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiTextAlign(NativeControlHandle, align))
         {
@@ -984,6 +1020,11 @@ public class UiControlNode : IUiControl
     {
         ThrowIfDestroyed();
         ArgumentNullException.ThrowIfNull(texturePath);
+        if (_nativeInvalidated)
+        {
+            return false;
+        }
+
         string normalized = texturePath.Trim();
         if (NativeControlHandle != nint.Zero && NativeBridge is not null &&
             !NativeBridge.SetNativeUiButtonImage(NativeControlHandle, state, normalized))
@@ -1167,6 +1208,11 @@ public class UiControlNode : IUiControl
     {
         ThrowIfDestroyed();
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (_nativeInvalidated)
+        {
+            return;
+        }
+
         if (NativeControlHandle != nint.Zero && NativeBridge is not null)
         {
             if (string.Equals(name, "text", StringComparison.OrdinalIgnoreCase))
@@ -1251,7 +1297,7 @@ public class UiControlNode : IUiControl
         int steps = 0;
         while (cur is not null && steps++ < 256)
         {
-            if (cur._destroyed)
+            if (cur._destroyed || cur._nativeInvalidated)
             {
                 return false;
             }
@@ -2114,6 +2160,9 @@ public sealed class UiWindowNode : UiControlNode, IUiWindow
     public bool IsOpen { get; internal set; } = true;
 
     /// <inheritdoc/>
+    public override bool IsValid => base.IsValid && IsOpen;
+
+    /// <inheritdoc/>
     public event Action? Closed;
 
     /// <inheritdoc/>
@@ -2512,6 +2561,22 @@ public sealed class UiService : IUiService
         AttachParsedTree(window, parsedRoot);
         parentNode.AddChild(window);
 
+        if (nativeChildWindow != nint.Zero && _bridge is not null)
+        {
+            window.NativeBridge = _bridge;
+            window.NativeControlHandle = nativeChildWindow;
+            _bridge.SetNativeUiVisible(nativeChildWindow, window.RawVisible);
+            BindChildrenRecursive(window, nativeChildWindow, window);
+        }
+
+        nint inGameUi = window.NativeControlHandle != nint.Zero
+            ? InGameUiAncestor(parentNode.NativeControlHandle)
+            : nint.Zero;
+        if (inGameUi != nint.Zero)
+        {
+            window.BeforeTeardown = () => SyncInGameUi?.Invoke();
+        }
+
         UiWindowNode? replaced = null;
         lock (_gate)
         {
@@ -2520,21 +2585,6 @@ public sealed class UiService : IUiService
             {
                 replaced = existing;
                 existing.IsOpen = false;
-                existing.ReleaseNativeSubscriptions();
-                if (existing.NativeControlHandle != nint.Zero && _bridge is not null)
-                {
-                    _bridge.SetNativeUiVisible(existing.NativeControlHandle, false);
-                }
-
-                existing.DestroyCustomRecursive();
-            }
-
-            if (nativeChildWindow != nint.Zero && _bridge is not null)
-            {
-                window.NativeBridge = _bridge;
-                window.NativeControlHandle = nativeChildWindow;
-                _bridge.SetNativeUiVisible(nativeChildWindow, window.RawVisible);
-                BindChildrenRecursive(window, nativeChildWindow, window);
             }
 
             if (!string.IsNullOrWhiteSpace(windowId))
@@ -2547,17 +2597,21 @@ public sealed class UiService : IUiService
                 _unnamedEmbeddedWindows.Add(window);
             }
 
-            if (window.NativeControlHandle != nint.Zero
-                && InGameUiAncestor(parentNode.NativeControlHandle) is var inGameUi
-                && inGameUi != nint.Zero)
+            if (inGameUi != nint.Zero)
             {
                 _inGameUiWindows[window] = inGameUi;
-                window.BeforeTeardown = () => SyncInGameUi?.Invoke();
             }
         }
 
         if (replaced is not null)
         {
+            replaced.ReleaseNativeSubscriptions();
+            if (replaced.NativeControlHandle != nint.Zero && _bridge is not null)
+            {
+                _bridge.SetNativeUiVisible(replaced.NativeControlHandle, false);
+            }
+
+            replaced.DestroyCustomRecursive();
             FinalizeReplacedWindow(replaced, resolvedId);
         }
 
@@ -2588,7 +2642,17 @@ public sealed class UiService : IUiService
         string saltedMarkup = SaltRootControlId(uiMarkup, seq);
 
         IDisposable virtualReg = _files.RegisterVirtualTextFile(saltedPath, saltedMarkup);
-        IUiWindow? window = TryCreateWindowInto(parent, saltedPath, windowId);
+        IUiWindow? window;
+        try
+        {
+            window = TryCreateWindowInto(parent, saltedPath, windowId);
+        }
+        catch
+        {
+            virtualReg.Dispose();
+            throw;
+        }
+
         if (window is null)
         {
             virtualReg.Dispose();
@@ -2596,13 +2660,20 @@ public sealed class UiService : IUiService
         }
 
         int disposed = 0;
-        window.Closed += () =>
+        void DisposeVirtualReg()
         {
             if (Interlocked.Exchange(ref disposed, 1) == 0)
             {
                 virtualReg.Dispose();
             }
-        };
+        }
+
+        window.Closed += DisposeVirtualReg;
+        if (!window.IsOpen || (window is UiControlNode node && node.IsDestroyed))
+        {
+            DisposeVirtualReg();
+        }
+
         return window;
     }
 
@@ -2627,7 +2698,7 @@ public sealed class UiService : IUiService
     public bool SetPanelTopLeftPosition(IUiControl panel, float x, float y)
     {
         ArgumentNullException.ThrowIfNull(panel);
-        if (!panel.IsValid)
+        if (!panel.IsValid || !float.IsFinite(x) || !float.IsFinite(y))
         {
             return false;
         }

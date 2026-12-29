@@ -27,6 +27,13 @@ public static class OverlayWorldDrawExtensions
         ArgumentNullException.ThrowIfNull(draw);
         ArgumentNullException.ThrowIfNull(camera);
 
+        if (!float.IsFinite(cullMarginPixels))
+        {
+            screenX = 0f;
+            screenY = 0f;
+            return false;
+        }
+
         if (!camera.TryWorldToScreen(worldPosition, out float sx, out float sy))
         {
             screenX = 0f;
@@ -44,15 +51,23 @@ public static class OverlayWorldDrawExtensions
         CameraState camState = camera.GetState();
         float viewW = camState.ViewportWidth;
         float viewH = camState.ViewportHeight;
+        bool finiteCamView = float.IsFinite(viewW) && float.IsFinite(viewH) && viewW > 0f && viewH > 0f;
         OverlayState ovState = draw.State;
-        if (ovState.DisplayWidth > 0u && ovState.DisplayHeight > 0u && viewW > 0f && viewH > 0f)
+        if (ovState.DisplayWidth > 0u && ovState.DisplayHeight > 0u && finiteCamView)
         {
             camState.TryClientPixelsToSwapchain(
                 sx, sy, ovState.DisplayWidth, ovState.DisplayHeight, out sx, out sy);
+            if (!float.IsFinite(sx) || !float.IsFinite(sy))
+            {
+                screenX = 0f;
+                screenY = 0f;
+                return false;
+            }
+
             viewW = ovState.DisplayWidth;
             viewH = ovState.DisplayHeight;
         }
-        else if (viewW <= 0f || viewH <= 0f)
+        else if (!finiteCamView)
         {
             viewW = ovState.DisplayWidth;
             viewH = ovState.DisplayHeight;
@@ -88,6 +103,11 @@ public static class OverlayWorldDrawExtensions
     {
         ArgumentNullException.ThrowIfNull(draw);
         ArgumentNullException.ThrowIfNull(camera);
+
+        if (!float.IsFinite(thickness) || thickness <= 0f)
+        {
+            return false;
+        }
 
         if (!TryProjectUnclipped(draw, camera, start, out float x0, out float y0, out float viewW, out float viewH)
             || !TryProjectUnclipped(draw, camera, end, out float x1, out float y1, out _, out _))
@@ -125,7 +145,16 @@ public static class OverlayWorldDrawExtensions
         float thickness = 1.5f,
         int segments = 0)
     {
-        float margin = MathF.Max(0f, screenRadius) + MathF.Max(0f, thickness);
+        ArgumentNullException.ThrowIfNull(draw);
+        ArgumentNullException.ThrowIfNull(camera);
+
+        if (!float.IsFinite(screenRadius) || screenRadius <= 0f
+            || !float.IsFinite(thickness) || thickness <= 0f)
+        {
+            return false;
+        }
+
+        float margin = screenRadius + thickness;
         if (!TryProjectToOverlayScreen(draw, camera, center, out float cx, out float cy, margin))
         {
             return false;
@@ -151,7 +180,8 @@ public static class OverlayWorldDrawExtensions
         ArgumentNullException.ThrowIfNull(draw);
         ArgumentNullException.ThrowIfNull(camera);
 
-        if (worldRadius <= 0f || !float.IsFinite(worldRadius))
+        if (worldRadius <= 0f || !float.IsFinite(worldRadius)
+            || !float.IsFinite(thickness) || thickness <= 0f)
         {
             return false;
         }
@@ -164,8 +194,12 @@ public static class OverlayWorldDrawExtensions
         float viewW = 0f;
         float viewH = 0f;
         bool allValid = true;
-        bool anyInViewport = false;
-        float margin = MathF.Max(0f, thickness);
+        int validCount = 0;
+        float minX = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity;
+        float minY = float.PositiveInfinity;
+        float maxY = float.NegativeInfinity;
+        float margin = thickness;
 
         for (int i = 0; i < count; i++)
         {
@@ -179,13 +213,13 @@ public static class OverlayWorldDrawExtensions
                 xs[i] = sx;
                 ys[i] = sy;
                 valid[i] = true;
+                validCount++;
                 viewW = vw;
                 viewH = vh;
-                if (vw <= 0f || vh <= 0f
-                    || (sx >= -margin && sx <= vw + margin && sy >= -margin && sy <= vh + margin))
-                {
-                    anyInViewport = true;
-                }
+                if (sx < minX) minX = sx;
+                if (sx > maxX) maxX = sx;
+                if (sy < minY) minY = sy;
+                if (sy > maxY) maxY = sy;
             }
             else
             {
@@ -193,7 +227,13 @@ public static class OverlayWorldDrawExtensions
             }
         }
 
-        if (!anyInViewport)
+        if (validCount < 2)
+        {
+            return false;
+        }
+
+        if (viewW > 0f && viewH > 0f
+            && (maxX < -margin || minX > viewW + margin || maxY < -margin || minY > viewH + margin))
         {
             return false;
         }
@@ -215,11 +255,11 @@ public static class OverlayWorldDrawExtensions
 
             if (viewW > 0f && viewH > 0f)
             {
-                float minX = MathF.Min(xs[i], xs[next]);
-                float maxX = MathF.Max(xs[i], xs[next]);
-                float minY = MathF.Min(ys[i], ys[next]);
-                float maxY = MathF.Max(ys[i], ys[next]);
-                if (maxX < -margin || minX > viewW + margin || maxY < -margin || minY > viewH + margin)
+                float segMinX = MathF.Min(xs[i], xs[next]);
+                float segMaxX = MathF.Max(xs[i], xs[next]);
+                float segMinY = MathF.Min(ys[i], ys[next]);
+                float segMaxY = MathF.Max(ys[i], ys[next]);
+                if (segMaxX < -margin || segMinX > viewW + margin || segMaxY < -margin || segMinY > viewH + margin)
                 {
                     continue;
                 }
@@ -248,7 +288,9 @@ public static class OverlayWorldDrawExtensions
         ArgumentNullException.ThrowIfNull(draw);
         ArgumentNullException.ThrowIfNull(camera);
 
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(text)
+            || !float.IsFinite(offsetX) || !float.IsFinite(offsetY)
+            || !float.IsFinite(fontScale) || fontScale <= 0f)
         {
             return false;
         }
@@ -276,6 +318,11 @@ public static class OverlayWorldDrawExtensions
     {
         ArgumentNullException.ThrowIfNull(draw);
         ArgumentNullException.ThrowIfNull(camera);
+
+        if (!float.IsFinite(thickness) || thickness <= 0f)
+        {
+            return false;
+        }
 
         Span<WorldPosition3D> corners =
         [
@@ -325,7 +372,9 @@ public static class OverlayWorldDrawExtensions
         ArgumentNullException.ThrowIfNull(draw);
         ArgumentNullException.ThrowIfNull(camera);
 
-        if (width <= 0f || height <= 0f)
+        if (!float.IsFinite(width) || width <= 0f
+            || !float.IsFinite(height) || height <= 0f
+            || !float.IsFinite(offsetX) || !float.IsFinite(offsetY))
         {
             return false;
         }
@@ -366,15 +415,25 @@ public static class OverlayWorldDrawExtensions
         CameraState camState = camera.GetState();
         viewW = camState.ViewportWidth;
         viewH = camState.ViewportHeight;
+        bool finiteCamView = float.IsFinite(viewW) && float.IsFinite(viewH) && viewW > 0f && viewH > 0f;
         OverlayState ovState = draw.State;
-        if (ovState.DisplayWidth > 0u && ovState.DisplayHeight > 0u && viewW > 0f && viewH > 0f)
+        if (ovState.DisplayWidth > 0u && ovState.DisplayHeight > 0u && finiteCamView)
         {
             camState.TryClientPixelsToSwapchain(
                 sx, sy, ovState.DisplayWidth, ovState.DisplayHeight, out sx, out sy);
+            if (!float.IsFinite(sx) || !float.IsFinite(sy))
+            {
+                screenX = 0f;
+                screenY = 0f;
+                viewW = 0f;
+                viewH = 0f;
+                return false;
+            }
+
             viewW = ovState.DisplayWidth;
             viewH = ovState.DisplayHeight;
         }
-        else if (viewW <= 0f || viewH <= 0f)
+        else if (!finiteCamView)
         {
             viewW = ovState.DisplayWidth;
             viewH = ovState.DisplayHeight;

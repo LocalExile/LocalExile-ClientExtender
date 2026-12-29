@@ -151,4 +151,27 @@ public sealed class DdsCodecTests
         byte[] truncated = MakeDx10Dds(8, 8, 28u, new byte[16]);
         Assert.False(DdsCodec.TryDecodeRgba32(truncated, out _, out _, out _));
     }
+
+    [Fact]
+    public void TryDecodeRgba32_BitmaskFull32BitMaskDoesNotOverflow()
+    {
+        byte[] dds = new byte[128 + 4];
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(0, 4), 0x20534444u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(4, 4), 124u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(8, 4), 0x1007u);
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(12, 4), 1u); // height
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(16, 4), 1u); // width
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(76, 4), 32u); // pfSize
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(80, 4), 0x40u); // DDPF_RGB
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(88, 4), 32u); // rgbBitCount
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(92, 4), 0xFFFFFFFFu); // rMask
+        BinaryPrimitives.WriteUInt32LittleEndian(dds.AsSpan(128, 4), 0xFFFFFFFFu); // pixel
+
+        Assert.True(DdsCodec.TryDecodeRgba32(dds, out int w, out int h, out byte[]? decoded));
+        Assert.Equal(1, w);
+        Assert.Equal(1, h);
+        Assert.NotNull(decoded);
+        Assert.Equal(255, decoded[0]);
+        Assert.Equal(255, decoded[3]);
+    }
 }

@@ -80,7 +80,13 @@ public sealed class UntrackedDisposableAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (statement.Operation is not IInvocationOperation invocation)
+        IOperation expr = statement.Operation;
+        while (expr is IConditionalAccessOperation cond)
+        {
+            expr = cond.WhenNotNull;
+        }
+
+        if (expr is not IInvocationOperation invocation)
         {
             return;
         }

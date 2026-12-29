@@ -162,4 +162,31 @@ public sealed class SdkAnalyzersTests
 
         Assert.Empty(diags);
     }
+
+    [Fact]
+    public async Task Lece002_FlagsNullConditionalSdkDisposableCalls()
+    {
+        const string source = """
+            using LocalExile.Client.Sdk;
+
+            public sealed class NullCondLeakyMod : IClientMod
+            {
+                public void Load(IClientContext context)
+                {
+                    context.Game.Overlay?.RegisterRenderer("test", _ => { });
+                    context.Game.Input?.OnKey(_ => { });
+                }
+            }
+            """;
+
+        ImmutableArray<Diagnostic> diags = await RunAnalyzersAsync(source, new UntrackedDisposableAnalyzer());
+
+        Assert.Equal(2, diags.Length);
+        Assert.All(diags, d => Assert.Equal("LECE002", d.Id));
+        Assert.Contains(
+            diags,
+            d => d.GetMessage(CultureInfo.InvariantCulture).Contains("RegisterRenderer", StringComparison.Ordinal));
+        Assert.Contains(
+            diags, d => d.GetMessage(CultureInfo.InvariantCulture).Contains("OnKey", StringComparison.Ordinal));
+    }
 }
