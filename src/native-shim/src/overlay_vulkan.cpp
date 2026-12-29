@@ -68,14 +68,16 @@ struct VkDeviceDispatch {
 };
 
 struct PatchedExport {
+    HMODULE   module = nullptr;
     uint32_t* slot = nullptr;
     uint32_t  orig_rva = 0;
     void*     stub = nullptr;
 };
 
 struct PatchedIat {
-    void** slot = nullptr;
-    void*  orig = nullptr;
+    HMODULE module = nullptr;
+    void**  slot = nullptr;
+    void*   orig = nullptr;
 };
 
 struct VkUserTexture {
@@ -194,6 +196,7 @@ struct VkOverlayState {
     std::vector<VkFramebuffer> framebuffers;
     std::vector<VkSemaphore>   image_done_sems;
     std::vector<VkSemaphore>   image_copy_sems;
+    std::vector<VkFence>       image_in_flight_fences;
     VkFrameSlot                slots[kVkSlots]{};
     uint32_t                   slot_cursor = 0;
     VkCommandPool              upload_pool = VK_NULL_HANDLE;
@@ -207,9 +210,13 @@ struct VkOverlayState {
 };
 
 VkOverlayState g_vk;
-std::atomic<bool> g_vk_active{false};
-std::atomic<bool> g_vk_wrappers_handed_out{false};
-std::once_flag    g_vk_pin_once;
+std::mutex            g_vk_lifecycle_mutex;
+std::atomic<bool>     g_vk_shutting_down{false};
+std::atomic<bool>     g_vk_active{false};
+std::atomic<bool>     g_vk_stopping{false};
+std::atomic<uint32_t> g_vk_present_inflight{0};
+std::atomic<bool>     g_vk_wrappers_handed_out{false};
+std::once_flag        g_vk_pin_once;
 
 constexpr size_t kMaxTrackedStubs = 64;
 std::atomic<uintptr_t> g_vk_stubs[kMaxTrackedStubs]{};
@@ -509,6 +516,7 @@ void destroy_swapchain_targets_locked(bool device_lost) {
     g_vk.swap_images.clear();
     g_vk.image_done_sems.clear();
     g_vk.image_copy_sems.clear();
+    g_vk.image_in_flight_fences.clear();
 }
 
 void teardown_device_locked(bool device_lost) {
@@ -576,6 +584,7 @@ bool create_swapchain_targets_locked() {
     g_vk.framebuffers.resize(count, VK_NULL_HANDLE);
     g_vk.image_done_sems.resize(count, VK_NULL_HANDLE);
     g_vk.image_copy_sems.resize(count, VK_NULL_HANDLE);
+    g_vk.image_in_flight_fences.assign(count, VK_NULL_HANDLE);
     for (uint32_t i = 0; i < count; ++i) {
         VkImageViewCreateInfo vi{};
         vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -1374,10 +1383,17 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
 
     VkPresentInfoKHR mod_info = *info;
     VkSemaphore chained_sem = VK_NULL_HANDLE;
+    struct PresentInflightGuard {
+        bool active = false;
+        ~PresentInflightGuard() {
+            if (active) g_vk_present_inflight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } present_guard;
 
     {
         std::lock_guard<std::mutex> lock(g_vk.mutex);
-        if (info->pSwapchains[0] == g_vk.swapchain && ensure_initialized_locked(queue)) {
+        if (!g_vk_stopping.load(std::memory_order_acquire) &&
+            info->pSwapchains[0] == g_vk.swapchain && ensure_initialized_locked(queue)) {
             drain_pending_buffers_locked(false, false);
             const uint32_t img_idx = info->pImageIndices[0];
             if (img_idx < g_vk.framebuffers.size() && img_idx < g_vk.swap_images.size() &&
@@ -1428,7 +1444,25 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
                         slot.fence_signaled = true;
                         slot_ready = true;
                     }
+                    if (slot_ready) {
+                        // On double-buffered swapchains (2 images < kVkSlots=3), wait for the previous
+                        // submission that signaled image_done_sems[img_idx] before re-signaling it (AUD-N008).
+                        if (img_idx < g_vk.image_in_flight_fences.size() &&
+                            g_vk.image_in_flight_fences[img_idx] != VK_NULL_HANDLE &&
+                            g_vk.image_in_flight_fences[img_idx] != slot.fence) {
+                            const VkFence prev_fence = g_vk.image_in_flight_fences[img_idx];
+                            if (g_vk.procs.wait_fences(g_vk.device, 1, &prev_fence, VK_TRUE, 2000000000ull) != VK_SUCCESS) {
+                                slot_ready = false;
+                            } else {
+                                g_vk.image_in_flight_fences[img_idx] = VK_NULL_HANDLE;
+                            }
+                        }
+                    }
                     if (slot_ready && g_vk.procs.reset_cmd_pool(g_vk.device, slot.pool, 0) == VK_SUCCESS) {
+                        // Clear any image_in_flight_fences referencing slot.fence before resetting it.
+                        for (VkFence& f : g_vk.image_in_flight_fences) {
+                            if (f == slot.fence) f = VK_NULL_HANDLE;
+                        }
                         g_vk.slot_cursor = (g_vk.slot_cursor + 1u) % kVkSlots;
                         VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
                         g_vk.procs.begin_cmd_buf(slot.cmd, &cbi);
@@ -1460,6 +1494,9 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
                             sub.pSignalSemaphores = &img_sem;
                             if (g_vk.procs.queue_submit(queue, 1, &sub, slot.fence) == VK_SUCCESS) {
                                 slot.submitted = true;
+                                if (img_idx < g_vk.image_in_flight_fences.size()) {
+                                    g_vk.image_in_flight_fences[img_idx] = slot.fence;
+                                }
                                 chained_sem = img_sem;
                                 cur_wait_cnt = 1;
                                 cur_wait_ptr = &chained_sem;
@@ -1480,6 +1517,12 @@ VkResult VKAPI_CALL wrap_queue_present(VkQueue queue, const VkPresentInfoKHR* in
                         mod_info.waitSemaphoreCount = 1;
                         mod_info.pWaitSemaphores = &chained_sem;
                     }
+                }
+                if (chained_sem != VK_NULL_HANDLE) {
+                    // Increment while holding g_vk.mutex so vulkan_shutdown() cannot destroy
+                    // image_done_sems/image_copy_sems before vkQueuePresentKHR finishes (AUD-N008).
+                    g_vk_present_inflight.fetch_add(1, std::memory_order_acq_rel);
+                    present_guard.active = true;
                 }
             }
         }
@@ -1669,7 +1712,7 @@ bool patch_pe_export(HMODULE mod, const char* export_name, void* replacement, st
         VirtualProtect(slot, sizeof(uint32_t), old_prot, &ignored);
         // Pin module immediately because GetProcAddress may hand out the stub before any wrapper executes.
         pin_self_module_once();
-        g_vk.patched_exports.push_back(PatchedExport{slot, orig_rva, reinterpret_cast<void*>(stub)});
+        g_vk.patched_exports.push_back(PatchedExport{mod, slot, orig_rva, reinterpret_cast<void*>(stub)});
         return true;
     }
     return false;
@@ -1764,7 +1807,7 @@ size_t patch_module_vulkan_iat(HMODULE mod, const char* label) {
                     DWORD ignored = 0;
                     VirtualProtect(slot, sizeof(void*), old_prot, &ignored);
                     pin_self_module_once();
-                    g_vk.patched_iat.push_back(PatchedIat{slot, cur});
+                    g_vk.patched_iat.push_back(PatchedIat{mod, slot, cur});
                     ++patched;
                 }
                 break;
@@ -1785,7 +1828,15 @@ bool vulkan_patch_pe_export_for_test(void* module, const char* export_name, void
 }
 
 bool vulkan_try_install_hooks() {
+    if (g_vk_shutting_down.load(std::memory_order_acquire)) {
+        return false;
+    }
+    std::unique_lock<std::mutex> lifecycle_lock(g_vk_lifecycle_mutex, std::try_to_lock);
+    if (!lifecycle_lock.owns_lock() || g_vk_shutting_down.load(std::memory_order_acquire)) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(g_vk.mutex);
+    g_vk_stopping.store(false, std::memory_order_release);
 
     if (!g_vk.exports_patched) {
         // Load vulkan-1.dll proactively only if present on system (harmless when PoE chooses DX12).
@@ -1832,10 +1883,71 @@ bool vulkan_try_install_hooks() {
     return g_vk.exports_patched;
 }
 
+struct ScopedModuleSlotPin {
+    HMODULE mod = nullptr;
+    bool    valid = false;
+
+    ScopedModuleSlotPin(HMODULE expected_mod, const void* slot, size_t size) noexcept {
+        if (!slot || size == 0) return;
+        HMODULE cur_mod = nullptr;
+        // Acquire a real temporary module reference (without UNCHANGED_REFCOUNT) so the target
+        // DLL cannot be unmapped between validation and VirtualProtect/slot restore (AUD-N012).
+        if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                reinterpret_cast<LPCWSTR>(slot),
+                &cur_mod) ||
+            cur_mod == nullptr) {
+            return;
+        }
+        mod = cur_mod;
+        if (expected_mod != nullptr && cur_mod != expected_mod) {
+            return;
+        }
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(slot, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT) {
+            return;
+        }
+        const auto base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const auto addr = reinterpret_cast<uintptr_t>(slot);
+        valid = (addr >= base && (addr - base) + size <= mbi.RegionSize);
+    }
+
+    ~ScopedModuleSlotPin() noexcept {
+        if (mod != nullptr) {
+            FreeLibrary(mod);
+        }
+    }
+
+    ScopedModuleSlotPin(const ScopedModuleSlotPin&) = delete;
+    ScopedModuleSlotPin& operator=(const ScopedModuleSlotPin&) = delete;
+};
+
 void vulkan_shutdown() {
-    std::lock_guard<std::mutex> lock(g_vk.mutex);
-    for (const auto& iat : g_vk.patched_iat) {
-        if (iat.slot) {
+    g_vk_shutting_down.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lifecycle_lock(g_vk_lifecycle_mutex);
+    struct ClearShuttingDown {
+        ~ClearShuttingDown() noexcept {
+            g_vk_shutting_down.store(false, std::memory_order_release);
+        }
+    } clear_shutting_down;
+
+    std::vector<PatchedIat> iats_to_restore;
+    std::vector<PatchedExport> exports_to_restore;
+    {
+        // Set g_vk_stopping under g_vk.mutex first so any wrap_queue_present() currently
+        // inside g_vk.mutex finishes and increments g_vk_present_inflight before we drain,
+        // and no later wrap_queue_present() can enter the render path (AUD-N008).
+        std::lock_guard<std::mutex> lock(g_vk.mutex);
+        g_vk_stopping.store(true, std::memory_order_release);
+        iats_to_restore.swap(g_vk.patched_iat);
+        exports_to_restore.swap(g_vk.patched_exports);
+    }
+
+    // Restore patched IAT/export slots outside g_vk.mutex (and never under LdrpLoaderLock)
+    // while holding a real temporary module reference across VirtualProtect + write.
+    for (const auto& iat : iats_to_restore) {
+        ScopedModuleSlotPin pin(iat.module, iat.slot, sizeof(void*));
+        if (pin.valid) {
             DWORD old_prot = 0;
             if (VirtualProtect(iat.slot, sizeof(void*), PAGE_READWRITE, &old_prot)) {
                 *iat.slot = iat.orig;
@@ -1844,9 +1956,9 @@ void vulkan_shutdown() {
             }
         }
     }
-    g_vk.patched_iat.clear();
-    for (const auto& pe : g_vk.patched_exports) {
-        if (pe.slot) {
+    for (const auto& pe : exports_to_restore) {
+        ScopedModuleSlotPin pin(pe.module, pe.slot, sizeof(uint32_t));
+        if (pin.valid) {
             DWORD old_prot = 0;
             if (VirtualProtect(pe.slot, sizeof(uint32_t), PAGE_READWRITE, &old_prot)) {
                 *pe.slot = pe.orig_rva;
@@ -1856,26 +1968,44 @@ void vulkan_shutdown() {
         }
         // Keep stub pages alive: callers that already resolved GetProcAddress may still jump through them.
     }
-    g_vk.patched_exports.clear();
-    g_vk.exports_patched = false;
-    g_vk.winevulkan_exports_patched = false;
-    g_vk.exe_iat_patched = false;
-    g_vk.streamline_iat_patched = false;
-    g_vk.logged_unknown_queue = false;
-    g_vk.logged_init_wait = false;
-    g_vk_logged_gipa.store(false, std::memory_order_release);
-    g_vk_logged_create_inst.store(false, std::memory_order_release);
-    g_vk_logged_create_dev.store(false, std::memory_order_release);
-    g_vk_logged_queue.store(false, std::memory_order_release);
-    g_vk_logged_surface.store(false, std::memory_order_release);
-    g_vk_logged_swapchain.store(false, std::memory_order_release);
-    g_vk_logged_present.store(false, std::memory_order_release);
-    teardown_device_locked(false);
-    g_vk.device = VK_NULL_HANDLE;
-    g_vk.phys_dev = VK_NULL_HANDLE;
-    g_vk.swapchain = VK_NULL_HANDLE;
-    g_vk.instance = VK_NULL_HANDLE;
-    g_vk.failed = false;
+
+    // Drain any in-flight vkQueuePresentKHR that holds our chained wait semaphore before
+    // tearing down swapchain semaphores (AUD-N008).
+    for (int i = 0; i < 200 && g_vk_present_inflight.load(std::memory_order_acquire) > 0; ++i) {
+        Sleep(1);
+    }
+
+    bool present_still_inflight = false;
+    {
+        std::lock_guard<std::mutex> lock(g_vk.mutex);
+        // Re-check g_vk_present_inflight after re-acquiring g_vk.mutex so we never act on a stale snapshot.
+        present_still_inflight = g_vk_present_inflight.load(std::memory_order_acquire) > 0;
+        g_vk.exports_patched = false;
+        g_vk.winevulkan_exports_patched = false;
+        g_vk.exe_iat_patched = false;
+        g_vk.streamline_iat_patched = false;
+        g_vk.logged_unknown_queue = false;
+        g_vk.logged_init_wait = false;
+        g_vk_logged_gipa.store(false, std::memory_order_release);
+        g_vk_logged_create_inst.store(false, std::memory_order_release);
+        g_vk_logged_create_dev.store(false, std::memory_order_release);
+        g_vk_logged_queue.store(false, std::memory_order_release);
+        g_vk_logged_surface.store(false, std::memory_order_release);
+        g_vk_logged_swapchain.store(false, std::memory_order_release);
+        g_vk_logged_present.store(false, std::memory_order_release);
+        // If vkQueuePresentKHR is still in flight after the drain window, treat as device_lost so we
+        // never vkDestroySemaphore while the driver is still consuming our wait semaphore.
+        teardown_device_locked(present_still_inflight);
+        g_vk.device = VK_NULL_HANDLE;
+        g_vk.phys_dev = VK_NULL_HANDLE;
+        g_vk.swapchain = VK_NULL_HANDLE;
+        g_vk.instance = VK_NULL_HANDLE;
+        g_vk.failed = false;
+    }
+
+    if (present_still_inflight) {
+        pin_self_module_once();
+    }
 }
 
 bool vulkan_is_active() noexcept {

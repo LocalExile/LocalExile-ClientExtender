@@ -775,6 +775,17 @@ struct NmMessageHandlerGroup {
     void** vtable;
 } g_nm_handler_group{g_nm_handler_group_vtable};
 
+void pin_self_module_for_live_hooks_once() noexcept {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        HMODULE pinned = nullptr;
+        (void)GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCSTR>(&g_nm_handler_group),
+            &pinned);
+    });
+}
+
 uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
     ActiveWork work;
     auto orig = g_orig_message_pump.load();
@@ -790,6 +801,7 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
                 }
             }
             if (need_register) {
+                pin_self_module_for_live_hooks_once();
                 reg_fn(pump, &g_nm_handler_group);
                 logger_logf("INFO", "[NET] Registered 0x02FC+ HandlerGroup on MessagePump %p", pump);
             }
@@ -815,28 +827,55 @@ uint8_t NM_CALL detour_network_message_pump(void* pump, void* stream) {
         off_ring_begin = resolve_offset_or(bid, "network.socket_stream.rx_ring_begin", 0x298u);
         off_ring_end   = resolve_offset_or(bid, "network.socket_stream.rx_ring_end", 0x2A0u);
         off_last_op    = resolve_offset_or(bid, "network.socket_stream.last_rx_opcode", 0x1A0u);
-        const auto* sb = static_cast<const uint8_t*>(stream);
-        std::memcpy(&rx_head0, sb + off_head, sizeof(rx_head0));
-        std::memcpy(&rx_avail0, sb + off_avail, sizeof(rx_avail0));
-        std::memcpy(&ring_begin0, sb + off_ring_begin, sizeof(ring_begin0));
-        std::memcpy(&ring_end0, sb + off_ring_end, sizeof(ring_end0));
-        snap_ok = (ring_begin0 != nullptr && ring_end0 > ring_begin0);
+        struct PreSnapCtx {
+            const uint8_t*  sb;
+            size_t          off_head, off_avail, off_ring_begin, off_ring_end;
+            size_t*         rx_head0;
+            size_t*         rx_avail0;
+            const uint8_t** ring_begin0;
+            const uint8_t** ring_end0;
+        } pctx{static_cast<const uint8_t*>(stream), off_head, off_avail, off_ring_begin, off_ring_end,
+               &rx_head0, &rx_avail0, &ring_begin0, &ring_end0};
+        auto read_pre = [](void* raw) -> int64_t {
+            auto* c = static_cast<PreSnapCtx*>(raw);
+            std::memcpy(c->rx_head0, c->sb + c->off_head, sizeof(*c->rx_head0));
+            std::memcpy(c->rx_avail0, c->sb + c->off_avail, sizeof(*c->rx_avail0));
+            std::memcpy(c->ring_begin0, c->sb + c->off_ring_begin, sizeof(*c->ring_begin0));
+            std::memcpy(c->ring_end0, c->sb + c->off_ring_end, sizeof(*c->ring_end0));
+            return 0;
+        };
+        if (invoke_guarded(read_pre, &pctx, nullptr, nullptr) == NM_OK) {
+            snap_ok = (ring_begin0 != nullptr && ring_end0 > ring_begin0);
+        }
     }
 
     const uint8_t ret = orig ? orig(pump, stream) : 0u;
 
     if (ret != 0u && snap_ok && stream && ptr_readable_cached(stream, 0x2A8u)) {
-        const auto* sb = static_cast<const uint8_t*>(stream);
         size_t rx_avail1 = 0;
         const uint8_t* ring_begin = nullptr;
         const uint8_t* ring_end = nullptr;
         uint32_t last_op = 0;
-        std::memcpy(&rx_avail1, sb + off_avail, sizeof(rx_avail1));
-        std::memcpy(&ring_begin, sb + off_ring_begin, sizeof(ring_begin));
-        std::memcpy(&ring_end, sb + off_ring_end, sizeof(ring_end));
-        std::memcpy(&last_op, sb + off_last_op, sizeof(last_op));
-        // Guard against mid-message ring reallocation inside socket_read before indexing with rx_head0.
-        if (rx_avail0 > rx_avail1 && ring_begin == ring_begin0 && ring_end == ring_end0) {
+        struct PostSnapCtx {
+            const uint8_t*  sb;
+            size_t          off_avail, off_ring_begin, off_ring_end, off_last_op;
+            size_t*         rx_avail1;
+            const uint8_t** ring_begin;
+            const uint8_t** ring_end;
+            uint32_t*       last_op;
+        } qctx{static_cast<const uint8_t*>(stream), off_avail, off_ring_begin, off_ring_end, off_last_op,
+               &rx_avail1, &ring_begin, &ring_end, &last_op};
+        auto read_post = [](void* raw) -> int64_t {
+            auto* c = static_cast<PostSnapCtx*>(raw);
+            std::memcpy(c->rx_avail1, c->sb + c->off_avail, sizeof(*c->rx_avail1));
+            std::memcpy(c->ring_begin, c->sb + c->off_ring_begin, sizeof(*c->ring_begin));
+            std::memcpy(c->ring_end, c->sb + c->off_ring_end, sizeof(*c->ring_end));
+            std::memcpy(c->last_op, c->sb + c->off_last_op, sizeof(*c->last_op));
+            return 0;
+        };
+        // Guard against stale readable cache or mid-message ring reallocation (AUD-N010).
+        if (invoke_guarded(read_post, &qctx, nullptr, nullptr) == NM_OK &&
+            rx_avail0 > rx_avail1 && ring_begin == ring_begin0 && ring_end == ring_end0) {
             const size_t wire_len = rx_avail0 - rx_avail1;
             const size_t ring_cap = static_cast<size_t>(ring_end - ring_begin);
             Phase6Services::notify_s2c_raw_ring_observed(
@@ -853,27 +892,44 @@ uint8_t NM_CALL detour_ruleset_s2c_filter(void* client, void** msg_ptr_ptr) {
     auto orig = g_orig_ruleset_s2c.load();
     if (!work.admitted()) return orig ? orig(client, msg_ptr_ptr) : 0;
     auto* ov = g_live_overlay.load(std::memory_order_acquire);
-    // Runs for every server message. The game hands the message in and keeps it alive for the call, so the cached
-    // readable check is enough here.
     if (msg_ptr_ptr && ptr_readable_cached(msg_ptr_ptr, sizeof(void*))) {
-        const auto* msg = static_cast<const uint8_t*>(*msg_ptr_ptr);
-        if (msg && ptr_readable_cached(msg, 0x98)) {
+        constexpr size_t kMaxRulesetPacketBytes = 64u * 1024u * 1024u;
+        struct RulesetReadCtx {
+            void**          msg_ptr_ptr;
+            uint32_t        ruleset_id = 0;
+            const uint8_t*  begin = nullptr;
+            uint32_t        len = 0;
+            bool            matched = false;
+        } rctx{msg_ptr_ptr};
+        auto read_fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<RulesetReadCtx*>(raw);
+            const auto* msg = static_cast<const uint8_t*>(*c->msg_ptr_ptr);
+            if (!msg || !ptr_readable_cached(msg, 0x98)) return 0;
             const uint16_t opcode = *reinterpret_cast<const uint16_t*>(msg + 0x08);
-            if (opcode == NM_OPCODE_RULESET_S2C) {
-                const uint32_t ruleset_id = *reinterpret_cast<const uint32_t*>(msg + 0x90);
-                const auto* begin = *reinterpret_cast<const uint8_t* const*>(msg + 0x10);
-                const auto* end   = *reinterpret_cast<const uint8_t* const*>(msg + 0x18);
-                const uint32_t len = (begin && end && end >= begin)
-                                         ? static_cast<uint32_t>(end - begin)
-                                         : 0u;
-                if (Phase6Services::has_packet_observers(NM_PKT_OBS_RULESET_S2C)) {
-                    Phase6Services::notify_s2c_ruleset_observed(ruleset_id, begin, len);
-                }
-                if (ov && ov->has_ruleset_handler(ruleset_id)) {
-                    logger_logf("INFO", "[NET] Dispatched S->C 0x2c9 ruleset=0x%02X (%u bytes)", ruleset_id, len);
-                    (void)ov->dispatch_ruleset_rx(ruleset_id, begin, len);
-                    return 1;
-                }
+            if (opcode != NM_OPCODE_RULESET_S2C) return 0;
+            const uint32_t ruleset_id = *reinterpret_cast<const uint32_t*>(msg + 0x90);
+            const auto* begin = *reinterpret_cast<const uint8_t* const*>(msg + 0x10);
+            const auto* end   = *reinterpret_cast<const uint8_t* const*>(msg + 0x18);
+            if (begin == nullptr || end == nullptr || end < begin) return 0;
+            const size_t span = static_cast<size_t>(end - begin);
+            if (span > kMaxRulesetPacketBytes) return 0;
+            if (span > 0 && (!ptr_readable_cached(begin, 1) || !ptr_readable_cached(end - 1, 1))) {
+                return 0;
+            }
+            c->ruleset_id = ruleset_id;
+            c->begin = begin;
+            c->len = static_cast<uint32_t>(span);
+            c->matched = true;
+            return 0;
+        };
+        if (invoke_guarded(read_fn, &rctx, nullptr, nullptr) == NM_OK && rctx.matched) {
+            if (Phase6Services::has_packet_observers(NM_PKT_OBS_RULESET_S2C)) {
+                Phase6Services::notify_s2c_ruleset_observed(rctx.ruleset_id, rctx.begin, rctx.len);
+            }
+            if (ov && ov->has_ruleset_handler(rctx.ruleset_id)) {
+                logger_logf("INFO", "[NET] Dispatched S->C 0x2c9 ruleset=0x%02X (%u bytes)", rctx.ruleset_id, rctx.len);
+                (void)ov->dispatch_ruleset_rx(rctx.ruleset_id, rctx.begin, rctx.len);
+                return 1;
             }
         }
     }
@@ -1408,38 +1464,50 @@ nm_status_t write_socket_bytes_locked(
         const bool threaded = (sbytes[c->threaded_off] != 0);
         auto* srw = reinterpret_cast<PSRWLOCK>(sbytes + c->srw_lock_off);
 
-        sbytes[c->write_in_prog_off] = 1;
-        if (threaded) AcquireSRWLockExclusive(srw);
-
-        // Re-check encryption & send-open state under the SRW lock to close the TOCTOU window.
-        void* cipher = nullptr;
-        std::memcpy(&cipher, sbytes + c->cipher_off, sizeof(cipher));
-        if (!cipher || sbytes[c->write_open_off] == 0u) {
-            if (threaded) ReleaseSRWLockExclusive(srw);
-            sbytes[c->write_in_prog_off] = 0;
-            return -1;
-        }
-
-        // Guard SocketStream::Write inside a nested exception wall so a game MSVC C++ throw
-        // (0xE06D7363, e.g. FUN_140dfa000 buffer overflow) or SEH fault never leaks the SRW lock
-        // or leaves write_in_progress latched on under MinGW VEH recovery.
-        struct WriteCallCtx {
-            uint64_t       write_addr;
-            void*          sock;
-            const uint8_t* data;
-            uint64_t       len;
-        } wctx{c->write_addr, sock, c->data, static_cast<uint64_t>(c->len)};
-        auto write_call = [](void* wraw) -> int64_t {
-            auto* wc = static_cast<WriteCallCtx*>(wraw);
-            auto sock_write = reinterpret_cast<SocketWriteFn>(static_cast<uintptr_t>(wc->write_addr));
-            sock_write(wc->sock, wc->data, wc->len);
-            return 0;
+        // Guard write_in_progress strictly inside SRWLOCK exclusive ownership (AUD-N009).
+        struct SocketWriteLockGuard {
+            PSRWLOCK srw;
+            uint8_t* wip;
+            bool     threaded;
+            SocketWriteLockGuard(PSRWLOCK s, uint8_t* w, bool t) noexcept : srw(s), wip(w), threaded(t) {
+                if (threaded) AcquireSRWLockExclusive(srw);
+                *wip = 1;
+            }
+            ~SocketWriteLockGuard() noexcept {
+                *wip = 0;
+                if (threaded) ReleaseSRWLockExclusive(srw);
+            }
         };
-        nm_exception_info_t write_ex{};
-        const nm_status_t write_st = invoke_guarded(write_call, &wctx, nullptr, &write_ex);
 
-        if (threaded) ReleaseSRWLockExclusive(srw);
-        sbytes[c->write_in_prog_off] = 0;
+        nm_status_t write_st = NM_OK;
+        {
+            SocketWriteLockGuard write_lock(srw, sbytes + c->write_in_prog_off, threaded);
+
+            // Re-check encryption & send-open state under the SRW lock to close the TOCTOU window.
+            void* cipher = nullptr;
+            std::memcpy(&cipher, sbytes + c->cipher_off, sizeof(cipher));
+            if (!cipher || sbytes[c->write_open_off] == 0u) {
+                return -1;
+            }
+
+            // Guard SocketStream::Write inside a nested exception wall so a game MSVC C++ throw
+            // (0xE06D7363, e.g. FUN_140dfa000 buffer overflow) or SEH fault never leaks the SRW lock
+            // or leaves write_in_progress latched on under MinGW VEH recovery.
+            struct WriteCallCtx {
+                uint64_t       write_addr;
+                void*          sock;
+                const uint8_t* data;
+                uint64_t       len;
+            } wctx{c->write_addr, sock, c->data, static_cast<uint64_t>(c->len)};
+            auto write_call = [](void* wraw) -> int64_t {
+                auto* wc = static_cast<WriteCallCtx*>(wraw);
+                auto sock_write = reinterpret_cast<SocketWriteFn>(static_cast<uintptr_t>(wc->write_addr));
+                sock_write(wc->sock, wc->data, wc->len);
+                return 0;
+            };
+            nm_exception_info_t write_ex{};
+            write_st = invoke_guarded(write_call, &wctx, nullptr, &write_ex);
+        }
 
         if (write_st != NM_OK) {
             c->write_status = write_st;
@@ -3048,6 +3116,7 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
         return 0;
     };
 
+    pin_self_module_for_live_hooks_once();
     int64_t rc = 0;
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
@@ -3714,6 +3783,7 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
         return 0;
     };
 
+    pin_self_module_for_live_hooks_once();
     int64_t rc = 0;
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);

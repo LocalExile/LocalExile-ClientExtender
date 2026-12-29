@@ -285,6 +285,7 @@ public:
     // Diagnostic/test helpers for verifying quiescent reclamation & active_calls tracking.
     uint32_t chain_active_calls(nm_hook_kind_t kind, uint64_t target_address) const;
     size_t   retired_chain_count() const;
+    size_t   retired_stub_count() const;
     void     sweep_retired_now(bool force_quiescent = true);
 
     static constexpr size_t kAbsJumpSize = 14; // FF 25 00 00 00 00 <u64 target>

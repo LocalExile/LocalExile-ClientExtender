@@ -15647,6 +15647,342 @@ int test_extreme_trace() {
     return 0;
 }
 
+#if defined(_WIN32)
+namespace {
+struct RepeatedOverflowRun {
+    nm_status_t         st1 = NM_OK;
+    nm_status_t         st2 = NM_OK;
+    nm_exception_info_t ex1{};
+    nm_exception_info_t ex2{};
+};
+
+static int64_t burn_stack_for_pr_a2(int depth) {
+    volatile uint8_t pad[4096];
+    pad[0] = static_cast<uint8_t>(depth);
+    if (depth < 0) return pad[0];
+    return burn_stack_for_pr_a2(depth + 1) + pad[0];
+}
+
+static DWORD WINAPI wait_event_thread_for_pr_a2(void* param) {
+    HANDLE ev = static_cast<HANDLE>(param);
+    (void)WaitForSingleObject(ev, INFINITE);
+    return 0;
+}
+
+static DWORD WINAPI repeated_overflow_thread(void* param) {
+    std::unique_ptr<std::shared_ptr<RepeatedOverflowRun>> holder(
+        static_cast<std::shared_ptr<RepeatedOverflowRun>*>(param));
+    auto& run = **holder;
+    auto fn = [](void*) -> int64_t { return burn_stack_for_pr_a2(1); };
+    run.st1 = nativemods::invoke_guarded(fn, nullptr, nullptr, &run.ex1);
+    run.st2 = nativemods::invoke_guarded(fn, nullptr, nullptr, &run.ex2);
+    return 0;
+}
+}  // namespace
+#endif
+
+int test_pr_a2_native_hardening() {
+    namespace fs = std::filesystem;
+    using nativemods::HookEngine;
+
+    const auto unique_suffix = []() -> std::string {
+        const auto tick = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+        const auto pid = static_cast<unsigned long long>(GetCurrentProcessId());
+#else
+        const auto pid = static_cast<unsigned long long>(::getpid());
+#endif
+        return std::to_string(pid) + "_" + std::to_string(tick);
+    };
+
+    // 1. AUD-N005: HookEngine retains retired raw detour continuation stubs until ~HookEngine().
+    {
+        struct ExecPageGuard {
+            void*  page = nullptr;
+            size_t size = 0;
+            ~ExecPageGuard() {
+                if (page != nullptr) {
+                    HookEngine::free_exec_page(page, size);
+                }
+            }
+        } exec_guard{HookEngine::alloc_exec_page(4096), 4096};
+        CHECK(exec_guard.page != nullptr);
+
+        HookEngine engine;
+        void* code_page = exec_guard.page;
+        auto* code = static_cast<uint8_t*>(code_page);
+        std::memset(code, 0x90, 16);
+#if defined(_WIN32)
+        // lea eax, [rcx + 7] ; ret
+        code[16] = 0x8D; code[17] = 0x41; code[18] = 0x07; code[19] = 0xC3;
+        FlushInstructionCache(GetCurrentProcess(), code_page, 4096);
+#else
+        // lea eax, [rdi + 7] ; ret
+        code[16] = 0x8D; code[17] = 0x47; code[18] = 0x07; code[19] = 0xC3;
+        __builtin___clear_cache(static_cast<char*>(code_page), static_cast<char*>(code_page) + 4096);
+#endif
+        using AddFn = int(*)(int);
+        auto raw_detour = [](int x) -> int { return x + 100; };
+        void* cont = nullptr;
+        nm_hook_handle_t h = NM_HOOK_INVALID;
+        CHECK(engine.install_inline(
+                  reinterpret_cast<uint64_t>(code_page),
+                  "9090909090909090",
+                  reinterpret_cast<void*>(static_cast<AddFn>(raw_detour)),
+                  &cont,
+                  &h) == NM_OK);
+        CHECK(cont != nullptr && h != NM_HOOK_INVALID);
+        CHECK(engine.retired_stub_count() == 0);
+        CHECK(engine.remove(h) == NM_OK);
+        // Raw detour continuation stub must be retained until ~HookEngine(), never VirtualFree'd on a 50ms timer.
+        CHECK(engine.retired_stub_count() >= 1);
+        // Invoking a non-forced sweep after >60ms must still retain raw detour continuation stubs.
+        std::this_thread::sleep_for(std::chrono::milliseconds(65));
+        engine.sweep_retired_now(false);
+        CHECK(engine.retired_stub_count() >= 1);
+        CHECK(reinterpret_cast<AddFn>(cont)(5) == 12);
+    }
+
+    // 2. AUD-N013: open_indexed_file rejects intermediate-directory symlinks/junctions swapped in after scan.
+    {
+        std::error_code ec;
+        const fs::path root = fs::temp_directory_path() / ("lece_pr_a2_symlink_" + unique_suffix());
+        const fs::path overlay_root = root / "overlay";
+        const fs::path sub_dir = overlay_root / "Art" / "Sub";
+        const fs::path outside_dir = root / "outside";
+        nativemods::OverlayAndChannels ov;
+
+        struct SymlinkTestCleanup {
+            nativemods::OverlayAndChannels& ov;
+            fs::path sub_dir;
+            fs::path root;
+            ~SymlinkTestCleanup() {
+                ov.clear();
+#if defined(_WIN32)
+                RemoveDirectoryW(sub_dir.c_str());
+#endif
+                std::error_code rm_ec;
+                fs::remove_all(root, rm_ec);
+            }
+        } cleanup{ov, sub_dir, root};
+
+        fs::create_directories(sub_dir, ec);
+        fs::create_directories(outside_dir, ec);
+        CHECK(!ec);
+
+        // Use three separate entries so each post-swap API path exercises open_indexed_file_* directly
+        // rather than hitting a cached kServedSizeUnavailable from a prior call.
+        {
+            std::ofstream f(sub_dir / "hero.dds", std::ios::binary);
+            f << "SAFE_DATA";
+        }
+        {
+            std::ofstream f(sub_dir / "range.dds", std::ios::binary);
+            f << "SAFE_RANGE";
+        }
+        {
+            std::ofstream f(sub_dir / "notes.ot", std::ios::binary);
+            f << "SAFE_TEXT";
+        }
+        {
+            std::ofstream f(outside_dir / "hero.dds", std::ios::binary);
+            f << "ESCAPED_SECRET";
+        }
+        {
+            std::ofstream f(outside_dir / "range.dds", std::ios::binary);
+            f << "ESCAPED_RANGE";
+        }
+        {
+            std::ofstream f(outside_dir / "notes.ot", std::ios::binary);
+            f << "ESCAPED_TEXT";
+        }
+
+        uint64_t dh = 0;
+        CHECK(ov.register_file_overlay_dir(overlay_root.string().c_str(), &dh) == NM_OK);
+
+        std::vector<uint8_t> out;
+        CHECK(ov.resolve_file_overlay_owned("Art/Sub/hero.dds", out));
+        CHECK(std::string(out.begin(), out.end()) == "SAFE_DATA");
+
+        // Swap the intermediate directory "Art/Sub" with a symlink/junction pointing outside the overlay root.
+        fs::remove_all(sub_dir, ec);
+        bool swapped = false;
+#if defined(_WIN32)
+        const std::string cmd = "cmd /c mklink /J \"" + sub_dir.string() + "\" \"" + outside_dir.string() + "\" >nul 2>&1";
+        swapped = (std::system(cmd.c_str()) == 0);
+#else
+        fs::create_directory_symlink(outside_dir, sub_dir, ec);
+        swapped = !ec;
+#endif
+        if (swapped) {
+            out.clear();
+            uint8_t buf[32]{};
+            uint64_t copied = 0;
+            size_t queried_size = 999;
+            CHECK(!ov.resolve_file_overlay_owned("Art/Sub/hero.dds", out));
+            CHECK(!ov.read_disk_overlay_range("Art/Sub/range.dds", 0, sizeof(buf), buf, &copied));
+            CHECK(copied == 0);
+            // Non-null out_size on an uncached PoE text file (.ot) forces served_size_of() -> open_indexed_file_*.
+            CHECK(ov.has_file_overlay("Art/Sub/notes.ot", &queried_size) == NM_ERR_SYMBOL_NOT_FOUND);
+            CHECK(queried_size == 0);
+        } else {
+            std::printf("  [SKIP] intermediate symlink/junction test (no privilege)\n");
+        }
+    }
+
+    // 3. AUD-N002 + AUD-N003 + AUD-N004: VEH uninstall/reinstall, lock-free raw log, and _resetstkoflw() recovery.
+    {
+        std::error_code ec;
+        const fs::path log_dir = fs::temp_directory_path() / ("lece_pr_a2_log_" + unique_suffix());
+        fs::create_directories(log_dir, ec);
+        CHECK(!ec);
+
+        struct LogCleanup {
+            fs::path dir;
+            ~LogCleanup() {
+                nativemods::logger_close();
+                std::error_code rm_ec;
+                fs::remove_all(dir, rm_ec);
+            }
+        } log_cleanup{log_dir};
+
+        const char* env_path = std::getenv("LECE_LOG_PATH");
+        if (!env_path || env_path[0] == '\0') {
+            env_path = std::getenv("NATIVEMODS_LOG_PATH");
+        }
+        const fs::path log_file = (env_path && env_path[0] != '\0')
+                                      ? fs::path(env_path)
+                                      : (log_dir / "nativemods-shim.log");
+
+        nativemods::logger_init(log_dir.string(), true);
+        const std::string marker = "[TEST] pr_a2 raw noalloc log check " + unique_suffix() + "\n";
+        nativemods::logger_try_write_raw_noalloc(marker.data(), marker.size());
+        nativemods::logger_close();
+
+        std::ifstream ifs(log_file, std::ios::binary);
+        CHECK(ifs.good());
+        const std::string logged((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        CHECK(logged.find(marker) != std::string::npos);
+
+        // Post-close raw write must be a safe no-op.
+        const char post_close[] = "[TEST] post-close ignored\n";
+        nativemods::logger_try_write_raw_noalloc(post_close, sizeof(post_close) - 1);
+    }
+#if defined(_WIN32)
+    {
+        // Two consecutive stack overflows on the same thread must both be caught cleanly because
+        // _resetstkoflw() restores the stack guard page after the first overflow.
+        auto run = std::make_shared<RepeatedOverflowRun>();
+        auto* thread_arg = new std::shared_ptr<RepeatedOverflowRun>(run);
+        struct HandleGuard {
+            HANDLE h = nullptr;
+            ~HandleGuard() {
+                if (h != nullptr) CloseHandle(h);
+            }
+        } th_guard{CreateThread(nullptr, 256 * 1024, &repeated_overflow_thread, thread_arg,
+                                STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)};
+        if (th_guard.h == nullptr) {
+            delete thread_arg;
+        }
+        CHECK(th_guard.h != nullptr);
+        CHECK(WaitForSingleObject(th_guard.h, 30000) == WAIT_OBJECT_0);
+        CHECK(run->st1 == NM_ERR_GAME_EXCEPTION);
+        CHECK(run->ex1.exception_code == EXCEPTION_STACK_OVERFLOW);
+        CHECK(run->st2 == NM_ERR_GAME_EXCEPTION);
+        CHECK(run->ex2.exception_code == EXCEPTION_STACK_OVERFLOW);
+
+#if !defined(_MSC_VER) && defined(__x86_64__)
+        // Explicit shutdown removes the VEH handler cleanly when no guarded frames are active,
+        // and subsequent guarded calls re-install it automatically.
+        CHECK(nativemods::uninstall_veh_if_safe(false));
+        CHECK(!nativemods::is_veh_installed_for_tests());
+
+        nm_exception_info_t ex{};
+        auto read_null = [](void*) -> int64_t {
+            return *static_cast<const volatile int*>(nullptr);
+        };
+        CHECK(nativemods::invoke_guarded(read_null, nullptr, nullptr, &ex) == NM_ERR_GAME_EXCEPTION);
+        CHECK(ex.exception_code == EXCEPTION_ACCESS_VIOLATION);
+        CHECK(nativemods::is_veh_installed_for_tests());
+#endif
+    }
+#endif
+
+    // 4. OverlayRuntime::shutdown() returns false on loader-lock / discovery-thread timeout,
+    //    preventing teardown_locked() from racing s.hooks.remove_all() or wedging start_live_hooks().
+    {
+        auto& rt = nativemods::overlay::OverlayRuntime::instance();
+        CHECK(!rt.shutdown(true));
+        CHECK(rt.shutdown(false));
+        CHECK(rt.is_enabled());
+#if defined(_WIN32) && defined(NATIVEMODS_SHIM_STATIC)
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x140000000ull, 0x100000u, nullptr) == NM_OK);
+        HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        CHECK(ev != nullptr);
+        HANDLE th = CreateThread(nullptr, 0, &wait_event_thread_for_pr_a2, ev, 0, nullptr);
+        CHECK(th != nullptr);
+        HANDLE dup = nullptr;
+        CHECK(DuplicateHandle(GetCurrentProcess(), th, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS));
+
+        struct OverlayShutdownGuard {
+            nativemods::overlay::OverlayRuntime& rt;
+            HANDLE ev;
+            HANDLE dup;
+            ~OverlayShutdownGuard() {
+                if (ev != nullptr) {
+                    SetEvent(ev);
+                }
+                if (dup != nullptr) {
+                    (void)WaitForSingleObject(dup, 5000);
+                    CloseHandle(dup);
+                }
+                (void)rt.shutdown(false);
+                rt.set_hook_thread_for_tests(nullptr, 5000);
+                if (ev != nullptr) CloseHandle(ev);
+            }
+        } guard{rt, ev, dup};
+
+        rt.set_hook_thread_for_tests(th, 25);
+        // Discovery thread is still blocked -> nm_shutdown() must fail cleanly without racing hooks.
+        CHECK(nm_shutdown() == NM_ERR_ALLOC_FAILED);
+        CHECK(rt.has_hook_thread_for_tests());
+        CHECK(!rt.is_enabled());
+        // Live thread is still running -> start_live_hooks() must not reap or spawn a duplicate.
+        rt.start_live_hooks(nullptr);
+        CHECK(rt.has_hook_thread_for_tests());
+
+        // Let the thread exit and verify retry of nm_shutdown() reaps it and completes cleanly.
+        SetEvent(ev);
+        CHECK(WaitForSingleObject(dup, 5000) == WAIT_OBJECT_0);
+        CHECK(nm_shutdown() == NM_OK);
+        CHECK(!rt.has_hook_thread_for_tests());
+        CHECK(rt.is_enabled());
+
+        // Verify start_live_hooks() reaps a previously signaled handle instead of staying wedged.
+        HANDLE th2 = CreateThread(nullptr, 0, &wait_event_thread_for_pr_a2, ev, 0, nullptr);
+        CHECK(th2 != nullptr);
+        HANDLE dup2 = nullptr;
+        CHECK(DuplicateHandle(GetCurrentProcess(), th2, GetCurrentProcess(), &dup2, 0, FALSE, DUPLICATE_SAME_ACCESS));
+        CHECK(WaitForSingleObject(dup2, 5000) == WAIT_OBJECT_0);
+        CloseHandle(dup2);
+
+        wchar_t prev_env[32] = {};
+        const DWORD prev_len = GetEnvironmentVariableW(L"LECE_DISABLE_OVERLAY", prev_env, 32);
+        SetEnvironmentVariableW(L"LECE_DISABLE_OVERLAY", L"1");
+        rt.set_hook_thread_for_tests(th2, 25);
+        rt.start_live_hooks(nullptr);
+        SetEnvironmentVariableW(L"LECE_DISABLE_OVERLAY", prev_len > 0 ? prev_env : nullptr);
+        CHECK(!rt.has_hook_thread_for_tests());
+        CHECK(rt.shutdown(false));
+        CHECK(rt.is_enabled());
+#endif
+    }
+
+    ++g_tests_passed;
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--audio-lifecycle") == 0) return test_audio_lifecycle();
 #if defined(_WIN32)
@@ -15751,6 +16087,7 @@ int main(int argc, char** argv) {
     if (test_audio_lifecycle() != 0) return 1;
     if (test_abi_0110_live_effects_bones_and_shader_diag() != 0) return 1;
     if (test_extreme_trace() != 0) return 1;
+    if (test_pr_a2_native_hardening() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

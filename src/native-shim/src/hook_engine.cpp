@@ -2719,10 +2719,12 @@ nm_status_t HookEngine::install_raw_locked(
         return NM_ERR_ALLOC_FAILED;
     }
 
-    if (lifetime == ContinuationLifetime::UntilUnload) {
-        chain->raw_detours.back().retain_until_unload = true;
-        chain->retain_until_unload = true;
-    }
+    // Raw detours never increment chain->active_calls, so freeing continuation stubs or
+    // trampolines after a fixed grace period risks UAF on long-running detours (AUD-N005).
+    // Retain raw detour continuation pages until ~HookEngine() / force_quiescent sweep.
+    (void)lifetime;
+    chain->raw_detours.back().retain_until_unload = true;
+    chain->retain_until_unload = true;
     *out_handle = handle;
     return NM_OK;
 }
@@ -3070,6 +3072,11 @@ uint32_t HookEngine::chain_active_calls(nm_hook_kind_t kind, uint64_t target_add
 size_t HookEngine::retired_chain_count() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return retired_chains_.size();
+}
+
+size_t HookEngine::retired_stub_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return retired_stubs_.size();
 }
 
 void HookEngine::sweep_retired_now(bool force_quiescent) {

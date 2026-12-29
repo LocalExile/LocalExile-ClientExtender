@@ -572,10 +572,18 @@ NM_API nm_status_t NM_CALL nm_get_abi_table(const nm_abi_table_t** out_table) {
 }
 
 // Called with init_mutex held by both shutdown and reinitialization.
-static bool teardown_locked(ShimState& s, bool actions_drained) {
+static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_lock = false) {
     s.initialized = false;
     ++s.startup.epoch;
     s.audio.set_accepting(false);
+    if (in_loader_lock) {
+        // Under LdrpLoaderLock (DllMain DLL_PROCESS_DETACH): never wait on worker threads or
+        // suspend threads via HookEngine::remove/remove_all, and never construct OverlayRuntime.
+        if (auto* rt = overlay::OverlayRuntime::try_instance()) {
+            (void)rt->shutdown(true);
+        }
+        return false;
+    }
     if (!actions_drained || g_active_work.load() != 0 || s.clr.is_booting()) return false;
     ActiveWork cleanup; // Also reject synchronous reentry from any release callback.
     if (s.frame_hook_handle != NM_HOOK_INVALID) {
@@ -588,7 +596,9 @@ static bool teardown_locked(ShimState& s, bool actions_drained) {
     LiveAudioManager::stop_game_studio_capture();
     if (!s.phase6.reset(&s.hooks)) teardown_ok = false;
     if (!s.phase5.reset(&s.hooks)) teardown_ok = false;
-    overlay::OverlayRuntime::instance().shutdown();
+    if (auto* rt = overlay::OverlayRuntime::try_instance()) {
+        if (!rt->shutdown(false)) teardown_ok = false;
+    }
     if (!s.phase4.reset(&s.hooks)) teardown_ok = false;
     // Reset phase2 BEFORE uninstall_atlas_cluster_hooks so frame.area_loading_enter stops calling
     // atlas_cluster_on_area_loading_enter() before Atlas cluster hooks tear down.
@@ -648,27 +658,35 @@ static nm_status_t transition_host(const HostInitialization* next) {
     const bool actions_drained = g_active_work.load() == 0 && actions::try_drain();
 
 #if defined(_WIN32)
-    if (actions_drained && next && next->build_id != NM_BUILD_SYNTHETIC) {
+    const bool in_loader_lock = g_in_dll_detach.load(std::memory_order_acquire);
+    if (!in_loader_lock && actions_drained && next && next->build_id != NM_BUILD_SYNTHETIC) {
         LiveAudioManager::prepare_game_studio_capture(GetModuleHandleW(nullptr));
     }
+#else
+    const bool in_loader_lock = false;
 #endif
     std::lock_guard<std::mutex> lock(s.init_mutex);
 
-    if (!teardown_locked(s, actions_drained)) return NM_ERR_ALLOC_FAILED;
+    if (!teardown_locked(s, actions_drained, in_loader_lock)) {
+        if (in_loader_lock && !next) {
+            ::nativemods::trace::shutdown(true);
+            uninstall_unhandled_filter(true);
+            (void)uninstall_veh_if_safe(true);
+        }
+        return NM_ERR_ALLOC_FAILED;
+    }
     if (!next) {
-#if defined(_WIN32)
-        const bool in_loader_lock = g_in_dll_detach.load(std::memory_order_acquire);
         ::nativemods::trace::shutdown(in_loader_lock);
-#else
-        ::nativemods::trace::shutdown(false);
-#endif
-        uninstall_unhandled_filter();
+        uninstall_unhandled_filter(in_loader_lock);
+        (void)uninstall_veh_if_safe(in_loader_lock);
         s.build_id = NM_BUILD_UNKNOWN;
         s.flags = NM_HOST_FLAG_NONE;
         s.image_base = 0;
         s.image_size = 0;
         std::memset(s.exe_sha256, 0, sizeof(s.exe_sha256));
-        actions::finish_teardown();
+        if (!in_loader_lock) {
+            actions::finish_teardown();
+        }
         return NM_OK;
     }
     const auto& [build_id, image_base, image_size, exe_sha256_or_null, startup_epoch] = *next;
@@ -3248,24 +3266,15 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         HANDLE th = CreateThread(nullptr, 0, DeferredInitThread, nullptr, 0, nullptr);
         if (th) CloseHandle(th);
     } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {
-        // Invariant: once Extreme Trace is active, init_with_config() permanently pins
-        // this DLL via GET_MODULE_HANDLE_EX_FLAG_PIN, so FreeLibrary cannot reach
-        // DLL_PROCESS_DETACH (reserved == nullptr) while writer_loop() is live,
-        // making logger_destroy_for_unload() safe here.
+        // Under LdrpLoaderLock: never call logger_logf (mutex/heap/IO), WaitForSingleObject,
+        // SuspendThread, or delete immortal static T* const singletons (AUD-N001, AUD-N011).
         g_in_dll_detach.store(true, std::memory_order_release);
         uninstall_unhandled_filter(true);
-        // During process exit Windows may have terminated a worker holding the logger mutex.
-        logger_logf("INFO", "DLL_PROCESS_DETACH (process_exit=0, live_frames=%llu, msvc_cxx_passthrough=%llu, coreclr_booted=%d)",
-                    static_cast<unsigned long long>(g_live_frame_count.load(std::memory_order_relaxed)),
-                    static_cast<unsigned long long>(get_msvc_cxx_passthrough_count()),
-                    state().clr.is_booted() ? 1 : 0);
-        if (nm_shutdown() != NM_OK) {
-            ::nativemods::trace::detach_for_process_exit();
-            return TRUE;
+        (void)uninstall_veh_if_safe(true);
+        if (auto* rt = overlay::OverlayRuntime::try_instance()) {
+            (void)rt->shutdown(true);
         }
-        overlay::OverlayRuntime::destroy_for_unload();
-        delete &state();
-        logger_destroy_for_unload();
+        ::nativemods::trace::detach_for_process_exit();
     } else if (reason == DLL_PROCESS_DETACH && reserved != nullptr) {
         g_in_dll_detach.store(true, std::memory_order_release);
         ::nativemods::trace::detach_for_process_exit();
