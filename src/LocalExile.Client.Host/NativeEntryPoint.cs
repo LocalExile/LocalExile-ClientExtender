@@ -149,20 +149,82 @@ public static class NativeEntryPoint
         }
     }
 
+    private static string FormatLogLine(string level, string source, string message) =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "[MANAGED] [{0}] [{1}] {2}{3}",
+            level,
+            source,
+            message,
+            Environment.NewLine);
+
+    private static void WriteLogLine(string logPath, bool logToConsole, string level, string source, string message)
+    {
+        string line = FormatLogLine(level, source, message);
+
+        lock (LogGate)
+        {
+            try
+            {
+                if (s_logStream is not null &&
+                    !string.Equals(
+                        s_logPath,
+                        logPath,
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    try { s_logStream.Dispose(); } catch { }
+                    s_logStream = null;
+                    s_logPath = null;
+                }
+
+                // One open stream: opening and closing the file per line (and the virus scan on close) cost ms on the game thread.
+                s_logStream ??= new FileStream(
+                    logPath,
+                    FileMode.Append,
+                    FileAccess.Write,
+                    FileShare.ReadWrite,
+                    bufferSize: 1);
+                s_logPath = logPath;
+                byte[] utf8 = Encoding.UTF8.GetBytes(line);
+                s_logStream.Write(utf8, 0, utf8.Length);
+            }
+            catch
+            {
+                // Logging must never break native host bootstrap.
+                try
+                {
+                    s_logStream?.Dispose();
+                }
+                catch
+                {
+                    // Best-effort log stream cleanup on write failure.
+                }
+                finally
+                {
+                    s_logStream = null;
+                    s_logPath = null;
+                }
+            }
+
+            if (logToConsole)
+            {
+                Console.Write(line);
+            }
+        }
+    }
+
+    internal static void WriteLog(string message)
+    {
+        string logPath = ResolveLogPath(ResolveHostDirectory());
+        bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
+        WriteLogLine(logPath, logToConsole, "INFO", "managed", message);
+    }
+
     internal static int InitializeForNativeHost(nint abiTablePtr)
     {
         string hostDir = ResolveHostDirectory();
         string logPath = ResolveLogPath(hostDir);
         bool logToConsole = string.Equals(GetEnvAlias("LECE_LOG_CONSOLE", "NATIVEMODS_LOG_CONSOLE"), "1", StringComparison.Ordinal);
-
-        static string FormatLogLine(string level, string source, string message) =>
-            string.Format(
-                CultureInfo.InvariantCulture,
-                "[MANAGED] [{0}] [{1}] {2}{3}",
-                level,
-                source,
-                message,
-                Environment.NewLine);
 
         void WriteBootstrapRejectionLog(string message)
         {
@@ -192,60 +254,8 @@ public static class NativeEntryPoint
             }
         }
 
-        void WriteLog(string level, string source, string message)
-        {
-            string line = FormatLogLine(level, source, message);
-
-            lock (LogGate)
-            {
-                try
-                {
-                    if (s_logStream is not null &&
-                        !string.Equals(
-                            s_logPath,
-                            logPath,
-                            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                    {
-                        try { s_logStream.Dispose(); } catch { }
-                        s_logStream = null;
-                        s_logPath = null;
-                    }
-
-                    // One open stream: opening and closing the file per line (and the virus scan on close) cost ms on the game thread.
-                    s_logStream ??= new FileStream(
-                        logPath,
-                        FileMode.Append,
-                        FileAccess.Write,
-                        FileShare.ReadWrite,
-                        bufferSize: 1);
-                    s_logPath = logPath;
-                    byte[] utf8 = Encoding.UTF8.GetBytes(line);
-                    s_logStream.Write(utf8, 0, utf8.Length);
-                }
-                catch
-                {
-                    // Logging must never break native host bootstrap.
-                    try
-                    {
-                        s_logStream?.Dispose();
-                    }
-                    catch
-                    {
-                        // Best-effort log stream cleanup on write failure.
-                    }
-                    finally
-                    {
-                        s_logStream = null;
-                        s_logPath = null;
-                    }
-                }
-
-                if (logToConsole)
-                {
-                    Console.Write(line);
-                }
-            }
-        }
+        void WriteLog(string level, string source, string message) =>
+            WriteLogLine(logPath, logToConsole, level, source, message);
 
         if (abiTablePtr == nint.Zero)
         {

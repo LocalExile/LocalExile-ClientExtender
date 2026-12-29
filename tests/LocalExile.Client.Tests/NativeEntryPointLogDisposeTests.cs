@@ -130,6 +130,7 @@ public sealed class NativeEntryPointLogDisposeTests
             int status1 = NativeEntryPoint.InitializeForNativeHost((nint)(&table));
             Assert.Equal((int)NmStatus.Ok, status1);
             Assert.NotNull(NativeEntryPoint.ActiveRuntime);
+            NativeEntryPoint.WriteLog("upper");
             Assert.True(File.Exists(logUpper));
 
             Assert.Throws<IOException>(() =>
@@ -137,17 +138,21 @@ public sealed class NativeEntryPointLogDisposeTests
                 using var _ = new FileStream(logUpper, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             });
 
+            // Change only path casing and write directly without CloseLogStream() so s_logStream is non-null
+            // and the OS-aware path comparison genuinely rotates the active stream.
             Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", logLower);
-            int status2 = NativeEntryPoint.InitializeForNativeHost((nint)(&table));
-            Assert.Equal((int)NmStatus.Ok, status2);
-            Assert.NotNull(NativeEntryPoint.ActiveRuntime);
+            NativeEntryPoint.WriteLog("lower");
             Assert.True(File.Exists(logLower));
 
-            // logUpper must be unlocked after rotation, while logLower stays held until Shutdown().
+            // logUpper must be unlocked after rotation and contain only "upper", while logLower stays held until Shutdown().
             using (var exclusiveUpper = new FileStream(logUpper, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 Assert.True(exclusiveUpper.Length > 0);
             }
+
+            string upperContent = File.ReadAllText(logUpper);
+            Assert.Contains("upper", upperContent, StringComparison.Ordinal);
+            Assert.DoesNotContain("lower", upperContent, StringComparison.Ordinal);
 
             Assert.Throws<IOException>(() =>
             {
@@ -161,6 +166,10 @@ public sealed class NativeEntryPointLogDisposeTests
             {
                 Assert.True(exclusiveLower.Length > 0);
             }
+
+            string lowerContent = File.ReadAllText(logLower);
+            Assert.Contains("lower", lowerContent, StringComparison.Ordinal);
+            Assert.DoesNotContain("upper", lowerContent, StringComparison.Ordinal);
         }
         finally
         {
