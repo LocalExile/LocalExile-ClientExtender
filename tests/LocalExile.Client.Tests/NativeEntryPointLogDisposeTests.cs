@@ -8,7 +8,7 @@ namespace LocalExile.Client.Tests;
 public sealed class NativeEntryPointLogDisposeTests
 {
     [Fact]
-    public void Shutdown_DisposesManagedLogStreamHandle()
+    public unsafe void Shutdown_DisposesManagedLogStreamHandle()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"lece-log-dispose-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -18,12 +18,24 @@ public sealed class NativeEntryPointLogDisposeTests
         {
             Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", logPath);
 
-            // Passing null abiTablePtr opens s_logStream and logs an error line without booting a full runtime.
-            int status = NativeEntryPoint.InitializeForNativeHost(nint.Zero);
-            Assert.Equal((int)NmStatus.ErrInvalidArg, status);
+            NmAbiTable table = default;
+            table.StructSize = (uint)sizeof(NmAbiTable);
+            table.AbiVersion = NativeShimConstants.AbiVersion;
+
+            // Boot with a valid ABI table so s_logStream is genuinely opened and held by the active runtime.
+            int status = NativeEntryPoint.InitializeForNativeHost((nint)(&table));
+            Assert.Equal((int)NmStatus.Ok, status);
+            Assert.NotNull(NativeEntryPoint.ActiveRuntime);
             Assert.True(File.Exists(logPath));
 
+            // Exclusive open must fail while s_logStream is held open before Shutdown().
+            Assert.Throws<IOException>(() =>
+            {
+                using var _ = new FileStream(logPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            });
+
             NativeEntryPoint.Shutdown();
+            Assert.Null(NativeEntryPoint.ActiveRuntime);
 
             // Exclusive open & delete succeeds only if s_logStream was disposed and closed.
             using (var exclusive = new FileStream(logPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -96,7 +108,7 @@ public sealed class NativeEntryPointLogDisposeTests
     }
 
     [Fact]
-    public void InitializeForNativeHost_CaseOnlyLogPathChangeOnNonWindows_RotatesLogStream()
+    public unsafe void InitializeForNativeHost_CaseOnlyLogPathChangeOnNonWindows_RotatesLogStream()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -110,20 +122,45 @@ public sealed class NativeEntryPointLogDisposeTests
         string? priorLogPath = Environment.GetEnvironmentVariable("LECE_MANAGED_LOG_PATH");
         try
         {
+            NmAbiTable table = default;
+            table.StructSize = (uint)sizeof(NmAbiTable);
+            table.AbiVersion = NativeShimConstants.AbiVersion;
+
             Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", logUpper);
-            int status1 = NativeEntryPoint.InitializeForNativeHost(nint.Zero);
-            Assert.Equal((int)NmStatus.ErrInvalidArg, status1);
+            int status1 = NativeEntryPoint.InitializeForNativeHost((nint)(&table));
+            Assert.Equal((int)NmStatus.Ok, status1);
+            Assert.NotNull(NativeEntryPoint.ActiveRuntime);
+            Assert.True(File.Exists(logUpper));
+
+            Assert.Throws<IOException>(() =>
+            {
+                using var _ = new FileStream(logUpper, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            });
 
             Environment.SetEnvironmentVariable("LECE_MANAGED_LOG_PATH", logLower);
-            int status2 = NativeEntryPoint.InitializeForNativeHost(nint.Zero);
-            Assert.Equal((int)NmStatus.ErrInvalidArg, status2);
+            int status2 = NativeEntryPoint.InitializeForNativeHost((nint)(&table));
+            Assert.Equal((int)NmStatus.Ok, status2);
+            Assert.NotNull(NativeEntryPoint.ActiveRuntime);
+            Assert.True(File.Exists(logLower));
+
+            // logUpper must be unlocked after rotation, while logLower stays held until Shutdown().
+            using (var exclusiveUpper = new FileStream(logUpper, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.True(exclusiveUpper.Length > 0);
+            }
+
+            Assert.Throws<IOException>(() =>
+            {
+                using var _ = new FileStream(logLower, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            });
 
             NativeEntryPoint.Shutdown();
+            Assert.Null(NativeEntryPoint.ActiveRuntime);
 
-            Assert.True(File.Exists(logUpper));
-            Assert.True(File.Exists(logLower));
-            Assert.True(new FileInfo(logUpper).Length > 0);
-            Assert.True(new FileInfo(logLower).Length > 0);
+            using (var exclusiveLower = new FileStream(logLower, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.True(exclusiveLower.Length > 0);
+            }
         }
         finally
         {
