@@ -307,6 +307,8 @@ public sealed class ClientHostRuntime : IDisposable
 
     /// <summary>The Crucible Forge popup of the 3.21 league (unreleased).</summary>
     public CrucibleForgeService CrucibleForge { get; }
+    /// <summary>Custom loading-screen pools and dynamic area-transition resolvers.</summary>
+    public LoadingScreenService LoadingScreens { get; }
 
     /// <summary>Read-only stock packet and ruleset observer service (SDK 1.6.0+).</summary>
     public PacketObserverService PacketObserver { get; }
@@ -392,6 +394,7 @@ public sealed class ClientHostRuntime : IDisposable
         AtlasExtensions = new AtlasExtensionService(_bridge, Log);
         LeagueCategory = new LeagueCategoryService(_bridge, Addresses, Log);
         CrucibleForge = new CrucibleForgeService(_bridge, Scheduler, Log);
+        LoadingScreens = new LoadingScreenService(_bridge, Log);
         PacketObserver = new PacketObserverService(_bridge, Log);
         Rulesets = new RulesetRegistry(_bridge);
         Opcodes = new OpcodeRegistry(_bridge);
@@ -1490,6 +1493,7 @@ public sealed class ClientHostRuntime : IDisposable
         AtlasExtensions.Dispose();
         LeagueCategory.Dispose();
         CrucibleForge.Dispose();
+        LoadingScreens.Dispose();
         World.Dispose();
         Stats.Dispose();
         Toasts.Dispose();

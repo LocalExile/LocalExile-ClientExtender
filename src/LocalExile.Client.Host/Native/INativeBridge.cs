@@ -1173,6 +1173,9 @@ public interface INativeBridge : IDisposable
     /// <summary>Registers a click callback for custom Central Atlas widgets.</summary>
     IDisposable RegisterAtlasWidgetClickCallback(Action<uint> onClick) => NoopDisposable.Instance;
 
+    /// <summary>Installs or clears the native <c>AreaLoadingState::PickImage</c> loading-screen resolver callback.</summary>
+    void SetLoadingScreenResolver(Func<LoadingScreenContext, string?>? resolver) { }
+
     /// <summary><see langword="true"/> when the bridge supports Atlas cluster jewel registration on PoE 3.29.3d.</summary>
     bool SupportsAtlasClusterRegistration => false;
 
@@ -6685,6 +6688,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
             DisposeAbi090Locked();
             DisposeAtlasWidgetsLocked();
+            DisposeLoadingScreensLocked();
 
             _leagueFillCallbacks.Clear();
             _keyCallbacks.Clear();

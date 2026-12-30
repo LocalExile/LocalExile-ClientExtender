@@ -3443,6 +3443,22 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         lock (_gate) { _shaderDiagCallback = callback; }
     }
 
+    private Func<LoadingScreenContext, string?>? _loadingScreenResolver;
+
+    /// <inheritdoc/>
+    public void SetLoadingScreenResolver(Func<LoadingScreenContext, string?>? resolver)
+    {
+        lock (_gate) { _loadingScreenResolver = resolver; }
+    }
+
+    /// <summary>Simulates a native <c>AreaLoadingState::PickImage</c> callback for unit tests.</summary>
+    public string? SimulateLoadingScreenPick(LoadingScreenContext context)
+    {
+        Func<LoadingScreenContext, string?>? resolver;
+        lock (_gate) { resolver = _loadingScreenResolver; }
+        return resolver?.Invoke(context);
+    }
+
     /// <inheritdoc/>
     public bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)
     {
@@ -5205,6 +5221,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             _simGameAllocs.Clear();
             _simAtlasWidgets.Clear();
             _simAtlasWidgetClickCallback = null;
+            _loadingScreenResolver = null;
         }
     }
 

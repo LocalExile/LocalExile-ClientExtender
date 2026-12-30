@@ -3498,6 +3498,32 @@ NM_API uint32_t    NM_CALL nm_atlas_cluster_get_marker_stat_id(void);
  * (an ascendancy wheel placed on the tree). NULL clears it. Optional export: resolve it by name. */
 NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable);
 
+/* Custom Loading Screen Resolver API (optional export; resolved by name).
+ * Hooks AreaLoadingState::PickImage (3.29.3d RVA 0x152abb0) and lets the managed host
+ * supply a custom virtual .dds path per area transition, falling back cleanly to stock
+ * PickImage whenever no resolver is registered, the resolver returns 0/empty, or loading fails. */
+typedef struct nm_loading_screen_context_t {
+    uint32_t    struct_size;      /* +0x00 sizeof(nm_loading_screen_context_t) = 48 */
+    int32_t     act;              /* +0x04 WorldAreasRow+0x10 */
+    uint16_t    hash16;           /* +0x08 WorldAreasRow+0x2A */
+    uint16_t    override_flags;   /* +0x0A *(uint8_t*)(AreaLoadingState + 0x88A) */
+    uint32_t    reserved0;        /* +0x0C zero-padded */
+    const char* area_id_utf8;     /* +0x10 WorldAreasRow+0x00 UTF-8 (non-null, "" if unavailable) */
+    const char* area_name_utf8;   /* +0x18 WorldAreasRow+0x08 UTF-8 (non-null, "" if unavailable) */
+    const char* stock_image_utf8; /* +0x20 WorldAreasRow+0x3C[0] UTF-8 if present, else nullptr */
+    uint64_t    reserved1;        /* +0x28 zero-padded */
+} nm_loading_screen_context_t;
+
+typedef int32_t (NM_CALL *nm_loading_screen_resolver_t)(
+    const nm_loading_screen_context_t* ctx,
+    char*                              out_path_utf8,
+    size_t                             out_cap,
+    void*                              user_data);
+
+NM_API nm_status_t NM_CALL nm_loading_screen_set_resolver(
+    nm_loading_screen_resolver_t resolver,
+    void*                        user_data);
+
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,

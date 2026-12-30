@@ -129,6 +129,20 @@ public sealed class DatHashPolicyTests
         });
         Assert.Equal(1352, variants);
     }
+
+    [Fact]
+    public void WorldAreasLoadingScreensAndTipsClassifyAsCosmetic()
+    {
+        Assert.True(Dat64TableClassification.IsCosmeticColumn("LoadingScreens"));
+        Assert.True(Dat64TableClassification.IsCosmeticColumn("loadingscreens"));
+        Assert.False(Dat64TableClassification.IsLocalizedDisplayColumn("LoadingScreens"));
+        Assert.True(Dat64TableClassification.IsCosmeticOnlyModification("WorldAreas", ["LoadingScreens"]));
+        Assert.False(Dat64TableClassification.IsCosmeticOnlyModification("WorldAreas", ["LoadingScreens", "AreaLevel"]));
+
+        Assert.True(Dat64TableClassification.IsCosmeticOnlyTable("Tips"));
+        Assert.True(Dat64TableClassification.IsCosmeticOnlyTable("tips"));
+        Assert.True(Dat64TableClassification.IsCosmeticOnlyModification("Tips", ["Text"]));
+    }
 }
 
 internal sealed class ClientDbFactAttribute : FactAttribute

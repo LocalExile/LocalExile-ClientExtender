@@ -927,6 +927,7 @@ public sealed class ClientModLoader : IDisposable
         try
         {
             RegisterDeclaredActions(loaded);
+            RegisterDeclaredLoadingScreens(loaded);
             WarnUnservedSpritePatches(manifest.Id, fullDir, payloadDir);
             WarnEarlyBootLocaleIssues(manifest.Id, fullDir, payloadDir);
         }
@@ -1656,6 +1657,7 @@ public sealed class ClientModLoader : IDisposable
         try
         {
             RegisterDeclaredActions(loaded);
+            RegisterDeclaredLoadingScreens(loaded);
             var context = new ScopedClientContext(_runtime, this, loaded);
             lock (_gate)
             {
@@ -2678,6 +2680,14 @@ public sealed class ClientModLoader : IDisposable
         });
     }
 
+    private void RegisterDeclaredLoadingScreens(LoadedClientMod mod)
+    {
+        if (mod.Manifest.LoadingScreens is { } config)
+        {
+            TrackModDisposable(mod, _runtime.LoadingScreens.RegisterDeclarative(config, mod.Manifest.Id));
+        }
+    }
+
     private void RegisterDeclaredActions(LoadedClientMod mod)
     {
         mod.Actions = new ScopedActions(_runtime.Bridge, this, mod);
@@ -3369,6 +3379,9 @@ internal sealed class ScopedGameServices : IGameServices
         AtlasExtensions = atlasExtensions;
         LeagueCategory = new TrackedLeagueCategoryService(runtime.LeagueCategory, mod);
         CrucibleForge = new TrackedCrucibleForgeService(runtime.CrucibleForge, loader, mod);
+        var loadingScreens = new TrackedLoadingScreenService(runtime.LoadingScreens, loader, mod, track);
+        track(loadingScreens);
+        LoadingScreens = loadingScreens;
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -3454,6 +3467,7 @@ internal sealed class ScopedGameServices : IGameServices
     public IAtlasExtensionService AtlasExtensions { get; }
     public ILeagueCategoryService LeagueCategory { get; }
     public ICrucibleForgeService CrucibleForge { get; }
+    public ILoadingScreenService LoadingScreens { get; }
     public IPacketObserverService PacketObserver { get; }
 
     public event Action<float>? Frame
@@ -3531,6 +3545,132 @@ internal sealed class ScopedGameServices : IGameServices
         public void ShowItem(uint inventoryId, uint itemId) => inner.ShowItem(inventoryId, itemId);
         public void ShowExperience(int experience) => inner.ShowExperience(experience);
         public void ShowCompleted(uint inventoryId, uint itemId) => inner.ShowCompleted(inventoryId, itemId);
+
+    internal sealed class TrackedLoadingScreenService(
+        LoadingScreenService inner,
+        ClientModLoader loader,
+        LoadedClientMod mod,
+        Action<IDisposable> track) : ILoadingScreenService, IDisposable
+    {
+        private readonly Lock _lock = new();
+        private readonly List<(Action<LoadingScreenContext> Original, Action<LoadingScreenContext> Wrapped)> _listeners = [];
+        private bool _disposed;
+
+        public IDisposable RegisterPool(IEnumerable<string> virtualImagePaths, LoadingScreenPoolOptions? options = null)
+        {
+            ArgumentNullException.ThrowIfNull(virtualImagePaths);
+            if (_disposed)
+            {
+                return NullLoadingScreenService.Instance.RegisterPool(virtualImagePaths, options);
+            }
+
+            LoadingScreenPoolOptions? wrappedOptions = options;
+            if (options?.Predicate is { } pred)
+            {
+                wrappedOptions = options with
+                {
+                    Predicate = ctx =>
+                    {
+                        bool matched = false;
+                        loader.ExecuteFaultIsolated(mod.Manifest.Id, () => matched = pred(ctx));
+                        return matched;
+                    },
+                };
+            }
+
+            IDisposable handle = inner.RegisterPool(virtualImagePaths, wrappedOptions);
+            track(handle);
+            return handle;
+        }
+
+        public IDisposable RegisterResolver(Func<LoadingScreenContext, string?> resolver, int priority = 0, bool overrideStock = true)
+        {
+            ArgumentNullException.ThrowIfNull(resolver);
+            if (_disposed)
+            {
+                return NullLoadingScreenService.Instance.RegisterResolver(resolver, priority, overrideStock);
+            }
+
+            IDisposable handle = inner.RegisterResolver(ctx =>
+            {
+                string? result = null;
+                loader.ExecuteFaultIsolated(mod.Manifest.Id, () => result = resolver(ctx));
+                return result;
+            }, priority, overrideStock);
+            track(handle);
+            return handle;
+        }
+
+        public event Action<LoadingScreenContext>? LoadingScreenShowing
+        {
+            add
+            {
+                if (value is null)
+                {
+                    return;
+                }
+
+                Action<LoadingScreenContext> wrapped = ctx => loader.ExecuteFaultIsolated(mod.Manifest.Id, () => value(ctx));
+                lock (_lock)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    _listeners.Add((value, wrapped));
+                }
+
+                inner.LoadingScreenShowing += wrapped;
+            }
+            remove
+            {
+                if (value is null)
+                {
+                    return;
+                }
+
+                Action<LoadingScreenContext>? wrapped = null;
+                lock (_lock)
+                {
+                    for (int i = _listeners.Count - 1; i >= 0; i--)
+                    {
+                        if (_listeners[i].Original == value)
+                        {
+                            wrapped = _listeners[i].Wrapped;
+                            _listeners.RemoveAt(i);
+                            break;
+                        }
+                    }
+                }
+
+                if (wrapped is not null)
+                {
+                    inner.LoadingScreenShowing -= wrapped;
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            Action<LoadingScreenContext>[] toRemove;
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                toRemove = [.. _listeners.Select(static l => l.Wrapped)];
+                _listeners.Clear();
+            }
+
+            foreach (Action<LoadingScreenContext> wrapped in toRemove)
+            {
+                inner.LoadingScreenShowing -= wrapped;
+            }
+        }
     }
 
     internal sealed class TrackedAtlasExtensionService(

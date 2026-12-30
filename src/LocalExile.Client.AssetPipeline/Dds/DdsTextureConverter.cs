@@ -88,6 +88,28 @@ public static partial class DdsTextureConverter
     }
 
     /// <summary>
+    /// Decodes an image file and optionally resizes it using <paramref name="fit"/> before encoding to PoE 3.29.3d
+    /// <c>.dds</c> + <c>.dds.header</c>.
+    /// </summary>
+    public static DdsOutput ConvertImageFile(
+        string inputPath,
+        PoeDdsFormat format,
+        int? resizeWidth,
+        int? resizeHeight,
+        ImageFitMode fit)
+    {
+        RgbaImage img = RgbaImage.DecodeFile(inputPath);
+        if (resizeWidth.HasValue || resizeHeight.HasValue)
+        {
+            int targetW = resizeWidth ?? img.Width;
+            int targetH = resizeHeight ?? img.Height;
+            img = img.ResizeWithFit(targetW, targetH, fit);
+        }
+
+        return ConvertFromRgba(img, format, generateMipmaps: true);
+    }
+
+    /// <summary>
     /// Converts a square source image (e.g. 512x512 black-background Nano Banana currency art) into a PoE 3.29.3d
     /// 1x1 currency icon <c>.dds</c> + <c>.dds.header</c> pair using exterior flood-fill alpha cutout,
     /// smooth silhouette edge feathering, and premultiplied-alpha area-averaged downsampling.

@@ -247,6 +247,9 @@ public sealed record ClientModManifest(
     /// <summary>Factories to register while this mod is loaded.</summary>
     public IReadOnlyList<ActionAliasDeclaration> ActionAliases { get; init; } = [];
 
+    /// <summary>Optional declarative loading-screen pools declared in <c>mod.json</c>.</summary>
+    public LoadingScreenManifestConfig? LoadingScreens { get; init; }
+
     /// <summary>Gets the non-null optional dependency list.</summary>
     public IReadOnlyList<string> EffectiveOptionalDepends => OptionalDepends ?? [];
 
@@ -365,6 +368,13 @@ public sealed record ClientModManifest(
                 : throw new JsonException("actionAliases requires an array of non-null objects.");
         }
 
+        LoadingScreenManifestConfig? loadingScreens = null;
+        if (TryGetPropertyIgnoreCase(clientSection, "loadingScreens", out JsonElement lsElement) ||
+            (hasNativeClient && TryGetPropertyIgnoreCase(root, "loadingScreens", out lsElement)))
+        {
+            loadingScreens = ParseLoadingScreens(lsElement);
+        }
+
         return new ClientModManifest(
             Id: id,
             Name: name,
@@ -384,6 +394,7 @@ public sealed record ClientModManifest(
             DatPatches: datPatches)
         {
             ActionAliases = actionAliases,
+            LoadingScreens = loadingScreens,
             OptionalDepends = optionalDepends,
             Conflicts = conflicts,
             LoadAfter = loadAfter,
@@ -391,6 +402,137 @@ public sealed record ClientModManifest(
             LocalizedNames = localizedNames,
             LocalizedDescriptions = localizedDescriptions,
         };
+    }
+
+    private static LoadingScreenManifestConfig ParseLoadingScreens(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException("loadingScreens must be a JSON object.");
+        }
+
+        List<string>? globalPool = null;
+        if (TryGetPropertyIgnoreCase(element, "globalPool", out JsonElement gpElem))
+        {
+            globalPool = ParseNonNullStringArray(gpElem, "loadingScreens.globalPool");
+        }
+
+        Dictionary<string, IReadOnlyList<string>>? byAreaId = null;
+        if (TryGetPropertyIgnoreCase(element, "byAreaId", out JsonElement areaElem))
+        {
+            if (areaElem.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException("loadingScreens.byAreaId must be a JSON object.");
+            }
+
+            byAreaId = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonProperty prop in areaElem.EnumerateObject())
+            {
+                string key = prop.Name.Trim();
+                if (string.IsNullOrWhiteSpace(key))
+                {
+                    continue;
+                }
+
+                byAreaId[key] = ParseNonNullStringArray(prop.Value, $"loadingScreens.byAreaId.{key}");
+            }
+        }
+
+        Dictionary<int, IReadOnlyList<string>>? byAct = null;
+        if (TryGetPropertyIgnoreCase(element, "byAct", out JsonElement actElem))
+        {
+            if (actElem.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException("loadingScreens.byAct must be a JSON object.");
+            }
+
+            byAct = new Dictionary<int, IReadOnlyList<string>>();
+            foreach (JsonProperty prop in actElem.EnumerateObject())
+            {
+                if (!int.TryParse(prop.Name.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int act))
+                {
+                    throw new JsonException($"loadingScreens.byAct key '{prop.Name}' must be an integer act number.");
+                }
+
+                byAct[act] = ParseNonNullStringArray(prop.Value, $"loadingScreens.byAct.{act}");
+            }
+        }
+
+        LoadingScreenSelectionMode mode = LoadingScreenSelectionMode.Random;
+        if (TryGetPropertyIgnoreCase(element, "mode", out JsonElement modeElem))
+        {
+            if (modeElem.ValueKind == JsonValueKind.String)
+            {
+                string? rawMode = modeElem.GetString();
+                if (!Enum.TryParse<LoadingScreenSelectionMode>(rawMode, ignoreCase: true, out mode))
+                {
+                    throw new JsonException($"loadingScreens.mode '{rawMode}' is invalid (expected 'random' or 'sequential').");
+                }
+            }
+            else if (modeElem.ValueKind == JsonValueKind.Number && modeElem.TryGetInt32(out int modeInt) && Enum.IsDefined(typeof(LoadingScreenSelectionMode), modeInt))
+            {
+                mode = (LoadingScreenSelectionMode)modeInt;
+            }
+            else
+            {
+                throw new JsonException("loadingScreens.mode must be 'random' or 'sequential'.");
+            }
+        }
+
+        bool overrideStock = true;
+        if (TryGetPropertyIgnoreCase(element, "overrideStock", out JsonElement overrideElem))
+        {
+            if (overrideElem.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw new JsonException("loadingScreens.overrideStock must be a boolean.");
+            }
+
+            overrideStock = overrideElem.GetBoolean();
+        }
+
+        int priority = 0;
+        if (TryGetPropertyIgnoreCase(element, "priority", out JsonElement prioElem))
+        {
+            if (prioElem.ValueKind != JsonValueKind.Number || !prioElem.TryGetInt32(out priority))
+            {
+                throw new JsonException("loadingScreens.priority must be an integer.");
+            }
+        }
+
+        return new LoadingScreenManifestConfig
+        {
+            GlobalPool = globalPool,
+            ByAreaId = byAreaId,
+            ByAct = byAct,
+            Mode = mode,
+            OverrideStock = overrideStock,
+            Priority = priority,
+        };
+    }
+
+    private static List<string> ParseNonNullStringArray(JsonElement element, string fieldName)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            throw new JsonException($"{fieldName} must be an array of strings.");
+        }
+
+        var result = new List<string>();
+        foreach (JsonElement item in element.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+            {
+                throw new JsonException($"{fieldName} entries must be strings.");
+            }
+
+            string? val = item.GetString();
+            if (!string.IsNullOrWhiteSpace(val))
+            {
+                result.Add(val.Trim());
+            }
+        }
+
+        return result;
     }
 
     private static Dictionary<string, string> ReadLocalizedStrings(JsonElement root, string propertyName)
@@ -790,6 +932,8 @@ public interface IGameServices
 
     /// <summary>The Crucible Forge popup of the 3.21 league (unreleased).</summary>
     ICrucibleForgeService CrucibleForge => NullCrucibleForgeService.Instance;
+    /// <summary>Custom loading-screen pools and dynamic area-transition resolvers.</summary>
+    ILoadingScreenService LoadingScreens => NullLoadingScreenService.Instance;
 
     /// <summary>Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+).</summary>
     IPacketObserverService PacketObserver => NullPacketObserverService.Instance;

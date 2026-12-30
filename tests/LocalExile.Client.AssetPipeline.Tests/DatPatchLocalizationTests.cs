@@ -339,7 +339,7 @@ public sealed class DatPatchLocalizationTests
         };
         var nonDisplayCosmeticColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "Icon_DDSFile", "AOFile", "DDSFile", "AnimatedObject", "NodeIcon",
+            "Icon_DDSFile", "AOFile", "DDSFile", "AnimatedObject", "NodeIcon", "LoadingScreens",
         };
 
         foreach (Dat64TableSchema table in registry.Tables.Values)

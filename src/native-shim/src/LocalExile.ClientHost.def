@@ -300,3 +300,4 @@ EXPORTS
     nm_world_get_bone_world_position
     nm_files_hot_reload_all
     nm_player_poll_action_events
+    nm_loading_screen_set_resolver
