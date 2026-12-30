@@ -66,6 +66,9 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
         public void Dispose() { }
     }
 
+    [ThreadStatic]
+    private static int s_resolveDepth;
+
     private readonly INativeBridge _bridge;
     private readonly Action<string, string, string>? _log;
     private readonly Func<int, int> _randomNext;
@@ -305,58 +308,66 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        ResolverEntry[] entriesSnapshot;
-        Action<LoadingScreenContext>[] listenersSnapshot;
-        lock (_gate)
+        s_resolveDepth++;
+        try
         {
-            if (_disposed)
+            ResolverEntry[] entriesSnapshot;
+            Action<LoadingScreenContext>[] listenersSnapshot;
+            lock (_gate)
             {
-                return null;
+                if (_disposed)
+                {
+                    return null;
+                }
+
+                entriesSnapshot = _entries.Count > 0 ? [.. _entries] : [];
+                listenersSnapshot = _showingListeners.Count > 0 ? [.. _showingListeners] : [];
             }
 
-            entriesSnapshot = _entries.Count > 0 ? [.. _entries] : [];
-            listenersSnapshot = _showingListeners.Count > 0 ? [.. _showingListeners] : [];
-        }
+            foreach (Action<LoadingScreenContext> listener in listenersSnapshot)
+            {
+                try
+                {
+                    listener(context);
+                }
+                catch (Exception ex)
+                {
+                    _log?.Invoke("WARN", "LoadingScreens", $"LoadingScreenShowing listener threw: {ex.Message}");
+                }
+            }
 
-        foreach (Action<LoadingScreenContext> listener in listenersSnapshot)
+            bool hasStock = !string.IsNullOrWhiteSpace(context.StockImagePath);
+            foreach (ResolverEntry entry in entriesSnapshot)
+            {
+                if (!entry.OverrideStock && hasStock)
+                {
+                    continue;
+                }
+
+                string? candidate;
+                try
+                {
+                    candidate = entry.Resolver(context);
+                }
+                catch (Exception ex)
+                {
+                    _log?.Invoke("WARN", "LoadingScreens", $"LoadingScreen resolver threw: {ex.Message}");
+                    continue;
+                }
+
+                string? normalized = NormalizeVirtualPath(candidate);
+                if (normalized is not null)
+                {
+                    return normalized;
+                }
+            }
+
+            return null;
+        }
+        finally
         {
-            try
-            {
-                listener(context);
-            }
-            catch (Exception ex)
-            {
-                _log?.Invoke("WARN", "LoadingScreens", $"LoadingScreenShowing listener threw: {ex.Message}");
-            }
+            s_resolveDepth--;
         }
-
-        bool hasStock = !string.IsNullOrWhiteSpace(context.StockImagePath);
-        foreach (ResolverEntry entry in entriesSnapshot)
-        {
-            if (!entry.OverrideStock && hasStock)
-            {
-                continue;
-            }
-
-            string? candidate;
-            try
-            {
-                candidate = entry.Resolver(context);
-            }
-            catch (Exception ex)
-            {
-                _log?.Invoke("WARN", "LoadingScreens", $"LoadingScreen resolver threw: {ex.Message}");
-                continue;
-            }
-
-            string? normalized = NormalizeVirtualPath(candidate);
-            if (normalized is not null)
-            {
-                return normalized;
-            }
-        }
-
-        return null;
     }
 
     /// <summary>
@@ -444,24 +455,37 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
         SyncNativeHook();
     }
 
-    // Serializes native bridge arm/disarm calls; never taken by Resolve() so native callback drains cannot deadlock.
+    // Serializes native bridge arm/disarm calls; re-entrant calls from Resolve() defer to ThreadPool
+    // so the native callback thread never blocks on _bridgeSync while another thread drains callbacks.
     private void SyncNativeHook()
     {
+        if (s_resolveDepth > 0)
+        {
+            ThreadPool.QueueUserWorkItem(
+                static state => ((LoadingScreenService)state!).SyncNativeHook(),
+                this,
+                preferLocal: false);
+            return;
+        }
+
         lock (_bridgeSync)
         {
-            bool wantInstalled;
-            lock (_gate)
+            while (true)
             {
-                wantInstalled = !_disposed && (_entries.Count > 0 || _showingListeners.Count > 0);
-            }
+                bool wantInstalled;
+                lock (_gate)
+                {
+                    wantInstalled = !_disposed && (_entries.Count > 0 || _showingListeners.Count > 0);
+                }
 
-            if (wantInstalled == _appliedNativeHookInstalled)
-            {
-                return;
-            }
+                if (wantInstalled == _appliedNativeHookInstalled)
+                {
+                    return;
+                }
 
-            _bridge.SetLoadingScreenResolver(wantInstalled ? Resolve : null);
-            _appliedNativeHookInstalled = wantInstalled;
+                _bridge.SetLoadingScreenResolver(wantInstalled ? Resolve : null);
+                _appliedNativeHookInstalled = wantInstalled;
+            }
         }
     }
 

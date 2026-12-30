@@ -37,9 +37,15 @@ public sealed unsafe partial class NativeShimBridge
     private static readonly ConcurrentDictionary<nint, Func<LoadingScreenContext, string?>>
         s_loadingScreenResolvers = new();
 
+    [ThreadStatic]
+    private static int s_nativeResolveDepth;
+
     private readonly object _loadingScreenLock = new();
-    private nint _loadingScreenToken;
-    private long _loadingScreenVersion;
+    private readonly object _loadingScreenNativeLock = new();
+    private bool _loadingScreenDisposed;
+    private bool _loadingScreenDisposedDrained;
+    private nint _loadingScreenDesiredToken;
+    private nint _loadingScreenInstalledToken;
 
     private static void EnsureLoadingScreenExportResolved()
     {
@@ -65,113 +71,141 @@ public sealed unsafe partial class NativeShimBridge
             return;
         }
 
-        nint nextToken = 0;
-        nint prevToken;
-        long version;
         lock (_loadingScreenLock)
         {
-            if (Volatile.Read(ref _disposed) || _table is null)
+            if (_loadingScreenDisposed || Volatile.Read(ref _disposed) || _table is null)
             {
                 return;
             }
 
-            prevToken = _loadingScreenToken;
+            nint prevDesired = _loadingScreenDesiredToken;
             if (resolver is null)
             {
-                _loadingScreenToken = 0;
-                _loadingScreenVersion++;
+                _loadingScreenDesiredToken = 0;
             }
             else
             {
-                nextToken = (nint)Interlocked.Increment(ref s_nextLoadingScreenToken);
+                nint nextToken = (nint)Interlocked.Increment(ref s_nextLoadingScreenToken);
                 s_loadingScreenResolvers[nextToken] = resolver;
-                _loadingScreenToken = nextToken;
-                version = ++_loadingScreenVersion;
-                goto InstallOutsideLock;
+                _loadingScreenDesiredToken = nextToken;
+            }
+
+            if (prevDesired != 0 && prevDesired != _loadingScreenInstalledToken)
+            {
+                s_loadingScreenResolvers.TryRemove(prevDesired, out _);
             }
         }
 
-        // Clearing: remove token and invoke blocking native drain outside _loadingScreenLock.
-        if (prevToken != 0)
-        {
-            s_loadingScreenResolvers.TryRemove(prevToken, out _);
-            NmStatus clearStatus = s_loadingScreenSetResolver(null, null);
-            if (clearStatus != NmStatus.Ok)
-            {
-                System.Diagnostics.Trace.TraceWarning(
-                    $"nm_loading_screen_set_resolver(null) returned {clearStatus}.");
-            }
-        }
-
-        return;
-
-    InstallOutsideLock:
-        // Invoke native install outside _loadingScreenLock so in-flight callbacks can never AB-BA deadlock.
-        NmStatus status = s_loadingScreenSetResolver(&OnNativeLoadingScreenResolve, (void*)nextToken);
-        if (status != NmStatus.Ok)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"nm_loading_screen_set_resolver(install) returned {status}.");
-        }
-
-        nint reconcileToken = 0;
-        bool needReconcile = false;
-        lock (_loadingScreenLock)
-        {
-            if (status != NmStatus.Ok)
-            {
-                s_loadingScreenResolvers.TryRemove(nextToken, out _);
-                if (_loadingScreenToken == nextToken)
-                {
-                    _loadingScreenToken = prevToken;
-                }
-            }
-            else if (_loadingScreenVersion != version)
-            {
-                // A concurrent update/dispose superseded this install while outside the lock.
-                s_loadingScreenResolvers.TryRemove(nextToken, out _);
-                reconcileToken = _loadingScreenToken;
-                needReconcile = true;
-            }
-            else if (prevToken != 0)
-            {
-                s_loadingScreenResolvers.TryRemove(prevToken, out _);
-            }
-        }
-
-        if (needReconcile)
-        {
-            NmStatus recStatus = reconcileToken == 0
-                ? s_loadingScreenSetResolver(null, null)
-                : s_loadingScreenSetResolver(&OnNativeLoadingScreenResolve, (void*)reconcileToken);
-            if (recStatus != NmStatus.Ok)
-            {
-                System.Diagnostics.Trace.TraceWarning(
-                    $"nm_loading_screen_set_resolver(reconcile) returned {recStatus}.");
-            }
-        }
+        SyncLoadingScreenNative();
     }
 
     private void DisposeLoadingScreens()
     {
-        nint token;
         lock (_loadingScreenLock)
         {
-            token = _loadingScreenToken;
-            _loadingScreenToken = 0;
-            _loadingScreenVersion++;
+            _loadingScreenDisposed = true;
+            nint prevDesired = _loadingScreenDesiredToken;
+            _loadingScreenDesiredToken = 0;
+            if (prevDesired != 0 && prevDesired != _loadingScreenInstalledToken)
+            {
+                s_loadingScreenResolvers.TryRemove(prevDesired, out _);
+            }
+
+            if (s_loadingScreenSetResolver is null)
+            {
+                if (_loadingScreenInstalledToken != 0)
+                {
+                    s_loadingScreenResolvers.TryRemove(_loadingScreenInstalledToken, out _);
+                    _loadingScreenInstalledToken = 0;
+                }
+
+                _loadingScreenDisposedDrained = true;
+                return;
+            }
         }
 
-        if (token != 0)
+        SyncLoadingScreenNative();
+    }
+
+    // Serializes native set_resolver calls under _loadingScreenNativeLock (never held by callbacks or under
+    // _loadingScreenLock/_phase1Gate) and defers re-entrant callback calls to ThreadPool to prevent deadlock.
+    private void SyncLoadingScreenNative()
+    {
+        if (s_loadingScreenSetResolver is null)
         {
-            s_loadingScreenResolvers.TryRemove(token, out _);
-            if (s_loadingScreenSetResolver is not null)
+            return;
+        }
+
+        if (s_nativeResolveDepth > 0)
+        {
+            ThreadPool.QueueUserWorkItem(
+                static state => ((NativeShimBridge)state!).SyncLoadingScreenNative(),
+                this,
+                preferLocal: false);
+            return;
+        }
+
+        lock (_loadingScreenNativeLock)
+        {
+            while (true)
             {
-                NmStatus status = s_loadingScreenSetResolver(null, null);
+                nint desiredToken;
+                nint installedToken;
+                bool needDisposeDrain;
+                lock (_loadingScreenLock)
+                {
+                    desiredToken = _loadingScreenDesiredToken;
+                    installedToken = _loadingScreenInstalledToken;
+                    needDisposeDrain = _loadingScreenDisposed && !_loadingScreenDisposedDrained;
+                }
+
+                if (desiredToken == installedToken && !needDisposeDrain)
+                {
+                    break;
+                }
+
+                NmStatus status = desiredToken == 0
+                    ? s_loadingScreenSetResolver(null, null)
+                    : s_loadingScreenSetResolver(&OnNativeLoadingScreenResolve, (void*)desiredToken);
                 if (status != NmStatus.Ok)
                 {
+                    string op = desiredToken == 0 ? "clear" : "install";
                     System.Diagnostics.Trace.TraceWarning(
-                        $"nm_loading_screen_set_resolver(dispose) returned {status}.");
+                        $"nm_loading_screen_set_resolver({op}) returned {status}.");
+                }
+
+                lock (_loadingScreenLock)
+                {
+                    if (desiredToken == 0)
+                    {
+                        if (installedToken != 0)
+                        {
+                            s_loadingScreenResolvers.TryRemove(installedToken, out _);
+                        }
+
+                        _loadingScreenInstalledToken = 0;
+                        if (_loadingScreenDisposed)
+                        {
+                            _loadingScreenDisposedDrained = true;
+                        }
+                    }
+                    else if (status == NmStatus.Ok)
+                    {
+                        if (installedToken != 0 && installedToken != desiredToken)
+                        {
+                            s_loadingScreenResolvers.TryRemove(installedToken, out _);
+                        }
+
+                        _loadingScreenInstalledToken = desiredToken;
+                    }
+                    else
+                    {
+                        s_loadingScreenResolvers.TryRemove(desiredToken, out _);
+                        if (_loadingScreenDesiredToken == desiredToken)
+                        {
+                            _loadingScreenDesiredToken = _loadingScreenInstalledToken;
+                        }
+                    }
                 }
             }
         }
@@ -196,6 +230,7 @@ public sealed unsafe partial class NativeShimBridge
             return 0;
         }
 
+        s_nativeResolveDepth++;
         try
         {
             string areaId = ctx->AreaIdUtf8 is not null
@@ -247,6 +282,10 @@ public sealed unsafe partial class NativeShimBridge
         {
             outPathUtf8[0] = 0;
             return 0;
+        }
+        finally
+        {
+            s_nativeResolveDepth--;
         }
     }
 }

@@ -345,6 +345,119 @@ public sealed class LoadingScreenServiceTests
     }
 
     [Fact]
+    public async Task BridgeSync_ReentrantMutationDuringBlockingDrain_DoesNotDeadlockAndConverges()
+    {
+        // Case 1: Thread A blocks in SetLoadingScreenResolver(null) waiting for Resolve() on Thread B to finish,
+        // while Thread B re-entrantly calls RegisterResolver and RemoveEntry inside Resolve().
+        using (var resolveEntered = new ManualResetEventSlim(false))
+        using (var drainEntered = new ManualResetEventSlim(false))
+        using (var resolveExited = new ManualResetEventSlim(false))
+        {
+            int nullCalls = 0;
+            using var stub = new SimulatedNativeBridge
+            {
+                OnSetLoadingScreenResolverForTests = fn =>
+                {
+                    if (fn is null && Interlocked.Increment(ref nullCalls) == 1)
+                    {
+                        drainEntered.Set();
+                        // Simulate native drain waiting for active callback on Thread B to return.
+                        Assert.True(resolveExited.Wait(TimeSpan.FromSeconds(5)));
+                    }
+                },
+            };
+
+            using var svc = new LoadingScreenService(stub);
+            IDisposable? first = null;
+            IDisposable? replacement = null;
+            first = svc.RegisterResolver(_ =>
+            {
+                resolveEntered.Set();
+                Assert.True(drainEntered.Wait(TimeSpan.FromSeconds(5)));
+                // Re-entrant RegisterResolver + RemoveEntry while Thread A holds _bridgeSync in drain:
+                IDisposable temp = svc.RegisterResolver(_ => "Art/Loading/temp.dds");
+                temp.Dispose();
+                replacement = svc.RegisterResolver(_ => "Art/Loading/reentrant_replacement.dds");
+                return "Art/Loading/initial.dds";
+            });
+
+            Task<string?> threadB = Task.Run(() =>
+            {
+                try
+                {
+                    return stub.SimulateLoadingScreenPick(MakeContext());
+                }
+                finally
+                {
+                    resolveExited.Set();
+                }
+            });
+
+            Assert.True(resolveEntered.Wait(TimeSpan.FromSeconds(5)));
+            Task threadA = Task.Run(() => first.Dispose());
+
+            await Task.WhenAll(threadA, threadB).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("Art/Loading/initial.dds", await threadB);
+            Assert.NotNull(stub.CurrentLoadingScreenResolver);
+            Assert.Equal(
+                "Art/Loading/reentrant_replacement.dds",
+                stub.SimulateLoadingScreenPick(MakeContext()));
+
+            replacement?.Dispose();
+            Assert.Null(stub.CurrentLoadingScreenResolver);
+        }
+
+        // Case 2: Thread A calls Dispose() (blocking native drain) while Thread B listener mutates & disposes.
+        using (var resolveEntered = new ManualResetEventSlim(false))
+        using (var drainEntered = new ManualResetEventSlim(false))
+        using (var resolveExited = new ManualResetEventSlim(false))
+        {
+            int nullCalls = 0;
+            using var stub = new SimulatedNativeBridge
+            {
+                OnSetLoadingScreenResolverForTests = fn =>
+                {
+                    if (fn is null && Interlocked.Increment(ref nullCalls) == 1)
+                    {
+                        drainEntered.Set();
+                        Assert.True(resolveExited.Wait(TimeSpan.FromSeconds(5)));
+                    }
+                },
+            };
+
+            var svc = new LoadingScreenService(stub);
+            IDisposable handle = svc.RegisterResolver(_ => "Art/Loading/active.dds");
+            svc.LoadingScreenShowing += _ =>
+            {
+                resolveEntered.Set();
+                Assert.True(drainEntered.Wait(TimeSpan.FromSeconds(5)));
+                handle.Dispose();
+                svc.RegisterResolver(_ => "Art/Loading/ignored_after_dispose.dds");
+                svc.Dispose();
+            };
+
+            Task<string?> threadB = Task.Run(() =>
+            {
+                try
+                {
+                    return stub.SimulateLoadingScreenPick(MakeContext());
+                }
+                finally
+                {
+                    resolveExited.Set();
+                }
+            });
+
+            Assert.True(resolveEntered.Wait(TimeSpan.FromSeconds(5)));
+            Task threadA = Task.Run(() => svc.Dispose());
+
+            await Task.WhenAll(threadA, threadB).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(stub.CurrentLoadingScreenResolver);
+            Assert.Equal(0, svc.ActiveResolverCount);
+        }
+    }
+
+    [Fact]
     public async Task TrackedLoadingScreenService_ConcurrentRegisterAndSubscribeVsUnload_LeavesZeroLeaks()
     {
         using var bridge = new SimulatedNativeBridge();
