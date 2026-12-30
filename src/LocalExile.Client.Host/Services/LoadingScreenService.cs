@@ -1,3 +1,4 @@
+using System.Text;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Sdk.Engine;
 
@@ -69,10 +70,11 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
     private readonly Action<string, string, string>? _log;
     private readonly Func<int, int> _randomNext;
     private readonly Lock _gate = new();
+    private readonly Lock _bridgeSync = new();
     private readonly List<ResolverEntry> _entries = [];
     private readonly List<Action<LoadingScreenContext>> _showingListeners = [];
     private long _nextEntryId;
-    private bool _nativeHookInstalled;
+    private bool _appliedNativeHookInstalled;
     private bool _disposed;
 
     /// <summary>Creates a new <see cref="LoadingScreenService"/> bound to <paramref name="bridge"/>.</summary>
@@ -108,7 +110,6 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
                 return;
             }
 
-            bool installNative = false;
             lock (_gate)
             {
                 if (_disposed)
@@ -117,17 +118,9 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
                 }
 
                 _showingListeners.Add(value);
-                if (!_nativeHookInstalled)
-                {
-                    _nativeHookInstalled = true;
-                    installNative = true;
-                }
             }
 
-            if (installNative)
-            {
-                _bridge.SetLoadingScreenResolver(Resolve);
-            }
+            SyncNativeHook();
         }
         remove
         {
@@ -136,21 +129,12 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
                 return;
             }
 
-            bool uninstallNative = false;
             lock (_gate)
             {
                 _showingListeners.Remove(value);
-                if (_nativeHookInstalled && _entries.Count == 0 && _showingListeners.Count == 0)
-                {
-                    _nativeHookInstalled = false;
-                    uninstallNative = true;
-                }
             }
 
-            if (uninstallNative)
-            {
-                _bridge.SetLoadingScreenResolver(null);
-            }
+            SyncNativeHook();
         }
     }
 
@@ -188,11 +172,13 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
     }
 
     /// <inheritdoc/>
-    public IDisposable RegisterResolver(Func<LoadingScreenContext, string?> resolver, int priority = 0, bool overrideStock = true)
+    public IDisposable RegisterResolver(
+        Func<LoadingScreenContext, string?> resolver,
+        int priority = 0,
+        bool overrideStock = true)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         long id;
-        bool installNative = false;
         lock (_gate)
         {
             if (_disposed)
@@ -209,19 +195,9 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
                 Resolver = resolver,
             });
             SortEntriesLocked();
-
-            if (!_nativeHookInstalled)
-            {
-                _nativeHookInstalled = true;
-                installNative = true;
-            }
         }
 
-        if (installNative)
-        {
-            _bridge.SetLoadingScreenResolver(Resolve);
-        }
-
+        SyncNativeHook();
         return new RegistrationHandle(this, id);
     }
 
@@ -299,11 +275,15 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
         _log?.Invoke(
             "INFO",
             modId,
-            $"Registered declarative loadingScreens (byAreaId={byArea?.Count ?? 0}, byAct={byAct?.Count ?? 0}, global={(globalPool is not null ? "yes" : "no")}, mode={config.Mode}, priority={config.Priority}, overrideStock={config.OverrideStock}).");
+            $"Registered declarative loadingScreens (byAreaId={byArea?.Count ?? 0}, byAct={byAct?.Count ?? 0}, "
+            + $"global={(globalPool is not null ? "yes" : "no")}, mode={config.Mode}, "
+            + $"priority={config.Priority}, overrideStock={config.OverrideStock}).");
 
         return RegisterResolver(ctx =>
         {
-            if (byArea is not null && !string.IsNullOrEmpty(ctx.AreaId) && byArea.TryGetValue(ctx.AreaId, out PoolState? areaPool))
+            if (byArea is not null
+                && !string.IsNullOrEmpty(ctx.AreaId)
+                && byArea.TryGetValue(ctx.AreaId, out PoolState? areaPool))
             {
                 return areaPool.Pick();
             }
@@ -402,14 +382,17 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
             normalized = normalized.Replace("//", "/", StringComparison.Ordinal);
         }
 
-        if (normalized.Length == 0 || normalized.Length > 510)
+        if (normalized.Length <= 4
+            || normalized.EndsWith('/')
+            || !normalized.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)
+            || Encoding.UTF8.GetByteCount(normalized) > 511)
         {
             return null;
         }
 
         foreach (char c in normalized)
         {
-            if (c < 0x20 || c == ':')
+            if (c < 0x20 || c == 0x7F || c == ':')
             {
                 return null;
             }
@@ -429,7 +412,6 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
-        bool uninstallNative;
         lock (_gate)
         {
             if (_disposed)
@@ -440,19 +422,13 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
             _disposed = true;
             _entries.Clear();
             _showingListeners.Clear();
-            uninstallNative = _nativeHookInstalled;
-            _nativeHookInstalled = false;
         }
 
-        if (uninstallNative)
-        {
-            _bridge.SetLoadingScreenResolver(null);
-        }
+        SyncNativeHook();
     }
 
     private void RemoveEntry(long id)
     {
-        bool uninstallNative = false;
         lock (_gate)
         {
             for (int i = 0; i < _entries.Count; i++)
@@ -463,17 +439,29 @@ public sealed class LoadingScreenService : ILoadingScreenService, IDisposable
                     break;
                 }
             }
-
-            if (_nativeHookInstalled && _entries.Count == 0 && _showingListeners.Count == 0)
-            {
-                _nativeHookInstalled = false;
-                uninstallNative = true;
-            }
         }
 
-        if (uninstallNative)
+        SyncNativeHook();
+    }
+
+    // Serializes native bridge arm/disarm calls; never taken by Resolve() so native callback drains cannot deadlock.
+    private void SyncNativeHook()
+    {
+        lock (_bridgeSync)
         {
-            _bridge.SetLoadingScreenResolver(null);
+            bool wantInstalled;
+            lock (_gate)
+            {
+                wantInstalled = !_disposed && (_entries.Count > 0 || _showingListeners.Count > 0);
+            }
+
+            if (wantInstalled == _appliedNativeHookInstalled)
+            {
+                return;
+            }
+
+            _bridge.SetLoadingScreenResolver(wantInstalled ? Resolve : null);
+            _appliedNativeHookInstalled = wantInstalled;
         }
     }
 

@@ -4554,21 +4554,30 @@ bool utf8_to_utf16le_path(const char* src, uint16_t* dst, size_t dst_cap) noexce
         if (b0 < 0x80u) {
             cp = (b0 == '\\') ? '/' : b0;
         } else if ((b0 & 0xE0u) == 0xC0u) {
-            const uint8_t b1 = *p++;
+            const uint8_t b1 = *p;
             if ((b1 & 0xC0u) != 0x80u) return false;
+            ++p;
             cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
             if (cp < 0x80u) return false;
         } else if ((b0 & 0xF0u) == 0xE0u) {
-            const uint8_t b1 = *p++;
-            const uint8_t b2 = *p++;
-            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return false;
+            const uint8_t b1 = *p;
+            if ((b1 & 0xC0u) != 0x80u) return false;
+            ++p;
+            const uint8_t b2 = *p;
+            if ((b2 & 0xC0u) != 0x80u) return false;
+            ++p;
             cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
             if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) return false;
         } else if ((b0 & 0xF8u) == 0xF0u) {
-            const uint8_t b1 = *p++;
-            const uint8_t b2 = *p++;
-            const uint8_t b3 = *p++;
-            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return false;
+            const uint8_t b1 = *p;
+            if ((b1 & 0xC0u) != 0x80u) return false;
+            ++p;
+            const uint8_t b2 = *p;
+            if ((b2 & 0xC0u) != 0x80u) return false;
+            ++p;
+            const uint8_t b3 = *p;
+            if ((b3 & 0xC0u) != 0x80u) return false;
+            ++p;
             cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
             if (cp < 0x10000u || cp > 0x10FFFFu) return false;
         } else {
@@ -4606,14 +4615,12 @@ bool try_load_custom_loading_screen(
         const uint16_t*          wide_path;
         UiImageHandleFromCStrFn  from_cstr;
         UiImageSyncLoadFn        sync_load;
-        UiImageHandleReleaseFn   release_res;
         bool                     loaded;
     } lctx{
         static_cast<UiImageHandlePod*>(out_handle),
         wide_path,
         ops.from_cstr,
         ops.sync_load,
-        ops.release_res,
         false,
     };
 
@@ -4634,9 +4641,6 @@ bool try_load_custom_loading_screen(
         void* tex = nullptr;
         std::memcpy(&tex, res_bytes + 0x28, sizeof(tex));
         if (!tex) {
-            c->release_res(res);
-            c->handle->vtable   = nullptr;
-            c->handle->resource = nullptr;
             return 0;
         }
         // Match stock AreaLoadingState::PickImage (0x14152AFA3..0x14152AFAF): touch tex->vtable[3] (+0x18).
@@ -4657,12 +4661,15 @@ bool try_load_custom_loading_screen(
         return true;
     }
 
-    // Fault or failed load: release any partially acquired resource and zero out_handle before stock fallback.
-    if (st != NM_OK && lctx.handle->resource) {
+    // Fault or failed load: clear out_handle before guarded release so a faulting release_res never double-releases.
+    void* res_to_release  = lctx.handle->resource;
+    lctx.handle->vtable   = nullptr;
+    lctx.handle->resource = nullptr;
+    if (res_to_release) {
         struct ReleaseCtx {
             void*                  res;
             UiImageHandleReleaseFn release_res;
-        } rctx{lctx.handle->resource, ops.release_res};
+        } rctx{res_to_release, ops.release_res};
         auto guarded_release = [](void* raw) -> int64_t {
             auto* r = static_cast<ReleaseCtx*>(raw);
             r->release_res(r->res);
@@ -4672,8 +4679,6 @@ bool try_load_custom_loading_screen(
         nm_exception_info_t rexc{};
         (void)invoke_guarded(guarded_release, &rctx, &rrc, &rexc);
     }
-    lctx.handle->vtable   = nullptr;
-    lctx.handle->resource = nullptr;
     return false;
 }
 

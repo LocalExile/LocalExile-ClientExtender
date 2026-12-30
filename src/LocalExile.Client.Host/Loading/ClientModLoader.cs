@@ -3553,13 +3553,17 @@ internal sealed class ScopedGameServices : IGameServices
         Action<IDisposable> track) : ILoadingScreenService, IDisposable
     {
         private readonly Lock _lock = new();
-        private readonly List<(Action<LoadingScreenContext> Original, Action<LoadingScreenContext> Wrapped)> _listeners = [];
+        private readonly List<(Action<LoadingScreenContext> Original, Action<LoadingScreenContext> Wrapped)>
+            _listeners = [];
+        private readonly List<IDisposable> _handles = [];
         private bool _disposed;
 
-        public IDisposable RegisterPool(IEnumerable<string> virtualImagePaths, LoadingScreenPoolOptions? options = null)
+        public IDisposable RegisterPool(
+            IEnumerable<string> virtualImagePaths,
+            LoadingScreenPoolOptions? options = null)
         {
             ArgumentNullException.ThrowIfNull(virtualImagePaths);
-            if (_disposed)
+            if (Volatile.Read(ref _disposed))
             {
                 return NullLoadingScreenService.Instance.RegisterPool(virtualImagePaths, options);
             }
@@ -3579,14 +3583,33 @@ internal sealed class ScopedGameServices : IGameServices
             }
 
             IDisposable handle = inner.RegisterPool(virtualImagePaths, wrappedOptions);
+            bool disposedAfter;
+            lock (_lock)
+            {
+                disposedAfter = Volatile.Read(ref _disposed);
+                if (!disposedAfter)
+                {
+                    _handles.Add(handle);
+                }
+            }
+
+            if (disposedAfter)
+            {
+                handle.Dispose();
+                return NullLoadingScreenService.Instance.RegisterPool(virtualImagePaths, options);
+            }
+
             track(handle);
             return handle;
         }
 
-        public IDisposable RegisterResolver(Func<LoadingScreenContext, string?> resolver, int priority = 0, bool overrideStock = true)
+        public IDisposable RegisterResolver(
+            Func<LoadingScreenContext, string?> resolver,
+            int priority = 0,
+            bool overrideStock = true)
         {
             ArgumentNullException.ThrowIfNull(resolver);
-            if (_disposed)
+            if (Volatile.Read(ref _disposed))
             {
                 return NullLoadingScreenService.Instance.RegisterResolver(resolver, priority, overrideStock);
             }
@@ -3597,6 +3620,22 @@ internal sealed class ScopedGameServices : IGameServices
                 loader.ExecuteFaultIsolated(mod.Manifest.Id, () => result = resolver(ctx));
                 return result;
             }, priority, overrideStock);
+            bool disposedAfter;
+            lock (_lock)
+            {
+                disposedAfter = Volatile.Read(ref _disposed);
+                if (!disposedAfter)
+                {
+                    _handles.Add(handle);
+                }
+            }
+
+            if (disposedAfter)
+            {
+                handle.Dispose();
+                return NullLoadingScreenService.Instance.RegisterResolver(resolver, priority, overrideStock);
+            }
+
             track(handle);
             return handle;
         }
@@ -3605,23 +3644,28 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null)
+                if (value is null || Volatile.Read(ref _disposed))
                 {
                     return;
                 }
 
-                Action<LoadingScreenContext> wrapped = ctx => loader.ExecuteFaultIsolated(mod.Manifest.Id, () => value(ctx));
+                Action<LoadingScreenContext> wrapped =
+                    ctx => loader.ExecuteFaultIsolated(mod.Manifest.Id, () => value(ctx));
+                inner.LoadingScreenShowing += wrapped;
+                bool disposedAfter;
                 lock (_lock)
                 {
-                    if (_disposed)
+                    disposedAfter = Volatile.Read(ref _disposed);
+                    if (!disposedAfter)
                     {
-                        return;
+                        _listeners.Add((value, wrapped));
                     }
-
-                    _listeners.Add((value, wrapped));
                 }
 
-                inner.LoadingScreenShowing += wrapped;
+                if (disposedAfter)
+                {
+                    inner.LoadingScreenShowing -= wrapped;
+                }
             }
             remove
             {
@@ -3654,21 +3698,29 @@ internal sealed class ScopedGameServices : IGameServices
         public void Dispose()
         {
             Action<LoadingScreenContext>[] toRemove;
+            IDisposable[] handlesToDispose;
             lock (_lock)
             {
-                if (_disposed)
+                if (Volatile.Read(ref _disposed))
                 {
                     return;
                 }
 
-                _disposed = true;
+                Volatile.Write(ref _disposed, true);
                 toRemove = [.. _listeners.Select(static l => l.Wrapped)];
                 _listeners.Clear();
+                handlesToDispose = [.. _handles];
+                _handles.Clear();
             }
 
             foreach (Action<LoadingScreenContext> wrapped in toRemove)
             {
                 inner.LoadingScreenShowing -= wrapped;
+            }
+
+            foreach (IDisposable handle in handlesToDispose)
+            {
+                handle.Dispose();
             }
         }
     }

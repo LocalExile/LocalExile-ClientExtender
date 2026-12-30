@@ -1,3 +1,4 @@
+using System.Text.Json;
 using LocalExile.Client.Host;
 using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
@@ -143,13 +144,21 @@ public sealed class LoadingScreenServiceTests
         using IDisposable reg = svc.RegisterDeclarative(manifest.LoadingScreens, manifest.Id);
 
         // byAreaId wins over byAct & globalPool
-        Assert.Equal("Art/Loading/town_a.dds", bridge.SimulateLoadingScreenPick(MakeContext(areaId: "1_1_town", act: 1)));
-        Assert.Equal("Art/Loading/town_b.dds", bridge.SimulateLoadingScreenPick(MakeContext(areaId: "1_1_town", act: 1)));
+        Assert.Equal(
+            "Art/Loading/town_a.dds",
+            bridge.SimulateLoadingScreenPick(MakeContext(areaId: "1_1_town", act: 1)));
+        Assert.Equal(
+            "Art/Loading/town_b.dds",
+            bridge.SimulateLoadingScreenPick(MakeContext(areaId: "1_1_town", act: 1)));
         // byAct wins over globalPool
         Assert.Equal("Art/Loading/act1.dds", bridge.SimulateLoadingScreenPick(MakeContext(areaId: "1_1_2", act: 1)));
         // globalPool handles other acts
-        Assert.Equal("Art/Loading/global1.dds", bridge.SimulateLoadingScreenPick(MakeContext(areaId: "2_6_town", act: 6)));
-        Assert.Equal("Art/Loading/global2.dds", bridge.SimulateLoadingScreenPick(MakeContext(areaId: "2_6_town", act: 6)));
+        Assert.Equal(
+            "Art/Loading/global1.dds",
+            bridge.SimulateLoadingScreenPick(MakeContext(areaId: "2_6_town", act: 6)));
+        Assert.Equal(
+            "Art/Loading/global2.dds",
+            bridge.SimulateLoadingScreenPick(MakeContext(areaId: "2_6_town", act: 6)));
     }
 
     [Fact]
@@ -189,7 +198,9 @@ public sealed class LoadingScreenServiceTests
             // 2. Load imperative in-process mod with higher priority + event listener
             var seenEvents = new List<string>();
             var imperativeMod = new TestLoadingScreenMod(seenEvents);
-            runtime.Loader.LoadInProcessMod(new ClientModManifest("imp-screens", "Imp Screens", "1.0.0"), imperativeMod);
+            runtime.Loader.LoadInProcessMod(
+                new ClientModManifest("imp-screens", "Imp Screens", "1.0.0"),
+                imperativeMod);
 
             Assert.Equal("Art/Loading/imperative.dds", bridge.SimulateLoadingScreenPick(MakeContext()));
             Assert.Single(seenEvents);
@@ -211,6 +222,184 @@ public sealed class LoadingScreenServiceTests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void NormalizeVirtualPath_EnforcesDdsExtension_ControlChars_AndUtf8ByteLimit()
+    {
+        Assert.Null(LoadingScreenService.NormalizeVirtualPath("Art/foo.png"));
+        Assert.Null(LoadingScreenService.NormalizeVirtualPath("Data/WorldAreas.datc64"));
+        Assert.Null(LoadingScreenService.NormalizeVirtualPath(".dds"));
+        Assert.Null(LoadingScreenService.NormalizeVirtualPath("Art/Loading/"));
+        Assert.Null(LoadingScreenService.NormalizeVirtualPath("Art/Loading/bad\x7F.dds"));
+        Assert.Null(LoadingScreenService.NormalizeVirtualPath("Art/Loading/bad\u0007.dds"));
+
+        // 200 UTF-16 chars of 3-byte UTF-8 ('\u3042') = 600+ UTF-8 bytes (> 511) must be rejected.
+        string tooLongUtf8 = "Art/" + new string('\u3042', 180) + ".dds";
+        Assert.True(tooLongUtf8.Length <= 510);
+        Assert.Null(LoadingScreenService.NormalizeVirtualPath(tooLongUtf8));
+
+        // Valid case-insensitive .DDS and valid multi-byte UTF-8 within 511 bytes.
+        Assert.Equal("Art/Loading/Screen.DDS", LoadingScreenService.NormalizeVirtualPath("\\Art\\Loading\\Screen.DDS"));
+        string okUtf8 = "Art/" + new string('\u3042', 50) + ".dds";
+        Assert.Equal(okUtf8, LoadingScreenService.NormalizeVirtualPath(okUtf8));
+    }
+
+    [Fact]
+    public void ManifestParse_RejectsOutOfRangeOrNumericStringModes()
+    {
+        static string MakeManifestJson(string modeLiteral) => $$"""
+        {
+          "id": "mode-test",
+          "name": "Mode Test",
+          "version": "1.0.0",
+          "loadingScreens": {
+            "mode": {{modeLiteral}},
+            "globalPool": ["Art/Loading/a.dds"]
+          }
+        }
+        """;
+
+        Assert.Throws<JsonException>(() => ClientModManifest.Parse(MakeManifestJson("\"999\"")));
+        Assert.Throws<JsonException>(() => ClientModManifest.Parse(MakeManifestJson("\"-1\"")));
+        Assert.Throws<JsonException>(() => ClientModManifest.Parse(MakeManifestJson("\"0\"")));
+        Assert.Throws<JsonException>(() => ClientModManifest.Parse(MakeManifestJson("999")));
+        Assert.Throws<JsonException>(() => ClientModManifest.Parse(MakeManifestJson("-1")));
+
+        Assert.Equal(
+            LoadingScreenSelectionMode.Random,
+            ClientModManifest.Parse(MakeManifestJson("\"random\"")).LoadingScreens!.Mode);
+        Assert.Equal(
+            LoadingScreenSelectionMode.Sequential,
+            ClientModManifest.Parse(MakeManifestJson("\"SEQUENTIAL\"")).LoadingScreens!.Mode);
+        Assert.Equal(
+            LoadingScreenSelectionMode.Sequential,
+            ClientModManifest.Parse(MakeManifestJson("1")).LoadingScreens!.Mode);
+    }
+
+    [Fact]
+    public async Task BridgeSync_RegisterVsDispose_AndRemoveVsRegister_ConvergeCorrectly()
+    {
+        // Race 1: RegisterResolver stalls inside SetLoadingScreenResolver(Resolve) while Dispose runs.
+        using (var firstInstallEntered = new ManualResetEventSlim(false))
+        using (var allowFirstInstallFinish = new ManualResetEventSlim(false))
+        {
+            int installCalls = 0;
+            using var stub = new SimulatedNativeBridge
+            {
+                OnSetLoadingScreenResolverForTests = fn =>
+                {
+                    if (fn is not null && Interlocked.Increment(ref installCalls) == 1)
+                    {
+                        firstInstallEntered.Set();
+                        allowFirstInstallFinish.Wait(TimeSpan.FromSeconds(5));
+                    }
+                },
+            };
+
+            var svc = new LoadingScreenService(stub);
+            Task regTask = Task.Run(() => svc.RegisterResolver(_ => "Art/Loading/r.dds"));
+            Assert.True(firstInstallEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            Task disposeTask = Task.Run(() => svc.Dispose());
+            await Task.Delay(25);
+            allowFirstInstallFinish.Set();
+
+            await Task.WhenAll(regTask, disposeTask).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(stub.CurrentLoadingScreenResolver);
+        }
+
+        // Race 2: RemoveEntry stalls inside SetLoadingScreenResolver(null) while RegisterResolver runs.
+        using (var uninstallEntered = new ManualResetEventSlim(false))
+        using (var allowUninstallFinish = new ManualResetEventSlim(false))
+        {
+            int uninstallCalls = 0;
+            using var stub = new SimulatedNativeBridge
+            {
+                OnSetLoadingScreenResolverForTests = fn =>
+                {
+                    if (fn is null && Interlocked.Increment(ref uninstallCalls) == 1)
+                    {
+                        uninstallEntered.Set();
+                        allowUninstallFinish.Wait(TimeSpan.FromSeconds(5));
+                    }
+                },
+            };
+
+            using var svc = new LoadingScreenService(stub);
+            IDisposable first = svc.RegisterResolver(_ => "Art/Loading/first.dds");
+            Task removeTask = Task.Run(() => first.Dispose());
+            Assert.True(uninstallEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            IDisposable? second = null;
+            Task reRegTask = Task.Run(() => second = svc.RegisterResolver(_ => "Art/Loading/second.dds"));
+            await Task.Delay(25);
+            allowUninstallFinish.Set();
+
+            await Task.WhenAll(removeTask, reRegTask).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(stub.CurrentLoadingScreenResolver);
+            Assert.Equal("Art/Loading/second.dds", stub.CurrentLoadingScreenResolver!(MakeContext()));
+            second?.Dispose();
+            Assert.Null(stub.CurrentLoadingScreenResolver);
+        }
+    }
+
+    [Fact]
+    public async Task TrackedLoadingScreenService_ConcurrentRegisterAndSubscribeVsUnload_LeavesZeroLeaks()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+        {
+            AutoMountMergedCache = false,
+            EnableModConfigMenu = false,
+            EnableBuiltInModSettingsTab = false,
+        });
+
+        ILoadingScreenService? captured = null;
+        var mod = new CaptureLoadingScreenMod(svc => captured = svc);
+        runtime.Loader.LoadInProcessMod(new ClientModManifest("race-mod", "Race Mod", "1.0.0"), mod);
+        Assert.NotNull(captured);
+
+        int postUnloadCallbacks = 0;
+        int unloaded = 0;
+        using var startGate = new ManualResetEventSlim(false);
+        Task racer = Task.Run(() =>
+        {
+            startGate.Wait(TimeSpan.FromSeconds(5));
+            for (int i = 0; i < 200; i++)
+            {
+                captured!.RegisterResolver(_ => "Art/Loading/raced.dds");
+                captured.LoadingScreenShowing += _ =>
+                {
+                    if (Volatile.Read(ref unloaded) != 0)
+                    {
+                        Interlocked.Increment(ref postUnloadCallbacks);
+                    }
+                };
+            }
+        });
+
+        startGate.Set();
+        await runtime.Loader.UnloadModAsync("race-mod");
+        await racer;
+
+        Volatile.Write(ref unloaded, 1);
+        Assert.Equal(0, runtime.LoadingScreens.ActiveResolverCount);
+        Assert.Null(bridge.SimulateLoadingScreenPick(MakeContext()));
+
+        // Post-dispose registrations must also remain inert.
+        captured!.RegisterPool(["Art/Loading/late.dds"]);
+        captured.RegisterResolver(_ => "Art/Loading/late.dds");
+        captured.LoadingScreenShowing += _ => Interlocked.Increment(ref postUnloadCallbacks);
+
+        Assert.Equal(0, runtime.LoadingScreens.ActiveResolverCount);
+        Assert.Null(bridge.SimulateLoadingScreenPick(MakeContext()));
+        Assert.Equal(0, Volatile.Read(ref postUnloadCallbacks));
+    }
+
+    private sealed class CaptureLoadingScreenMod(Action<ILoadingScreenService> capture) : IClientMod
+    {
+        public void Load(IClientContext context) => capture(context.Game.LoadingScreens);
     }
 
     private sealed class TestLoadingScreenMod(List<string> seenEvents) : IClientMod

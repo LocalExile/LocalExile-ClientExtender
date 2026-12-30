@@ -56,7 +56,9 @@ public sealed class LoadingScreenDdsTests
             RgbaImage decoded = PureImageCodec.DecodeDds(ddsBytes);
             Assert.Equal(2844, decoded.Width);
             Assert.Equal(1600, decoded.Height);
-            Assert.True(decoded.Pixels[1] > decoded.Pixels[0] + 100, "Expected green center band at top edge after cover crop.");
+            Assert.True(
+                decoded.Pixels[1] > decoded.Pixels[0] + 100,
+                "Expected green center band at top edge after cover crop.");
         }
         finally
         {

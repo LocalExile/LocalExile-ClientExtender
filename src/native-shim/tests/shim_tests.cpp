@@ -17220,10 +17220,14 @@ static int test_custom_loading_screen_hook() {
     CHECK(nm_lookup_symbol("ui.image_handle_from_cstr", &from_sym) == NM_OK);
     CHECK(nm_lookup_symbol("ui.image_sync_load", &sync_sym) == NM_OK);
     CHECK(nm_lookup_symbol("ui.image_handle_release", &rel_sym) == NM_OK);
-    CHECK(pick_sym.rva == 0x152abb0ull && pick_sym.expected_bytes_hex != nullptr && pick_sym.expected_bytes_hex[0] != '\0');
-    CHECK(from_sym.rva == 0x0f2e30ull && from_sym.expected_bytes_hex != nullptr && from_sym.expected_bytes_hex[0] != '\0');
-    CHECK(sync_sym.rva == 0x186b600ull && sync_sym.expected_bytes_hex != nullptr && sync_sym.expected_bytes_hex[0] != '\0');
-    CHECK(rel_sym.rva  == 0x186b400ull && rel_sym.expected_bytes_hex != nullptr && rel_sym.expected_bytes_hex[0] != '\0');
+    CHECK(pick_sym.rva == 0x152abb0ull
+          && pick_sym.expected_bytes_hex != nullptr && pick_sym.expected_bytes_hex[0] != '\0');
+    CHECK(from_sym.rva == 0x0f2e30ull
+          && from_sym.expected_bytes_hex != nullptr && from_sym.expected_bytes_hex[0] != '\0');
+    CHECK(sync_sym.rva == 0x186b600ull
+          && sync_sym.expected_bytes_hex != nullptr && sync_sym.expected_bytes_hex[0] != '\0');
+    CHECK(rel_sym.rva == 0x186b400ull
+          && rel_sym.expected_bytes_hex != nullptr && rel_sym.expected_bytes_hex[0] != '\0');
     CHECK(sizeof(nm_loading_screen_context_t) == 48u);
 
     // 2. Dispatch harness with fake image resource + gpu texture vtable.
@@ -17239,6 +17243,7 @@ static int test_custom_loading_screen_hook() {
         int release_calls = 0;
         int tex_touch_calls = 0;
         bool fail_load = false;
+        bool release_throws = false;
         std::u16string last_wide_path;
         FakeRes res{};
         FakeGpuTex gpu_tex{};
@@ -17284,6 +17289,9 @@ static int test_custom_loading_screen_hook() {
     };
     auto fake_release = +[](void* /*image_res*/) NM_CALL {
         s_h->release_calls++;
+        if (s_h->release_throws) {
+            throw std::runtime_error("release boom");
+        }
     };
 
     LiveEngineHooks::LoadingScreenDispatchOps ops{};
@@ -17375,6 +17383,45 @@ static int test_custom_loading_screen_hook() {
     ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
     CHECK(ret == &fh);
     CHECK(h.orig_calls == 4);
+
+    // Case F: truncated 2/3/4-byte UTF-8 sequences -> rejected without reading past NUL, falls back to stock.
+    rstate.throw_exc = false;
+    const char* truncated_utf8[] = {
+        "\xC2",
+        "\xE2",
+        "\xE2\x82",
+        "\xF0",
+        "\xF0\x9F",
+        "\xF0\x9F\x98",
+        "Art/\xE2",
+        "Art/\xF0\x9F",
+    };
+    int expected_orig = h.orig_calls;
+    const int from_before_utf8 = h.from_cstr_calls;
+    for (const char* bad : truncated_utf8) {
+        rstate.return_path = bad;
+        fh = {};
+        ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
+        CHECK(ret == &fh);
+        expected_orig++;
+        CHECK(h.orig_calls == expected_orig);
+        CHECK(h.from_cstr_calls == from_before_utf8);
+        CHECK(fh.resource == reinterpret_cast<void*>(0x2222));
+    }
+
+    // Case G: sync_load fails AND release_res faults -> released at most once (no double-release), stock fallback.
+    rstate.return_path = "Art/Loading/fault_release.dds";
+    h.fail_load = true;
+    h.release_throws = true;
+    const int release_before = h.release_calls;
+    fh = {};
+    ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
+    CHECK(ret == &fh);
+    CHECK(h.release_calls == release_before + 1);
+    CHECK(h.orig_calls == expected_orig + 1);
+    CHECK(fh.resource == reinterpret_cast<void*>(0x2222));
+    h.fail_load = false;
+    h.release_throws = false;
 
     // Cleanup
     CHECK(nm_loading_screen_set_resolver(nullptr, nullptr) == NM_OK);

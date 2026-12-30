@@ -521,7 +521,9 @@ public static class Program
 
         if (opts.TryGetValue("--width", out string? widthStr))
         {
-            if (!int.TryParse(widthStr, CultureInfo.InvariantCulture, out int parsedW) || parsedW <= 0 || parsedW > 16384)
+            if (!int.TryParse(widthStr, CultureInfo.InvariantCulture, out int parsedW)
+                || parsedW <= 0
+                || parsedW > 16384)
             {
                 throw new ArgumentException($"Invalid --width '{widthStr}' (expected integer 1..16384).");
             }
@@ -531,7 +533,9 @@ public static class Program
 
         if (opts.TryGetValue("--height", out string? heightStr))
         {
-            if (!int.TryParse(heightStr, CultureInfo.InvariantCulture, out int parsedH) || parsedH <= 0 || parsedH > 16384)
+            if (!int.TryParse(heightStr, CultureInfo.InvariantCulture, out int parsedH)
+                || parsedH <= 0
+                || parsedH > 16384)
             {
                 throw new ArgumentException($"Invalid --height '{heightStr}' (expected integer 1..16384).");
             }
@@ -2035,7 +2039,9 @@ public static class Program
         Console.WriteLine("  copy-clip          --ast <rig.ast> --amd <rig.amd> --from <clip> --name <new clip> --contact <fraction> --out <outDir> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>] [--ooz <ooz_worker.mjs>]");
-        Console.WriteLine("  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|bc7|rgba8] [--width N] [--height N] [--fit cover|contain|stretch] [--preset loading-screen]");
+        Console.WriteLine(
+            "  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|bc7|rgba8] "
+            + "[--width N] [--height N] [--fit cover|contain|stretch] [--preset loading-screen]");
         Console.WriteLine("  ui-sprite          --in <image> --out <file.dds> --texture <virtual/path.dds> --name <spriteName> [--format rgba8|bc3|bc7] [--json-out <file.json>] [--border-slice (3x3 grid; --name is prefix)]");
         Console.WriteLine("  ui-border          --in <grid.png | tl.png,t.png,tr.png,l.png,r.png,bl.png,b.png,br.png> --out <file.dds> --texture <virtual/path.dds> --name <spriteNamePrefix> [--format rgba8|bc3|bc7] [--json-out <file.json>]");
         Console.WriteLine("  build-minimap      --manifest <tiles.json> --out <outDir>   (minimap images of new .tdt tiles -> Minimap/*.mtp + pages)");

@@ -514,7 +514,8 @@ public sealed class RgbaImage
                 double srcOffX = (Width - srcSpanW) * 0.5;
                 double srcOffY = (Height - srcSpanH) * 0.5;
 
-                // Crop to source region and resize using area averaging when downscaling, or direct bilinear when upscaling.
+                // Crop to source region and resize using area averaging when downscaling,
+                // or direct bilinear when upscaling.
                 if (scale < 1.0)
                 {
                     int cropX = Math.Clamp((int)Math.Floor(srcOffX), 0, Width - 1);
@@ -580,7 +581,8 @@ public sealed class RgbaImage
                 int rowBytes = scaledW * 4;
                 for (int y = 0; y < scaledH; y++)
                 {
-                    Buffer.BlockCopy(inner.Pixels, y * rowBytes, canvas.Pixels, (((offY + y) * targetWidth) + offX) * 4, rowBytes);
+                    int dstOff = (((offY + y) * targetWidth) + offX) * 4;
+                    Buffer.BlockCopy(inner.Pixels, y * rowBytes, canvas.Pixels, dstOff, rowBytes);
                 }
 
                 return canvas;

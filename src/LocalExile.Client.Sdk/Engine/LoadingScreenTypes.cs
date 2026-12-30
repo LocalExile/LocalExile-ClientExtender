@@ -36,10 +36,15 @@ public sealed record LoadingScreenContext(
 /// <summary>
 /// Configuration options for registering a loading-screen image pool.
 /// </summary>
-/// <param name="Mode">Selection mode (<see cref="LoadingScreenSelectionMode.Random"/> or <see cref="LoadingScreenSelectionMode.Sequential"/>).</param>
+/// <param name="Mode">
+/// Selection mode (<see cref="LoadingScreenSelectionMode.Random"/> or
+/// <see cref="LoadingScreenSelectionMode.Sequential"/>).
+/// </param>
 /// <param name="Predicate">Optional filter deciding whether this pool applies to a given area transition.</param>
 /// <param name="Priority">Higher values are evaluated first (default <c>0</c>).</param>
-/// <param name="OverrideStock">When <c>false</c>, skips this pool if the destination area already has a stock loading screen.</param>
+/// <param name="OverrideStock">
+/// When <c>false</c>, skips this pool if the destination area already has a stock loading screen.
+/// </param>
 public sealed record LoadingScreenPoolOptions(
     LoadingScreenSelectionMode Mode = LoadingScreenSelectionMode.Random,
     Func<LoadingScreenContext, bool>? Predicate = null,
@@ -61,7 +66,9 @@ public sealed class LoadingScreenManifestConfig
     /// <summary>Per-act pools keyed by <c>WorldAreas.Act</c>.</summary>
     public IReadOnlyDictionary<int, IReadOnlyList<string>>? ByAct { get; init; }
 
-    /// <summary>Selection mode for pools declared in this block (default <see cref="LoadingScreenSelectionMode.Random"/>).</summary>
+    /// <summary>
+    /// Selection mode for pools declared in this block (default <see cref="LoadingScreenSelectionMode.Random"/>).
+    /// </summary>
     public LoadingScreenSelectionMode Mode { get; init; } = LoadingScreenSelectionMode.Random;
 
     /// <summary>When <c>false</c>, preserves stock area loading screens when one is defined.</summary>
@@ -143,7 +150,10 @@ public sealed class NullLoadingScreenService : ILoadingScreenService
     }
 
     /// <inheritdoc/>
-    public IDisposable RegisterResolver(Func<LoadingScreenContext, string?> resolver, int priority = 0, bool overrideStock = true)
+    public IDisposable RegisterResolver(
+        Func<LoadingScreenContext, string?> resolver,
+        int priority = 0,
+        bool overrideStock = true)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         return EmptyDisposable.Instance;

@@ -137,7 +137,8 @@ public sealed class DatHashPolicyTests
         Assert.True(Dat64TableClassification.IsCosmeticColumn("loadingscreens"));
         Assert.False(Dat64TableClassification.IsLocalizedDisplayColumn("LoadingScreens"));
         Assert.True(Dat64TableClassification.IsCosmeticOnlyModification("WorldAreas", ["LoadingScreens"]));
-        Assert.False(Dat64TableClassification.IsCosmeticOnlyModification("WorldAreas", ["LoadingScreens", "AreaLevel"]));
+        Assert.False(
+            Dat64TableClassification.IsCosmeticOnlyModification("WorldAreas", ["LoadingScreens", "AreaLevel"]));
 
         Assert.True(Dat64TableClassification.IsCosmeticOnlyTable("Tips"));
         Assert.True(Dat64TableClassification.IsCosmeticOnlyTable("tips"));

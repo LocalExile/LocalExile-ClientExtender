@@ -3445,9 +3445,17 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
 
     private Func<LoadingScreenContext, string?>? _loadingScreenResolver;
 
+    internal Action<Func<LoadingScreenContext, string?>?>? OnSetLoadingScreenResolverForTests { get; set; }
+
+    internal Func<LoadingScreenContext, string?>? CurrentLoadingScreenResolver
+    {
+        get { lock (_gate) { return _loadingScreenResolver; } }
+    }
+
     /// <inheritdoc/>
     public void SetLoadingScreenResolver(Func<LoadingScreenContext, string?>? resolver)
     {
+        OnSetLoadingScreenResolverForTests?.Invoke(resolver);
         lock (_gate) { _loadingScreenResolver = resolver; }
     }
 

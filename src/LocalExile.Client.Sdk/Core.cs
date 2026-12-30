@@ -449,7 +449,11 @@ public sealed record ClientModManifest(
             byAct = new Dictionary<int, IReadOnlyList<string>>();
             foreach (JsonProperty prop in actElem.EnumerateObject())
             {
-                if (!int.TryParse(prop.Name.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int act))
+                if (!int.TryParse(
+                        prop.Name.Trim(),
+                        System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out int act))
                 {
                     throw new JsonException($"loadingScreens.byAct key '{prop.Name}' must be an integer act number.");
                 }
@@ -463,13 +467,24 @@ public sealed record ClientModManifest(
         {
             if (modeElem.ValueKind == JsonValueKind.String)
             {
-                string? rawMode = modeElem.GetString();
-                if (!Enum.TryParse<LoadingScreenSelectionMode>(rawMode, ignoreCase: true, out mode))
+                string? rawMode = modeElem.GetString()?.Trim();
+                if (string.Equals(rawMode, "random", StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new JsonException($"loadingScreens.mode '{rawMode}' is invalid (expected 'random' or 'sequential').");
+                    mode = LoadingScreenSelectionMode.Random;
+                }
+                else if (string.Equals(rawMode, "sequential", StringComparison.OrdinalIgnoreCase))
+                {
+                    mode = LoadingScreenSelectionMode.Sequential;
+                }
+                else
+                {
+                    throw new JsonException(
+                        $"loadingScreens.mode '{rawMode}' is invalid (expected 'random' or 'sequential').");
                 }
             }
-            else if (modeElem.ValueKind == JsonValueKind.Number && modeElem.TryGetInt32(out int modeInt) && Enum.IsDefined(typeof(LoadingScreenSelectionMode), modeInt))
+            else if (modeElem.ValueKind == JsonValueKind.Number
+                && modeElem.TryGetInt32(out int modeInt)
+                && Enum.IsDefined(typeof(LoadingScreenSelectionMode), modeInt))
             {
                 mode = (LoadingScreenSelectionMode)modeInt;
             }
