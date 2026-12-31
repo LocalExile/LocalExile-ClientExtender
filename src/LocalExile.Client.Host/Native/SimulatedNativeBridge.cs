@@ -3299,6 +3299,12 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public void PlayEffect(uint targetObjectId, string effectPath)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(effectPath);
+        if (effectPath.Trim().EndsWith(".epk", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"Effect path '{effectPath}' is not supported: .epk cannot be played directly.", nameof(effectPath));
+        }
+
         lock (_gate)
         {
             _playedEffects.Add((targetObjectId, effectPath));
@@ -3314,6 +3320,15 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private readonly HashSet<string> _preloadedEffects = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(uint EntityId, string BoneName), WorldPosition3D> _simulatedBones = [];
     private Action<uint, uint, string>? _shaderDiagCallback;
+
+    // Same rule as the native shim's Phase5Services::normalize_effect_path + is_effect_asset_path.
+    private static bool IsEffectAssetPath(string effectPath)
+    {
+        string[] segments = effectPath.Trim(' ', '\t', '\r', '\n').Replace('\\', '/').TrimStart('/').Split('/');
+        return segments.All(s => s is not ("" or "." or "..")) &&
+            segments[^1].Length > ".ao".Length &&
+            segments[^1].EndsWith(".ao", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Configures a simulated bone world position for unit tests.</summary>
     public void SetSimulatedBoneWorldPosition(uint entityId, string boneName, WorldPosition3D position)
@@ -3340,7 +3355,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(effectPath);
         WorldPosition3D pos = placement.WorldPosition ?? placement.Offset;
-        if (!float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || !float.IsFinite(pos.Z) ||
+        if (!IsEffectAssetPath(effectPath) ||
+            !float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || !float.IsFinite(pos.Z) ||
             !float.IsFinite(placement.RotationRadians) || !float.IsFinite(placement.Scale))
         {
             return EffectHandle.Invalid;
@@ -3408,7 +3424,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public bool PreloadEffect(string effectPath)
     {
-        if (string.IsNullOrWhiteSpace(effectPath)) return false;
+        if (string.IsNullOrWhiteSpace(effectPath) || !IsEffectAssetPath(effectPath)) return false;
         lock (_gate) { _preloadedEffects.Add(effectPath); return true; }
     }
 

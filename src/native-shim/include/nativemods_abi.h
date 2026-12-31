@@ -2302,6 +2302,7 @@ typedef struct nm_abi_table_t {
 NM_API nm_status_t NM_CALL nm_files_hot_reload_all(void);
 
 /* ABI 0.11.0 exports */
+/* Accepts .ao paths only. Every other extension, including .epk, returns NM_ERR_INVALID_ARG. */
 NM_API nm_status_t NM_CALL nm_world_play_effect_ex(
     const char*                  effect_path_utf8,
     const nm_effect_placement_t* placement,
@@ -2323,6 +2324,7 @@ NM_API nm_status_t NM_CALL nm_world_effect_set_param(
 NM_API nm_status_t NM_CALL nm_world_effect_stop(
     nm_effect_handle_t handle,
     uint8_t            let_particles_finish);
+/* Accepts .ao paths only. Every other extension, including .epk, returns NM_ERR_INVALID_ARG. */
 NM_API nm_status_t NM_CALL nm_world_preload_effect(const char* effect_path_utf8);
 NM_API nm_status_t NM_CALL nm_set_shader_diag_callback(
     nm_shader_diag_callback_t cb,
@@ -2990,6 +2992,8 @@ NM_API nm_status_t NM_CALL nm_stack_set_entity_override(
     uint32_t entity_id,
     uint32_t stack_size);
 NM_API nm_status_t NM_CALL nm_ui_set_compact_sockets_enabled(int32_t enabled);
+/* Accepts an .ot metadata path (extension optional), an .ao path, or a bare GEAL function name.
+ * Every other extension, including .epk, returns NM_ERR_INVALID_ARG. */
 NM_API nm_status_t NM_CALL nm_world_play_effect(
     uint32_t    target_entity_id,
     const char* effect_path_utf8);

@@ -3706,8 +3706,8 @@ public sealed class WorldService(INativeBridge bridge, GameLifecycle lifecycle) 
 
     /// <summary>
     /// Plays an effect on <paramref name="targetObjectId"/> using an extensionless <c>.ot</c> metadata path
-    /// (optional <c>.ot</c> suffix) or a bare GEAL entity function name. Non-<c>.ot</c> asset paths
-    /// (such as <c>.ao</c> or <c>.epk</c>) are rejected cleanly by the native shim.
+    /// (optional <c>.ot</c> suffix), an <c>.ao</c> asset path, or a bare GEAL entity function name. Other asset
+    /// paths (such as <c>.epk</c>) are rejected cleanly by the native shim.
     /// </summary>
     public void PlayEffect(uint targetObjectId, string effectPath)
     {

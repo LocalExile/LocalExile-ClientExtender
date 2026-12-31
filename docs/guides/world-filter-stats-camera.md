@@ -38,7 +38,7 @@ uint markerId = context.Game.World.SpawnClientObject(
 // 1.2.0 extended spawn with explicit rotation (radians) and uniform scale:
 uint scaledMarkerId = context.Game.World.SpawnClientObject(
     "Metadata/MiscellaneousObjects/Mods/MyMod/Altar.ot", 140f, 240f, 0f, rotationRadians: 1.57f, scale: 1.25f);
-// 1.2.0 live native entity VFX playback (1.6.0 also supports .ao/.epk via world.effect_task_vtable; SpawnClientObject remains .ot-only):
+// 1.2.0 live native entity VFX playback (1.6.0 also supports .ao via world.effect_task_vtable, but not .epk; SpawnClientObject remains .ot-only):
 context.Game.World.PlayEffect(markerId, "Metadata/Effects/Mods/MyMod/Pulse.ot");
 context.Game.World.RemoveClientObject(markerId);
 context.Game.World.RemoveClientObject(scaledMarkerId);

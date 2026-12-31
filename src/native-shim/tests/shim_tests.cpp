@@ -6486,9 +6486,9 @@ int test_object_type_path_and_slot_guards() {
             handle = 0xDEADBEEFull;
             CHECK(nm_world_create_client_object_ex(bad, 1.0f, 2.0f, 3.0f, 0.0f, 1.0f, &handle) == NM_ERR_INVALID_ARG);
             CHECK(handle == 0u);
-            // ABI 0.9.0: world_play_effect accepts .ao/.epk via world.effect_task_vtable (reaching platform guard on Linux/synthetic),
-            // while still rejecting unrelated asset extensions (.pet/.act/.dds/.ogg) with NM_ERR_INVALID_ARG.
-            const bool is_effect = nativemods::Phase5Services::is_effect_asset_path(bad);
+            // world_play_effect accepts .ao via world.effect_task_vtable (reaching platform guard on Linux/synthetic),
+            // while still rejecting every other asset extension (.epk/.pet/.act/.dds/.ogg) with NM_ERR_INVALID_ARG.
+            const bool is_effect = std::string_view(bad).ends_with(".ao");
             CHECK(nm_world_play_effect(67108870u, bad) == (is_effect ? NM_ERR_NOT_SUPPORTED_ON_PLATFORM : NM_ERR_INVALID_ARG));
         }
 
@@ -7299,7 +7299,7 @@ int test_abi_090_stage1_services() {
     CHECK(offsetof(nm_abi_table_t, lookup_offset) == 8u + 199u * 8u);
     CHECK(offsetof(nm_abi_table_t, lookup_constant) == 8u + 200u * 8u);
 
-    // 2. Stage 1 pure bugfix helpers: tooltip RGBA rich-text markup, JSON array split, .ao/.epk effect validation
+    // 2. Stage 1 pure bugfix helpers: tooltip RGBA rich-text markup, JSON array split, .ao-only effect validation
     {
         CHECK(Phase4Services::format_label_rich_text_color("Hello", 0u) == "Hello");
         CHECK(Phase4Services::format_label_rich_text_color("Chaos +5", 0xFF8800FFu) == "<rgb(255, 136, 0)>{Chaos +5}");
@@ -7322,13 +7322,20 @@ int test_abi_090_stage1_services() {
         Phase4Services::split_json_array_elements(nullptr, args);
         CHECK(args.empty());
 
-        CHECK(Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/breach/breach_ring.epk"));
+        CHECK(!Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/breach/breach_ring.epk"));
+        CHECK(!Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/breach/BREACH_RING.EPK"));
         CHECK(Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/fireball/fireball.ao"));
         CHECK(Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/FIREBALL/FIREBALL.AO"));
         CHECK(!Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/fireball/fireball.ot"));
         CHECK(!Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/../../bad.ao"));
         CHECK(!Phase5Services::is_effect_asset_path("PlayBurstEffect"));
         CHECK(!Phase5Services::is_effect_asset_path(""));
+        // The managed SimulatedNativeBridge test checks the same paths.
+        CHECK(Phase5Services::is_effect_asset_path(
+            Phase5Services::normalize_effect_path(" \\Metadata\\Effects\\Aura.AO\r\n")));
+        for (const char* bad : {".ao", "dir/.ao", "dir/a.ao/", "./a.ao", "../a.ao", "a//b.ao", "a.ao\xC2\xA0"}) {
+            CHECK(!Phase5Services::is_effect_asset_path(Phase5Services::normalize_effect_path(bad)));
+        }
     }
 
     // 3. 3D Spatial Audio attenuation & C ABI playback/listener updates
@@ -14738,7 +14745,7 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     CHECK(!p5.lookup_effect_handle_for_tests(ho1, nullptr, nullptr));
     CHECK(!p5.lookup_effect_handle_for_tests(hm3, nullptr, nullptr));
 
-    // Preload deduplication/cap & safe refcount decrement (never orphan at 0 or underflow to -1).
+    // Preload deduplication/cap & safe refcount decrement (releases down to 0, never underflows to -1).
     CHECK(p5.track_preloaded_effect_handle_for_tests(0x9000u));
     CHECK(!p5.track_preloaded_effect_handle_for_tests(0x9000u)); // duplicate rejected
     CHECK(p5.preloaded_effect_handle_count_for_tests() == 1u);
@@ -14752,8 +14759,7 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     int32_t rc_val = 3;
     CHECK(nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 2);
     CHECK(nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 1);
-    CHECK(!nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 1);
-    rc_val = 0;
+    CHECK(nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 0);
     CHECK(!nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 0);
     rc_val = -5;
     CHECK(!nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == -5);
@@ -15055,6 +15061,10 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.ao", &bad_p, &out_h) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(nm_world_preload_effect("Metadata/Effects/Test.ao") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(nm_world_preload_effect("Metadata/Effects/Test.txt") == NM_ERR_INVALID_ARG);
+    out_h = 123u;
+    CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.epk", &bad_p, &out_h) == NM_ERR_INVALID_ARG);
+    CHECK(out_h == 0u);
+    CHECK(nm_world_preload_effect("Metadata/Effects/Test.epk") == NM_ERR_INVALID_ARG);
     float bx = 0.0f, by = 0.0f, bz = 0.0f;
     CHECK(nm_world_get_bone_world_position(0u, "", &bx, &by, &bz) == NM_ERR_INVALID_ARG);
     CHECK(nm_world_get_bone_world_position(0u, "head", &bx, &by, &bz) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
@@ -15141,10 +15151,10 @@ int test_extreme_trace() {
         hs.present_frame = 2;
         hs.tid = 42;
         hs.kind = SlotKind::HookEvent;
-        std::strncpy(hs.data.hook.cat, "overlay", sizeof(hs.data.hook.cat) - 1);
-        std::strncpy(hs.data.hook.id, "read_range", sizeof(hs.data.hook.id) - 1);
-        std::strncpy(hs.data.hook.result, "ok", sizeof(hs.data.hook.result) - 1);
-        std::strncpy(hs.data.hook.detail, "mods/\"foo\".json", sizeof(hs.data.hook.detail) - 1);
+        std::snprintf(hs.data.hook.cat, sizeof(hs.data.hook.cat), "overlay");
+        std::snprintf(hs.data.hook.id, sizeof(hs.data.hook.id), "read_range");
+        std::snprintf(hs.data.hook.result, sizeof(hs.data.hook.result), "ok");
+        std::snprintf(hs.data.hook.detail, sizeof(hs.data.hook.detail), "mods/\"foo\".json");
         const std::string line = format_slot_ndjson(hs, 1000, 1000000);
         CHECK(line.find("\"type\":\"hook\"") != std::string::npos);
         CHECK(line.find("\"qpc\":1050") != std::string::npos);
@@ -16103,13 +16113,20 @@ int test_pr_a2_native_hardening() {
             }
         } log_cleanup{log_dir};
 
-        const char* env_path = std::getenv("LECE_LOG_PATH");
-        if (!env_path || env_path[0] == '\0') {
-            env_path = std::getenv("NATIVEMODS_LOG_PATH");
+        fs::path log_file = log_dir / "nativemods-shim.log";
+#if defined(_WIN32)
+        // Same lookup as logger_init: a value that does not fit the buffer counts as unset.
+        wchar_t env_path[1024] = {};
+        DWORD env_len = GetEnvironmentVariableW(L"LECE_LOG_PATH", env_path, 1024);
+        if (env_len == 0 || env_len >= 1024) {
+            env_len = GetEnvironmentVariableW(L"NATIVEMODS_LOG_PATH", env_path, 1024);
         }
-        const fs::path log_file = (env_path && env_path[0] != '\0')
-                                      ? fs::path(env_path)
-                                      : (log_dir / "nativemods-shim.log");
+        if (env_len > 0 && env_len < 1024) log_file = env_path;
+#else
+        const char* env_path = std::getenv("LECE_LOG_PATH");
+        if (!env_path || env_path[0] == '\0') env_path = std::getenv("NATIVEMODS_LOG_PATH");
+        if (env_path && env_path[0] != '\0') log_file = env_path;
+#endif
 
         nativemods::logger_init(log_dir.string(), true);
         const std::string marker = "[TEST] pr_a2 raw noalloc log check " + unique_suffix() + "\n";

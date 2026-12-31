@@ -568,13 +568,14 @@ public interface INativeBridge : IDisposable
     bool RemoveClientObject(uint objectId);
 
     /// <summary>
-    /// Plays an effect on a world object using an extensionless <c>.ot</c> metadata path (optional <c>.ot</c> suffix)
-    /// or a bare GEAL entity function name. Non-<c>.ot</c> asset paths (such as <c>.ao</c> or <c>.epk</c>) are rejected cleanly.
+    /// Plays an effect on a world object using an extensionless <c>.ot</c> metadata path (optional <c>.ot</c> suffix),
+    /// an <c>.ao</c> asset path, or a bare GEAL entity function name. Other asset paths (such as <c>.epk</c>) are rejected cleanly.
     /// </summary>
     void PlayEffect(uint targetObjectId, string effectPath);
 
     /// <summary>
-    /// Spawns a live effect and returns a handle that can be moved, updated, or stopped (ABI 0.11.0).
+    /// Spawns a live <c>.ao</c> effect and returns a handle that can be moved, updated, or stopped (ABI 0.11.0).
+    /// Other paths (such as <c>.epk</c>) return <see cref="EffectHandle.Invalid"/>.
     /// </summary>
     EffectHandle PlayEffect(string effectPath, EffectPlacement placement) => EffectHandle.Invalid;
 
@@ -589,7 +590,7 @@ public interface INativeBridge : IDisposable
     /// <summary>Stops a live effect handle (ABI 0.11.0).</summary>
     void StopEffect(EffectHandle effect, bool letParticlesFinish = true) { }
 
-    /// <summary>Preloads an effect asset through the client resource cache (ABI 0.11.0).</summary>
+    /// <summary>Preloads an <c>.ao</c> effect asset through the client resource cache; <c>false</c> for other paths (ABI 0.11.0).</summary>
     bool PreloadEffect(string effectPath) => false;
 
     /// <summary>Subscribes a callback for native shader and effect-graph compile errors (ABI 0.11.0).</summary>
@@ -4483,8 +4484,8 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
     /// <summary>
     /// Plays an effect on <paramref name="targetObjectId"/> using an extensionless <c>.ot</c> metadata path
-    /// (optional <c>.ot</c> suffix) or a bare GEAL entity function name. Non-<c>.ot</c> asset paths (e.g. <c>.ao</c>,
-    /// <c>.epk</c>) fail cleanly with <see cref="ArgumentException"/>; missing <c>.ot</c> paths or target entities
+    /// (optional <c>.ot</c> suffix), an <c>.ao</c> asset path, or a bare GEAL entity function name. Other asset paths
+    /// (e.g. <c>.epk</c>) fail cleanly with <see cref="ArgumentException"/>; missing paths or target entities
     /// fail cleanly with <see cref="FileNotFoundException"/>.
     /// </summary>
     public void PlayEffect(uint targetObjectId, string effectPath)
@@ -7886,7 +7887,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         if (status == NmStatus.ErrInvalidArg)
         {
             throw new ArgumentException(
-                $"Native shim call {operation} rejected invalid metadata path '{metadataPath}': expected an extensionless .ot metadata path (optional .ot suffix) or bare GEAL function name; non-.ot asset extensions (such as .ao or .epk) are not valid object types.",
+                $"Native shim call {operation} rejected invalid metadata path '{metadataPath}': expected an extensionless .ot metadata path (optional .ot suffix), or for PlayEffect an .ao path or bare GEAL function name; other asset extensions (such as .epk) are not supported.",
                 paramName);
         }
 

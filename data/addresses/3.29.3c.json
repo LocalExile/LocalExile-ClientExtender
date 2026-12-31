@@ -4342,7 +4342,7 @@
       "status": "unverified",
       "callingConvention": "win64",
       "signature": "void* EffectResMgr::GetOrLoad(void* mgr, WStringView* keyOut, WStringView* path)",
-      "notes": "Preloads or fetches an effect resource handle (.ao/.epk).",
+      "notes": "Preloads or fetches an .ao effect resource handle; throws for any other extension.",
       "source": "Live Effects Phase 2 RE"
     },
     {
