@@ -494,11 +494,19 @@ bool capturing(Word actor) {
     return actor && captured_actor.load(std::memory_order_acquire) == actor;
 }
 
-// Watching must never fault the game's own call: an unreadable field reads as zero, which records nothing.
-template <class T> T peek(Word base, size_t offset) {
-    T value{};
-    guarded([&] { value = read<T>(base, offset); });
-    return value;
+struct ActorSlots {
+    Word main, movement, pending;
+    int32_t nesting;
+    uint8_t flags;
+};
+
+// Watching must never fault the game's own call. Everything a detour decides on is read at once, so an
+// unreadable actor records nothing instead of looking like an idle one.
+bool look(Word actor, ActorSlots& s) {
+    return capturing(actor) && guarded([&] {
+        s = {read<Word>(actor, kMain), read<Word>(actor, kMovement), read<Word>(actor, kPending),
+             read<int32_t>(actor, 0x238), read<uint8_t>(actor, 0x218)};
+    });
 }
 
 void push_locked(nm_action_event_t event, std::chrono::steady_clock::time_point now) {
@@ -565,52 +573,56 @@ uint64_t detour_admit(Word actor, Word* candidate, const int32_t* grid) {
     DetourGuard in_flight;
     const auto result = admit.load()(actor, candidate, grid);
     // Admission takes ownership; a candidate still held by the caller was refused.
-    if (capturing(actor))
-        record(actor, peek<Word>(reinterpret_cast<Word>(candidate), 0), NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN,
-               NM_ACTION_OUTCOME_NOT_ADMITTED);
+    Word refused = 0;
+    if (capturing(actor) && guarded([&] { refused = *candidate; }))
+        record(actor, refused, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NOT_ADMITTED);
     return result;
 }
 void detour_assign_slot(Word actor, Word* slot) {
     DetourGuard in_flight;
-    if (capturing(actor) && reinterpret_cast<Word>(slot) == actor + kMovement && !peek<Word>(actor, kMovement))
-        record(actor, peek<Word>(actor, kPending), NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MOVEMENT,
-               NM_ACTION_OUTCOME_NONE);
+    ActorSlots s;
+    if (reinterpret_cast<Word>(slot) == actor + kMovement && look(actor, s) && !s.movement)
+        record(actor, s.pending, NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MOVEMENT, NM_ACTION_OUTCOME_NONE);
     assign_slot.load()(actor, slot);
 }
 void detour_start_current(Word actor) {
     DetourGuard in_flight;
-    if (capturing(actor))
-        record(actor, peek<Word>(actor, kMain), NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NONE);
+    ActorSlots s;
+    if (look(actor, s)) record(actor, s.main, NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NONE);
     start_current.load()(actor);
 }
 void detour_end_current(Word actor, uint8_t finished) {
     DetourGuard in_flight;
+    ActorSlots s;
     // While nested the game only marks the action and comes back later.
-    if (capturing(actor) && !peek<int32_t>(actor, 0x238)) {
-        const bool ran = peek<uint8_t>(actor, 0x218) & 2;
-        record(actor, peek<Word>(actor, kMain), ran ? NM_ACTION_EVENT_ENDED : NM_ACTION_EVENT_REJECTED,
-               NM_ACTION_SLOT_MAIN,
-               !ran                           ? NM_ACTION_OUTCOME_NOT_EXECUTED
-               : finished                     ? NM_ACTION_OUTCOME_FINISHED
-               : peek<Word>(actor, kPending) ? NM_ACTION_OUTCOME_REPLACED
-                                              : NM_ACTION_OUTCOME_STOPPED);
+    if (look(actor, s) && !s.nesting) {
+        const bool ran = s.flags & 2;
+        record(actor, s.main, ran ? NM_ACTION_EVENT_ENDED : NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN,
+               !ran        ? NM_ACTION_OUTCOME_NOT_EXECUTED
+               : finished  ? NM_ACTION_OUTCOME_FINISHED
+               : s.pending ? NM_ACTION_OUTCOME_REPLACED
+                           : NM_ACTION_OUTCOME_STOPPED);
     }
     end_current.load()(actor, finished);
 }
 void detour_end_movement(Word actor, uint8_t stop_walking) {
     DetourGuard in_flight;
-    if (capturing(actor))
-        record(actor, peek<Word>(actor, kMovement), NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MOVEMENT,
-               peek<Word>(actor, kPending) ? NM_ACTION_OUTCOME_REPLACED : NM_ACTION_OUTCOME_ENDED);
+    ActorSlots s;
+    if (look(actor, s))
+        record(actor, s.movement, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MOVEMENT,
+               s.pending ? NM_ACTION_OUTCOME_REPLACED : NM_ACTION_OUTCOME_ENDED);
     end_movement.load()(actor, stop_walking);
 }
 void detour_notify_end(Word action) {
     DetourGuard in_flight;
-    if (captured_actor.load(std::memory_order_acquire)) {
-        const auto actor = peek<Word>(action, 0xe8);
-        if (capturing(actor) && peek<Word>(actor, kPending) == action && !peek<uint8_t>(action, 0x126))
-            record(actor, action, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_DISCARDED);
-    }
+    Word actor = 0;
+    uint8_t ended = 0;
+    ActorSlots s;
+    if (captured_actor.load(std::memory_order_acquire) && guarded([&] {
+            actor = read<Word>(action, 0xe8);
+            ended = read<uint8_t>(action, 0x126);
+        }) && !ended && look(actor, s) && s.pending == action)
+        record(actor, action, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_DISCARDED);
     notify_end.load()(action);
 }
 
