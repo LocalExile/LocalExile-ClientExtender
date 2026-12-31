@@ -15141,10 +15141,10 @@ int test_extreme_trace() {
         hs.present_frame = 2;
         hs.tid = 42;
         hs.kind = SlotKind::HookEvent;
-        std::strncpy(hs.data.hook.cat, "overlay", sizeof(hs.data.hook.cat) - 1);
-        std::strncpy(hs.data.hook.id, "read_range", sizeof(hs.data.hook.id) - 1);
-        std::strncpy(hs.data.hook.result, "ok", sizeof(hs.data.hook.result) - 1);
-        std::strncpy(hs.data.hook.detail, "mods/\"foo\".json", sizeof(hs.data.hook.detail) - 1);
+        std::snprintf(hs.data.hook.cat, sizeof(hs.data.hook.cat), "overlay");
+        std::snprintf(hs.data.hook.id, sizeof(hs.data.hook.id), "read_range");
+        std::snprintf(hs.data.hook.result, sizeof(hs.data.hook.result), "ok");
+        std::snprintf(hs.data.hook.detail, sizeof(hs.data.hook.detail), "mods/\"foo\".json");
         const std::string line = format_slot_ndjson(hs, 1000, 1000000);
         CHECK(line.find("\"type\":\"hook\"") != std::string::npos);
         CHECK(line.find("\"qpc\":1050") != std::string::npos);
@@ -16103,13 +16103,18 @@ int test_pr_a2_native_hardening() {
             }
         } log_cleanup{log_dir};
 
-        const char* env_path = std::getenv("LECE_LOG_PATH");
-        if (!env_path || env_path[0] == '\0') {
-            env_path = std::getenv("NATIVEMODS_LOG_PATH");
+        fs::path log_file = log_dir / "nativemods-shim.log";
+#if defined(_WIN32)
+        wchar_t env_path[1024] = {};
+        if (GetEnvironmentVariableW(L"LECE_LOG_PATH", env_path, 1024) > 0 ||
+            GetEnvironmentVariableW(L"NATIVEMODS_LOG_PATH", env_path, 1024) > 0) {
+            log_file = env_path;
         }
-        const fs::path log_file = (env_path && env_path[0] != '\0')
-                                      ? fs::path(env_path)
-                                      : (log_dir / "nativemods-shim.log");
+#else
+        const char* env_path = std::getenv("LECE_LOG_PATH");
+        if (!env_path || env_path[0] == '\0') env_path = std::getenv("NATIVEMODS_LOG_PATH");
+        if (env_path && env_path[0] != '\0') log_file = env_path;
+#endif
 
         nativemods::logger_init(log_dir.string(), true);
         const std::string marker = "[TEST] pr_a2 raw noalloc log check " + unique_suffix() + "\n";
