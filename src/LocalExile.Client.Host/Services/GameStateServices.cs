@@ -272,6 +272,8 @@ public sealed class PlayerService : IPlayerService, IDisposable
     private event Action<PlayerDiedEventArgs>? _playerDied;
     private event Action<PlayerRespawnedEventArgs>? _playerRespawned;
     private event Action<PlayerLevelUpEventArgs>? _levelUp;
+    private Action<PlayerActionEvent>? _actionChanged;
+    private bool _recordingActions;
     private bool _disposed;
 
     /// <summary>Creates a new <see cref="PlayerService"/> wired to <paramref name="bridge"/> and <paramref name="lifecycle"/>.</summary>
@@ -301,6 +303,39 @@ public sealed class PlayerService : IPlayerService, IDisposable
     {
         add { lock (_gate) { _levelUp += value; EnsureSubscribedLocked(); } }
         remove { lock (_gate) { _levelUp -= value; ReleaseIfUnusedLocked(); } }
+    }
+
+    /// <inheritdoc/>
+    public bool ActionEventsAvailable => _bridge.ActionEventsAvailable;
+
+    /// <inheritdoc/>
+    public event Action<PlayerActionEvent>? ActionChanged
+    {
+        add { lock (_gate) { if (!_disposed) _actionChanged += value; } }
+        remove { lock (_gate) { _actionChanged -= value; } }
+    }
+
+    /// <summary>Delivers the action events of the last frame. Recording follows the subscriptions.</summary>
+    internal void TickActionEvents()
+    {
+        Action<PlayerActionEvent>? handlers;
+        lock (_gate) handlers = _actionChanged;
+        if (handlers is null)
+        {
+            if (_recordingActions) _bridge.StopActionEvents();
+            _recordingActions = false;
+            return;
+        }
+
+        _recordingActions = true;
+        foreach (PlayerActionEvent actionEvent in _bridge.PollActionEvents())
+        {
+            foreach (Delegate d in handlers.GetInvocationList())
+            {
+                try { ((Action<PlayerActionEvent>)d)(actionEvent); }
+                catch (Exception ex) { _log?.Invoke("ERROR", "player", $"ActionChanged handler failed: {ex.Message}"); }
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -425,9 +460,11 @@ public sealed class PlayerService : IPlayerService, IDisposable
             _playerDied = null;
             _playerRespawned = null;
             _levelUp = null;
+            _actionChanged = null;
         }
 
         sub?.Dispose();
+        TickActionEvents();
     }
 }
 

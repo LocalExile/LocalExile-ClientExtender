@@ -37,5 +37,7 @@ bool reset();
 void begin_teardown();
 bool try_drain();
 void finish_teardown();
+// Backs nm_player_poll_action_events for the given local player Actor component (0 = none yet).
+nm_status_t poll_events(Word actor, nm_action_event_t* out, uint32_t capacity, uint32_t* count, uint64_t* dropped);
 } // namespace actions
 } // namespace nativemods

@@ -84,6 +84,41 @@ public sealed partial class SimulatedNativeBridge : IActionRegistry, IActionPres
         return AddAction(_animations, (skillOrActionId, ActionValidation.Resolve(selection), new object()));
     }
 
+    private readonly List<PlayerActionEvent> _actionEvents = [];
+
+    /// <summary>Whether something polls for action events, which is when the live shim records them.</summary>
+    public bool RecordingActionEvents { get; private set; }
+
+    /// <summary>Set to false to act like a client build without the action event addresses.</summary>
+    public bool ActionEventsAvailable { get; set; } = true;
+
+    /// <summary>Records an action event as the game would. Ignored while nothing polls.</summary>
+    public void SimulateActionEvent(PlayerActionEvent actionEvent)
+    {
+        ArgumentNullException.ThrowIfNull(actionEvent);
+        lock (_actionGate) if (RecordingActionEvents) _actionEvents.Add(actionEvent);
+    }
+
+    public IReadOnlyList<PlayerActionEvent> PollActionEvents()
+    {
+        lock (_actionGate)
+        {
+            RecordingActionEvents = ActionEventsAvailable;
+            PlayerActionEvent[] events = [.. _actionEvents];
+            _actionEvents.Clear();
+            return events;
+        }
+    }
+
+    public void StopActionEvents()
+    {
+        lock (_actionGate)
+        {
+            RecordingActionEvents = false;
+            _actionEvents.Clear();
+        }
+    }
+
     public ActionDiagnostics GetDiagnostics()
     {
         lock (_actionGate) return new(0, (uint)_aliases.Count, (uint)_adapters.Count, (uint)_projectiles.Count,

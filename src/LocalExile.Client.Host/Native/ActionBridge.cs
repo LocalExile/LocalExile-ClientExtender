@@ -32,6 +32,17 @@ public struct NmActionDiagnostics
     public ulong LifecycleInvocations, SuppressedPrimaryEmissions, OverriddenProjectileSelects, OverriddenAnimationSelects;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct NmActionEvent
+{
+    public ulong Order;
+    public uint AgeUs, EntityId, Instance;
+    public byte Kind, Slot, Outcome, Stage;
+    public ushort SkillId, Sequence, Flags, ActionTypeId, NextSkillId, Reserved;
+    public uint TargetEntityId;
+    public int TargetGridX, TargetGridY;
+}
+
 internal static class ActionValidation
 {
     internal static ushort Hash(string id)
@@ -196,6 +207,64 @@ public sealed unsafe partial class NativeShimBridge : IActionRegistry, IActionPr
         fixed (byte* id = ActionIdBytes(skillOrActionId))
             EnsureOk(_table->ActionSetAnimationOverride(id, &native, &handle), "ActionSetAnimationOverride");
         return TrackAction(handle, policy: true);
+    }
+
+    // nm_player_poll_action_events is a plain export (no ABI table slot), so an older shim simply lacks it.
+    private static readonly delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus> s_pollActionEvents =
+        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
+        NativeLibrary.TryGetExport(module, "nm_player_poll_action_events", out nint export)
+            ? (delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus>)export
+            : null;
+
+    // Internal test seam, like TooltipInvalidateHoveredOverride.
+    internal delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus> PollActionEventsOverride { get; set; }
+
+    private delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus> PollActionEventsExport =>
+        PollActionEventsOverride is not null ? PollActionEventsOverride : s_pollActionEvents;
+
+    // Bits 12..17 of the action hook mask are the six lifecycle hooks.
+    private const uint ActionEventHooks = 0x3Fu << 12;
+    private readonly NmActionEvent[] _actionEvents = new NmActionEvent[64];
+
+    public bool ActionEventsAvailable
+    {
+        get
+        {
+            if (PollActionEventsExport is null || Volatile.Read(ref _disposed) || _table->ActionGetDiagnostics is null) return false;
+            NmActionDiagnostics value;
+            return _table->ActionGetDiagnostics(&value) == NmStatus.Ok && (value.HookedMask & ActionEventHooks) == ActionEventHooks;
+        }
+    }
+
+    public IReadOnlyList<PlayerActionEvent> PollActionEvents()
+    {
+        var poll = PollActionEventsExport;
+        if (poll is null || Volatile.Read(ref _disposed)) return [];
+        List<PlayerActionEvent>? events = null;
+        uint count;
+        do
+        {
+            ulong dropped;
+            fixed (NmActionEvent* buffer = _actionEvents)
+                if (poll(buffer, (uint)_actionEvents.Length, &count, &dropped) != NmStatus.Ok) break;
+            DateTime now = DateTime.UtcNow;
+            foreach (ref readonly NmActionEvent e in _actionEvents.AsSpan(0, (int)count))
+                (events ??= []).Add(new PlayerActionEvent((long)e.Order, now.AddMicroseconds(-(double)e.AgeUs), e.Instance,
+                    (PlayerActionEventKind)e.Kind, (PlayerActionSlot)e.Slot, (PlayerActionOutcome)e.Outcome, e.EntityId,
+                    e.SkillId, e.ActionTypeId, e.Sequence, e.Flags, e.Stage, e.NextSkillId, e.TargetEntityId,
+                    e.TargetGridX, e.TargetGridY));
+        }
+        while (count == _actionEvents.Length);
+        return events ?? (IReadOnlyList<PlayerActionEvent>)[];
+    }
+
+    public void StopActionEvents()
+    {
+        var poll = PollActionEventsExport;
+        if (poll is null || Volatile.Read(ref _disposed)) return;
+        uint count;
+        ulong dropped;
+        poll(null, 0, &count, &dropped);
     }
 
     public ActionDiagnostics GetDiagnostics()
