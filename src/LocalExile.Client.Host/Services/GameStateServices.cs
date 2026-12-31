@@ -330,9 +330,11 @@ public sealed class PlayerService : IPlayerService, IDisposable
         _recordingActions = true;
         foreach (PlayerActionEvent actionEvent in _bridge.PollActionEvents())
         {
-            foreach (Delegate d in handlers.GetInvocationList())
+            // Read again for every event: a handler can unsubscribe, or unload a mod, part-way through the batch.
+            lock (_gate) handlers = _actionChanged;
+            foreach (Action<PlayerActionEvent> handler in Delegate.EnumerateInvocationList(handlers))
             {
-                try { ((Action<PlayerActionEvent>)d)(actionEvent); }
+                try { handler(actionEvent); }
                 catch (Exception ex) { _log?.Invoke("ERROR", "player", $"ActionChanged handler failed: {ex.Message}"); }
             }
         }

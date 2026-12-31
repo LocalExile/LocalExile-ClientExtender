@@ -164,6 +164,34 @@ public sealed class ActionServicesTests
         static void Throw(PlayerActionEvent _) => throw new InvalidOperationException("listener");
     }
 
+    [Fact]
+    public void ActionEventsStopAtOnceForAModUnloadedPartWayThroughABatch()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        var started = new PlayerActionEvent(1, DateTime.UtcNow, 7, PlayerActionEventKind.Started, PlayerActionSlot.Main,
+            PlayerActionOutcome.None, 100, 0x2A01, 0x1234, 0x8001);
+        var ended = started with { Order = 2, Kind = PlayerActionEventKind.Ended };
+        var manifest = new ClientModManifest("action-events", "Action events", "1.0.0");
+        ActionEventMod old = new(), replacement = new();
+
+        host.Player.ActionChanged += Replace;
+        host.Loader.LoadInProcessMod(manifest, old);
+        host.TickFrame();
+        bridge.SimulateActionEvent(started);
+        bridge.SimulateActionEvent(ended);
+        host.TickFrame();
+        Assert.Empty(old.Events);
+        Assert.Equal([ended], replacement.Events);
+
+        void Replace(PlayerActionEvent e)
+        {
+            if (e.Order != 1) return;
+            Assert.True(host.Loader.UnloadModAsync(manifest.Id).IsCompletedSuccessfully);
+            host.Loader.LoadInProcessMod(manifest, replacement);
+        }
+    }
+
     private static uint s_mockEventsLeft;
     private static ulong s_mockEventOrder;
     private static int s_mockStops;

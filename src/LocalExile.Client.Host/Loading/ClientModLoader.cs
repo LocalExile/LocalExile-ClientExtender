@@ -2899,7 +2899,7 @@ internal sealed class ScopedGameServices : IGameServices
         var buffs = new TrackedBuffsService(runtime.Buffs, loader, mod.Manifest.Id);
         track(buffs);
         Buffs = buffs;
-        var player = new TrackedPlayerService(runtime.Player, loader, mod.Manifest.Id);
+        var player = new TrackedPlayerService(runtime.Player, loader, mod);
         track(player);
         Player = player;
         PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
@@ -4378,8 +4378,9 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedPlayerService(PlayerService inner, ClientModLoader loader, string modId) : IPlayerService, IDisposable
+    private sealed class TrackedPlayerService(PlayerService inner, ClientModLoader loader, LoadedClientMod mod) : IPlayerService, IDisposable
     {
+        private readonly string modId = mod.Manifest.Id;
         private enum PlayerEvtKind : byte { Died, Respawned, LevelUp, ActionChanged }
         private readonly List<(PlayerEvtKind Kind, Delegate Original, Delegate Wrapped)> _subs = [];
         private readonly Lock _gate = new();
@@ -4446,9 +4447,14 @@ internal sealed class ScopedGameServices : IGameServices
             add
             {
                 if (value is null) return;
-                Action<PlayerActionEvent> wrapped = args => loader.ExecuteFaultIsolated(modId, () => value(args));
-                lock (_gate) { if (_disposed) return; _subs.Add((PlayerEvtKind.ActionChanged, value, wrapped)); }
-                inner.ActionChanged += wrapped;
+                // Bound to this load of the mod, and attached under the lock so that an unload always finds it.
+                Action<PlayerActionEvent> wrapped = args => loader.ExecuteWidgetCallback(mod, () => value(args));
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    _subs.Add((PlayerEvtKind.ActionChanged, value, wrapped));
+                    inner.ActionChanged += wrapped;
+                }
             }
             remove
             {
