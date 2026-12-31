@@ -1782,11 +1782,11 @@ public interface IWorldService
 | `uint SpawnClientObject(string metadataPath, float x, float y, float z, float rotationRadians, float scale = 1.0f)` | Spawns a client-only object invisible to the server with explicit rotation and scale transform. Returns: The allocated client-only object id. |
 | `bool RemoveClientObject(uint objectId)` | Removes a previously spawned client-only object. |
 | `void PlayEffect(uint targetObjectId, string effectPath)` | Queues a visual effect on a target object. |
-| `EffectHandle PlayEffect(string path, EffectPlacement placement)` | Spawns a live effect and returns a handle that can be moved, updated, or stopped. |
+| `EffectHandle PlayEffect(string path, EffectPlacement placement)` | Spawns a live `.ao` effect and returns a handle that can be moved, updated, or stopped. Other paths (such as `.epk`) return `Invalid`. |
 | `bool SetTransform(EffectHandle effect, WorldPosition3D position, float rotationRadians, float scale = 1f)` | Updates the world transform of a live effect handle. |
 | `bool SetParameter(EffectHandle effect, string name, float x, float y = 0f, float z = 0f, float w = 0f)` | Updates a named `custom_parameter` on a live effect handle (returns `false` when unavailable). |
 | `void Stop(EffectHandle effect, bool letParticlesFinish = true)` | Stops a live effect handle. Stale or invalid handles are ignored. |
-| `bool PreloadEffect(string path)` | Preloads an effect asset (`.ao`/`.epk`) through the client resource cache. |
+| `bool PreloadEffect(string path)` | Preloads an `.ao` effect asset through the client resource cache. Returns `false` for other paths. |
 | `WorldPosition3D? GetBoneWorldPosition(uint entityId, string boneName)` | Returns the current world position of a named bone on an entity, or `null` if unavailable. |
 | `bool TryGetBoneWorldPosition(uint entityId, string boneName, out WorldPosition3D position)` | Tries to resolve the current world position of a named bone on an entity. |
 | `WorldEntitySnapshot? GetLocalPlayer()` | Returns a snapshot of the local player entity in the current area, or `null` when not in-game. |

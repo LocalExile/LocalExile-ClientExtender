@@ -141,10 +141,7 @@ void* acquire_effect_ot_handle_unguarded(nm_build_id_t bid, uint64_t base, bool 
         WStringViewP5 wsv{kEffectOt, (sizeof(kEffectOt) / sizeof(wchar_t)) - 1u};
         ot_handle = reinterpret_cast<RmGetOtFn>(static_cast<uintptr_t>(fn_rm_get))(rm, &wsv, &wsv);
     }
-    if (!ot_handle) return nullptr;
-    auto* rc_ptr = reinterpret_cast<volatile LONG*>(static_cast<uint8_t*>(ot_handle) + 0x3cu);
-    if (!ptr_writable(const_cast<const LONG*>(rc_ptr), sizeof(LONG))) return nullptr;
-    InterlockedIncrement(rc_ptr);
+    // get_ot already took the one +0x3C pin that ~EffectTask releases.
     return ot_handle;
 }
 
@@ -904,14 +901,14 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
     if (normalized.empty()) return NM_ERR_INVALID_ARG;
 
     // Validate metadata/asset paths up front:
-    //  - .ao / .epk paths route through world.effect_task_vtable (NEVER ResourceManager::GetObjectType!).
+    //  - .ao paths route through world.effect_task_vtable (NEVER ResourceManager::GetObjectType!).
     //  - .ot / extensionless paths route through world_create_client_object_ex (strict .ot-only guard).
-    //  - Other non-effect asset extensions (.pet, .act, .dds, .ogg, etc.) are rejected with NM_ERR_INVALID_ARG.
+    //  - Other asset extensions (.epk, .pet, .act, .dds, .ogg, etc.) are rejected with NM_ERR_INVALID_ARG.
     const bool is_metadata_path = looks_like_metadata_path(normalized);
-    const bool is_ao_epk_effect = is_metadata_path && is_effect_asset_path(normalized);
+    const bool is_ao_effect = is_metadata_path && is_effect_asset_path(normalized);
     std::string canonical_key;
     std::string ot_file_path;
-    if (is_metadata_path && !is_ao_epk_effect &&
+    if (is_metadata_path && !is_ao_effect &&
         !Phase2Services::canonicalize_object_type_path(effect_path_utf8, canonical_key, ot_file_path)) {
         return NM_ERR_INVALID_ARG;
     }
@@ -921,8 +918,8 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
 
-    // 0. Dedicated .ao / .epk effect path via world.effect_task_vtable (NEVER calls create_client_object!).
-    if (is_ao_epk_effect) {
+    // 0. Dedicated .ao effect path via world.effect_task_vtable (NEVER calls create_client_object!).
+    if (is_ao_effect) {
         const std::wstring eff_w = utf8_to_wide_p5(normalized.c_str());
         if (eff_w.empty()) return NM_ERR_INVALID_ARG;
 
@@ -1459,6 +1456,8 @@ bool Phase5Services::looks_like_metadata_path(const std::string& normalized_path
     return normalized_path.find('/') != std::string::npos || normalized_path.find('.') != std::string::npos;
 }
 
+// .ao only: world.effect_res_mgr_get_or_load loads AnimatedObjectType, whose loader throws for any other
+// extension while the resource bucket's critical section is held. .epk needs a separate EffectPack loader.
 bool Phase5Services::is_effect_asset_path(const std::string& normalized_path) noexcept {
     if (normalized_path.empty() || normalized_path.back() == '/') return false;
     // Reject traversal or empty segments
@@ -1479,19 +1478,10 @@ bool Phase5Services::is_effect_asset_path(const std::string& normalized_path) no
     const size_t last_seg = (last_slash == std::string::npos) ? 0u : (last_slash + 1u);
     const size_t dot = normalized_path.find_last_of('.');
     if (dot == std::string::npos || dot <= last_seg) return false;
-    const size_t ext_len = normalized_path.size() - dot;
-    if (ext_len == 3u) {
-        const char c1 = normalized_path[dot + 1u];
-        const char c2 = normalized_path[dot + 2u];
-        return (c1 == 'a' || c1 == 'A') && (c2 == 'o' || c2 == 'O');
-    }
-    if (ext_len == 4u) {
-        const char c1 = normalized_path[dot + 1u];
-        const char c2 = normalized_path[dot + 2u];
-        const char c3 = normalized_path[dot + 3u];
-        return (c1 == 'e' || c1 == 'E') && (c2 == 'p' || c2 == 'P') && (c3 == 'k' || c3 == 'K');
-    }
-    return false;
+    if (normalized_path.size() - dot != 3u) return false;
+    const char c1 = normalized_path[dot + 1u];
+    const char c2 = normalized_path[dot + 2u];
+    return (c1 == 'a' || c1 == 'A') && (c2 == 'o' || c2 == 'O');
 }
 
 // ============================================================================
@@ -1524,13 +1514,13 @@ inline nm_effect_handle_t make_fx_handle(uint32_t slot, uint32_t gen) noexcept {
     return (static_cast<uint64_t>(gen) << 32) | static_cast<uint64_t>(slot);
 }
 
-// Atomically decrements *refcount only while > 1 so we never drop a ResourceHandle to 0
-// without invoking its destructor/release path, and never underflow from 0 to -1.
+// Atomically releases one +0x3C pin, never underflowing below 0. The pin only blocks idle eviction:
+// 0 is the normal idle state, and ResourceManager owns the handle's lifetime separately.
 bool try_safe_decrement_res_refcount(int32_t* refcount) noexcept {
     if (!refcount) return false;
     std::atomic_ref<int32_t> ref(*refcount);
     int32_t cur = ref.load(std::memory_order_acquire);
-    while (cur > 1) {
+    while (cur > 0) {
         if (ref.compare_exchange_weak(
                 cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
             return true;

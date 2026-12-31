@@ -6486,9 +6486,9 @@ int test_object_type_path_and_slot_guards() {
             handle = 0xDEADBEEFull;
             CHECK(nm_world_create_client_object_ex(bad, 1.0f, 2.0f, 3.0f, 0.0f, 1.0f, &handle) == NM_ERR_INVALID_ARG);
             CHECK(handle == 0u);
-            // ABI 0.9.0: world_play_effect accepts .ao/.epk via world.effect_task_vtable (reaching platform guard on Linux/synthetic),
-            // while still rejecting unrelated asset extensions (.pet/.act/.dds/.ogg) with NM_ERR_INVALID_ARG.
-            const bool is_effect = nativemods::Phase5Services::is_effect_asset_path(bad);
+            // world_play_effect accepts .ao via world.effect_task_vtable (reaching platform guard on Linux/synthetic),
+            // while still rejecting every other asset extension (.epk/.pet/.act/.dds/.ogg) with NM_ERR_INVALID_ARG.
+            const bool is_effect = std::string_view(bad).ends_with(".ao");
             CHECK(nm_world_play_effect(67108870u, bad) == (is_effect ? NM_ERR_NOT_SUPPORTED_ON_PLATFORM : NM_ERR_INVALID_ARG));
         }
 
@@ -7299,7 +7299,7 @@ int test_abi_090_stage1_services() {
     CHECK(offsetof(nm_abi_table_t, lookup_offset) == 8u + 199u * 8u);
     CHECK(offsetof(nm_abi_table_t, lookup_constant) == 8u + 200u * 8u);
 
-    // 2. Stage 1 pure bugfix helpers: tooltip RGBA rich-text markup, JSON array split, .ao/.epk effect validation
+    // 2. Stage 1 pure bugfix helpers: tooltip RGBA rich-text markup, JSON array split, .ao-only effect validation
     {
         CHECK(Phase4Services::format_label_rich_text_color("Hello", 0u) == "Hello");
         CHECK(Phase4Services::format_label_rich_text_color("Chaos +5", 0xFF8800FFu) == "<rgb(255, 136, 0)>{Chaos +5}");
@@ -7322,7 +7322,8 @@ int test_abi_090_stage1_services() {
         Phase4Services::split_json_array_elements(nullptr, args);
         CHECK(args.empty());
 
-        CHECK(Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/breach/breach_ring.epk"));
+        CHECK(!Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/breach/breach_ring.epk"));
+        CHECK(!Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/breach/BREACH_RING.EPK"));
         CHECK(Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/fireball/fireball.ao"));
         CHECK(Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/FIREBALL/FIREBALL.AO"));
         CHECK(!Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/fireball/fireball.ot"));
@@ -14752,8 +14753,7 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     int32_t rc_val = 3;
     CHECK(nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 2);
     CHECK(nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 1);
-    CHECK(!nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 1);
-    rc_val = 0;
+    CHECK(nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 0);
     CHECK(!nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == 0);
     rc_val = -5;
     CHECK(!nativemods::Phase5Services::safe_decrement_res_refcount_for_tests(&rc_val) && rc_val == -5);
@@ -15055,6 +15055,10 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.ao", &bad_p, &out_h) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(nm_world_preload_effect("Metadata/Effects/Test.ao") == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);
     CHECK(nm_world_preload_effect("Metadata/Effects/Test.txt") == NM_ERR_INVALID_ARG);
+    out_h = 123u;
+    CHECK(nm_world_play_effect_ex("Metadata/Effects/Test.epk", &bad_p, &out_h) == NM_ERR_INVALID_ARG);
+    CHECK(out_h == 0u);
+    CHECK(nm_world_preload_effect("Metadata/Effects/Test.epk") == NM_ERR_INVALID_ARG);
     float bx = 0.0f, by = 0.0f, bz = 0.0f;
     CHECK(nm_world_get_bone_world_position(0u, "", &bx, &by, &bz) == NM_ERR_INVALID_ARG);
     CHECK(nm_world_get_bone_world_position(0u, "head", &bx, &by, &bz) == NM_ERR_NOT_SUPPORTED_ON_PLATFORM);

@@ -328,8 +328,8 @@ public sealed class ServerBridge120Tests
         Assert.NotNull(harness.ClientHost.World.FindObject(objId));
         Assert.Equal((0.5f, 1.5f), harness.SimBridge.SimulatedClientObjectTransforms[objId]);
 
-        await harness.Session.Ui.PlayEffectAsync(objId, "Metadata/Effects/League/BeaconBeam.epk");
-        Assert.Contains(harness.SimBridge.PlayedEffects, e => e.ObjectId == objId && e.EffectPath == "Metadata/Effects/League/BeaconBeam.epk");
+        await harness.Session.Ui.PlayEffectAsync(objId, "Metadata/Effects/League/BeaconBeam.ao");
+        Assert.Contains(harness.SimBridge.PlayedEffects, e => e.ObjectId == objId && e.EffectPath == "Metadata/Effects/League/BeaconBeam.ao");
 
         // 4. Phase 5 toggles + tooltip + affinity + stack override
         await harness.Session.SetExtendedU32StacksAsync(enabled: true, formatMillions: true);

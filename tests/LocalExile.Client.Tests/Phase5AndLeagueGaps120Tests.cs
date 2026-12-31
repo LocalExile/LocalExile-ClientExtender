@@ -79,8 +79,7 @@ public sealed class Phase5AndLeagueGaps120Tests
         s_abi060LastEffectPath = effectPathUtf8 is not null ? Marshal.PtrToStringUTF8((nint)effectPathUtf8) : null;
         if (s_abi060LastEffectPath is not null)
         {
-            if (s_abi060LastEffectPath.EndsWith(".ao", StringComparison.OrdinalIgnoreCase) ||
-                s_abi060LastEffectPath.EndsWith(".epk", StringComparison.OrdinalIgnoreCase))
+            if (s_abi060LastEffectPath.EndsWith(".epk", StringComparison.OrdinalIgnoreCase))
             {
                 return NmStatus.ErrInvalidArg;
             }
@@ -229,7 +228,7 @@ public sealed class Phase5AndLeagueGaps120Tests
     }
 
     [Fact]
-    public unsafe void NativeShimBridge_WorldPlayEffectAndSpawnClientObject_RejectAoAndMissingOtCleanly()
+    public unsafe void NativeShimBridge_WorldPlayEffectAndSpawnClientObject_RejectUnsupportedAndMissingOtCleanly()
     {
         s_abi060LastEffectEntityId = 0;
         s_abi060LastEffectPath = null;
@@ -246,13 +245,13 @@ public sealed class Phase5AndLeagueGaps120Tests
 
         using var bridge = new NativeShimBridge((nint)(&table));
 
-        // Non-.ot asset paths (.ao / .epk) rejected with ArgumentException cleanly
-        var playAoEx = Assert.Throws<ArgumentException>(() =>
-            bridge.PlayEffect(67108870u, "Metadata/Pet/Mods/Maxwell/MaxwellPet.ao"));
-        Assert.Contains(".ot", playAoEx.Message, StringComparison.OrdinalIgnoreCase);
+        // PlayEffect passes .ao through; .epk is rejected with ArgumentException. SpawnClientObject stays .ot-only.
+        bridge.PlayEffect(67108870u, "Metadata/Pet/Mods/Maxwell/MaxwellPet.ao");
+        Assert.Equal("Metadata/Pet/Mods/Maxwell/MaxwellPet.ao", s_abi060LastEffectPath);
 
-        Assert.Throws<ArgumentException>(() =>
+        var playEpkEx = Assert.Throws<ArgumentException>(() =>
             bridge.PlayEffect(67108870u, "Metadata/Effects/Spells/breach/breach_ring.epk"));
+        Assert.Contains(".epk", playEpkEx.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Throws<ArgumentException>(() =>
             bridge.SpawnClientObject("Metadata/Pet/Mods/Maxwell/MaxwellPet.ao", 1f, 2f, 3f));
         Assert.Throws<ArgumentException>(() =>

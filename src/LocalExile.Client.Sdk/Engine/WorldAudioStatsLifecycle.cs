@@ -641,10 +641,13 @@ public interface IWorldService
 
     /// <summary>Queues a visual effect on a target object.</summary>
     /// <param name="targetObjectId">Target world object id.</param>
-    /// <param name="effectPath">Effect metadata or <c>MiscAnimated</c> path.</param>
+    /// <param name="effectPath"><c>.ot</c> metadata path, <c>.ao</c> asset path, or bare GEAL entity function name. <c>.epk</c> is not supported.</param>
     void PlayEffect(uint targetObjectId, string effectPath);
 
-    /// <summary>Spawns a live effect and returns a handle that can be moved, updated, or stopped.</summary>
+    /// <summary>
+    /// Spawns a live <c>.ao</c> effect and returns a handle that can be moved, updated, or stopped.
+    /// Other paths (such as <c>.epk</c>) return <see cref="EffectHandle.Invalid"/>.
+    /// </summary>
     EffectHandle PlayEffect(string path, EffectPlacement placement) => EffectHandle.Invalid;
 
     /// <summary>Updates the world transform of a live effect handle.</summary>
@@ -658,7 +661,7 @@ public interface IWorldService
     /// <summary>Stops a live effect handle. Stale or invalid handles are ignored.</summary>
     void Stop(EffectHandle effect, bool letParticlesFinish = true) { }
 
-    /// <summary>Preloads an effect asset (<c>.ao</c>/<c>.epk</c>) through the client resource cache.</summary>
+    /// <summary>Preloads an <c>.ao</c> effect asset through the client resource cache. Returns <c>false</c> for other paths.</summary>
     bool PreloadEffect(string path) => false;
 
     /// <summary>

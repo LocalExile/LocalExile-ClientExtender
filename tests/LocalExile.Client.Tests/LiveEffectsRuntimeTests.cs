@@ -79,7 +79,7 @@ public sealed class LiveEffectsRuntimeTests
         host.World.Stop(h1, letParticlesFinish: true);
         Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
 
-        EffectHandle h2 = host.World.PlayEffect("Metadata/Effects/Aura.epk", EffectPlacement.AtEntity(0));
+        EffectHandle h2 = host.World.PlayEffect("Metadata/Effects/Aura.ao", EffectPlacement.AtEntity(0));
         Assert.True(h2.IsValid);
         Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
 
@@ -220,6 +220,28 @@ public sealed class LiveEffectsRuntimeTests
         Assert.True(bridge.SetEffectParameter(valid, "Color", 1f, 0.5f, 0f, 1f));
     }
 
+    [Theory]
+    [InlineData("Metadata/Effects/Aura.epk")]
+    [InlineData("Metadata/Effects/Aura.EPK")]
+    public void WorldService_RejectsEpk_AndAcceptsAo(string epkPath)
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+
+        Assert.False(host.World.PlayEffect(epkPath, EffectPlacement.AtEntity(0)).IsValid);
+        Assert.False(host.World.PreloadEffect(epkPath));
+        Assert.Throws<ArgumentException>(() => host.World.PlayEffect(1u, epkPath));
+        Assert.Equal(0, bridge.ActiveSimulatedEffectCount);
+        Assert.False(bridge.IsEffectPreloaded(epkPath));
+        Assert.Empty(bridge.PlayedEffects);
+
+        const string aoPath = "Metadata/Effects/Aura.ao";
+        Assert.True(host.World.PlayEffect(aoPath, EffectPlacement.AtEntity(0)).IsValid);
+        Assert.True(host.World.PreloadEffect(aoPath));
+        host.World.PlayEffect(1u, aoPath);
+        Assert.Equal((1u, aoPath), Assert.Single(bridge.PlayedEffects));
+    }
+
     [Fact]
     public void TrackedWorldService_DisposePreventsEffectLeak_AndAreaChangeClearsOwned()
     {
@@ -229,7 +251,7 @@ public sealed class LiveEffectsRuntimeTests
             host.World, host.Lifecycle, loader: null, modId: "test-mod");
 
         EffectHandle h1 = tracked.PlayEffect(
-            "Metadata/Effects/Aura.epk", EffectPlacement.AtEntity(0));
+            "Metadata/Effects/Aura.ao", EffectPlacement.AtEntity(0));
         Assert.True(h1.IsValid);
         Assert.Equal(1, tracked.OwnedEffectCount);
         Assert.Equal(1, bridge.ActiveSimulatedEffectCount);
