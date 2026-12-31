@@ -242,6 +242,34 @@ public sealed class LiveEffectsRuntimeTests
         Assert.Equal((1u, aoPath), Assert.Single(bridge.PlayedEffects));
     }
 
+    // The native shim test checks the same paths against Phase5Services::is_effect_asset_path.
+    [Theory]
+    [InlineData(" \\Metadata\\Effects\\Aura.AO\r\n", true)]
+    [InlineData(".ao", false)]
+    [InlineData("dir/.ao", false)]
+    [InlineData("dir/a.ao/", false)]
+    [InlineData("./a.ao", false)]
+    [InlineData("../a.ao", false)]
+    [InlineData("a//b.ao", false)]
+    [InlineData("a.ao\u00A0", false)]
+    public void SimulatedNativeBridge_MatchesNativeEffectAssetPathRule(string path, bool accepted)
+    {
+        using var bridge = new SimulatedNativeBridge();
+
+        Assert.Equal(accepted, bridge.PlayEffect(path, EffectPlacement.AtEntity(0)).IsValid);
+        Assert.Equal(accepted, bridge.PreloadEffect(path));
+    }
+
+    [Fact]
+    public void SimulatedNativeBridge_PlayEffect_RejectsNullAndBlankPaths()
+    {
+        using var bridge = new SimulatedNativeBridge();
+
+        Assert.Throws<ArgumentNullException>(() => bridge.PlayEffect(1u, null!));
+        Assert.Throws<ArgumentException>(() => bridge.PlayEffect(1u, " "));
+        Assert.Empty(bridge.PlayedEffects);
+    }
+
     [Fact]
     public void TrackedWorldService_DisposePreventsEffectLeak_AndAreaChangeClearsOwned()
     {

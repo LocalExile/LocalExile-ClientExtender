@@ -7330,6 +7330,12 @@ int test_abi_090_stage1_services() {
         CHECK(!Phase5Services::is_effect_asset_path("Metadata/Effects/Spells/../../bad.ao"));
         CHECK(!Phase5Services::is_effect_asset_path("PlayBurstEffect"));
         CHECK(!Phase5Services::is_effect_asset_path(""));
+        // The managed SimulatedNativeBridge test checks the same paths.
+        CHECK(Phase5Services::is_effect_asset_path(
+            Phase5Services::normalize_effect_path(" \\Metadata\\Effects\\Aura.AO\r\n")));
+        for (const char* bad : {".ao", "dir/.ao", "dir/a.ao/", "./a.ao", "../a.ao", "a//b.ao", "a.ao\xC2\xA0"}) {
+            CHECK(!Phase5Services::is_effect_asset_path(Phase5Services::normalize_effect_path(bad)));
+        }
     }
 
     // 3. 3D Spatial Audio attenuation & C ABI playback/listener updates
@@ -14739,7 +14745,7 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     CHECK(!p5.lookup_effect_handle_for_tests(ho1, nullptr, nullptr));
     CHECK(!p5.lookup_effect_handle_for_tests(hm3, nullptr, nullptr));
 
-    // Preload deduplication/cap & safe refcount decrement (never orphan at 0 or underflow to -1).
+    // Preload deduplication/cap & safe refcount decrement (releases down to 0, never underflows to -1).
     CHECK(p5.track_preloaded_effect_handle_for_tests(0x9000u));
     CHECK(!p5.track_preloaded_effect_handle_for_tests(0x9000u)); // duplicate rejected
     CHECK(p5.preloaded_effect_handle_count_for_tests() == 1u);
@@ -16109,11 +16115,13 @@ int test_pr_a2_native_hardening() {
 
         fs::path log_file = log_dir / "nativemods-shim.log";
 #if defined(_WIN32)
+        // Same lookup as logger_init: a value that does not fit the buffer counts as unset.
         wchar_t env_path[1024] = {};
-        if (GetEnvironmentVariableW(L"LECE_LOG_PATH", env_path, 1024) > 0 ||
-            GetEnvironmentVariableW(L"NATIVEMODS_LOG_PATH", env_path, 1024) > 0) {
-            log_file = env_path;
+        DWORD env_len = GetEnvironmentVariableW(L"LECE_LOG_PATH", env_path, 1024);
+        if (env_len == 0 || env_len >= 1024) {
+            env_len = GetEnvironmentVariableW(L"NATIVEMODS_LOG_PATH", env_path, 1024);
         }
+        if (env_len > 0 && env_len < 1024) log_file = env_path;
 #else
         const char* env_path = std::getenv("LECE_LOG_PATH");
         if (!env_path || env_path[0] == '\0') env_path = std::getenv("NATIVEMODS_LOG_PATH");

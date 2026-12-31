@@ -3299,6 +3299,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public void PlayEffect(uint targetObjectId, string effectPath)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(effectPath);
         if (effectPath.Trim().EndsWith(".epk", StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException($"Effect path '{effectPath}' is not supported: .epk cannot be played directly.", nameof(effectPath));
@@ -3320,9 +3321,14 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private readonly Dictionary<(uint EntityId, string BoneName), WorldPosition3D> _simulatedBones = [];
     private Action<uint, uint, string>? _shaderDiagCallback;
 
-    // Same .ao-only rule as the native shim's Phase5Services::is_effect_asset_path.
-    private static bool IsEffectAssetPath(string effectPath) =>
-        effectPath.Trim().EndsWith(".ao", StringComparison.OrdinalIgnoreCase);
+    // Same rule as the native shim's Phase5Services::normalize_effect_path + is_effect_asset_path.
+    private static bool IsEffectAssetPath(string effectPath)
+    {
+        string[] segments = effectPath.Trim(' ', '\t', '\r', '\n').Replace('\\', '/').TrimStart('/').Split('/');
+        return segments.All(s => s is not ("" or "." or "..")) &&
+            segments[^1].Length > ".ao".Length &&
+            segments[^1].EndsWith(".ao", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Configures a simulated bone world position for unit tests.</summary>
     public void SetSimulatedBoneWorldPosition(uint entityId, string boneName, WorldPosition3D position)
