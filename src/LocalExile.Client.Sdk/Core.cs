@@ -788,6 +788,9 @@ public interface IGameServices
     /// <summary>League category overrides for single parts of the client (SDK 1.9.0+).</summary>
     ILeagueCategoryService LeagueCategory => NullLeagueCategoryService.Instance;
 
+    /// <summary>The Crucible Forge popup of the 3.21 league (unreleased).</summary>
+    ICrucibleForgeService CrucibleForge => NullCrucibleForgeService.Instance;
+
     /// <summary>Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+).</summary>
     IPacketObserverService PacketObserver => NullPacketObserverService.Instance;
 

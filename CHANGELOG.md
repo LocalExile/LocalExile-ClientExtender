@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Crucible Forge popup (`IGameServices.CrucibleForge`, `ICrucibleForgeService`):** the 3.29 client still has the popup of the 3.21 league but no longer exchanges anything with the server for it. `Subscribe` reports the item, Back button and passive skill the player picks, and `ShowItem`, `ShowExperience` and `ShowCompleted` give the popup the server's answers, so a mod that restores the Forge needs no raw access. The three click handlers (`ui.crucible_on_weapon_clicked`, `ui.crucible_on_back_clicked`, `ui.crucible_on_node_pressed`) are hooked only while a mod is subscribed.
 - **Overlay control-plane SSE stream, in-memory file overrides, and C ABI 0.12.0 hot-reload (`OverlayControlServer`, `OverlayEventStream`, `FileOverlayService`, native shim):**
   - Added `GET /events/stream` (`text/event-stream`) backed by bounded `OverlayEventStream` (`256`-event replay ring, `?topics=` filtering, `?after=` / `Last-Event-ID` replay, dedicated `4`-connection SSE gate, `15 s` `: ping` keepalives, and `10 s` per-write timeout) streaming `shader_error` diagnostics from `Log::WriteMessage`, `reload_done`, and `memory_file` events.
   - Added `POST /overlay/memory-file` and `DELETE /overlay/memory-file` for highest-precedence in-memory virtual file overrides (`8 MiB` per-file / `64 MiB` total budget, strict pre/post-normalization virtual path validation, optional immediate `nm_files_invalidate`).

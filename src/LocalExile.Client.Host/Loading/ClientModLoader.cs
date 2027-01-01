@@ -2911,6 +2911,7 @@ internal sealed class ScopedGameServices : IGameServices
         track(atlasExtensions);
         AtlasExtensions = atlasExtensions;
         LeagueCategory = new TrackedLeagueCategoryService(runtime.LeagueCategory, mod);
+        CrucibleForge = new TrackedCrucibleForgeService(runtime.CrucibleForge, loader, mod.Manifest.Id, track);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -2989,6 +2990,7 @@ internal sealed class ScopedGameServices : IGameServices
     public IAtlasAscendancyService AtlasAscendancy { get; }
     public IAtlasExtensionService AtlasExtensions { get; }
     public ILeagueCategoryService LeagueCategory { get; }
+    public ICrucibleForgeService CrucibleForge { get; }
     public IPacketObserverService PacketObserver { get; }
 
     public event Action<float>? Frame
@@ -3035,6 +3037,30 @@ internal sealed class ScopedGameServices : IGameServices
                 lock (mod.SyncRoot) mod.TrackedDisposables.Remove(this);
             }
         }
+    }
+
+    internal sealed class TrackedCrucibleForgeService(
+        ICrucibleForgeService inner,
+        ClientModLoader loader,
+        string modId,
+        Action<IDisposable> track) : ICrucibleForgeService
+    {
+        public bool IsAvailable => inner.IsAvailable;
+
+        public IDisposable Subscribe(Action<uint, uint> itemPicked, Action<int, int> nodePicked)
+        {
+            ArgumentNullException.ThrowIfNull(itemPicked);
+            ArgumentNullException.ThrowIfNull(nodePicked);
+            IDisposable subscription = inner.Subscribe(
+                (inventoryId, itemId) => loader.ExecuteFaultIsolated(modId, () => itemPicked(inventoryId, itemId)),
+                (column, row) => loader.ExecuteFaultIsolated(modId, () => nodePicked(column, row)));
+            track(subscription);
+            return subscription;
+        }
+
+        public void ShowItem(uint inventoryId, uint itemId) => inner.ShowItem(inventoryId, itemId);
+        public void ShowExperience(int experience) => inner.ShowExperience(experience);
+        public void ShowCompleted(uint inventoryId, uint itemId) => inner.ShowCompleted(inventoryId, itemId);
     }
 
     internal sealed class TrackedAtlasExtensionService(

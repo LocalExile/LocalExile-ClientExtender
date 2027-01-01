@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `193`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `195`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -38,6 +38,8 @@
 | [`IAtlasWidgetHandle`](#iatlaswidgethandle) | `interface` | `LocalExile.Client.Sdk` | Live handle to a registered Central Atlas widget (beacon or counter plaque). |
 | [`IAtlasWidgetService`](#iatlaswidgetservice) | `interface` | `LocalExile.Client.Sdk` | Service for registering custom Central Atlas beacons and counter plaques alongside the stock primordial boss trackers. Zero widgets are registered by default. |
 | [`NullAtlasWidgetService`](#nullatlaswidgetservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback implementation of `IAtlasWidgetService`. |
+| [`ICrucibleForgeService`](#icrucibleforgeservice) | `interface` | `LocalExile.Client.Sdk` | The Crucible Forge popup of the 3.21 league. The client still has the popup, but no longer tells the server what the player picks in it, nor the popup what the server answers. This service restores both, for a mod whose server half runs the Forge. The popup itself opens and closes as in the stock client, in an area with the Crucible ruleset (0x89). |
+| [`NullCrucibleForgeService`](#nullcrucibleforgeservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback implementation of `ICrucibleForgeService`. |
 | [`LeagueCategoryUse`](#leaguecategoryuse) | `enum` | `LocalExile.Client.Sdk` | A part of the client that compares its data with the current instance's league category. |
 | [`ILeagueCategoryService`](#ileaguecategoryservice) | `interface` | `LocalExile.Client.Sdk` | Lets a mod give single parts of the client another league category than the one the server sent for the instance, so the interfaces of two leagues can be used together. The instance's own category, and with it the level the client builds, never changes. |
 | [`NullLeagueCategoryService`](#nullleaguecategoryservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback implementation of `ILeagueCategoryService`. |
@@ -871,6 +873,66 @@ public sealed class NullAtlasWidgetService: IAtlasWidgetService
 |---|---|
 | `public IAtlasWidgetHandle RegisterBeacon(AtlasBeaconOptions options)` | — |
 | `public IAtlasWidgetHandle RegisterCounter(AtlasCounterOptions options)` | — |
+
+---
+
+### `ICrucibleForgeService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/CrucibleForgeTypes.cs`
+
+The Crucible Forge popup of the 3.21 league. The client still has the popup, but no longer tells the server what the player picks in it, nor the popup what the server answers. This service restores both, for a mod whose server half runs the Forge. The popup itself opens and closes as in the stock client, in an area with the Crucible ruleset (0x89).
+
+```csharp
+public interface ICrucibleForgeService
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool IsAvailable { get; }` | `true` when this client build supports the service and no call into the popup has failed. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IDisposable Subscribe(Action<uint, uint> itemPicked, Action<int, int> nodePicked)` | Reports the player's picks in the popup until the returned handle is disposed. Both handlers run on the game thread, before the client acts on the click. Does nothing when `IsAvailable` is `false`. |
+| `void ShowItem(uint inventoryId, uint itemId)` | Shows an item's passive tree in the popup, or its first page for (0, 0). This and the other calls can be made from any thread, apply on the game thread, and do nothing without the Crucible ruleset in the area. |
+| `void ShowExperience(int experience)` | Shows the experience the shown item would get now; 0 shows none. |
+| `void ShowCompleted(uint inventoryId, uint itemId)` | Shows the button beside the unspent passive points that opens this item's tree, for a revealed tree or a newly allocated passive skill. The client shows it only for an inventory that holds no other item, such as a weapon slot. |
+
+---
+
+### `NullCrucibleForgeService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk` · **Source:** `LocalExile.Client.Sdk/CrucibleForgeTypes.cs`
+
+No-op fallback implementation of `ICrucibleForgeService`.
+
+```csharp
+public sealed class NullCrucibleForgeService: ICrucibleForgeService
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public static readonly NullCrucibleForgeService Instance` | Singleton instance. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsAvailable { get; }` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IDisposable Subscribe(Action<uint, uint> itemPicked, Action<int, int> nodePicked)` | — |
+| `public void ShowItem(uint inventoryId, uint itemId)` | — |
+| `public void ShowExperience(int experience)` | — |
+| `public void ShowCompleted(uint inventoryId, uint itemId)` | — |
 
 ---
 

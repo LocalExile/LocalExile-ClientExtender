@@ -224,6 +224,36 @@ if (context.Game.LeagueCategory is { IsAvailable: true } categories)
 
 ---
 
+### 4.2 Crucible Forge Popup (`IGameServices.CrucibleForge`)
+
+**Unreleased.** The 3.29 client still has the popup of the 3.21 league's Crucible Forge: the page with the equipped weapons, the
+page with the passive tree, and the channelling. It no longer sends the player's picks to the server or reads the server's
+answers. This service carries both between the popup and a mod, whose server half decides everything.
+
+| Member | Meaning |
+|---|---|
+| `Subscribe(itemPicked, nodePicked)` | The player clicked a weapon, the free slot or Back (0, 0), or pressed a passive skill that can be chosen. The client then goes on as usual. |
+| `ShowItem(inventoryId, itemId)` | Opens the item's tree page, or the first page for (0, 0). |
+| `ShowExperience(experience)` | The experience the shown item would get now. |
+| `ShowCompleted(inventoryId, itemId)` | A revealed tree or a new passive skill: shows the button beside the unspent passive points that opens the item's tree. The client shows it only for an inventory that holds no other item, such as a weapon slot. |
+
+The popup belongs to the area's Crucible ruleset (0x89). The server adds the ruleset and opens and closes the popup; the
+`Show` calls do nothing in an area without it. An allocated passive skill is not reported: the client has a working Orb of
+Scouring dialog for those. `IsAvailable` is `false` on a client build without the verified addresses, and after a call into the
+popup failed, until the client restarts.
+
+```csharp
+if (context.Game.CrucibleForge is { IsAvailable: true } forge)
+{
+    forge.Subscribe(
+        (inventoryId, itemId) => _channel.Send(new SelectItem(inventoryId, itemId)),
+        (column, row) => _channel.Send(new SelectNode(column, row)));
+    _channel.On<ShowItem>(message => forge.ShowItem(message.InventoryId, message.ItemId));
+}
+```
+
+---
+
 ## 5. Camera Projection & Collectible-ALC-Safe Zoom Override (`ICameraService`)
 
 `context.Game.Camera` reads `FollowCamera + 0x100` (16-float row-major DirectX view-projection matrix, `v_row * M`, matching `Camera::WorldToScreen` bit-for-bit with `int32_t` viewport offsets) and `CameraController` (`+0x4a8` zoom, `+0x4ac` zoom override, `+0x4b0` zoom target):
