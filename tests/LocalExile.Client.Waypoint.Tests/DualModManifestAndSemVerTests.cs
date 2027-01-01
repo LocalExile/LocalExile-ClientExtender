@@ -273,6 +273,12 @@ public sealed class DualModManifestAndSemVerTests
             "ItemVisualEffect",
             "DivinationCardStashTabLayout",
             "FragmentStashTabLayout",
+            "BlightStashTabLayout",
+            "CurrencyStashTabLayout",
+            "DeliriumStashTabLayout",
+            "DelveStashTabLayout",
+            "EssenceStashTabLayout",
+            "MetamorphosisStashTabLayout",
             "HarvestCraftOptions",
             "UniqueStashTypes",
             "DropEffects",
@@ -288,7 +294,7 @@ public sealed class DualModManifestAndSemVerTests
             "Ascendancy"
         ];
 
-        Assert.Equal(82, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(88, DualModPackageValidator.AppendableRegistryTables.Count);
         Assert.DoesNotContain("PassiveSkills", DualModPackageValidator.AppendableRegistryTables);
         Assert.DoesNotContain("PassiveJewelSlots", DualModPackageValidator.AppendableRegistryTables);
         foreach (string table in expected)

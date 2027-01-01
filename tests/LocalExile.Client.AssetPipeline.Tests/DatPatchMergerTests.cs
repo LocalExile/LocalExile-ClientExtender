@@ -690,10 +690,10 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 104 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // All 110 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
         // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + Ascendancy + PassiveSkillTreeUIArtAscendancy + 22 node tables + 41 skill and art tables + gated ActionTypes) must be present
         // in the bundled schema.
-        Assert.Equal(104, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        Assert.Equal(110, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         (string Name, int Stride)[] nodeTables =
         [
             ("PassiveSkills", 354), ("PassiveSkillMasteryGroups", 81), ("PassiveSkillMasteryEffects", 70),
@@ -729,6 +729,12 @@ public sealed class DatPatchMergerTests
         Assert.Equal(281, schema.GetRequiredTable("ItemisedVisualEffect").RowStride);
         Assert.Equal(18, schema.GetRequiredTable("DivinationCardStashTabLayout").RowStride);
         Assert.Equal(72, schema.GetRequiredTable("FragmentStashTabLayout").RowStride);
+        Assert.Equal(53, schema.GetRequiredTable("BlightStashTabLayout").RowStride);
+        Assert.Equal(49, schema.GetRequiredTable("CurrencyStashTabLayout").RowStride);
+        Assert.Equal(49, schema.GetRequiredTable("DeliriumStashTabLayout").RowStride);
+        Assert.Equal(57, schema.GetRequiredTable("DelveStashTabLayout").RowStride);
+        Assert.Equal(45, schema.GetRequiredTable("EssenceStashTabLayout").RowStride);
+        Assert.Equal(48, schema.GetRequiredTable("MetamorphosisStashTabLayout").RowStride);
         Assert.Equal(112, schema.GetRequiredTable("HarvestCraftOptions").RowStride);
         Assert.Equal(53, schema.GetRequiredTable("UniqueStashTypes").RowStride);
         Assert.Equal(16, schema.GetRequiredTable("DropEffects").RowStride);
