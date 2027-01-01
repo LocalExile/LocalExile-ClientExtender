@@ -4008,6 +4008,58 @@
       "source": "Phase 2 RE #63/#65"
     },
     {
+      "name": "ui.label_layout_add_or_update",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0xc56cf0",
+      "va": "0x140c56cf0",
+      "expectedBytes": "895424105356574883ec40498bf8c601",
+      "status": "unverified",
+      "callingConvention": "win64",
+      "signature": "void LabelLayoutManager::AddOrUpdate(void* self, uint32_t entityId, void* control)",
+      "notes": "Adds or updates a ground/world label in LabelLayoutManager (stolen=14).",
+      "source": "Ground-Item Label Layout RE"
+    },
+    {
+      "name": "ui.label_layout_update",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0xc57560",
+      "va": "0x140c57560",
+      "expectedBytes": "41564883ec308039004c8bf17425488b",
+      "status": "unverified",
+      "callingConvention": "win64",
+      "signature": "void LabelLayoutManager::Update(void* self)",
+      "notes": "Solves label overlaps and writes resolved positions to UI::Control (stolen=14; je rel8 at +12).",
+      "source": "Ground-Item Label Layout RE"
+    },
+    {
+      "name": "ui.label_layout_remove",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0xc578d0",
+      "va": "0x140c578d0",
+      "expectedBytes": "4889742410574883ec20488bf18bfa48",
+      "status": "unverified",
+      "callingConvention": "win64",
+      "signature": "void LabelLayoutManager::RemoveLabel(void* self, uint32_t entityId)",
+      "notes": "Removes a label entry from LabelLayoutManager by entity ID (stolen=15).",
+      "source": "Ground-Item Label Layout RE"
+    },
+    {
+      "name": "ui.label_layout_dtor",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0xca11f0",
+      "va": "0x140ca11f0",
+      "expectedBytes": "40534883ec20488bd94883c138e8beb5",
+      "status": "unverified",
+      "callingConvention": "win64",
+      "signature": "void LabelLayoutManager::~LabelLayoutManager(void* self)",
+      "notes": "Destroys LabelLayoutManager vectors (call rel32 at +13; HookEngine uses 5B hop or final-call).",
+      "source": "Ground-Item Label Layout RE"
+    },
+    {
       "name": "ui.world_item_label_ctor",
       "category": "ui",
       "kind": "code",

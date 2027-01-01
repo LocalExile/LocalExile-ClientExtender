@@ -2,7 +2,7 @@
 
 The **Address Library** (`data/addresses/`) decouples the NativeMods script extender, managed host, and client mods from hardcoded binary addresses. Because Path of Exile 3.29 is compiled with `DYNAMIC_BASE` (ASLR), every runtime address is computed from a verified **RVA** (`runtimeAddress = loadedImageBase + rva`) and checked against expected instruction bytes before any detour is installed.
 
-Each supported executable has a catalog under `data/addresses/` with **`631` symbols**, **`565` struct offsets**, and **`18` constants**. The generator embeds those catalogs in `src/native-shim/src/address_table.cpp`. Run `python3 scripts/generate-address-table.py --check` to verify they agree.
+Each supported executable has a catalog under `data/addresses/` with **`635` symbols**, **`565` struct offsets**, and **`18` constants**. The generator embeds those catalogs in `src/native-shim/src/address_table.cpp`. Run `python3 scripts/generate-address-table.py --check` to verify they agree.
 
 ---
 
@@ -12,9 +12,9 @@ Official unpatched SHA-256 digests matching LocalExile's `ClientBuilds.cs`:
 
 | Game Version | Build Number | Executable SHA-256 (Unpatched) | Address File | Notes |
 |---|---|---|---|---|
-| **3.29.3d** | `328228` | `e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d` | `data/addresses/3.29.3d.json` | Primary live- and static-verified build (`79,394,136` bytes, `ImageBase = 0x140000000`, **`631/631`** verified; all `kind: "vtable"` entries store `expectedBytes: null` for `DYNAMIC_BASE` ASLR safety). |
-| **3.29.3c** | `327984` | `cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c` | `data/addresses/3.29.3c.json` | **`535/631`** verified symbols. The 20 action code sites, the 11 league category patch sites, the action factory map, 12 P2 vtables, 42 symbols of the Atlas ascendancies, and 10 ABI 0.11.0 live-effect/shader-diagnostic symbols remain unverified. |
-| **3.29.3c** (3.29.3.5 hotfix) | `328126` | `01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf` | `data/addresses/3.29.3c-328126.json` | **`535/631`** verified symbols with the same 96 unresolved entries. 24 data and vtable addresses differ from build 327984. |
+| **3.29.3d** | `328228` | `e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d` | `data/addresses/3.29.3d.json` | Primary live- and static-verified build (`79,394,136` bytes, `ImageBase = 0x140000000`, **`635/635`** verified; all `kind: "vtable"` entries store `expectedBytes: null` for `DYNAMIC_BASE` ASLR safety). |
+| **3.29.3c** | `327984` | `cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c` | `data/addresses/3.29.3c.json` | **`535/635`** verified symbols. The 20 action code sites, 11 league category patch sites, action factory map, 12 P2 vtables, 42 Atlas ascendancy symbols, 10 ABI 0.11.0 live-effect/shader-diag symbols, and 4 label layout symbols remain unverified. |
+| **3.29.3c** (3.29.3.5 hotfix) | `328126` | `01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf` | `data/addresses/3.29.3c-328126.json` | **`535/635`** verified symbols with the same 100 unresolved entries. 24 data and vtable addresses differ from build 327984. |
 
 Both 3.29.3c builds use the same version string in mod manifests. To inspect the hotfix catalog, run `dotnet run --project src/LocalExile.Client.Patcher -- dump-addresses --build 328126 --addresses data/addresses`. The version selector `--build 3.29.3c` selects build 327984.
 
@@ -76,7 +76,7 @@ Every Address Library file conforms to `schemaVersion: 1` (`$id: https://localex
 
 ## 3. Core Verified Symbol Table (3.29.3d)
 
-*(Run `dotnet run --project src/LocalExile.Client.Patcher -- dump-addresses --build 3.29.3d --addresses data/addresses` to inspect all 631 symbols and their full expected byte signatures.)*
+*(Run `dotnet run --project src/LocalExile.Client.Patcher -- dump-addresses --build 3.29.3d --addresses data/addresses` to inspect all 635 symbols and their full expected byte signatures.)*
 
 | Symbol Name | Category | 3.29.3d VA | RVA | Kind | Status | Notes |
 |---|---|---|---|---|---|---|

@@ -3,6 +3,7 @@
 #include "address_table.hpp"
 #include "action_services.hpp"
 #include "exception_wall.hpp"
+#include "fast_label_layout.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
 #include "host_work.hpp"
@@ -1985,6 +1986,9 @@ void LiveEngineHooks::install_live_hooks(
     if (build_id == NM_BUILD_3_29_3D_328228) {
         arm_shader_diag_hook(build_id, image_base, hooks);
     }
+
+    // 5. Fast O(N) ground-item label layout hooks (LabelLayoutManager)
+    (void)fast_label_layout::install(build_id, image_base, hooks);
 #else
     (void)hooks;
     (void)allocator;
@@ -2023,12 +2027,10 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
         g_tb_submitted_vt_hook_alt = NM_HOOK_INVALID;
 #endif
     }
-    if (!ok) {
-        return false;
-    }
-    if (!actions::reset()) return false;
+    if (!actions::reset()) ok = false;
+    if (!fast_label_layout::reset(hooks)) ok = false;
     if (set_shader_diag_callback(nullptr, nullptr) != NM_OK) {
-        return false;
+        ok = false;
     }
 #if defined(_WIN32)
     if (hooks) {
@@ -2037,7 +2039,7 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
             if (st == NM_OK || st == NM_ERR_HOOK_NOT_FOUND) {
                 g_shader_diag_hook_handle = NM_HOOK_INVALID;
             } else {
-                return false;
+                ok = false;
             }
         }
     } else {
@@ -2045,6 +2047,9 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     }
 #endif
     if (!reset_shader_diag_hook()) {
+        ok = false;
+    }
+    if (!ok) {
         return false;
     }
     filesystem_hooks_installed_ = false;
