@@ -1007,6 +1007,11 @@ public sealed unsafe partial class NativeShimBridge
                 raw.DisableShake = disableShake ? (byte)1 : (byte)0;
             }
 
+            if (overrides.KeepStockFog)
+            {
+                mask |= NmCameraOverrideMask.StockFog;
+            }
+
             raw.Mask = (uint)mask;
         }
 

@@ -254,8 +254,9 @@ public interface ICameraService
     CameraStateEx GetStateEx() => CameraStateEx.Invalid;
 
     /// <summary>
-    /// Applies or clears persistent per-mod camera overrides (Z rotation, world offset, shake suppression) (SDK 1.6.0+).
-    /// Passing <c>null</c> clears this mod's overrides. Automatically cleared when the owning mod unloads.
+    /// Applies or clears persistent per-mod camera overrides (Z rotation, world offset, shake suppression, area fog)
+    /// (SDK 1.6.0+). Passing <c>null</c>, or a value that is not finite, clears this mod's overrides.
+    /// Automatically cleared when the owning mod unloads.
     /// </summary>
     void SetOverrides(CameraOverrides? overrides) { }
 
@@ -305,7 +306,18 @@ public sealed record CameraOverrides(
     float? OffsetX = null,
     float? OffsetY = null,
     float? OffsetZ = null,
-    bool? DisableShake = null);
+    bool? DisableShake = null)
+{
+    /// <summary>
+    /// Keeps an area's fog as thick as in the game's own view while the camera stands further back than the game
+    /// allows. Without it, a camera further back looks through more of the fog, until nothing else is visible.
+    /// </summary>
+    /// <remarks>
+    /// Unreleased. Does nothing in the game's own zoom range. It combines with the overrides of other mods, and stays
+    /// on while any mod asks for it.
+    /// </remarks>
+    public bool KeepStockFog { get; init; }
+}
 
 /// <summary>
 /// Pure coordinate conversion helpers between client window pixels, PoE's 1600p virtual UI space, and graphics swapchain pixels (SDK 1.6.0+).

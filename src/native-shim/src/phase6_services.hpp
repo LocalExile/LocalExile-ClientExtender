@@ -12,6 +12,12 @@ namespace nativemods {
 class GameAllocator;
 class HookEngine;
 
+// One of an environment's fog layers: its height, and the flag that makes it count from the camera.
+struct FogLayer {
+    float*       height;
+    const float* from_camera;
+};
+
 // Phase 6 (ABI 0.9.0, LECE 1.6.0) native services:
 //   Stage 1:
 //     - UI Control Completeness (ScrollBar range, ScrollableFrame bounds, TabContainer clear,
@@ -22,6 +28,7 @@ class HookEngine;
 //     - Enriched WorldEntity / WorldLabel / Entity Lifecycle hooks (entity_mgr_insert / entity_mgr_remove)
 //     - Expanded Screens panel handles (including EscapeMenu + ChatBox) & Local Chat Append (#14)
 //     - Extended Camera state & rotation/offset/shake override hook (world.camera_ctrl_update)
+//     - Stock-view area fog while the camera stands further back (world.apply_environment)
 //     - Extended Item Filter (list installed, select, parse & evaluate, custom_sounds)
 //     - Live Stats change callback hook (stats.notify_listeners)
 //     - GEAL stock builtins enumeration (geal.builtin_name_list / geal.builtin_factory_table)
@@ -226,6 +233,15 @@ public:
     static nm_ui_control_kind_t classify_vtable_rva(nm_build_id_t build_id, uint64_t vtable_rva) noexcept;
     static std::string          strip_rgb_markup(const std::string& text_utf8);
     static bool                 get_active_camera_override(nm_camera_override_t& out) noexcept;
+    // Where a fog layer starts once it is kept no higher than the game's own camera, which stands `extra` below this
+    // one. Z grows downwards. `height` counts from the camera when `from_camera` > 0, otherwise it is a world Z.
+    // Returns `height` when `extra` is not above 0 or the result would not be finite.
+    static float                stock_view_fog_height(
+        float height, float from_camera, float camera_z, float extra) noexcept;
+    // Runs call(ctx) with the layers at their stock-view heights. The environment is the area's own and stays from
+    // frame to frame, so the heights go back even when an exception of the game's leaves the call.
+    static void                 call_with_stock_view_fog(
+        const FogLayer (&layers)[2], float camera_z, float extra, void (*call)(void*), void* ctx);
     static nm_status_t          parse_stash_tab_info_buffer(
         const uint8_t*       vec_begin,
         const uint8_t*       vec_end,

@@ -110,20 +110,35 @@ public sealed class CameraService : ICameraService, IDisposable
             }
 
             _cameraOverridesStack.RemoveAll(e => string.Equals(e.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase));
-            if (overrides is not null &&
-                (overrides.ZRotationRadians.HasValue ||
-                 overrides.OffsetX.HasValue ||
-                 overrides.OffsetY.HasValue ||
-                 overrides.OffsetZ.HasValue ||
-                 overrides.DisableShake.HasValue))
+            if (overrides is not null && IsFinite(overrides) && (overrides.KeepStockFog || MovesCamera(overrides)))
             {
                 _cameraOverridesStack.Add((ownerId, overrides));
             }
 
-            toApply = _cameraOverridesStack.Count > 0 ? _cameraOverridesStack[^1].Overrides : null;
+            toApply = EffectiveOverrides();
         }
 
         _bridge.SetCameraOverrides(toApply);
+    }
+
+    // The shim refuses an override with a value that is not finite, and the other owners' share of it too.
+    private static bool IsFinite(CameraOverrides o) =>
+        float.IsFinite(o.ZRotationRadians ?? 0f) &&
+        float.IsFinite(o.OffsetX ?? 0f) && float.IsFinite(o.OffsetY ?? 0f) && float.IsFinite(o.OffsetZ ?? 0f);
+
+    private static bool MovesCamera(CameraOverrides o) =>
+        o.ZRotationRadians.HasValue || o.OffsetX.HasValue || o.OffsetY.HasValue || o.OffsetZ.HasValue ||
+        o.DisableShake.HasValue;
+
+    /// <summary>
+    /// The newest override that moves the camera, with the fog kept when any owner asks for it. Call under the gate.
+    /// </summary>
+    private CameraOverrides? EffectiveOverrides()
+    {
+        CameraOverrides? top = _cameraOverridesStack.FindLast(static e => MovesCamera(e.Overrides)).Overrides;
+        return _cameraOverridesStack.Exists(static e => e.Overrides.KeepStockFog)
+            ? (top ?? new CameraOverrides()) with { KeepStockFog = true }
+            : top;
     }
 
     internal void ClearOverridesForOwner(string ownerId)
@@ -138,7 +153,7 @@ public sealed class CameraService : ICameraService, IDisposable
         lock (_gate)
         {
             hadEntry = _cameraOverridesStack.RemoveAll(e => string.Equals(e.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)) > 0;
-            toApply = _cameraOverridesStack.Count > 0 ? _cameraOverridesStack[^1].Overrides : null;
+            toApply = EffectiveOverrides();
         }
 
         if (hadEntry)

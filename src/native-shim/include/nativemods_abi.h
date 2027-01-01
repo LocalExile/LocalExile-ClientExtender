@@ -867,7 +867,8 @@ typedef enum nm_camera_override_mask_t {
     NM_CAM_OVERRIDE_NONE          = 0u,
     NM_CAM_OVERRIDE_Z_ROTATION    = 1u << 0,
     NM_CAM_OVERRIDE_OFFSET        = 1u << 1,
-    NM_CAM_OVERRIDE_DISABLE_SHAKE = 1u << 2
+    NM_CAM_OVERRIDE_DISABLE_SHAKE = 1u << 2,
+    NM_CAM_OVERRIDE_STOCK_FOG     = 1u << 3  /* area fog as thick as in the game's own view; no struct field */
 } nm_camera_override_mask_t;
 
 /* Inventory header & grid dimensions (24 bytes, zero hidden padding). */

@@ -24,7 +24,7 @@ constexpr std::array<BuildDescriptor, 3> kKnownBuilds = {{
     {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228, 0x6af26d5eu, 0x45d6fe8ull},
 }};
 
-constexpr std::array<EmbeddedSymbol, 635> kSymbols3293d = {{
+constexpr std::array<EmbeddedSymbol, 636> kSymbols3293d = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -343,6 +343,7 @@ constexpr std::array<EmbeddedSymbol, 635> kSymbols3293d = {{
     {"ui.vtable_world_item_label",         "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x31eaa18ull,  nullptr},
     {"world.camera_ctrl_ctor",             "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x010f9c0ull,  "48895c241048896c2418488974242048"},
     {"world.camera_ctrl_update",           "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x01103b0ull,  "488bc448895808488970185557415648"},
+    {"world.apply_environment",            "world",        NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x100cee0ull,  "48895c240848896c2410488974241857"},
     {"world.camera_ctrl_mouse_wheel",      "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0117c30ull,  "40564883ec7041803800498bf00f85e1"},
     {"world.camera_ctor_base",             "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0fd2d00ull,  "48895c2408574883ec500f297424400f"},
     {"world.camera_ctor_follow",           "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0fd4cf0ull,  "48895c241048894c2408574883ec5048"},
@@ -662,7 +663,7 @@ constexpr std::array<EmbeddedSymbol, 635> kSymbols3293d = {{
     {"ui.crucible_on_node_pressed",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x03f7bf0ull,  "48895c2410488974241848897c24205541544155"},
 }};
 
-constexpr std::array<EmbeddedSymbol, 635> kSymbols3293c327984 = {{
+constexpr std::array<EmbeddedSymbol, 636> kSymbols3293c327984 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -981,6 +982,7 @@ constexpr std::array<EmbeddedSymbol, 635> kSymbols3293c327984 = {{
     {"ui.vtable_world_item_label",         "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x31eaa38ull,  nullptr},
     {"world.camera_ctrl_ctor",             "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x010f9c0ull,  "48895c241048896c2418488974242048"},
     {"world.camera_ctrl_update",           "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x01103b0ull,  "488bc448895808488970185557415648"},
+    {"world.apply_environment",            "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x100cee0ull,  "48895c240848896c2410488974241857"},
     {"world.camera_ctrl_mouse_wheel",      "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0117c30ull,  "40564883ec7041803800498bf00f85e1"},
     {"world.camera_ctor_base",             "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0fd2d00ull,  "48895c2408574883ec500f297424400f"},
     {"world.camera_ctor_follow",           "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0fd4cf0ull,  "48895c241048894c2408574883ec5048"},
@@ -1300,7 +1302,7 @@ constexpr std::array<EmbeddedSymbol, 635> kSymbols3293c327984 = {{
     {"ui.crucible_on_node_pressed",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03f7bf0ull,  "48895c2410488974241848897c24205541544155"},
 }};
 
-constexpr std::array<EmbeddedSymbol, 635> kSymbols3293c328126 = {{
+constexpr std::array<EmbeddedSymbol, 636> kSymbols3293c328126 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -1619,6 +1621,7 @@ constexpr std::array<EmbeddedSymbol, 635> kSymbols3293c328126 = {{
     {"ui.vtable_world_item_label",         "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x31eaa38ull,  nullptr},
     {"world.camera_ctrl_ctor",             "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x010f9c0ull,  "48895c241048896c2418488974242048"},
     {"world.camera_ctrl_update",           "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x01103b0ull,  "488bc448895808488970185557415648"},
+    {"world.apply_environment",            "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x100cee0ull,  "48895c240848896c2410488974241857"},
     {"world.camera_ctrl_mouse_wheel",      "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0117c30ull,  "40564883ec7041803800498bf00f85e1"},
     {"world.camera_ctor_base",             "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0fd2d00ull,  "48895c2408574883ec500f297424400f"},
     {"world.camera_ctor_follow",           "world",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0fd4cf0ull,  "48895c241048894c2408574883ec5048"},
@@ -1938,7 +1941,7 @@ constexpr std::array<EmbeddedSymbol, 635> kSymbols3293c328126 = {{
     {"ui.crucible_on_node_pressed",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03f7bf0ull,  "48895c2410488974241848897c24205541544155"},
 }};
 
-constexpr std::array<EmbeddedOffset, 565> kOffsets3293d = {{
+constexpr std::array<EmbeddedOffset, 569> kOffsets3293d = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2190,6 +2193,10 @@ constexpr std::array<EmbeddedOffset, 565> kOffsets3293d = {{
     {"world.camera.look_at",               0x384u},
     {"world.camera.default_offset",        0x3b4u},
     {"world.camera.z_rotation",            0x3c4u},
+    {"world.environment.fog_linear_height", 0xf0u},
+    {"world.environment.fog_linear_from_camera", 0x100u},
+    {"world.environment.fog_exp_height",   0x108u},
+    {"world.environment.fog_exp_from_camera", 0x118u},
     {"frame.ingame_state.world",           0x218u},
     {"network.instance_client.world",      0xc278u},
     {"world.client_world.area_row",        0xb0u},
@@ -2506,7 +2513,7 @@ constexpr std::array<EmbeddedOffset, 565> kOffsets3293d = {{
     {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 565> kOffsets3293c327984 = {{
+constexpr std::array<EmbeddedOffset, 569> kOffsets3293c327984 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2758,6 +2765,10 @@ constexpr std::array<EmbeddedOffset, 565> kOffsets3293c327984 = {{
     {"world.camera.look_at",               0x384u},
     {"world.camera.default_offset",        0x3b4u},
     {"world.camera.z_rotation",            0x3c4u},
+    {"world.environment.fog_linear_height", 0xf0u},
+    {"world.environment.fog_linear_from_camera", 0x100u},
+    {"world.environment.fog_exp_height",   0x108u},
+    {"world.environment.fog_exp_from_camera", 0x118u},
     {"frame.ingame_state.world",           0x218u},
     {"network.instance_client.world",      0xc278u},
     {"world.client_world.area_row",        0xb0u},
@@ -3074,7 +3085,7 @@ constexpr std::array<EmbeddedOffset, 565> kOffsets3293c327984 = {{
     {"ui.item_desc.is_compact",            0xf14u},
 }};
 
-constexpr std::array<EmbeddedOffset, 565> kOffsets3293c328126 = {{
+constexpr std::array<EmbeddedOffset, 569> kOffsets3293c328126 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -3326,6 +3337,10 @@ constexpr std::array<EmbeddedOffset, 565> kOffsets3293c328126 = {{
     {"world.camera.look_at",               0x384u},
     {"world.camera.default_offset",        0x3b4u},
     {"world.camera.z_rotation",            0x3c4u},
+    {"world.environment.fog_linear_height", 0xf0u},
+    {"world.environment.fog_linear_from_camera", 0x100u},
+    {"world.environment.fog_exp_height",   0x108u},
+    {"world.environment.fog_exp_from_camera", 0x118u},
     {"frame.ingame_state.world",           0x218u},
     {"network.instance_client.world",      0xc278u},
     {"world.client_world.area_row",        0xb0u},

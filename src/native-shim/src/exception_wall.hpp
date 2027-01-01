@@ -68,4 +68,11 @@ nm_status_t invoke_native_guarded(
     nm_native_call_desc_t* desc,
     nm_exception_info_t*   out_exception);
 
+using SehFinallyFn = void (*)(void* ctx);
+
+// Runs body(ctx), then cleanup(ctx), also when an exception leaves body. MinGW-w64 runs no destructors for the game's
+// exceptions (MSVC C++, SEH), so whatever must be undone after a call into the game goes in cleanup, not in a scope
+// guard. Not for a body that an enclosing invoke_guarded() leaves by VEH recovery: see push_guard_cleanup.
+void invoke_with_seh_finally(SehFinallyFn body, SehFinallyFn cleanup, void* ctx);
+
 } // namespace nativemods

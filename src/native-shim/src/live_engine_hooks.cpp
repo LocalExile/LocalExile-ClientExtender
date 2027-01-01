@@ -4105,75 +4105,7 @@ nm_status_t LiveEngineHooks::clipboard_set_text(const char* text_utf8) {
 // ABI 0.11.0: Shader & Effect Graph Compile Error Capture (Log::WriteMessage 0xdefbc0)
 // ============================================================================
 
-#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
-extern "C" {
-using NmSehFinallyFn = void (*)(void* ctx);
-
-void nm_win64_seh_finally_call(NmSehFinallyFn body, NmSehFinallyFn cleanup, void* ctx);
-EXCEPTION_DISPOSITION nm_win64_seh_finally_unwind(
-    PEXCEPTION_RECORD rec, void* establisher, PCONTEXT, void*);
-
-__asm__(
-    ".text\n"
-    ".globl nm_win64_seh_finally_call\n"
-    ".def nm_win64_seh_finally_call; .scl 2; .type 32; .endef\n"
-    ".seh_proc nm_win64_seh_finally_call\n"
-    ".seh_handler nm_win64_seh_finally_unwind, @unwind\n"
-    "nm_win64_seh_finally_call:\n"
-    "    subq $0x38, %rsp\n"
-    "    .seh_stackalloc 0x38\n"
-    "    .seh_endprologue\n"
-    "    movq %rdx, 0x20(%rsp)\n"
-    "    movq %r8,  0x28(%rsp)\n"
-    "    movq %rcx, %rax\n"
-    "    movq %r8,  %rcx\n"
-    "    callq *%rax\n"
-    "    movq 0x20(%rsp), %rax\n"
-    "    movq $0,   0x20(%rsp)\n"
-    "    movq 0x28(%rsp), %rcx\n"
-    "    testq %rax, %rax\n"
-    "    jz .Lnm_seh_finally_done\n"
-    "    callq *%rax\n"
-    ".Lnm_seh_finally_done:\n"
-    "    nop\n"
-    "    addq $0x38, %rsp\n"
-    "    retq\n"
-    ".seh_endproc\n"
-);
-
-EXCEPTION_DISPOSITION nm_win64_seh_finally_unwind(
-    PEXCEPTION_RECORD rec, void* establisher, PCONTEXT, void*) {
-    if (rec && (rec->ExceptionFlags & 0x66u) != 0 && establisher != nullptr) {
-        auto* slots = static_cast<uintptr_t*>(establisher);
-        auto cleanup = reinterpret_cast<NmSehFinallyFn>(slots[4]);
-        if (cleanup != nullptr) {
-            slots[4] = 0u;
-            cleanup(reinterpret_cast<void*>(slots[5]));
-        }
-    }
-    return ExceptionContinueSearch;
-}
-} // extern "C"
-#endif
-
 namespace {
-
-using SehFinallyFn = void (*)(void* ctx);
-
-void invoke_with_seh_finally(SehFinallyFn body, SehFinallyFn cleanup, void* ctx) {
-#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
-    nm_win64_seh_finally_call(body, cleanup, ctx);
-#else
-    struct ScopeGuard {
-        SehFinallyFn fn;
-        void*        arg;
-        ~ScopeGuard() noexcept {
-            if (fn) fn(arg);
-        }
-    } guard{cleanup, ctx};
-    body(ctx);
-#endif
-}
 
 std::mutex                              g_shader_diag_mutex;
 nm_shader_diag_callback_t               g_shader_diag_cb = nullptr;

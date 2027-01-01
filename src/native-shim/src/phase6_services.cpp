@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -880,6 +881,72 @@ void NM_CALL hook_camera_ctrl_update_post(nm_hook_context_t* ctx, void* /*ud*/) 
     (void)invoke_guarded(fn, &cctx, nullptr, &ex);
 }
 
+// The game's own camera, zoomed all the way out, stands this far above its target (world units).
+constexpr float kStockCameraHeight = 981.75f;
+
+// Seven arguments with floats among them, which the chain dispatcher does not forward: a typed detour.
+using ApplyEnvironmentFn =
+    void(NM_CALL*)(void* a0, uint8_t* env, void* lights, float scale, float a4, float a5, void* a6);
+HookOriginal<ApplyEnvironmentFn> g_orig_apply_environment;
+
+// Hands an environment's values to the renderer, each frame. Area fog is a layer: it is thicker the longer the line of
+// sight runs inside it, so a camera further back looks through more of it, until nothing else is visible.
+void NM_CALL detour_apply_environment(void* a0, uint8_t* env, void* lights, float scale, float a4, float a5, void* a6) {
+    const auto orig = g_orig_apply_environment.load();
+    if (!orig) return;
+
+    struct Ctx {
+        nm_build_id_t bid;
+        uint64_t      base;
+        float         eye_z;
+        float         extra;
+    } cctx{g_p6_build_id.load(std::memory_order_acquire), g_p6_image_base.load(std::memory_order_acquire), 0.0f, 0.0f};
+    std::optional<ActiveWork> work(std::in_place);
+    nm_camera_override_t ov{};
+    if (work->admitted() && env && Phase6Services::get_active_camera_override(ov) &&
+        (ov.mask & NM_CAM_OVERRIDE_STOCK_FOG) != 0u) {
+        auto fn = [](void* raw) -> int64_t {
+            auto* c = static_cast<Ctx*>(raw);
+            const uint64_t ss_global = sym_addr_p6(c->bid, c->base, "frame.state_stack_global");
+            void* ss = nullptr;
+            void* igs = nullptr;
+            void* ctrl = nullptr;
+            float eye[3] = {};
+            float look[3] = {};
+            const size_t cam = off_or_p6(c->bid, "world.camera_ctrl.camera", 0xA8u);
+            if (read_mem_p6(reinterpret_cast<const void*>(static_cast<uintptr_t>(ss_global)), 0, ss) &&
+                read_mem_p6(ss, off_or_p6(c->bid, "frame.state_stack.ingame_state", 0x88u), igs) &&
+                read_mem_p6(igs, off_or_p6(c->bid, "frame.ingame_state.camera_ctrl", 0x270u), ctrl) &&
+                read_mem_p6(ctrl, cam + off_or_p6(c->bid, "world.camera.eye_pos", 0x378u), eye) &&
+                read_mem_p6(ctrl, cam + off_or_p6(c->bid, "world.camera.look_at", 0x384u), look)) {
+                c->eye_z = eye[2];
+                c->extra = look[2] - eye[2] - kStockCameraHeight;
+            }
+            return 0;
+        };
+        nm_exception_info_t ex{};
+        if (invoke_guarded(fn, &cctx, nullptr, &ex) != NM_OK) cctx.extra = 0.0f;
+    }
+    work.reset(); // not left open across the original: the game's exceptions run no destructors here
+    if (!(cctx.extra > 0.0f) || !std::isfinite(cctx.extra)) {
+        orig(a0, env, lights, scale, a4, a5, a6);
+        return;
+    }
+
+    const auto field = [&](const char* name, size_t fallback) {
+        return reinterpret_cast<float*>(env + off_or_p6(cctx.bid, name, fallback));
+    };
+    const FogLayer layers[2] = {
+        {field("world.environment.fog_linear_height", 0xF0u),
+         field("world.environment.fog_linear_from_camera", 0x100u)},
+        {field("world.environment.fog_exp_height", 0x108u),
+         field("world.environment.fog_exp_from_camera", 0x118u)},
+    };
+    auto call = [&] { orig(a0, env, lights, scale, a4, a5, a6); };
+    Phase6Services::call_with_stock_view_fog(
+        layers, cctx.eye_z, cctx.extra, [](void* raw) { (*static_cast<decltype(call)*>(raw))(); }, &call);
+}
+
 void* lookup_component_by_name_p6(nm_build_id_t bid, uint64_t base, void* entity, const char* comp_name) {
     if (!entity || !comp_name) return nullptr;
     const uint64_t get_ot = sym_addr_p6(bid, base, "items.entity_get_object_type");
@@ -1276,6 +1343,22 @@ void Phase6Services::install_live_hooks(
     arm("network.socket_send_locked",    NM_HOOK_PHASE_PRE,  &hook_socket_send_locked_pre);
     arm("network.socket_write",          NM_HOOK_PHASE_PRE,  &hook_socket_write_pre);
     arm("network.socket_send_locked",    NM_HOOK_PHASE_POST, &hook_socket_send_locked_post);
+
+    const EmbeddedSymbol* env_sym = find_symbol(build_id, "world.apply_environment");
+    if (env_sym && env_sym->rva != 0 && env_sym->status != NM_SYM_STATUS_UNVERIFIED) {
+        nm_hook_handle_t h = NM_HOOK_INVALID;
+        const nm_status_t st = hooks.install_inline(
+            image_base + env_sym->rva, env_sym->expected_bytes_hex, reinterpret_cast<void*>(&detour_apply_environment),
+            g_orig_apply_environment.slot(), &h, nullptr, HookEngine::ContinuationLifetime::UntilUnload);
+        if (st == NM_OK && h != NM_HOOK_INVALID) {
+            installed_handles_.push_back(h);
+            logger_logf("INFO", "[PHASE6] Armed inline hook 'world.apply_environment' (handle=%llu)",
+                        static_cast<unsigned long long>(h));
+        } else {
+            logger_logf("WARN", "[PHASE6] Failed to arm inline hook 'world.apply_environment' (status=%d)",
+                        static_cast<int>(st));
+        }
+    }
 #else
     (void)hooks;
 #endif
@@ -3189,6 +3272,57 @@ bool Phase6Services::get_active_camera_override(nm_camera_override_t& out) noexc
     std::lock_guard<std::mutex> lock(g_cam_ov_mutex);
     out = g_cam_ov;
     return out.mask != 0u;
+}
+
+float Phase6Services::stock_view_fog_height(float height, float from_camera, float camera_z, float extra) noexcept {
+    if (!(extra > 0.0f)) return height;
+    const float kept = from_camera > 0.0f ? std::max(height, 0.0f) + extra : std::max(height, camera_z + extra);
+    return std::isfinite(kept) ? kept : height;
+}
+
+void Phase6Services::call_with_stock_view_fog(
+    const FogLayer (&layers)[2], float camera_z, float extra, void (*call)(void*), void* ctx) {
+    struct Changed {
+        float* height = nullptr;
+        float  own = 0.0f;
+        float  kept = 0.0f;
+    };
+    struct Scope {
+        void (*call)(void*);
+        void* ctx;
+        std::optional<ActiveWork> work;
+        Changed changed[2];
+    } scope{call, ctx, std::nullopt, {}};
+    scope.work.emplace();
+    for (size_t i = 0; scope.work->admitted() && i < 2u; ++i) {
+        (void)guarded_access([&layer = layers[i], &c = scope.changed[i], camera_z, extra] {
+            if (!ptr_check_cached(layer.height, sizeof(float), true) ||
+                !ptr_readable_cached(layer.from_camera, sizeof(float))) {
+                return;
+            }
+            const float own = *layer.height;
+            const float kept = stock_view_fog_height(own, *layer.from_camera, camera_z, extra);
+            if (!(kept > own)) return;
+            c = {layer.height, own, kept};
+            *layer.height = kept;
+        });
+    }
+    invoke_with_seh_finally(
+        [](void* raw) {
+            auto* s = static_cast<Scope*>(raw);
+            s->call(s->ctx);
+        },
+        [](void* raw) {
+            auto* s = static_cast<Scope*>(raw);
+            for (const Changed& c : s->changed) {
+                if (!c.height) continue;
+                (void)guarded_access([&c] {
+                    if (*c.height == c.kept) *c.height = c.own;
+                });
+            }
+            s->work.reset();
+        },
+        &scope);
 }
 
 nm_status_t Phase6Services::parse_stash_tab_info_buffer(
