@@ -11,6 +11,7 @@
 #include <map>
 #include "exception_wall.hpp"
 #include "extreme_trace.hpp"
+#include "fast_label_layout.hpp"
 #include "readable_cache.hpp"
 #include "game_allocator.hpp"
 #include "hook_engine.hpp"
@@ -365,7 +366,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 631u);
+    CHECK(host.symbol_count == 635u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -534,7 +535,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 631u);
+    CHECK(host.symbol_count == 635u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -592,7 +593,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 631u);
+    CHECK(host.symbol_count == 635u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -601,7 +602,7 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 631u);
+        CHECK(tbl != nullptr && cnt == 635u);
         uint32_t unverified_code = 0;
         for (uint32_t i = 0; i < cnt; ++i) {
             CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
@@ -610,7 +611,7 @@ int test_address_table_3293d_and_3293c() {
                 CHECK(tbl[i].expected_bytes_hex == nullptr);
             }
         }
-        CHECK(unverified_code == 75u);  // 20 skill, 11 league, 34 Atlas ascendancy, 10 live FX/diag
+        CHECK(unverified_code == 79u);  // 20 skill, 11 league, 34 Atlas, 10 live FX/diag, 4 label layout
     }
     CHECK(nm_shutdown() == NM_OK);
 
@@ -6051,7 +6052,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 631u);
+    CHECK(host.symbol_count == 635u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -6156,7 +6157,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 631u);
+    CHECK(host.symbol_count == 635u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -16496,6 +16497,370 @@ static int test_abi_0120_files_hot_reload_all() {
     return 0;
 }
 
+static int test_fast_label_layout() {
+    using nativemods::FastLabelEntry;
+    using nativemods::FastLabelLayoutRegistry;
+    using nativemods::FastLabelLayoutSolver;
+    using nativemods::HookEngine;
+
+    // 1. Address table & HookEngine prologue relocation safety for all 4 LabelLayoutManager hooks.
+    constexpr uint64_t kRebased = 0x7ff650000000ull;
+    CHECK(nm_initialize_for_build(
+              NM_BUILD_3_29_3D_328228,
+              kRebased,
+              0x4d9a000u,
+              "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d") == NM_OK);
+
+    auto hex_to_bytes = [](const char* hex) -> std::vector<uint8_t> {
+        std::vector<uint8_t> out;
+        const size_t n = std::strlen(hex) / 2u;
+        out.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            auto nib = [](char c) -> uint8_t {
+                if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+                if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
+                if (c >= 'A' && c <= 'F') return static_cast<uint8_t>(c - 'A' + 10);
+                return 0u; // wildcard '?' -> 0x00 for synthetic decode/relocation test
+            };
+            out.push_back(static_cast<uint8_t>((nib(hex[i * 2]) << 4) | nib(hex[i * 2 + 1])));
+        }
+        return out;
+    };
+
+    struct HookSpec {
+        const char*               name;
+        uint64_t                  rva;
+        size_t                    expected_stolen;
+        HookEngine::PrologueCalls expected_calls;
+    };
+    const HookSpec specs[] = {
+        {"ui.label_layout_add_or_update", 0xc56cf0ull, 14u, HookEngine::PrologueCalls::None},
+        {"ui.label_layout_update",        0xc57560ull, 14u, HookEngine::PrologueCalls::None},
+        {"ui.label_layout_remove",        0xc578d0ull, 15u, HookEngine::PrologueCalls::None},
+        {"ui.label_layout_dtor",          0xca11f0ull, 18u, HookEngine::PrologueCalls::FinalRelCall},
+    };
+    for (const HookSpec& sp : specs) {
+        nm_symbol_info_t s{};
+        CHECK(nm_lookup_symbol(sp.name, &s) == NM_OK);
+        CHECK(s.rva == sp.rva);
+        CHECK(s.kind == NM_SYM_CODE);
+        CHECK(s.status == NM_SYM_STATUS_STATIC_VERIFIED);
+        CHECK(s.expected_bytes_hex != nullptr);
+
+        std::vector<uint8_t> code = hex_to_bytes(s.expected_bytes_hex);
+        code.resize(32u, 0x90u);
+        if (std::strcmp(sp.name, "ui.label_layout_dtor") == 0) {
+            // Complete the 4-byte rel32 operand of the final E8 call at +13 (bytes 14..17).
+            code[16] = 0x00u;
+            code[17] = 0x00u;
+        }
+        const size_t stolen = HookEngine::compute_stolen_length(code.data(), HookEngine::kAbsJumpSize);
+        CHECK(stolen == sp.expected_stolen);
+        CHECK(HookEngine::classify_prologue_calls(code.data(), stolen) == sp.expected_calls);
+
+        std::vector<uint8_t> tramp;
+        const bool final_ret = (sp.expected_calls == HookEngine::PrologueCalls::FinalRelCall);
+        CHECK(HookEngine::relocate_instructions(
+            kRebased + sp.rva,
+            code.data(),
+            stolen,
+            kRebased + sp.rva + 0x20000ull,
+            tramp,
+            nullptr,
+            final_ret));
+        CHECK(!tramp.empty());
+    }
+    CHECK(nm_shutdown() == NM_OK);
+
+    // Helper: count pairwise overlaps among positive-area labels.
+    auto count_overlaps = [](const std::vector<FastLabelEntry>& labels) -> size_t {
+        size_t overlaps = 0;
+        const size_t n = labels.size();
+        for (size_t i = 0; i < n; ++i) {
+            if (labels[i].width <= 0.0f || labels[i].height <= 0.0f) continue;
+            for (size_t j = i + 1; j < n; ++j) {
+                if (labels[j].width <= 0.0f || labels[j].height <= 0.0f) continue;
+                if (FastLabelLayoutSolver::aabb_overlaps(
+                        labels[i].placed_x, labels[i].placed_y, labels[i].width, labels[i].height,
+                        labels[j].placed_x, labels[j].placed_y, labels[j].width, labels[j].height)) {
+                    ++overlaps;
+                }
+            }
+        }
+        return overlaps;
+    };
+
+    // 2. Single label stays exactly at its anchor.
+    {
+        FastLabelLayoutSolver solver;
+        solver.add_or_update(1u, reinterpret_cast<void*>(0x1001), 400.0f, 300.0f, 180.0f, 24.0f);
+        solver.solve();
+        CHECK(solver.count() == 1u);
+        CHECK(solver.labels()[0].placed_x == 400.0f);
+        CHECK(solver.labels()[0].placed_y == 300.0f);
+        CHECK(solver.labels()[0].placed);
+    }
+
+    // 3. Random + mixed-size multi-label non-overlap invariant (200 labels).
+    {
+        FastLabelLayoutSolver solver;
+        uint32_t rng = 0x12345678u;
+        auto next_u32 = [&rng]() -> uint32_t {
+            rng = rng * 1664525u + 1013904223u;
+            return rng;
+        };
+        for (uint32_t i = 1u; i <= 200u; ++i) {
+            const float ax = 200.0f + static_cast<float>(next_u32() % 600u);
+            const float ay = 200.0f + static_cast<float>(next_u32() % 300u);
+            const float w = 80.0f + static_cast<float>(next_u32() % 260u);
+            const float h = 20.0f + static_cast<float>(next_u32() % 16u);
+            solver.add_or_update(i, reinterpret_cast<void*>(static_cast<uintptr_t>(0x2000u + i)), ax, ay, w, h);
+        }
+        solver.solve();
+        CHECK(solver.count() == 200u);
+        CHECK(count_overlaps(solver.labels()) == 0u);
+    }
+
+    // 4. Camera-pan stability: shifting all anchors by (dx, dy) shifts placed labels by (dx, dy) with 0 jitter.
+    {
+        FastLabelLayoutSolver solver;
+        constexpr uint32_t kN = 50u;
+        for (uint32_t i = 1u; i <= kN; ++i) {
+            solver.add_or_update(i, reinterpret_cast<void*>(static_cast<uintptr_t>(0x3000u + i)),
+                                 960.0f, 540.0f, 160.0f, 24.0f);
+        }
+        solver.solve();
+        CHECK(count_overlaps(solver.labels()) == 0u);
+
+        std::unordered_map<uint32_t, std::pair<float, float>> before;
+        for (const FastLabelEntry& e : solver.labels()) {
+            before.emplace(e.entity_id, std::make_pair(e.placed_x, e.placed_y));
+        }
+
+        constexpr float kDx = 37.5f;
+        constexpr float kDy = -22.25f;
+        for (uint32_t i = 1u; i <= kN; ++i) {
+            solver.add_or_update(i, reinterpret_cast<void*>(static_cast<uintptr_t>(0x3000u + i)),
+                                 960.0f + kDx, 540.0f + kDy, 160.0f, 24.0f);
+        }
+        solver.solve();
+        CHECK(solver.count() == kN);
+        CHECK(count_overlaps(solver.labels()) == 0u);
+        for (const FastLabelEntry& e : solver.labels()) {
+            const auto [bx, by] = before.at(e.entity_id);
+            CHECK(std::fabs(e.placed_x - (bx + kDx)) < 1.0e-3f);
+            CHECK(std::fabs(e.placed_y - (by + kDy)) < 1.0e-3f);
+        }
+    }
+
+    // 5. Update, remove, stale pruning, dtor lifecycle, and multi-manager isolation (+0x3e8 vs +0x438).
+    {
+        FastLabelLayoutRegistry reg;
+        void* mgr_a = reinterpret_cast<void*>(0x100003e8u);
+        void* mgr_b = reinterpret_cast<void*>(0x10000438u);
+
+        auto& sa = reg.get_or_create(mgr_a);
+        auto& sb = reg.get_or_create(mgr_b);
+        CHECK(reg.manager_count() == 2u);
+        CHECK(reg.has_seen(mgr_a) && reg.has_seen(mgr_b));
+
+        sa.add_or_update(10u, reinterpret_cast<void*>(0x4001), 100.0f, 100.0f, 120.0f, 22.0f);
+        sa.add_or_update(20u, reinterpret_cast<void*>(0x4002), 100.0f, 100.0f, 120.0f, 22.0f);
+        sa.add_or_update(30u, reinterpret_cast<void*>(0x4003), 100.0f, 100.0f, 120.0f, 22.0f);
+        sb.add_or_update(10u, reinterpret_cast<void*>(0x5001), 500.0f, 500.0f, 140.0f, 22.0f);
+        sa.solve();
+        sb.solve();
+        CHECK(sa.count() == 3u && sb.count() == 1u);
+
+        // Explicit remove on mgr_a must not touch mgr_b.
+        sa.remove(20u);
+        CHECK(sa.count() == 2u && sb.count() == 1u);
+
+        // Next frame: only touch entity 10 on mgr_a -> entity 30 is pruned as stale.
+        sa.add_or_update(10u, reinterpret_cast<void*>(0x4001), 100.0f, 100.0f, 120.0f, 22.0f);
+        sa.solve();
+        CHECK(sa.count() == 1u);
+        CHECK(sa.labels()[0].entity_id == 10u);
+
+        // Dtor of mgr_a erases only mgr_a; mgr_b survives.
+        reg.erase(mgr_a);
+        CHECK(reg.manager_count() == 1u);
+        CHECK(reg.find(mgr_a) == nullptr);
+        CHECK(reg.find(mgr_b) != nullptr && reg.find(mgr_b)->count() == 1u);
+
+        reg.clear_all();
+        CHECK(reg.manager_count() == 0u);
+    }
+
+    // 6. Degenerate inputs (0/negative/NaN/Inf dimensions, NaN/Inf/huge/FLT_MAX coords & dims).
+    {
+        FastLabelLayoutSolver solver;
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const float pinf = std::numeric_limits<float>::infinity();
+        const float fmax = std::numeric_limits<float>::max();
+        solver.add_or_update(1u, reinterpret_cast<void*>(0x6001), qnan, 100.0f, 100.0f, 20.0f);
+        solver.add_or_update(2u, reinterpret_cast<void*>(0x6002), 100.0f, pinf, 100.0f, 20.0f);
+        solver.add_or_update(3u, reinterpret_cast<void*>(0x6003), 100.0f, 100.0f, 0.0f, 20.0f);
+        solver.add_or_update(4u, reinterpret_cast<void*>(0x6004), 100.0f, 100.0f, -50.0f, -10.0f);
+        solver.add_or_update(5u, reinterpret_cast<void*>(0x6005), 100.0f, 100.0f, qnan, pinf);
+        solver.add_or_update(6u, reinterpret_cast<void*>(0x6006), 1.0e9f, -1.0e9f, 200.0f, 24.0f);
+        solver.add_or_update(7u, reinterpret_cast<void*>(0x6007), 1.0e9f, -1.0e9f, 200.0f, 24.0f);
+        // Extreme-finite anchors (> kMaxCoord) are rejected; extreme-finite dims are clamped cleanly.
+        solver.add_or_update(8u, reinterpret_cast<void*>(0x6008), 0.0f, 2.0e38f, 200.0f, 2.0e38f);
+        solver.add_or_update(9u, reinterpret_cast<void*>(0x6009), 0.0f, 2.0e38f, 200.0f, 24.0f);
+        solver.add_or_update(10u, reinterpret_cast<void*>(0x600a), 0.0f, fmax, 200.0f, 24.0f);
+        solver.add_or_update(11u, reinterpret_cast<void*>(0x600b), 0.0f, fmax, 200.0f, 24.0f);
+        solver.add_or_update(12u, reinterpret_cast<void*>(0x600c), 0.0f, 100.0f, 2.0e38f, 2.0e38f);
+        solver.add_or_update(13u, reinterpret_cast<void*>(0x600d), 0.0f, 100.0f, fmax, 24.0f);
+        solver.solve();
+        // Entities 1, 2, 8..11 (non-finite or out-of-range anchors) are rejected; 3..7, 12..13 placed cleanly.
+        CHECK(solver.count() == 7u);
+        const FastLabelEntry* e6 = nullptr;
+        const FastLabelEntry* e7 = nullptr;
+        const FastLabelEntry* e12 = nullptr;
+        const FastLabelEntry* e13 = nullptr;
+        for (const FastLabelEntry& e : solver.labels()) {
+            CHECK(std::isfinite(e.placed_x));
+            CHECK(std::isfinite(e.placed_y));
+            if (e.entity_id == 6u) e6 = &e;
+            if (e.entity_id == 7u) e7 = &e;
+            if (e.entity_id == 12u) e12 = &e;
+            if (e.entity_id == 13u) e13 = &e;
+        }
+        CHECK(e6 != nullptr && e7 != nullptr && e12 != nullptr && e13 != nullptr);
+        CHECK(e6->placed_x != e7->placed_x || e6->placed_y != e7->placed_y);
+        CHECK(!FastLabelLayoutSolver::aabb_overlaps(
+            e6->placed_x, e6->placed_y, e6->width, e6->height,
+            e7->placed_x, e7->placed_y, e7->width, e7->height));
+        CHECK(e12->width <= FastLabelLayoutSolver::kMaxDim && e12->height <= FastLabelLayoutSolver::kMaxDim);
+        CHECK(e13->width <= FastLabelLayoutSolver::kMaxDim && e13->height <= FastLabelLayoutSolver::kMaxDim);
+        CHECK(count_overlaps(solver.labels()) == 0u);
+    }
+
+    // 7. AnchorHint regression: a wide label pushed to outer rings must not make a smaller
+    //    subsequent label in the same anchor cell skip free inner rings.
+    {
+        FastLabelLayoutSolver solver;
+        // Two side blockers framing (500, 500) so a 420px-wide label cannot fit in inner rings,
+        // while an 80px-wide label fits easily in ring 1.
+        solver.add_or_update(1u, reinterpret_cast<void*>(0x6101), 300.0f, 300.0f, 120.0f, 400.0f);
+        solver.add_or_update(2u, reinterpret_cast<void*>(0x6102), 620.0f, 300.0f, 120.0f, 400.0f);
+        // First small label takes anchor (500, 500); second takes ring 1 slot 0 and seeds hint.
+        solver.add_or_update(3u, reinterpret_cast<void*>(0x6103), 500.0f, 500.0f, 80.0f, 20.0f);
+        solver.add_or_update(4u, reinterpret_cast<void*>(0x6104), 500.0f, 500.0f, 80.0f, 20.0f);
+        // Wide label at same anchor cannot fit between x=420 and x=620 for many rings.
+        solver.add_or_update(5u, reinterpret_cast<void*>(0x6105), 500.0f, 500.0f, 420.0f, 24.0f);
+        // Subsequent small label at same anchor must still land in ring 1 (not outer rings/fallback).
+        solver.add_or_update(6u, reinterpret_cast<void*>(0x6106), 500.0f, 500.0f, 80.0f, 20.0f);
+        solver.solve();
+        CHECK(count_overlaps(solver.labels()) == 0u);
+        const FastLabelEntry* small_after = nullptr;
+        for (const FastLabelEntry& e : solver.labels()) {
+            if (e.entity_id == 6u) small_after = &e;
+        }
+        CHECK(small_after != nullptr);
+        CHECK(std::fabs(small_after->placed_x - 500.0f) < 1.0f);
+        CHECK(std::fabs(small_after->placed_y - 500.0f) < 30.0f);
+    }
+
+    // 8. LECE_DISABLE_FAST_LABEL_LAYOUT env parsing (including whitespace trimming) & idle reset(nullptr).
+    {
+        CHECK(nativemods::fast_label_layout::reset(nullptr));
+        constexpr const char* kEnv = "LECE_DISABLE_FAST_LABEL_LAYOUT";
+        std::string saved;
+        bool had_saved = false;
+#if defined(_WIN32)
+        char prev_buf[256] = {};
+        const DWORD prev_n = GetEnvironmentVariableA(kEnv, prev_buf, sizeof(prev_buf));
+        if (prev_n > 0u && prev_n < sizeof(prev_buf)) {
+            saved.assign(prev_buf, prev_n);
+            had_saved = true;
+        }
+        auto set_env = [&](const char* v) {
+            SetEnvironmentVariableA(kEnv, v);
+        };
+#else
+        if (const char* prev = std::getenv(kEnv)) {
+            saved = prev;
+            had_saved = true;
+        }
+        auto set_env = [&](const char* v) {
+            if (v) setenv(kEnv, v, 1);
+            else unsetenv(kEnv);
+        };
+#endif
+        set_env(nullptr);
+        CHECK(!nativemods::fast_label_layout::disabled_by_env());
+        set_env("");
+        CHECK(!nativemods::fast_label_layout::disabled_by_env());
+        set_env("   ");
+        CHECK(!nativemods::fast_label_layout::disabled_by_env());
+        set_env("0");
+        CHECK(!nativemods::fast_label_layout::disabled_by_env());
+        set_env("false");
+        CHECK(!nativemods::fast_label_layout::disabled_by_env());
+        set_env("1");
+        CHECK(nativemods::fast_label_layout::disabled_by_env());
+        set_env(" 1 ");
+        CHECK(nativemods::fast_label_layout::disabled_by_env());
+        set_env("1 ");
+        CHECK(nativemods::fast_label_layout::disabled_by_env());
+        set_env("true");
+        CHECK(nativemods::fast_label_layout::disabled_by_env());
+        set_env(" TRUE ");
+        CHECK(nativemods::fast_label_layout::disabled_by_env());
+        set_env("on");
+        CHECK(nativemods::fast_label_layout::disabled_by_env());
+        set_env("yes");
+        CHECK(nativemods::fast_label_layout::disabled_by_env());
+        set_env(had_saved ? saved.c_str() : nullptr);
+    }
+
+    // 9. Performance benchmark: 1,000 dense overlapping labels at the exact same anchor < 5 ms & 0 overlaps.
+    {
+        FastLabelLayoutSolver solver;
+        constexpr uint32_t kBurst = 1000u;
+        for (uint32_t i = 1u; i <= kBurst; ++i) {
+            solver.add_or_update(
+                i,
+                reinterpret_cast<void*>(static_cast<uintptr_t>(0x7000u + i)),
+                960.0f,
+                540.0f,
+                160.0f,
+                22.0f);
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        solver.solve();
+        const auto t1 = std::chrono::steady_clock::now();
+        const double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        std::printf("  [bench] fast_label_layout 1000 dense same-anchor labels: %.3f ms\n", elapsed_ms);
+        CHECK(solver.count() == kBurst);
+        CHECK(count_overlaps(solver.labels()) == 0u);
+        CHECK(elapsed_ms < 5.0);
+
+        // Steady-state pan frame for 1,000 labels (should be even faster).
+        for (uint32_t i = 1u; i <= kBurst; ++i) {
+            solver.add_or_update(
+                i,
+                reinterpret_cast<void*>(static_cast<uintptr_t>(0x7000u + i)),
+                972.0f,
+                532.0f,
+                160.0f,
+                22.0f);
+        }
+        const auto t2 = std::chrono::steady_clock::now();
+        solver.solve();
+        const auto t3 = std::chrono::steady_clock::now();
+        const double pan_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+        std::printf("  [bench] fast_label_layout 1000 steady-state pan labels: %.3f ms\n", pan_ms);
+        CHECK(count_overlaps(solver.labels()) == 0u);
+        CHECK(pan_ms < 5.0);
+    }
+
+    ++g_tests_passed;
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--audio-lifecycle") == 0) return test_audio_lifecycle();
 #if defined(_WIN32)
@@ -16699,6 +17064,7 @@ int main(int argc, char** argv) {
         CHECK(nativemods::Phase1Services::parse_map_key_tier("Metadata/Items/Maps/MapKeyTier1000") == -1);
         ++g_tests_passed;
     }
+    if (test_fast_label_layout() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;
