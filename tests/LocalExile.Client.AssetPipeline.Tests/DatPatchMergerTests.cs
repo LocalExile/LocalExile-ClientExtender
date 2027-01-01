@@ -691,7 +691,7 @@ public sealed class DatPatchMergerTests
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
         // All 110 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
-        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + Ascendancy + PassiveSkillTreeUIArtAscendancy + 22 node tables + 41 skill and art tables + gated ActionTypes) must be present
+        // + 7 specialty stash tab layouts + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + Ascendancy + PassiveSkillTreeUIArtAscendancy + 22 node tables + 41 skill and art tables + gated ActionTypes) must be present
         // in the bundled schema.
         Assert.Equal(110, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         (string Name, int Stride)[] nodeTables =
@@ -2419,8 +2419,8 @@ public sealed class DatPatchMergerTests
         using var varMs = new MemoryStream();
         WriteSentinel(varMs);
         ulong idOff = AppendStr(varMs, "Metadata/Items/MapFragments/ResplendenceAllflamePack");
-        ulong emptyStrOff = AppendStr(varMs, "");
-        ulong storedItemsOff = AppendForeignRowArray(varMs, [0UL]);
+        ulong artOff = AppendStr(varMs, "Art/2DArt/UIImages/InGame/MTX/FragmentTab/TestSlot");
+        ulong storedItemsOff = AppendForeignRowArray(varMs, [0UL, 0UL]);
 
         byte[] fragRow = new byte[72];
         BinaryPrimitives.WriteUInt64LittleEndian(fragRow.AsSpan(0, 8), idOff);
@@ -2432,8 +2432,8 @@ public sealed class DatPatchMergerTests
         BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(29, 4), 4);    // Tab
         BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(33, 4), 75);   // SlotSize
         BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(38, 4), 1);    // Subtab
-        Dat64TablePatcher.WriteArrayHeader(fragRow, 42, 1UL, storedItemsOff); // StoredItems
-        BinaryPrimitives.WriteUInt64LittleEndian(fragRow.AsSpan(59, 8), emptyStrOff);
+        Dat64TablePatcher.WriteArrayHeader(fragRow, 42, 2UL, storedItemsOff); // StoredItems (multi-element)
+        BinaryPrimitives.WriteUInt64LittleEndian(fragRow.AsSpan(59, 8), artOff);
         byte[] fragBytes = new Dat64Table(1, 72, fragRow, varMs.ToArray()).Serialize();
 
         var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
@@ -2470,6 +2470,14 @@ public sealed class DatPatchMergerTests
                     "YOffset": 604,
                     "StoredItems": ["$ref:BaseItemTypes:CustomOrb"]
                   }
+                },
+                {
+                  "key": "ClonedMultiSlot",
+                  "cloneFromId": "Metadata/Items/MapFragments/ResplendenceAllflamePack",
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/TestClonedMultiSlot",
+                    "FirstSlotIndex": 12
+                  }
                 }
               ]
             }
@@ -2479,11 +2487,13 @@ public sealed class DatPatchMergerTests
 
         DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch], schema);
         Dat64Table merged = Dat64Table.Parse(result.MergedTables["FragmentStashTabLayout"]);
-        Assert.Equal(2, merged.RowCount);
+        Assert.Equal(3, merged.RowCount);
         Assert.Equal(72, merged.RowStride);
 
-        // Verify pointer-array non-aliasing between stock row 0 and appended row 1.
+        // Verify pointer-array and non-empty string non-aliasing between stock row 0 and appended row 1.
         Assert.NotEqual(merged.ReadUInt64(0, 42 + 8), merged.ReadUInt64(1, 42 + 8));
+        Assert.NotEqual(merged.ReadUInt64(0, 59), merged.ReadUInt64(1, 59));
+        Assert.Equal("Art/2DArt/UIImages/InGame/MTX/FragmentTab/TestSlot", merged.ReadString(1, 59));
 
         // Verify $ref:BaseItemTypes:CustomOrb resolved to appended BaseItemTypes row 1.
         Assert.Equal([1UL], merged.ReadForeignRowArray(1, 42));
@@ -2491,5 +2501,104 @@ public sealed class DatPatchMergerTests
         Assert.Equal(1, merged.ReadInt32(1, 38));
         Assert.Equal(11, merged.ReadInt32(1, 16));
         Assert.Equal("Metadata/Items/Currency/TestCustomOrb", merged.ReadString(1, 0));
+
+        // Verify cloned multi-element StoredItems array is preserved and unaliased.
+        Assert.NotEqual(merged.ReadUInt64(0, 42 + 8), merged.ReadUInt64(2, 42 + 8));
+        Assert.Equal([0UL, 0UL], merged.ReadForeignRowArray(2, 42));
+        Assert.NotEqual(merged.ReadUInt64(0, 59), merged.ReadUInt64(2, 59));
+        Assert.Equal("Art/2DArt/UIImages/InGame/MTX/FragmentTab/TestSlot", merged.ReadString(2, 59));
+    }
+
+    [Theory]
+    [InlineData("BlightStashTabLayout", 53, false)]
+    [InlineData("CurrencyStashTabLayout", 49, false)]
+    [InlineData("DeliriumStashTabLayout", 49, false)]
+    [InlineData("DelveStashTabLayout", 57, true)]
+    [InlineData("EssenceStashTabLayout", 45, false)]
+    [InlineData("MetamorphosisStashTabLayout", 48, false)]
+    public void Merge_SpecialtyStashTabLayout_ClonesRowAndResolvesBaseItemTypeRef(
+        string tableName,
+        int expectedStride,
+        bool hasImageStringColumn)
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema tableSchema = schema.GetRequiredTable(tableName);
+        Assert.Equal(expectedStride, tableSchema.RowStride);
+
+        using var varMs = new MemoryStream();
+        WriteSentinel(varMs);
+        ulong idOff = AppendStr(varMs, $"Metadata/Items/Currency/Stock_{tableName}");
+        ulong imageOff = hasImageStringColumn
+            ? AppendStr(varMs, "Art/2DArt/UIImages/InGame/MTX/DelveTab/StockSlot")
+            : 0UL;
+
+        byte[] row = new byte[expectedStride];
+        BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(0, 8), idOff);
+        Dat64TablePatcher.WriteForeignRow(row, 8, 0UL);       // StoredItem -> BaseItemTypes[0]
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(24, 4), 100); // XOffset
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(28, 4), 200); // YOffset
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(32, 4), 0);   // FirstSlotIndex
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(36, 4), 1);   // Width
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(40, 4), 1);   // Height
+        if (hasImageStringColumn)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(49, 8), imageOff);
+        }
+
+        byte[] tableBytes = new Dat64Table(1, expectedStride, row, varMs.ToArray()).Serialize();
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BaseItemTypes"] = BuildStockBaseItemTypes(),
+            [tableName] = tableBytes,
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse($$"""
+        {
+          "schemaVersion": 1,
+          "modId": "test.stashtab",
+          "tables": {
+            "BaseItemTypes": {
+              "append": [
+                {
+                  "key": "CustomItem",
+                  "cloneFromRow": 0,
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/Custom_{{tableName}}"
+                  }
+                }
+              ]
+            },
+            "{{tableName}}": {
+              "append": [
+                {
+                  "key": "CustomSlot",
+                  "cloneFromId": "Metadata/Items/Currency/Stock_{{tableName}}",
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/Custom_{{tableName}}",
+                    "FirstSlotIndex": 99,
+                    "StoredItem": "$ref:BaseItemTypes:CustomItem"
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch], schema);
+        Dat64Table merged = Dat64Table.Parse(result.MergedTables[tableName]);
+        Assert.Equal(2, merged.RowCount);
+        Assert.Equal(expectedStride, merged.RowStride);
+        Assert.Equal($"Metadata/Items/Currency/Custom_{tableName}", merged.ReadString(1, 0));
+        Assert.Equal(1UL, merged.ReadForeignRow(1, 8));
+        Assert.Equal(99, merged.ReadInt32(1, 32));
+        Assert.Equal(100, merged.ReadInt32(1, 24));
+        Assert.Equal(200, merged.ReadInt32(1, 28));
+
+        if (hasImageStringColumn)
+        {
+            Assert.NotEqual(merged.ReadUInt64(0, 49), merged.ReadUInt64(1, 49));
+            Assert.Equal("Art/2DArt/UIImages/InGame/MTX/DelveTab/StockSlot", merged.ReadString(1, 49));
+        }
     }
 }

@@ -777,8 +777,8 @@ public sealed class Dat64SchemaRegistry
                 ("IsEnabled", Dat64ColumnType.Bool, false, false, false, null)),
 
             // 72 B, 305 stock rows (3.29.3c/3.29.3d). StoredItems is a foreignrow[] referencing BaseItemTypes.
-            Build("FragmentStashTabLayout", 3,
-                ("Id", Dat64ColumnType.String, false, true, false, null),
+            Build("FragmentStashTabLayout", 1,
+                ("Id", Dat64ColumnType.String, false, false, false, null),
                 ("XOffset", Dat64ColumnType.I32, false, false, false, null),
                 ("YOffset", Dat64ColumnType.I32, false, false, false, null),
                 ("FirstSlotIndex", Dat64ColumnType.I32, false, false, false, null),
@@ -796,7 +796,7 @@ public sealed class Dat64SchemaRegistry
                 (null, Dat64ColumnType.Bool, false, false, false, null)),
 
             // 53 B, 23 stock rows (3.29.3c/3.29.3d).
-            Build("BlightStashTabLayout", 3,
+            Build("BlightStashTabLayout", 1,
                 ("Id", Dat64ColumnType.String, false, true, false, null),
                 ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
                 ("XOffset", Dat64ColumnType.I32, false, false, false, null),
@@ -812,8 +812,8 @@ public sealed class Dat64SchemaRegistry
                 (null, Dat64ColumnType.Bool, false, false, false, null)),
 
             // 49 B, 141 stock rows (3.29.3c/3.29.3d).
-            Build("CurrencyStashTabLayout", 3,
-                ("Id", Dat64ColumnType.String, false, true, false, null),
+            Build("CurrencyStashTabLayout", 1,
+                ("Id", Dat64ColumnType.String, false, false, false, null),
                 ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
                 ("XOffset", Dat64ColumnType.I32, false, false, false, null),
                 ("YOffset", Dat64ColumnType.I32, false, false, false, null),
@@ -824,7 +824,7 @@ public sealed class Dat64SchemaRegistry
                 ("SlotGroup", Dat64ColumnType.I32, false, false, false, null)),
 
             // 49 B, 29 stock rows (3.29.3c/3.29.3d).
-            Build("DeliriumStashTabLayout", 3,
+            Build("DeliriumStashTabLayout", 1,
                 ("Id", Dat64ColumnType.String, false, true, false, null),
                 ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
                 ("XOffset", Dat64ColumnType.I32, false, false, false, null),
@@ -849,7 +849,7 @@ public sealed class Dat64SchemaRegistry
                 ("Image", Dat64ColumnType.String, false, false, false, null)),
 
             // 45 B, 109 stock rows (3.29.3c/3.29.3d).
-            Build("EssenceStashTabLayout", 3,
+            Build("EssenceStashTabLayout", 1,
                 ("Id", Dat64ColumnType.String, false, true, false, null),
                 ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
                 ("XOffset", Dat64ColumnType.I32, false, false, false, null),
@@ -860,7 +860,7 @@ public sealed class Dat64SchemaRegistry
                 ("IsUpgradableEssenceSlot", Dat64ColumnType.Bool, false, false, false, null)),
 
             // 48 B, 13 stock rows (3.29.3c/3.29.3d).
-            Build("MetamorphosisStashTabLayout", 3,
+            Build("MetamorphosisStashTabLayout", 1,
                 ("Id", Dat64ColumnType.String, false, true, false, null),
                 ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
                 ("XOffset", Dat64ColumnType.I32, false, false, false, null),
