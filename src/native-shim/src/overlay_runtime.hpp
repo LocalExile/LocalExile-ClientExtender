@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct ImGuiContext;
@@ -138,6 +139,9 @@ public:
     void destroy_imgui_context();
     void set_backend_info(nm_overlay_backend_t backend, uint64_t hwnd, bool initialized, bool failed);
     void set_texture_count(uint32_t count);
+    void notify_texture_failed(uint32_t texture_id, uint8_t reason, bool had_live_texture);
+    void notify_textures_invalidated();
+    uint32_t tracked_texture_count() const;
 
     std::vector<PendingTextureOp> take_pending_textures();
     void requeue_pending_textures(std::vector<PendingTextureOp>&& ops);
@@ -274,6 +278,7 @@ private:
 
     mutable std::mutex    tex_mutex_;
     std::vector<PendingTextureOp> pending_textures_;
+    std::unordered_set<uint32_t>  tracked_texture_ids_;
 
     mutable std::mutex    config_mutex_;
     std::string           ini_path_;

@@ -889,6 +889,12 @@ public interface INativeBridge : IDisposable
     /// <summary>Stages removal of a previously uploaded dynamic texture.</summary>
     void OverlayDestroyTexture(uint textureId) { }
 
+    /// <summary>Maximum number of dynamic overlay textures supported simultaneously by the backend.</summary>
+    int OverlayMaxTextureCount => 2048;
+
+    /// <summary>Maximum number of custom overlay fonts supported simultaneously by the backend.</summary>
+    int OverlayMaxFontCount => 256;
+
     /// <summary>Enqueues a backbuffer screenshot readback request on the next presented frame.</summary>
     bool OverlayRequestScreenshot(bool includeOverlay, out ulong requestId) { requestId = 0; return false; }
 

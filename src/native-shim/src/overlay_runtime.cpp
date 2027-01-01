@@ -968,6 +968,12 @@ nm_status_t OverlayRuntime::upload_texture(uint32_t texture_id, uint32_t width, 
     op.rgba.assign(rgba_pixels, rgba_pixels + static_cast<size_t>(byte_count));
 
     std::lock_guard<std::mutex> lock(tex_mutex_);
+    if (tracked_texture_ids_.find(texture_id) == tracked_texture_ids_.end()) {
+        if (tracked_texture_ids_.size() >= kMaxTextureCount) {
+            return NM_ERR_QUEUE_FULL;
+        }
+        tracked_texture_ids_.insert(texture_id);
+    }
     // Coalesce pending ops for the same texture_id so rapid updates never bloat RAM.
     pending_textures_.erase(
         std::remove_if(pending_textures_.begin(), pending_textures_.end(),
@@ -984,6 +990,13 @@ nm_status_t OverlayRuntime::destroy_texture(uint32_t texture_id) {
     op.destroy = true;
 
     std::lock_guard<std::mutex> lock(tex_mutex_);
+    tracked_texture_ids_.erase(texture_id);
+    const bool already_queued_destroy = std::any_of(
+        pending_textures_.begin(), pending_textures_.end(),
+        [texture_id](const PendingTextureOp& p) { return p.texture_id == texture_id && p.destroy; });
+    if (already_queued_destroy) {
+        return NM_OK;
+    }
     pending_textures_.erase(
         std::remove_if(pending_textures_.begin(), pending_textures_.end(),
             [texture_id](const PendingTextureOp& p) { return p.texture_id == texture_id; }),
@@ -1343,6 +1356,7 @@ void OverlayRuntime::reset_for_tests() {
     {
         std::lock_guard<std::mutex> lock(tex_mutex_);
         pending_textures_.clear();
+        tracked_texture_ids_.clear();
     }
     {
         std::lock_guard<std::mutex> lock(shot_mutex_);
@@ -1469,11 +1483,23 @@ void OverlayRuntime::process_font_op_commit(
     uint32_t custom_max) {
     if (font_id == 0) return;
     auto sit = staging_font_chunks_.find(font_id);
-    if (sit == staging_font_chunks_.end()) return;
+    if (sit == staging_font_chunks_.end()) {
+        push_event(EvtKind::FontFailed, 2u, font_id);
+        return;
+    }
     std::vector<uint8_t> bytes = std::move(sit->second);
     staging_font_chunks_.erase(sit);
-    if (!is_valid_ttf_or_otf(bytes)) return;
-    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) return;
+    if (!is_valid_ttf_or_otf(bytes)) {
+        logger_logf("WARN", "[OVERLAY] Font %u rejected: invalid TTF/OTF data or size (%zu bytes)",
+                    font_id, bytes.size());
+        push_event(EvtKind::FontFailed, 2u, font_id);
+        return;
+    }
+    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) {
+        logger_logf("WARN", "[OVERLAY] Font limit reached (%u). Font %u refused.", kMaxRegisteredFonts, font_id);
+        push_event(EvtKind::FontFailed, 1u, font_id);
+        return;
+    }
 
     auto& existing = registered_fonts_[font_id];
     const bool replacing = existing.committed;
@@ -1512,18 +1538,35 @@ void OverlayRuntime::process_font_op_file(
     uint32_t custom_max,
     const std::string& utf8_path) {
     if (font_id == 0 || utf8_path.empty()) return;
-    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) return;
+    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) {
+        logger_logf("WARN", "[OVERLAY] Font limit reached (%u). Font %u ('%s') refused.",
+                    kMaxRegisteredFonts, font_id, utf8_path.c_str());
+        push_event(EvtKind::FontFailed, 1u, font_id);
+        return;
+    }
 
     std::error_code ec;
     const std::filesystem::path fpath(std::u8string_view(
         reinterpret_cast<const char8_t*>(utf8_path.data()), utf8_path.size()));
     const auto fsize = std::filesystem::file_size(fpath, ec);
-    if (ec || fsize <= 100u || fsize > kMaxFontBytes) return;
+    if (ec || fsize <= 100u || fsize > kMaxFontBytes) {
+        logger_logf("WARN", "[OVERLAY] Font %u file invalid or unreadable: '%s'", font_id, utf8_path.c_str());
+        push_event(EvtKind::FontFailed, ec ? 3u : 2u, font_id);
+        return;
+    }
 
     std::ifstream ifs(fpath, std::ios::binary);
-    if (!ifs) return;
+    if (!ifs) {
+        logger_logf("WARN", "[OVERLAY] Font %u failed to open file: '%s'", font_id, utf8_path.c_str());
+        push_event(EvtKind::FontFailed, 3u, font_id);
+        return;
+    }
     std::vector<uint8_t> bytes(static_cast<size_t>(fsize));
-    if (!ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) return;
+    if (!ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+        logger_logf("WARN", "[OVERLAY] Font %u failed to read file: '%s'", font_id, utf8_path.c_str());
+        push_event(EvtKind::FontFailed, 3u, font_id);
+        return;
+    }
 
     staging_font_chunks_[font_id] = std::move(bytes);
     process_font_op_commit(font_id, size_px, glyph_range, merge_mode, custom_min, custom_max);
@@ -1582,6 +1625,7 @@ void OverlayRuntime::destroy_imgui_context() {
     for (auto& kv : registered_fonts_) {
         kv.second.font_ptr = nullptr;
     }
+    staging_font_chunks_.clear();
     retired_font_bytes_.clear();
     font_atlas_dirty_ = false;
     applied_scale_ = 0.0f;
@@ -1607,6 +1651,40 @@ void OverlayRuntime::set_backend_info(nm_overlay_backend_t backend, uint64_t hwn
 
 void OverlayRuntime::set_texture_count(uint32_t count) {
     texture_count_.store(count, std::memory_order_relaxed);
+}
+
+void OverlayRuntime::notify_texture_failed(uint32_t texture_id, uint8_t reason, bool had_live_texture) {
+    bool retained = had_live_texture;
+    if (texture_id != 0) {
+        std::lock_guard<std::mutex> lock(tex_mutex_);
+        const bool has_newer_upload = std::any_of(
+            pending_textures_.begin(), pending_textures_.end(),
+            [texture_id](const PendingTextureOp& p) {
+                return p.texture_id == texture_id && !p.destroy;
+            });
+        if (has_newer_upload) {
+            retained = true;
+        } else if (!had_live_texture) {
+            tracked_texture_ids_.erase(texture_id);
+        }
+    }
+    const uint8_t ev_flags = static_cast<uint8_t>((reason & 0x7Fu) | (retained ? kTexFailedRetainedLiveFlag : 0u));
+    push_event(EvtKind::TextureFailed, ev_flags, texture_id);
+}
+
+void OverlayRuntime::notify_textures_invalidated() {
+    {
+        std::lock_guard<std::mutex> lock(tex_mutex_);
+        pending_textures_.clear();
+        tracked_texture_ids_.clear();
+    }
+    set_texture_count(0);
+    push_event(EvtKind::TexturesInvalidated, 0u, 0u);
+}
+
+uint32_t OverlayRuntime::tracked_texture_count() const {
+    std::lock_guard<std::mutex> lock(tex_mutex_);
+    return static_cast<uint32_t>(tracked_texture_ids_.size());
 }
 
 std::vector<PendingTextureOp> OverlayRuntime::take_pending_textures() {
@@ -1817,6 +1895,9 @@ ImDrawData* OverlayRuntime::build_frame(
     }
 
     if (render_cmds_.size() < 8) {
+        if (font_atlas_dirty_) {
+            sync_font_atlas_before_new_frame();
+        }
         has_interactive_windows_.store(false, std::memory_order_release);
         want_mouse_.store(false, std::memory_order_release);
         want_keyboard_.store(false, std::memory_order_release);
@@ -3606,10 +3687,16 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (clen > kMaxFontChunkBytes || !r.has(clen)) goto done;
                 if (fresh_frame && fid != 0 && total > 100u && total <= kMaxFontBytes &&
                     static_cast<uint64_t>(off) + static_cast<uint64_t>(clen) <= static_cast<uint64_t>(total)) {
-                    auto& buf = staging_font_chunks_[fid];
-                    if (buf.size() != total) buf.assign(total, 0u);
-                    if (clen > 0) {
-                        std::memcpy(buf.data() + off, r.data + r.pos, clen);
+                    auto sit = staging_font_chunks_.find(fid);
+                    if (sit == staging_font_chunks_.end() && staging_font_chunks_.size() >= 64u) {
+                        logger_logf("WARN", "[OVERLAY] Font staging table full (64). Dropping chunk for font %u.", fid);
+                        push_event(EvtKind::FontFailed, 1u, fid);
+                    } else {
+                        auto& buf = staging_font_chunks_[fid];
+                        if (buf.size() != total) buf.assign(total, 0u);
+                        if (clen > 0) {
+                            std::memcpy(buf.data() + off, r.data + r.pos, clen);
+                        }
                     }
                 }
                 r.pos += clen;
@@ -4309,8 +4396,9 @@ int run_overlay_160_selftests() {
     };
 #define OV_CHECK(cond) do { if (!(cond)) return fail(__LINE__, #cond); } while (0)
 
-    // 1. Texture cap upgraded to 512
-    OV_CHECK(kMaxTextureCount == 512u);
+    // 1. Texture and font caps upgraded
+    OV_CHECK(kMaxTextureCount == 2048u);
+    OV_CHECK(kMaxRegisteredFonts == 256u);
 
     // 2. UTF-16 surrogate pair decoding (BMP, emoji U+1F600, CJK Ext B U+20000, U+10FFFF, orphaned surrogates)
     {
@@ -4686,6 +4774,106 @@ int run_overlay_160_selftests() {
         OV_CHECK(rt.build_frame(1280, 720, 1.0f / 60.0f, [](uint32_t) -> uint64_t { return 0; }) != nullptr);
         OV_CHECK(io.Fonts->Fonts.Size == 2); // default font + surviving id=11!
         OV_CHECK(io.Fonts->Sources.Size == 3); // default + id=11 + id=12 (id=10 gone cleanly!)
+    }
+
+    // 9. Synchronous texture admission, coalescing, destroy+create at limit, double-destroy, failure & invalidation
+    {
+        rt.reset_for_tests();
+        const uint8_t px[4] = {0xFF, 0x00, 0x00, 0xFF};
+        for (uint32_t i = 1; i <= kMaxTextureCount; ++i) {
+            OV_CHECK(rt.upload_texture(i, 1, 1, px) == NM_OK);
+        }
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // Past limit: refused synchronously, no pending op added
+        OV_CHECK(rt.upload_texture(kMaxTextureCount + 1u, 1, 1, px) == NM_ERR_QUEUE_FULL);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // Updating an existing texture at the limit succeeds
+        const uint8_t px2[4] = {0x00, 0xFF, 0x00, 0xFF};
+        OV_CHECK(rt.upload_texture(1u, 1, 1, px2) == NM_OK);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // Destroy one + create one in the same frame succeeds (double-destroy keeps slot free)
+        OV_CHECK(rt.destroy_texture(2u) == NM_OK);
+        OV_CHECK(rt.destroy_texture(2u) == NM_OK);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount - 1u);
+        OV_CHECK(rt.upload_texture(kMaxTextureCount + 1u, 1, 1, px) == NM_OK);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // Drain pending queue: contains the queued destroy(2) plus kMaxTextureCount uploads
+        auto drained = rt.take_pending_textures();
+        OV_CHECK(drained.size() == kMaxTextureCount + 1u);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // notify_texture_failed frees the slot for non-live textures and emits EvtKind::TextureFailed
+        rt.notify_texture_failed(3u, 2u, false);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount - 1u);
+        uint8_t evbuf[256];
+        uint32_t evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::TextureFailed));
+        OV_CHECK(evbuf[1] == 2u);
+        uint32_t ev_tid = 0;
+        std::memcpy(&ev_tid, evbuf + 4, 4);
+        OV_CHECK(ev_tid == 3u);
+
+        // notify_texture_failed with had_live_texture=true sets retained_live flag and keeps slot
+        rt.notify_texture_failed(4u, 3u, true);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount - 1u);
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::TextureFailed));
+        OV_CHECK(evbuf[1] == (3u | kTexFailedRetainedLiveFlag));
+
+        // notify_texture_failed with newer pending upload sets retained_live flag and keeps slot
+        OV_CHECK(rt.upload_texture(3u, 1, 1, px) == NM_OK);
+        rt.notify_texture_failed(3u, 2u, false);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::TextureFailed));
+        OV_CHECK(evbuf[1] == (2u | kTexFailedRetainedLiveFlag));
+
+        // notify_textures_invalidated clears both pending ops and tracked IDs, emitting TexturesInvalidated
+        rt.notify_textures_invalidated();
+        OV_CHECK(rt.tracked_texture_count() == 0u);
+        OV_CHECK(rt.take_pending_textures().empty());
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::TexturesInvalidated));
+
+        // Invalid font emits EvtKind::FontFailed instead of silently dropping
+        rt.ensure_imgui_context();
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        std::vector<uint8_t> bad_font(200, 0xAA);
+        Builder bfont;
+        bfont.hdr(CmdOp::RegisterFontChunk);
+        bfont.u32(77u);
+        bfont.u32(static_cast<uint32_t>(bad_font.size()));
+        bfont.u32(0u);
+        bfont.u32(static_cast<uint32_t>(bad_font.size()));
+        bfont.raw(bad_font.data(), bad_font.size());
+        bfont.hdr(CmdOp::CommitFont);
+        bfont.u32(77u); bfont.f32(16.0f); bfont.u8(0); bfont.u8(0); bfont.u32(0); bfont.u32(0);
+        bfont.finalize();
+        rt.set_visible(true);
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK); // drain VisibilityChanged
+        OV_CHECK(rt.submit_frame(bfont.buf.data(), static_cast<uint32_t>(bfont.buf.size()), 50u) == NM_OK);
+        (void)rt.build_frame(1280, 720, 1.0f / 60.0f, [](uint32_t) -> uint64_t { return 0; });
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::FontFailed));
+        OV_CHECK(evbuf[1] == 2u);
+        uint32_t ev_fid = 0;
+        std::memcpy(&ev_fid, evbuf + 4, 4);
+        OV_CHECK(ev_fid == 77u);
     }
 
     rt.reset_for_tests();

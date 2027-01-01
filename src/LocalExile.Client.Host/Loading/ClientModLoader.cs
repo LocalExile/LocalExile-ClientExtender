@@ -2034,6 +2034,8 @@ public sealed class ClientModLoader : IDisposable
         }
     }
 
+    internal void LogWarn(string source, string message) => _runtime.Log("WARN", source, message);
+
     /// <summary>
     /// Runs a mod callback inside the host's exception wall. Repeated failures automatically disable the faulty mod
     /// without crashing the host or interrupting healthy mods.
@@ -5963,7 +5965,11 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedOverlayService(OverlayService inner, ClientModLoader loader, LoadedClientMod mod, Action<IDisposable> track)
+    internal sealed class TrackedOverlayService(
+        OverlayService inner,
+        ClientModLoader loader,
+        LoadedClientMod mod,
+        Action<IDisposable> track)
         : IOverlayService, IDisposable
     {
         private readonly string _modId = mod.Manifest.Id;
@@ -5975,6 +5981,7 @@ internal sealed class ScopedGameServices : IGameServices
         private readonly List<(Action<OverlayShortcut> Orig, Action<OverlayShortcut> Wrapped)> _scHandlers = [];
         private readonly List<(Action<ushort> Orig, Action<ushort> Wrapped)> _ptHandlers = [];
         private readonly List<(Action<ushort> Orig, Action<ushort> Wrapped)> _capHandlers = [];
+        private readonly List<(Action Orig, Action Wrapped)> _texInvHandlers = [];
         private bool _disposed;
 
         public bool IsAvailable => inner.IsAvailable;
@@ -5987,21 +5994,23 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action<bool> w = v => loader.ExecuteFaultIsolated(_modId, () => value(v));
-                lock (_texGate) _visHandlers.Add((value, w));
-                inner.VisibilityChanged += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _visHandlers.Add((value, w));
+                    inner.VisibilityChanged += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action<bool>? w = null;
                 lock (_texGate)
                 {
                     int idx = _visHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _visHandlers[idx].Wrapped; _visHandlers.RemoveAt(idx); }
+                    if (idx >= 0) { inner.VisibilityChanged -= _visHandlers[idx].Wrapped; _visHandlers.RemoveAt(idx); }
                 }
-                if (w is not null) inner.VisibilityChanged -= w;
             }
         }
 
@@ -6009,21 +6018,27 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action w = () => loader.ExecuteFaultIsolated(_modId, value);
-                lock (_texGate) _snapHandlers.Add((value, w));
-                inner.SnapshotRequested += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _snapHandlers.Add((value, w));
+                    inner.SnapshotRequested += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action? w = null;
                 lock (_texGate)
                 {
                     int idx = _snapHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _snapHandlers[idx].Wrapped; _snapHandlers.RemoveAt(idx); }
+                    if (idx >= 0)
+                    {
+                        inner.SnapshotRequested -= _snapHandlers[idx].Wrapped;
+                        _snapHandlers.RemoveAt(idx);
+                    }
                 }
-                if (w is not null) inner.SnapshotRequested -= w;
             }
         }
 
@@ -6031,21 +6046,23 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action<OverlayShortcut> w = s => loader.ExecuteFaultIsolated(_modId, () => value(s));
-                lock (_texGate) _scHandlers.Add((value, w));
-                inner.ShortcutPressed += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _scHandlers.Add((value, w));
+                    inner.ShortcutPressed += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action<OverlayShortcut>? w = null;
                 lock (_texGate)
                 {
                     int idx = _scHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _scHandlers[idx].Wrapped; _scHandlers.RemoveAt(idx); }
+                    if (idx >= 0) { inner.ShortcutPressed -= _scHandlers[idx].Wrapped; _scHandlers.RemoveAt(idx); }
                 }
-                if (w is not null) inner.ShortcutPressed -= w;
             }
         }
 
@@ -6053,21 +6070,27 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action<ushort> w = vk => loader.ExecuteFaultIsolated(_modId, () => value(vk));
-                lock (_texGate) _ptHandlers.Add((value, w));
-                inner.PassthroughHotkeyPressed += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _ptHandlers.Add((value, w));
+                    inner.PassthroughHotkeyPressed += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action<ushort>? w = null;
                 lock (_texGate)
                 {
                     int idx = _ptHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _ptHandlers[idx].Wrapped; _ptHandlers.RemoveAt(idx); }
+                    if (idx >= 0)
+                    {
+                        inner.PassthroughHotkeyPressed -= _ptHandlers[idx].Wrapped;
+                        _ptHandlers.RemoveAt(idx);
+                    }
                 }
-                if (w is not null) inner.PassthroughHotkeyPressed -= w;
             }
         }
 
@@ -6075,21 +6098,51 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action<ushort> w = vk => loader.ExecuteFaultIsolated(_modId, () => value(vk));
-                lock (_texGate) _capHandlers.Add((value, w));
-                inner.HotkeyCaptured += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _capHandlers.Add((value, w));
+                    inner.HotkeyCaptured += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action<ushort>? w = null;
                 lock (_texGate)
                 {
                     int idx = _capHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _capHandlers[idx].Wrapped; _capHandlers.RemoveAt(idx); }
+                    if (idx >= 0) { inner.HotkeyCaptured -= _capHandlers[idx].Wrapped; _capHandlers.RemoveAt(idx); }
                 }
-                if (w is not null) inner.HotkeyCaptured -= w;
+            }
+        }
+
+        public event Action? TexturesInvalidated
+        {
+            add
+            {
+                if (value is null) return;
+                Action w = () => loader.ExecuteFaultIsolated(_modId, value);
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _texInvHandlers.Add((value, w));
+                    inner.TexturesInvalidated += w;
+                }
+            }
+            remove
+            {
+                if (value is null) return;
+                lock (_texGate)
+                {
+                    int idx = _texInvHandlers.FindIndex(x => x.Orig == value);
+                    if (idx >= 0)
+                    {
+                        inner.TexturesInvalidated -= _texInvHandlers[idx].Wrapped;
+                        _texInvHandlers.RemoveAt(idx);
+                    }
+                }
             }
         }
 
@@ -6136,41 +6189,98 @@ internal sealed class ScopedGameServices : IGameServices
             return sub;
         }
 
-        public OverlayTextureHandle CreateOrUpdateTexture(uint width, uint height, ReadOnlySpan<byte> rgba32, OverlayTextureHandle existing = default)
+        public OverlayTextureBudget GetTextureBudget() => inner.GetTextureBudgetForOwner(_modId);
+        public OverlayFontBudget GetFontBudget() => inner.GetFontBudgetForOwner(_modId);
+
+        public OverlayTextureHandle CreateOrUpdateTexture(
+            uint width, uint height, ReadOnlySpan<byte> rgba32, OverlayTextureHandle existing = default)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayTextureHandle handle = inner.CreateOrUpdateTexture(width, height, rgba32, existing);
+            if (existing.IsValid)
+            {
+                bool owned;
+                lock (_texGate) owned = _ownedTextures.Contains(existing);
+                if (!owned)
+                {
+                    loader.LogWarn("overlay",
+                        $"Mod '{_modId}' attempted to update unowned overlay texture {existing.Id}; request refused.");
+                    return default;
+                }
+            }
+
+            OverlayTextureHandle handle = inner.CreateOrUpdateTextureForOwner(_modId, width, height, rgba32, existing);
             return TrackOwnedTexture(handle);
         }
 
-        public OverlayTextureHandle CreateTextureFromDds(ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default)
+        public OverlayTextureHandle CreateTextureFromDds(
+            ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayTextureHandle handle = inner.CreateTextureFromDds(ddsBytes, existing);
+            if (existing.IsValid)
+            {
+                bool owned;
+                lock (_texGate) owned = _ownedTextures.Contains(existing);
+                if (!owned)
+                {
+                    loader.LogWarn("overlay",
+                        $"Mod '{_modId}' attempted to update unowned overlay texture {existing.Id}; request refused.");
+                    return default;
+                }
+            }
+
+            OverlayTextureHandle handle = inner.CreateTextureFromDdsForOwner(_modId, ddsBytes, existing);
             return TrackOwnedTexture(handle);
         }
 
-        public OverlayTextureHandle CreateTextureFromPng(ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default)
+        public OverlayTextureHandle CreateTextureFromPng(
+            ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayTextureHandle handle = inner.CreateTextureFromPng(pngBytes, existing);
+            if (existing.IsValid)
+            {
+                bool owned;
+                lock (_texGate) owned = _ownedTextures.Contains(existing);
+                if (!owned)
+                {
+                    loader.LogWarn("overlay",
+                        $"Mod '{_modId}' attempted to update unowned overlay texture {existing.Id}; request refused.");
+                    return default;
+                }
+            }
+
+            OverlayTextureHandle handle = inner.CreateTextureFromPngForOwner(_modId, pngBytes, existing);
             return TrackOwnedTexture(handle);
         }
 
-        public OverlayTextureHandle LoadGameTexture(string virtualPath) =>
-            Volatile.Read(ref _disposed) ? default : inner.LoadGameTexture(virtualPath);
+        public OverlayTextureHandle LoadGameTexture(string virtualPath)
+        {
+            if (Volatile.Read(ref _disposed)) return default;
+            OverlayTextureHandle handle = inner.LoadGameTextureForOwner(_modId, virtualPath);
+            if (!handle.IsValid) return default;
+            bool releaseNow;
+            lock (_texGate) releaseNow = _disposed;
+            if (releaseNow)
+            {
+                inner.ReleaseGameTexturesForOwner(_modId, virtualPath);
+                return default;
+            }
+
+            return handle;
+        }
 
         public bool TryGetTextureSize(OverlayTextureHandle handle, out uint width, out uint height) =>
             inner.TryGetTextureSize(handle, out width, out height);
 
         public void InvalidateGameTextureCache(string? virtualPath = null) =>
-            inner.InvalidateGameTextureCache(virtualPath);
+            inner.ReleaseGameTexturesForOwner(_modId, virtualPath);
 
         public void DestroyTexture(OverlayTextureHandle handle)
         {
             if (!handle.IsValid) return;
-            lock (_texGate) _ownedTextures.Remove(handle);
-            inner.DestroyTexture(handle);
+            bool owned;
+            lock (_texGate) owned = _ownedTextures.Remove(handle);
+            if (!owned) return;
+            inner.DestroyTextureForOwner(_modId, handle, enforceOwnership: true);
         }
 
         public OverlayFontHandle LoadFontFromBytes(
@@ -6182,7 +6292,8 @@ internal sealed class ScopedGameServices : IGameServices
             uint customRangeMax = 0)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayFontHandle handle = inner.LoadFontFromBytes(fontBytes, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
+            OverlayFontHandle handle = inner.LoadFontFromBytesForOwner(
+                _modId, fontBytes, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
             return TrackOwnedFont(handle);
         }
 
@@ -6195,15 +6306,18 @@ internal sealed class ScopedGameServices : IGameServices
             uint customRangeMax = 0)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayFontHandle handle = inner.LoadFontFromFile(path, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
+            OverlayFontHandle handle = inner.LoadFontFromFileForOwner(
+                _modId, path, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
             return TrackOwnedFont(handle);
         }
 
         public void DestroyFont(OverlayFontHandle handle)
         {
             if (!handle.IsValid) return;
-            lock (_texGate) _ownedFonts.Remove(handle);
-            inner.DestroyFont(handle);
+            bool owned;
+            lock (_texGate) owned = _ownedFonts.Remove(handle);
+            if (!owned) return;
+            inner.DestroyFontForOwner(_modId, handle, enforceOwnership: true);
         }
 
         private OverlayTextureHandle TrackOwnedTexture(OverlayTextureHandle handle)
@@ -6224,7 +6338,7 @@ internal sealed class ScopedGameServices : IGameServices
 
             if (destroyNow)
             {
-                inner.DestroyTexture(handle);
+                inner.DestroyTextureForOwner(_modId, handle, enforceOwnership: true);
                 return default;
             }
 
@@ -6249,7 +6363,7 @@ internal sealed class ScopedGameServices : IGameServices
 
             if (destroyNow)
             {
-                inner.DestroyFont(handle);
+                inner.DestroyFontForOwner(_modId, handle, enforceOwnership: true);
                 return default;
             }
 
@@ -6301,29 +6415,40 @@ internal sealed class ScopedGameServices : IGameServices
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, true)) return;
             List<OverlayTextureHandle> texturesToDestroy;
             List<OverlayFontHandle> fontsToDestroy;
             lock (_texGate)
             {
+                if (_disposed) return;
+                _disposed = true;
                 foreach (var (_, w) in _visHandlers) inner.VisibilityChanged -= w;
                 foreach (var (_, w) in _snapHandlers) inner.SnapshotRequested -= w;
                 foreach (var (_, w) in _scHandlers) inner.ShortcutPressed -= w;
                 foreach (var (_, w) in _ptHandlers) inner.PassthroughHotkeyPressed -= w;
                 foreach (var (_, w) in _capHandlers) inner.HotkeyCaptured -= w;
+                foreach (var (_, w) in _texInvHandlers) inner.TexturesInvalidated -= w;
                 _visHandlers.Clear();
                 _snapHandlers.Clear();
                 _scHandlers.Clear();
                 _ptHandlers.Clear();
                 _capHandlers.Clear();
+                _texInvHandlers.Clear();
                 texturesToDestroy = [.. _ownedTextures];
                 _ownedTextures.Clear();
                 fontsToDestroy = [.. _ownedFonts];
                 _ownedFonts.Clear();
             }
 
-            foreach (OverlayTextureHandle h in texturesToDestroy) inner.DestroyTexture(h);
-            foreach (OverlayFontHandle f in fontsToDestroy) inner.DestroyFont(f);
+            foreach (OverlayTextureHandle h in texturesToDestroy)
+            {
+                inner.DestroyTextureForOwner(_modId, h, enforceOwnership: true);
+            }
+
+            foreach (OverlayFontHandle f in fontsToDestroy)
+            {
+                inner.DestroyFontForOwner(_modId, f, enforceOwnership: true);
+            }
+            inner.ReleaseGameTexturesForOwner(_modId, null);
         }
     }
 }
