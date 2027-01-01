@@ -8179,6 +8179,45 @@
       "signature": "uint32_t",
       "notes": "Copied to +0x38 of a dat table when a row reference is taken.",
       "source": "Atlas ascendancy wheel RE; Game.exe 3.29.3d"
+    },
+    {
+      "name": "ui.crucible_on_weapon_clicked",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x3e6630",
+      "va": "0x1403e6630",
+      "expectedBytes": "48895c2410574883ec3048c744242814000000",
+      "status": "live_verified",
+      "callingConvention": "win64",
+      "signature": "void CrucibleWeaponSelect::OnWeaponClick(CrucibleWeaponSelect* this, void* slot)",
+      "notes": "Forge popup, first page: an equipped item or the free slot was clicked (slot +0x668 inventory id, +0x66c item id).",
+      "source": "Crucible Forge popup RE; Game.exe 3.29.3d"
+    },
+    {
+      "name": "ui.crucible_on_back_clicked",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x3e8540",
+      "va": "0x1403e8540",
+      "expectedBytes": "48895c2408574883ec30488bfa488bd9488b81e8",
+      "status": "live_verified",
+      "callingConvention": "win64",
+      "signature": "void CrucibleTreePage::OnBackClick(CrucibleTreePage* this, void* event)",
+      "notes": "Forge popup, tree page: the Back button (this +0x2e8) was clicked; does nothing while it is hidden.",
+      "source": "Crucible Forge popup RE; Game.exe 3.29.3d"
+    },
+    {
+      "name": "ui.crucible_on_node_pressed",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x3f7bf0",
+      "va": "0x1403f7bf0",
+      "expectedBytes": "48895c2410488974241848897c24205541544155",
+      "status": "live_verified",
+      "callingConvention": "win64",
+      "signature": "void CrucibleTree::OnNodeMouseDown(CrucibleTree* this, void* node)",
+      "notes": "Crucible passive tree: a node was pressed (node +0x2b0 column, +0x2b4 row, +0x2ec state); starts the channel in the Forge popup.",
+      "source": "Crucible Forge popup RE; Game.exe 3.29.3d"
     }
   ],
   "offsets": [

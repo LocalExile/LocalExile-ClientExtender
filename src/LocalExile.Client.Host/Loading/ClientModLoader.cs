@@ -3368,6 +3368,7 @@ internal sealed class ScopedGameServices : IGameServices
         track(atlasExtensions);
         AtlasExtensions = atlasExtensions;
         LeagueCategory = new TrackedLeagueCategoryService(runtime.LeagueCategory, mod);
+        CrucibleForge = new TrackedCrucibleForgeService(runtime.CrucibleForge, loader, mod);
         var lifecycle = new TrackedGameLifecycle(runtime.Lifecycle, loader, mod.Manifest.Id);
         track(lifecycle);
         Lifecycle = lifecycle;
@@ -3452,6 +3453,7 @@ internal sealed class ScopedGameServices : IGameServices
     public IAtlasAscendancyService AtlasAscendancy { get; }
     public IAtlasExtensionService AtlasExtensions { get; }
     public ILeagueCategoryService LeagueCategory { get; }
+    public ICrucibleForgeService CrucibleForge { get; }
     public IPacketObserverService PacketObserver { get; }
 
     public event Action<float>? Frame
@@ -3489,15 +3491,46 @@ internal sealed class ScopedGameServices : IGameServices
             ClientModLoader.TrackModDisposable(mod, tracked); // ends it at once when the mod began to unload meanwhile
             return tracked;
         }
+    }
 
-        private sealed class TrackedHandle(IDisposable handle, LoadedClientMod mod) : IDisposable
+    private sealed class TrackedHandle(IDisposable handle, LoadedClientMod mod) : IDisposable
+    {
+        public void Dispose()
         {
-            public void Dispose()
-            {
-                handle.Dispose();
-                lock (mod.SyncRoot) mod.TrackedDisposables.Remove(this);
-            }
+            handle.Dispose();
+            lock (mod.SyncRoot) mod.TrackedDisposables.Remove(this);
         }
+    }
+
+    internal sealed class TrackedCrucibleForgeService(
+        ICrucibleForgeService inner,
+        ClientModLoader loader,
+        LoadedClientMod mod) : ICrucibleForgeService
+    {
+        public bool IsAvailable => inner.IsAvailable;
+
+        public IDisposable Subscribe(Action<uint, uint> itemPicked, Action<int, int> nodePicked)
+        {
+            // Checks the arguments.
+            IDisposable nothing = NullCrucibleForgeService.Instance.Subscribe(itemPicked, nodePicked);
+            lock (mod.SyncRoot)
+            {
+                if (mod.IsUnloading || mod.IsDisabled || mod.ResourcesDisposed) return nothing;
+            }
+
+            string modId = mod.Manifest.Id;
+            IDisposable handle = inner.Subscribe(
+                (inventoryId, itemId) => loader.ExecuteFaultIsolated(modId, () => itemPicked(inventoryId, itemId)),
+                (column, row) => loader.ExecuteFaultIsolated(modId, () => nodePicked(column, row)));
+            if (handle == nothing) return nothing; // the service is off
+            var tracked = new TrackedHandle(handle, mod);
+            ClientModLoader.TrackModDisposable(mod, tracked); // ends it at once when the mod began to unload meanwhile
+            return tracked;
+        }
+
+        public void ShowItem(uint inventoryId, uint itemId) => inner.ShowItem(inventoryId, itemId);
+        public void ShowExperience(int experience) => inner.ShowExperience(experience);
+        public void ShowCompleted(uint inventoryId, uint itemId) => inner.ShowCompleted(inventoryId, itemId);
     }
 
     internal sealed class TrackedAtlasExtensionService(

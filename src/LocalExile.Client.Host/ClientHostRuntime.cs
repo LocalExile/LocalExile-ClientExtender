@@ -305,6 +305,9 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>League category overrides for single parts of the client (unreleased).</summary>
     public LeagueCategoryService LeagueCategory { get; }
 
+    /// <summary>The Crucible Forge popup of the 3.21 league (unreleased).</summary>
+    public CrucibleForgeService CrucibleForge { get; }
+
     /// <summary>Read-only stock packet and ruleset observer service (SDK 1.6.0+).</summary>
     public PacketObserverService PacketObserver { get; }
 
@@ -388,6 +391,7 @@ public sealed class ClientHostRuntime : IDisposable
         AtlasWidgets = new AtlasWidgetService(_bridge, Log);
         AtlasExtensions = new AtlasExtensionService(_bridge, Log);
         LeagueCategory = new LeagueCategoryService(_bridge, Addresses, Log);
+        CrucibleForge = new CrucibleForgeService(_bridge, Scheduler, Log);
         PacketObserver = new PacketObserverService(_bridge, Log);
         Rulesets = new RulesetRegistry(_bridge);
         Opcodes = new OpcodeRegistry(_bridge);
@@ -1485,6 +1489,7 @@ public sealed class ClientHostRuntime : IDisposable
         AtlasAscendancy.Dispose();
         AtlasExtensions.Dispose();
         LeagueCategory.Dispose();
+        CrucibleForge.Dispose();
         World.Dispose();
         Stats.Dispose();
         Toasts.Dispose();
