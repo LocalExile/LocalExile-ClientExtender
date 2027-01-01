@@ -1436,6 +1436,7 @@ public static partial class DatPatchMerger
         string? effectivePrimaryLocale = ResolveEffectivePrimaryLocale(
             source, registry, tableStates, auxReadTables, options);
         var warnings = new List<string>();
+        var finalCompanionTables = new Dictionary<string, Dat64Table>(StringComparer.OrdinalIgnoreCase);
         using var gameplay = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var cosmetic = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         bool hasGameplay = false;
@@ -1457,6 +1458,11 @@ public static partial class DatPatchMerger
             {
                 throw new InvalidOperationException(
                     $"Table '{state.Schema.Name}' row count ({finalTable.RowCount}) exceeds {state.Schema.Policy.RowIndexWidth} ceiling ({state.Schema.Policy.MaxTotalRows}).");
+            }
+
+            if (IsBaseItemTypeCompanionTable(state.Schema.Name))
+            {
+                finalCompanionTables[state.Schema.Name] = finalTable;
             }
 
             if (IsNodeTable(state.Schema.Name))
@@ -1541,6 +1547,9 @@ public static partial class DatPatchMerger
             if (isCosmetic) hasCosmetic = true;
             else hasGameplay = true;
         }
+        WarnMissingBaseItemTypeCompanions(
+            tableStates, finalCompanionTables, source, registry, auxReadTables, warnings);
+
         string? areaDigest = AreaRowsDigest.Compute(areaRows);
         var rowMap = new ContentRowMap
         {
@@ -1790,6 +1799,115 @@ public static partial class DatPatchMerger
         }
 
         return ordered;
+    }
+
+    private static readonly string[] BaseItemTypeCompanionTables =
+    [
+        "ArmourTypes",
+        "Flasks",
+        "WeaponTypes",
+        "ShieldTypes",
+    ];
+
+    private static bool IsBaseItemTypeCompanionTable(string tableName) =>
+        BaseItemTypeCompanionTables.Contains(tableName, StringComparer.OrdinalIgnoreCase);
+
+    private static void WarnMissingBaseItemTypeCompanions(
+        Dictionary<string, TableMergeState> tableStates,
+        Dictionary<string, Dat64Table> finalCompanionTables,
+        IDat64Source source,
+        Dat64SchemaRegistry registry,
+        Dictionary<string, Dat64Table> auxReadTables,
+        List<string> warnings)
+    {
+        if (!tableStates.TryGetValue("BaseItemTypes", out TableMergeState? baseState) ||
+            baseState.RowMapEntries.Count == 0)
+        {
+            return;
+        }
+
+        // Pre-filter and sort cloned appends once so blank appends never read untouched companion tables.
+        var candidates = new List<(string Key, ContentRowMapEntry Entry, string StockId, int TemplateRow)>();
+        foreach ((string key, ContentRowMapEntry entry) in baseState.RowMapEntries)
+        {
+            if (entry.RowIndex < baseState.StockTable.RowCount ||
+                entry.StockId is not { } stockId ||
+                !baseState.StockRowByPrimaryId.TryGetValue(stockId, out int tmplRow) ||
+                tmplRow < 0)
+            {
+                continue;
+            }
+
+            candidates.Add((key, entry, stockId, tmplRow));
+        }
+
+        if (candidates.Count == 0)
+        {
+            return;
+        }
+
+        candidates.Sort(static (a, b) => a.Entry.RowIndex.CompareTo(b.Entry.RowIndex));
+
+        foreach (string companionName in BaseItemTypeCompanionTables)
+        {
+            if (!registry.TryGetTable(companionName, out Dat64TableSchema? companionSchema) ||
+                companionSchema is null ||
+                !companionSchema.TryResolveColumn("BaseItemTypesKey", out Dat64ColumnSchema? fkCol) ||
+                fkCol is not { IsArray: false, Type: Dat64ColumnType.ForeignRow } ||
+                fkCol.Offset + 8 > companionSchema.RowStride)
+            {
+                continue;
+            }
+
+            Dat64Table? stockTable;
+            try
+            {
+                stockTable = TryGetReadOnlyStockTable(companionName, source, tableStates, auxReadTables);
+            }
+            catch (InvalidDataException ex)
+            {
+                warnings.Add(
+                    $"Skipped missing-companion check for '{companionName}' because the stock table " +
+                    $"could not be parsed: {ex.Message}");
+                continue;
+            }
+
+            if (stockTable is null || stockTable.RowStride != companionSchema.RowStride)
+            {
+                continue;
+            }
+
+            var stockKeys = ReadForeignRowKeys(stockTable, fkCol.Offset);
+            HashSet<ulong> mergedKeys = finalCompanionTables.TryGetValue(companionName, out Dat64Table? finalTable)
+                ? ReadForeignRowKeys(finalTable, fkCol.Offset)
+                : stockKeys;
+
+            foreach (var (key, entry, stockId, tmplRow) in candidates)
+            {
+                if (stockKeys.Contains((ulong)tmplRow) && !mergedKeys.Contains((ulong)entry.RowIndex))
+                {
+                    warnings.Add(
+                        $"Mod '{entry.ModId}' appended BaseItemTypes row '{key}' (row {entry.RowIndex}) " +
+                        $"cloned from '{stockId}' (row {tmplRow}), which has a row in '{companionName}', " +
+                        $"but no matching '{companionName}' row with BaseItemTypesKey={entry.RowIndex} was found. " +
+                        "Game.exe may crash when this item spawns.");
+                }
+            }
+        }
+    }
+
+    private static HashSet<ulong> ReadForeignRowKeys(Dat64Table table, int columnOffset)
+    {
+        var keys = new HashSet<ulong>(table.RowCount);
+        for (int r = 0; r < table.RowCount; r++)
+        {
+            if (table.ReadForeignRow(r, columnOffset) is ulong refIdx)
+            {
+                keys.Add(refIdx);
+            }
+        }
+
+        return keys;
     }
 
     private static void ValidateTableAppendable(Dat64TableSchema schema, string modId)
