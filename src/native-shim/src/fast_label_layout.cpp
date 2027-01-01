@@ -271,9 +271,9 @@ bool FastLabelLayoutSolver::overlaps_grid(float x, float y, float w, float h) co
         }
         return false;
     }
-    for (int32_t cy = cy0; cy <= cy1; ++cy) {
-        for (int32_t cx = cx0; cx <= cx1; ++cx) {
-            uint32_t node = cell_head_[hash_cell(cx, cy)];
+    for (int64_t cy = cy0; cy <= cy1; ++cy) {
+        for (int64_t cx = cx0; cx <= cx1; ++cx) {
+            uint32_t node = cell_head_[hash_cell(static_cast<int32_t>(cx), static_cast<int32_t>(cy))];
             while (node != kInvalidIdx) {
                 const GridNode& gn = grid_nodes_[node];
                 const FastLabelEntry& other = labels_[gn.label_idx];
@@ -307,9 +307,9 @@ void FastLabelLayoutSolver::insert_grid(uint32_t label_idx) {
         oversized_labels_.push_back(label_idx);
         return;
     }
-    for (int32_t cy = cy0; cy <= cy1; ++cy) {
-        for (int32_t cx = cx0; cx <= cx1; ++cx) {
-            const size_t bucket = hash_cell(cx, cy);
+    for (int64_t cy = cy0; cy <= cy1; ++cy) {
+        for (int64_t cx = cx0; cx <= cx1; ++cx) {
+            const size_t bucket = hash_cell(static_cast<int32_t>(cx), static_cast<int32_t>(cy));
             const uint32_t node_idx = static_cast<uint32_t>(grid_nodes_.size());
             grid_nodes_.push_back(GridNode{label_idx, cell_head_[bucket]});
             cell_head_[bucket] = node_idx;

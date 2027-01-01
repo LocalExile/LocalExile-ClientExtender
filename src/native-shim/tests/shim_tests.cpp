@@ -17042,6 +17042,43 @@ static int test_fast_label_layout() {
         CHECK(solver.count() == 0u);
     }
 
+    // 15. INT32_MAX-boundary grid cell coordinates in overlaps_grid/insert_grid (no signed overflow / hang).
+    {
+        FastLabelLayoutSolver solver;
+        double highest_y = 0.0;
+        for (uint32_t frame = 0; frame < 40u; ++frame) {
+            solver.add_or_update(1u, reinterpret_cast<void*>(0x8701), -5.0e5f, -1.0e9f, 1.0e6f, 1.0e6f);
+            solver.add_or_update(2u, reinterpret_cast<void*>(0x8702), 0.0f, 1.0e9f, 100.0f, 20.0f);
+            if (frame > 0u) {
+                const uint32_t prev_id = 10u + frame - 1u;
+                solver.add_or_update(
+                    prev_id,
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(0x8800u + prev_id)),
+                    0.0f,
+                    1.0e9f,
+                    100.0f,
+                    20.0f);
+            }
+            const uint32_t cur_id = 10u + frame;
+            solver.add_or_update(
+                cur_id,
+                reinterpret_cast<void*>(static_cast<uintptr_t>(0x8800u + cur_id)),
+                0.0f,
+                -1.0e9f + 5.0e5f,
+                100.0f,
+                20.0f);
+            solver.solve();
+            CHECK(count_overlaps(solver.labels()) == 0u);
+            for (const FastLabelEntry& e : solver.labels()) {
+                if (static_cast<double>(e.placed_y) > highest_y) {
+                    highest_y = static_cast<double>(e.placed_y);
+                }
+            }
+        }
+        // Exceeds INT32_MAX * kCellH + kGridMinY (~6.872e10), exercising cy0 == cy1 == INT32_MAX.
+        CHECK(highest_y > 7.0e10);
+    }
+
     ++g_tests_passed;
     return 0;
 }
