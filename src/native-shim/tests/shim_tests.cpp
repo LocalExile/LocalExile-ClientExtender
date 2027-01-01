@@ -8653,6 +8653,7 @@ int test_action_events() {
     assign(self, &slot(0x1b0));
     end(self, 0);
     refuse = true;
+    CHECK(admit(self, nullptr, nullptr) == 0);
     queue(action(a, 31, 7));
     refuse = false;
     // Plain walking has no reason; its teardown may call itself again before the slot is empty.

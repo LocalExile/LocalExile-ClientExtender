@@ -575,7 +575,7 @@ uint64_t detour_admit(Word actor, Word* candidate, const int32_t* grid) {
     const auto result = admit.load()(actor, candidate, grid);
     // Admission takes ownership; a candidate still held by the caller was refused.
     Word refused = 0;
-    if (capturing(actor) && guarded([&] { refused = *candidate; }))
+    if (candidate && capturing(actor) && guarded([&] { refused = *candidate; }))
         record(actor, refused, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NOT_ADMITTED);
     return result;
 }
