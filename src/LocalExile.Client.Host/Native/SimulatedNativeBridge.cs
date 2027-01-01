@@ -3243,6 +3243,15 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
+    public void RemoveLocalStat(string statKey)
+    {
+        lock (_gate)
+        {
+            _stats.Remove(statKey);
+        }
+    }
+
+    /// <inheritdoc/>
     public IReadOnlyCollection<WorldObjectInfo> GetWorldObjects()
     {
         lock (_gate)
@@ -3938,6 +3947,25 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             }
 
             map[statId] = value;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool TryRemoveLocalEntityStat(uint entityId, int statId)
+    {
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(entityId);
+            if (_simulatedEntityStats.TryGetValue(resolvedId, out Dictionary<int, int>? map))
+            {
+                map.Remove(statId);
+                if (map.Count == 0)
+                {
+                    _simulatedEntityStats.Remove(resolvedId);
+                }
+            }
+
+            return true;
         }
     }
 

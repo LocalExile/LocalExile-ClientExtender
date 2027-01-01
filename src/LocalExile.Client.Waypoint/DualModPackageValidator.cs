@@ -30,7 +30,7 @@ public sealed record CrossModConflict(
 
 /// <summary>
 /// Configurable package safety and strictness limits for <see cref="DualModPackageValidator"/>.
-/// Defaults match Waypoint's safe stock limits (64 MB / 512 files / 256 KB manifest).
+/// Defaults match Waypoint's safe stock limits (512 MB / 10,000 files / 1 MB manifest).
 /// </summary>
 public sealed record PackageValidationOptions(
     long MaxPackageBytes = DualModManifest.MaxPackageBytes,
@@ -38,7 +38,7 @@ public sealed record PackageValidationOptions(
     int MaxManifestBytes = DualModManifest.MaxManifestBytes,
     bool RequireStrictUiEncoding = false)
 {
-    /// <summary>Default Waypoint package validation limits (64 MB, 512 files, 256 KB manifest).</summary>
+    /// <summary>Default Waypoint package validation limits (512 MB, 10,000 files, 1 MB manifest).</summary>
     public static PackageValidationOptions Default { get; } = new();
 
     /// <summary>Optional companion mod DAT patches available in dependency order during action-alias validation.</summary>
@@ -210,7 +210,7 @@ public static class DualModPackageValidator
         DualModManifest manifest;
         try
         {
-            manifest = DualModManifest.LoadFromFile(manifestPath);
+            manifest = DualModManifest.LoadFromFile(manifestPath, options.MaxManifestBytes);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException)
         {
@@ -2531,9 +2531,11 @@ public static class DualModPackageValidator
     }
 
     /// <summary>Reads a text file from disk, auto-detecting UTF-16LE/BE (with or without BOM) or UTF-8 and stripping leading BOM characters.</summary>
-    public static string ReadTextAutoEncoding(string path)
+    public static string ReadTextAutoEncoding(string path) =>
+        DecodeTextAutoEncoding(File.ReadAllBytes(path));
+
+    internal static string DecodeTextAutoEncoding(byte[] bytes)
     {
-        byte[] bytes = File.ReadAllBytes(path);
         string text;
         if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
         {

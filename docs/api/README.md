@@ -5,7 +5,7 @@
 
 Complete deterministic API reference generated directly from the C# public declarations
 and `///` XML documentation comments across all **4 public NativeMods assemblies**
-(`872` public types, `7386` public members/parameters, `25` namespaces).
+(`872` public types, `7397` public members/parameters, `25` namespaces).
 
 [← Documentation Home](../README.md) · [Capabilities & Limits](../guides/capabilities-and-limits.md) · [Getting Started](../guides/getting-started.md)
 
@@ -669,7 +669,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`OverlayWindowMode`](sdk-net-files-raw-extend.md#overlaywindowmode) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-net-files-raw-extend.md](sdk-net-files-raw-extend.md) | Game window layout action dispatched onto the client window thread. |
 | [`OverlayWorldDrawExtensions`](sdk-world-filter-stats-camera.md#overlayworlddrawextensions) | `class` | `LocalExile.Client.Sdk.Engine` | [sdk-world-filter-stats-camera.md](sdk-world-filter-stats-camera.md) | Pure-managed world-space 2D overlay drawing extensions built on top of `BeginScreenDraw` and `ICameraService.TryWorldToScreen(WorldPosition3D, out float, out float)`. Intended to be invoked inside a `BeginScreenDraw(OverlayDrawLayer.Background)` / `EndScreenDraw()` scope with automatic behind-camera rejection and viewport-bounds culling. |
 | [`PackageIntegrity`](waypoint.md#packageintegrity) | `record` | `LocalExile.Client.Waypoint` | [waypoint.md](waypoint.md) | SHA-256 integrity records for a dual-side mod package. |
-| [`PackageValidationOptions`](waypoint.md#packagevalidationoptions) | `record` | `LocalExile.Client.Waypoint` | [waypoint.md](waypoint.md) | Configurable package safety and strictness limits for `DualModPackageValidator`. Defaults match Waypoint's safe stock limits (64 MB / 512 files / 256 KB manifest). |
+| [`PackageValidationOptions`](waypoint.md#packagevalidationoptions) | `record` | `LocalExile.Client.Waypoint` | [waypoint.md](waypoint.md) | Configurable package safety and strictness limits for `DualModPackageValidator`. Defaults match Waypoint's safe stock limits (512 MB / 10,000 files / 1 MB manifest). |
 | [`PackedBundleResult`](waypoint.md#packedbundleresult) | `record` | `LocalExile.Client.Waypoint` | [waypoint.md](waypoint.md) | Result of packing a mod's `client/` directory into a deterministic bundle. |
 | [`PacketDirection`](sdk-world-filter-stats-camera.md#packetdirection) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-world-filter-stats-camera.md](sdk-world-filter-stats-camera.md) | Direction of an observed stock game packet (SDK 1.6.0+). |
 | [`PacketObserverFlags`](sdk-world-filter-stats-camera.md#packetobserverflags) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-world-filter-stats-camera.md](sdk-world-filter-stats-camera.md) | Observer subscription mask matching `nm_packet_observer_flags_t` (SDK 1.6.0+). |

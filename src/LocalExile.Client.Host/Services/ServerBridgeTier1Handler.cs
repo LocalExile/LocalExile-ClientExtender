@@ -216,6 +216,9 @@ public sealed partial class ServerBridgeTier1Handler : IDisposable
     private readonly Dictionary<string, IDisposable> _tooltipRules = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, IDisposable> _affinityRoutes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ServerOverlayTabState> _overlayTabs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<IUiControl> _ownedControls = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<string, int> _ownedNamedStatPrev = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(uint EntityId, int StatId), int> _ownedNumericStatPrev = [];
     private readonly Dictionary<string, IDisposable> _chatFilters = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, IDisposable> _virtualFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(string WindowId, string GridPath), IUiItemGrid> _ownedGrids = new(GridKeyComparer.Instance);
@@ -2493,6 +2496,39 @@ public sealed partial class ServerBridgeTier1Handler : IDisposable
 
     private static void SeedElementStates(ServerOverlayTabState state, IReadOnlyList<ServerOverlayElementDto> elements)
     {
+        var liveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectElementIds(elements, liveIds);
+        foreach (string stale in state.BoolStates.Keys.Where(k => !liveIds.Contains(k)).ToArray())
+            state.BoolStates.Remove(stale);
+        foreach (string stale in state.FloatStates.Keys.Where(k => !liveIds.Contains(k)).ToArray())
+            state.FloatStates.Remove(stale);
+        foreach (string stale in state.IntStates.Keys.Where(k => !liveIds.Contains(k)).ToArray())
+            state.IntStates.Remove(stale);
+        foreach (string stale in state.StringStates.Keys.Where(k => !liveIds.Contains(k)).ToArray())
+            state.StringStates.Remove(stale);
+
+        SeedElementStatesCore(state, elements);
+    }
+
+    private static void CollectElementIds(IReadOnlyList<ServerOverlayElementDto> elements, HashSet<string> ids)
+    {
+        foreach (ServerOverlayElementDto el in elements)
+        {
+            if (!string.IsNullOrWhiteSpace(el.Id))
+            {
+                ids.Add(el.Id.Trim());
+            }
+
+            if (el.Children is { Count: > 0 })
+            {
+                CollectElementIds(el.Children, ids);
+            }
+        }
+    }
+
+    private static void SeedElementStatesCore(
+        ServerOverlayTabState state, IReadOnlyList<ServerOverlayElementDto> elements)
+    {
         foreach (ServerOverlayElementDto el in elements)
         {
             if (!string.IsNullOrWhiteSpace(el.Id))
@@ -2518,7 +2554,7 @@ public sealed partial class ServerBridgeTier1Handler : IDisposable
 
             if (el.Children is { Count: > 0 })
             {
-                SeedElementStates(state, el.Children);
+                SeedElementStatesCore(state, el.Children);
             }
         }
     }
@@ -3155,7 +3191,26 @@ public sealed partial class ServerBridgeTier1Handler : IDisposable
                 return;
             }
 
-            IUiControl ctrl = _ui.CreateControl(parent, cmd.Kind, string.IsNullOrWhiteSpace(cmd.ControlId) ? null : cmd.ControlId.Trim());
+            IUiControl ctrl = _ui.CreateControl(
+                parent,
+                cmd.Kind,
+                string.IsNullOrWhiteSpace(cmd.ControlId) ? null : cmd.ControlId.Trim());
+            bool disposedAfterCreate;
+            lock (_gate)
+            {
+                disposedAfterCreate = _disposed;
+                if (!disposedAfterCreate)
+                {
+                    _ownedControls.Add(ctrl);
+                }
+            }
+
+            if (disposedAfterCreate)
+            {
+                try { ctrl.Destroy(); }
+                catch { }
+                return;
+            }
             if (!string.IsNullOrEmpty(cmd.InitialText))
             {
                 ctrl.Text = cmd.InitialText;
@@ -3227,6 +3282,11 @@ public sealed partial class ServerBridgeTier1Handler : IDisposable
         {
             if (!IsDisposed() && FindUiControl(cmd.WindowId, cmd.ControlPath) is { } ctrl)
             {
+                lock (_gate)
+                {
+                    _ownedControls.Remove(ctrl);
+                }
+
                 ctrl.Destroy();
             }
         });
@@ -3296,11 +3356,54 @@ public sealed partial class ServerBridgeTier1Handler : IDisposable
 
             if (cmd.StatId.HasValue)
             {
-                _stats.SetLocalStat(cmd.EntityId, cmd.StatId.Value, cmd.Value);
+                if (_stats is StatsService svc)
+                {
+                    svc.SetLocalStatForOwner(ServerBridgeModOwner, cmd.EntityId, cmd.StatId.Value, cmd.Value);
+                }
+                else
+                {
+                    var key = (cmd.EntityId, cmd.StatId.Value);
+                    bool needPrior;
+                    lock (_gate)
+                    {
+                        needPrior = !_ownedNumericStatPrev.ContainsKey(key);
+                    }
+
+                    int prior = needPrior ? _stats.ReadStat(cmd.EntityId, cmd.StatId.Value) : 0;
+                    _stats.SetLocalStat(cmd.EntityId, cmd.StatId.Value, cmd.Value);
+                    if (needPrior)
+                    {
+                        lock (_gate)
+                        {
+                            _ownedNumericStatPrev.TryAdd(key, prior);
+                        }
+                    }
+                }
             }
             else if (!string.IsNullOrWhiteSpace(cmd.StatKey))
             {
-                _stats.SetLocalStat(cmd.StatKey, cmd.Value);
+                if (_stats is StatsService svc)
+                {
+                    svc.SetLocalStatForOwner(ServerBridgeModOwner, cmd.StatKey, cmd.Value);
+                }
+                else
+                {
+                    bool needPrior;
+                    lock (_gate)
+                    {
+                        needPrior = !_ownedNamedStatPrev.ContainsKey(cmd.StatKey);
+                    }
+
+                    int prior = needPrior ? _stats.GetStat(cmd.StatKey) : 0;
+                    _stats.SetLocalStat(cmd.StatKey, cmd.Value);
+                    if (needPrior)
+                    {
+                        lock (_gate)
+                        {
+                            _ownedNamedStatPrev.TryAdd(cmd.StatKey, prior);
+                        }
+                    }
+                }
             }
         });
     }
@@ -3661,6 +3764,9 @@ public sealed partial class ServerBridgeTier1Handler : IDisposable
         IUiItemGrid[] ownedGrids;
         int[] ownedAudioChannels;
         uint[] ownedWorldObjects;
+        IUiControl[] ownedControls;
+        KeyValuePair<string, int>[] ownedNamedStats;
+        KeyValuePair<(uint EntityId, int StatId), int>[] ownedNumericStats;
         bool detachScreen;
         bool detachHover;
         bool detachArea;
@@ -3690,6 +3796,12 @@ public sealed partial class ServerBridgeTier1Handler : IDisposable
             _ownedAudioChannels.Clear();
             ownedWorldObjects = [.. _ownedWorldObjects];
             _ownedWorldObjects.Clear();
+            ownedControls = [.. _ownedControls];
+            _ownedControls.Clear();
+            ownedNamedStats = [.. _ownedNamedStatPrev];
+            _ownedNamedStatPrev.Clear();
+            ownedNumericStats = [.. _ownedNumericStatPrev];
+            _ownedNumericStatPrev.Clear();
             detachScreen = _screenSubRefCount > 0;
             _screenSubRefCount = 0;
             detachHover = _hoverSubRefCount > 0;
@@ -3749,6 +3861,32 @@ public sealed partial class ServerBridgeTier1Handler : IDisposable
         {
             try { grid.Dispose(); }
             catch { }
+        }
+
+        foreach (IUiControl ctrl in ownedControls)
+        {
+            try { ctrl.Destroy(); }
+            catch { }
+        }
+
+        if (_stats is StatsService statsSvc)
+        {
+            try { statsSvc.ClearLocalStatsForOwner(ServerBridgeModOwner); }
+            catch { }
+        }
+        else if (_stats is not null)
+        {
+            foreach (KeyValuePair<string, int> kv in ownedNamedStats)
+            {
+                try { _stats.SetLocalStat(kv.Key, kv.Value); }
+                catch { }
+            }
+
+            foreach (KeyValuePair<(uint EntityId, int StatId), int> kv in ownedNumericStats)
+            {
+                try { _stats.SetLocalStat(kv.Key.EntityId, kv.Key.StatId, kv.Value); }
+                catch { }
+            }
         }
 
         foreach (IDisposable rule in tooltipRules)

@@ -1663,7 +1663,8 @@ public sealed class ServerBridgeChunkReassembler
 
 | Member | Summary |
 |---|---|
-| `public const int DefaultMaxPendingTransfers = 32` | Default maximum number of concurrent incomplete chunked transfers tracked per session. |
+| `public const int DefaultMaxPendingTransfers = 128` | Default maximum number of concurrent incomplete chunked transfers tracked per session. |
+| `public const long DefaultMaxTotalBufferedBytes = 64L * 1024 * 1024` | Default aggregate byte cap across all buffered incomplete transfers per session (64 MiB). |
 | `public static readonly TimeSpan DefaultTransferTimeout = TimeSpan.FromSeconds(30)` | Default time-to-live after which incomplete transfers are evicted. |
 
 **Constructors:**
@@ -1799,6 +1800,8 @@ public sealed record ClientBridgeOptions
 | `public ContentRowMap? ContentRowMap { get; init; }` | Optional server-loaded `ContentRowMap` whose `Digest` is used when `ExpectedContentRowMapDigest` is not explicitly set. |
 | `public int MaxRulesetChunkPayloadBytes { get; init; }` | Maximum raw payload bytes carried per outbound `NMCK` chunk over `HostRuleset` when an encoded `NMOD` envelope exceeds `MaxRulesetPayloadBytes` (65,535 B). |
 | `public int MaxChatChunkPayloadBytes { get; init; }` | Maximum raw payload bytes carried per outbound `NMCK` chunk over `ChatFallback`. |
+| `public int MaxPendingTransfers { get; init; }` | Maximum number of concurrent incomplete chunked `NMCK` transfers tracked per session. |
+| `public TimeSpan TransferTimeout { get; init; }` | Time-to-live after which incomplete chunked `NMCK` transfers are evicted. |
 | `public int MaxReassembledEnvelopeBytes { get; init; }` | Maximum total reassembled byte length accepted for incoming chunked `NMCK` transfers (default 16 MiB). |
 | `public IReadOnlyList<string> ServerCapabilities { get; init; }` | Server capabilities advertised in `ServerHandshake`. |
 
@@ -4188,6 +4191,8 @@ public sealed record LiteBridgeOptions
 | `public int MaxRulesetChunkPayloadBytes { get; init; }` | Maximum payload bytes per outbound `NMCK` chunk over `HostRuleset` (`0x02C9`). |
 | `public int MaxChatChunkPayloadBytes { get; init; }` | Maximum raw payload bytes per outbound `NMCK` chunk over `ChatFallback`. |
 | `public int MaxReassembledBytes { get; init; }` | Maximum total reassembled envelope size in bytes (default 16 MiB). |
+| `public int MaxPendingTransfers { get; init; }` | Maximum number of concurrent incomplete chunked `NMCK` transfers tracked per client. |
+| `public TimeSpan TransferTimeout { get; init; }` | Time-to-live after which incomplete chunked `NMCK` transfers are evicted. |
 
 ---
 
@@ -4276,14 +4281,23 @@ public static class LiteWireCodec
 Per-client bounded, out-of-order-tolerant `NMCK` chunk reassembler used by `ServerBridgeLite<TClient>`.
 
 ```csharp
-public sealed class LiteChunkReassembler(int maxReassembledBytes = LiteWireCodec.DefaultMaxReassembledBytes)
+public sealed class LiteChunkReassembler
 ```
 
-**Parameters / Properties:**
+**Constants & Fields:**
 
-| Parameter | Description |
+| Member | Summary |
 |---|---|
-| `int maxReassembledBytes = LiteWireCodec.DefaultMaxReassembledBytes` | — |
+| `public const int DefaultMaxPendingTransfers = 128` | Default maximum number of concurrent incomplete chunked transfers tracked per client. |
+| `public const long DefaultMaxTotalBufferedBytes = 64L * 1024 * 1024` | Default aggregate byte cap across all buffered incomplete transfers per client (64 MiB). |
+| `public static readonly TimeSpan DefaultTransferTimeout = TimeSpan.FromSeconds(30)` | Default time-to-live after which incomplete chunked transfers are evicted. |
+
+**Constructors:**
+
+| Constructor | Summary |
+|---|---|
+| `public LiteChunkReassembler(int maxReassembledBytes = LiteWireCodec.DefaultMaxReassembledBytes)` | Creates a new `LiteChunkReassembler` with default transfer cap and timeout. |
+| `public LiteChunkReassembler(int maxReassembledBytes, int maxPendingTransfers, TimeSpan? transferTimeout = null)` | Creates a new `LiteChunkReassembler` with explicit transfer cap and timeout. |
 
 **Methods:**
 

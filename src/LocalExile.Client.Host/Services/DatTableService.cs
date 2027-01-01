@@ -653,9 +653,11 @@ public sealed class DatTableService : IDatTableService
     private static readonly Lazy<Dictionary<string, SchemaTableModel>> EmbeddedSchemas = new(LoadEmbeddedSchemas);
 
     private readonly IFileOverlayService _files;
+    private const string HostLanguageOwner = "\0host";
     private readonly Dictionary<(string TableName, string Language), RuntimeDatTable> _cache = [];
     private readonly Lock _gate = new();
     private string? _languageOverride;
+    private readonly List<(string Owner, string Language)> _languageOverrides = [];
 
     /// <summary>Creates a new <see cref="DatTableService"/> backed by <paramref name="files"/>.</summary>
     public DatTableService(IFileOverlayService files)
@@ -688,11 +690,26 @@ public sealed class DatTableService : IDatTableService
     public IReadOnlyCollection<string> KnownSchemaTables => EmbeddedSchemas.Value.Keys;
 
     /// <inheritdoc/>
-    public void SetLanguageOverride(string? language)
+    public void SetLanguageOverride(string? language) =>
+        SetLanguageOverrideForOwner(HostLanguageOwner, language);
+
+    internal void SetLanguageOverrideForOwner(string owner, string? language)
     {
         string? normalized = string.IsNullOrWhiteSpace(language) ? null : language.Trim();
-        Volatile.Write(ref _languageOverride, normalized);
+        lock (_gate)
+        {
+            _languageOverrides.RemoveAll(e => string.Equals(e.Owner, owner, StringComparison.OrdinalIgnoreCase));
+            if (normalized is not null)
+            {
+                _languageOverrides.Add((owner, normalized));
+            }
+
+            string? effective = _languageOverrides.Count > 0 ? _languageOverrides[^1].Language : null;
+            Volatile.Write(ref _languageOverride, effective);
+        }
     }
+
+    internal void ClearLanguageOverrideForOwner(string owner) => SetLanguageOverrideForOwner(owner, null);
 
     /// <inheritdoc/>
     public DatTableSchemaInfo? GetSchema(string tableName)

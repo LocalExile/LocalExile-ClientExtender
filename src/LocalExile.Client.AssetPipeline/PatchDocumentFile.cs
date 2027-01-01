@@ -5,7 +5,7 @@ namespace LocalExile.Client.AssetPipeline;
 /// <summary>Bounded, strict text reader shared by patch document loaders.</summary>
 internal static class PatchDocumentFile
 {
-    private const int MaxPatchSize = 16 * 1024 * 1024;
+    private const int MaxPatchSize = 64 * 1024 * 1024;
 
     private static readonly Encoding[] StrictPatchEncodings =
     [
@@ -16,7 +16,7 @@ internal static class PatchDocumentFile
         new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true),
     ];
 
-    /// <summary>Reads a patch file up to 16 MiB, selecting UTF-8 or BOM-marked UTF-16/UTF-32 strictly.</summary>
+    /// <summary>Reads a patch file up to 64 MiB, selecting UTF-8 or BOM-marked UTF-16/UTF-32 strictly.</summary>
     public static string ReadText(string path, string label)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -24,7 +24,7 @@ internal static class PatchDocumentFile
         long length = file.Length;
         if (length > MaxPatchSize)
         {
-            throw new InvalidDataException($"{label} exceeds the 16 MiB input limit.");
+            throw new InvalidDataException($"{label} exceeds the 64 MiB input limit.");
         }
 
         var bytes = new byte[(int)length];

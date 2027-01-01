@@ -3421,6 +3421,12 @@ public sealed class StatsService(INativeBridge bridge) : IStatsService, IDisposa
     private readonly Dictionary<string, List<Action<int>>> _listeners = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(uint EntityId, int StatId), List<Action<int>>> _numericListeners = [];
     private readonly List<Action<uint, int, int>> _anyNumericListeners = [];
+    private readonly Dictionary<string, (bool Existed, int Value)> _namedBaselines =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<(string Owner, int Value)>> _namedStacks =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(uint EntityId, int StatId), (bool Existed, int Value)> _numericBaselines = [];
+    private readonly Dictionary<(uint EntityId, int StatId), List<(string Owner, int Value)>> _numericStacks = [];
     private readonly Lock _gate = new();
     private IDisposable? _nativeStatSub;
     private bool _disposed;
@@ -3433,7 +3439,200 @@ public sealed class StatsService(INativeBridge bridge) : IStatsService, IDisposa
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(statKey);
         bridge.WriteLocalStat(statKey, value);
+        lock (_gate)
+        {
+            _namedBaselines[statKey] = (true, value);
+        }
 
+        NotifyNamedListeners(statKey, value);
+    }
+
+    internal void SetLocalStatForOwner(string owner, string statKey, int value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(statKey);
+        bridge.WriteLocalStat(statKey, value);
+        lock (_gate)
+        {
+            if (!_namedStacks.TryGetValue(statKey, out List<(string Owner, int Value)>? stack))
+            {
+                stack = [];
+                _namedStacks[statKey] = stack;
+            }
+
+            stack.RemoveAll(e => string.Equals(e.Owner, owner, StringComparison.OrdinalIgnoreCase));
+            stack.Add((owner, value));
+        }
+
+        NotifyNamedListeners(statKey, value);
+    }
+
+    internal void SetLocalStatForOwner(string owner, uint entityId, int statId, int value)
+    {
+        var key = (entityId, statId);
+        bool haveBaseline;
+        lock (_gate)
+        {
+            haveBaseline = _numericBaselines.ContainsKey(key);
+        }
+
+        bool existed = false;
+        int prior = 0;
+        if (!haveBaseline)
+        {
+            existed = bridge.TryReadEntityStat(entityId, statId, out prior);
+        }
+
+        bridge.SetLocalEntityStat(entityId, statId, value);
+        lock (_gate)
+        {
+            if (!_numericBaselines.ContainsKey(key))
+            {
+                _numericBaselines[key] = (existed, prior);
+            }
+
+            if (!_numericStacks.TryGetValue(key, out List<(string Owner, int Value)>? stack))
+            {
+                stack = [];
+                _numericStacks[key] = stack;
+            }
+
+            stack.RemoveAll(e => string.Equals(e.Owner, owner, StringComparison.OrdinalIgnoreCase));
+            stack.Add((owner, value));
+        }
+
+        DispatchNumericStatChanged(entityId, statId, value);
+    }
+
+    internal void ClearLocalStatsForOwner(string owner)
+    {
+        List<(string Key, bool Remove, int Value)> namedOps = [];
+        List<(uint EntityId, int StatId, bool Remove, int Value)> numericOps = [];
+        lock (_gate)
+        {
+            foreach (KeyValuePair<string, List<(string Owner, int Value)>> kv in _namedStacks.ToArray())
+            {
+                List<(string Owner, int Value)> stack = kv.Value;
+                if (stack.Count == 0)
+                {
+                    _namedStacks.Remove(kv.Key);
+                    continue;
+                }
+
+                bool wasTop = string.Equals(stack[^1].Owner, owner, StringComparison.OrdinalIgnoreCase);
+                int removed = stack.RemoveAll(e => string.Equals(e.Owner, owner, StringComparison.OrdinalIgnoreCase));
+                if (removed == 0 || !wasTop)
+                {
+                    if (stack.Count == 0)
+                    {
+                        _namedStacks.Remove(kv.Key);
+                    }
+
+                    continue;
+                }
+
+                if (stack.Count > 0)
+                {
+                    namedOps.Add((kv.Key, false, stack[^1].Value));
+                }
+                else
+                {
+                    _namedStacks.Remove(kv.Key);
+                    if (_namedBaselines.TryGetValue(kv.Key, out (bool Existed, int Value) baseline) && baseline.Existed)
+                    {
+                        namedOps.Add((kv.Key, false, baseline.Value));
+                    }
+                    else
+                    {
+                        namedOps.Add((kv.Key, true, 0));
+                    }
+                }
+            }
+
+            foreach (KeyValuePair<(uint EntityId, int StatId), List<(string Owner, int Value)>> kv in
+                _numericStacks.ToArray())
+            {
+                List<(string Owner, int Value)> stack = kv.Value;
+                if (stack.Count == 0)
+                {
+                    _numericStacks.Remove(kv.Key);
+                    _numericBaselines.Remove(kv.Key);
+                    continue;
+                }
+
+                bool wasTop = string.Equals(stack[^1].Owner, owner, StringComparison.OrdinalIgnoreCase);
+                int removed = stack.RemoveAll(e => string.Equals(e.Owner, owner, StringComparison.OrdinalIgnoreCase));
+                if (removed == 0 || !wasTop)
+                {
+                    if (stack.Count == 0)
+                    {
+                        _numericStacks.Remove(kv.Key);
+                        _numericBaselines.Remove(kv.Key);
+                    }
+
+                    continue;
+                }
+
+                if (stack.Count > 0)
+                {
+                    numericOps.Add((kv.Key.EntityId, kv.Key.StatId, false, stack[^1].Value));
+                }
+                else
+                {
+                    _numericStacks.Remove(kv.Key);
+                    if (_numericBaselines.Remove(kv.Key, out (bool Existed, int Value) baseline) && baseline.Existed)
+                    {
+                        numericOps.Add((kv.Key.EntityId, kv.Key.StatId, false, baseline.Value));
+                    }
+                    else
+                    {
+                        numericOps.Add((kv.Key.EntityId, kv.Key.StatId, true, 0));
+                    }
+                }
+            }
+        }
+
+        foreach ((string key, bool remove, int val) in namedOps)
+        {
+            if (remove)
+            {
+                try { bridge.RemoveLocalStat(key); }
+                catch { }
+                NotifyNamedListeners(key, 0);
+            }
+            else
+            {
+                try { bridge.WriteLocalStat(key, val); }
+                catch { }
+                NotifyNamedListeners(key, val);
+            }
+        }
+
+        foreach ((uint entityId, int statId, bool remove, int val) in numericOps)
+        {
+            if (remove)
+            {
+                bool removed = false;
+                try { removed = bridge.TryRemoveLocalEntityStat(entityId, statId); }
+                catch { }
+                if (!removed)
+                {
+                    try { bridge.SetLocalEntityStat(entityId, statId, 0); }
+                    catch { }
+                }
+
+                DispatchNumericStatChanged(entityId, statId, 0);
+            }
+            else
+            {
+                try { bridge.SetLocalEntityStat(entityId, statId, val); }
+                catch { }
+                DispatchNumericStatChanged(entityId, statId, val);
+            }
+        }
+    }
+
+    private void NotifyNamedListeners(string statKey, int value)
+    {
         Action<int>[] snapshot;
         lock (_gate)
         {
@@ -3442,7 +3641,8 @@ public sealed class StatsService(INativeBridge bridge) : IStatsService, IDisposa
 
         foreach (Action<int> listener in snapshot)
         {
-            listener(value);
+            try { listener(value); }
+            catch { }
         }
     }
 
@@ -3486,6 +3686,11 @@ public sealed class StatsService(INativeBridge bridge) : IStatsService, IDisposa
     public void SetLocalStat(uint entityId, int statId, int value)
     {
         bridge.SetLocalEntityStat(entityId, statId, value);
+        lock (_gate)
+        {
+            _numericBaselines[(entityId, statId)] = (true, value);
+        }
+
         DispatchNumericStatChanged(entityId, statId, value);
     }
 

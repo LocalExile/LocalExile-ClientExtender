@@ -177,6 +177,7 @@ public static class ServerBridgeChunkCodec
             chunkIndex >= totalChunks ||
             totalBytes == 0 ||
             totalBytes > (uint)maxReassembledBytes ||
+            totalChunks > totalBytes ||
             chunkLen == 0 ||
             chunkLen > totalBytes ||
             HeaderBytes + (long)chunkLen > frame.Length)
@@ -265,7 +266,10 @@ public static class ServerBridgeChunkCodec
 public sealed class ServerBridgeChunkReassembler
 {
     /// <summary>Default maximum number of concurrent incomplete chunked transfers tracked per session.</summary>
-    public const int DefaultMaxPendingTransfers = 32;
+    public const int DefaultMaxPendingTransfers = 128;
+
+    /// <summary>Default aggregate byte cap across all buffered incomplete transfers per session (64 MiB).</summary>
+    public const long DefaultMaxTotalBufferedBytes = 64L * 1024 * 1024;
 
     /// <summary>Default time-to-live after which incomplete transfers are evicted.</summary>
     public static readonly TimeSpan DefaultTransferTimeout = TimeSpan.FromSeconds(30);
@@ -274,7 +278,7 @@ public sealed class ServerBridgeChunkReassembler
     {
         public ushort TotalChunks { get; } = totalChunks;
         public int TotalBytes { get; } = totalBytes;
-        public byte[]?[] Chunks { get; } = new byte[]?[totalChunks];
+        public Dictionary<ushort, byte[]> Chunks { get; } = [];
         public int ReceivedCount;
         public long ReceivedBytes;
         public long LastUpdatedTicks = createdTicks;
@@ -283,8 +287,10 @@ public sealed class ServerBridgeChunkReassembler
     private readonly ConcurrentDictionary<uint, TransferState> _transfers = [];
     private readonly int _maxReassembledBytes;
     private readonly int _maxPendingTransfers;
+    private readonly long _maxTotalBufferedBytes;
     private readonly TimeSpan _transferTimeout;
     private readonly Func<long> _utcTicksProvider;
+    private long _totalBufferedBytes;
     private readonly Lock _gate = new();
 
     /// <summary>Number of incomplete transfers currently buffered.</summary>
@@ -307,8 +313,14 @@ public sealed class ServerBridgeChunkReassembler
             throw new ArgumentOutOfRangeException(nameof(maxPendingTransfers), "maxPendingTransfers must be positive.");
         }
 
+        if (transferTimeout.HasValue && transferTimeout.Value <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(transferTimeout), "transferTimeout must be positive.");
+        }
+
         _maxReassembledBytes = maxReassembledBytes;
         _maxPendingTransfers = maxPendingTransfers;
+        _maxTotalBufferedBytes = Math.Max(DefaultMaxTotalBufferedBytes, maxReassembledBytes);
         _transferTimeout = transferTimeout ?? DefaultTransferTimeout;
         _utcTicksProvider = utcTicksProvider ?? (() => DateTime.UtcNow.Ticks);
     }
@@ -331,6 +343,7 @@ public sealed class ServerBridgeChunkReassembler
         {
             PruneExpiredLocked(nowTicks);
 
+            bool isNew = false;
             if (!_transfers.TryGetValue(frame.TransferId, out TransferState? state))
             {
                 if (_transfers.Count >= _maxPendingTransfers)
@@ -340,37 +353,51 @@ public sealed class ServerBridgeChunkReassembler
 
                 state = new TransferState(frame.TotalChunks, (int)frame.TotalBytes, nowTicks);
                 _transfers[frame.TransferId] = state;
+                isNew = true;
             }
             else if (state.TotalChunks != frame.TotalChunks || state.TotalBytes != (int)frame.TotalBytes)
             {
                 // Conflicting metadata for the same TransferId -> drop corrupted transfer.
+                _totalBufferedBytes = Math.Max(0, _totalBufferedBytes - state.ReceivedBytes);
                 _transfers.TryRemove(frame.TransferId, out _);
                 return false;
             }
 
-            state.LastUpdatedTicks = nowTicks;
-            byte[]? existing = state.Chunks[frame.ChunkIndex];
-            if (existing is not null)
+            if (state.Chunks.TryGetValue(frame.ChunkIndex, out byte[]? existing))
             {
-                // Duplicate chunk: accept idempotently if length matches; reject tampering.
+                // Duplicate chunk: accept idempotently if length matches; do not extend expiry.
                 return existing.Length == frame.Data.Length;
             }
 
             if (state.ReceivedBytes + frame.Data.Length > state.TotalBytes)
             {
+                _totalBufferedBytes = Math.Max(0, _totalBufferedBytes - state.ReceivedBytes);
                 _transfers.TryRemove(frame.TransferId, out _);
                 return false;
             }
 
+            if (_totalBufferedBytes + frame.Data.Length > _maxTotalBufferedBytes)
+            {
+                if (isNew)
+                {
+                    _transfers.TryRemove(frame.TransferId, out _);
+                }
+
+                return false;
+            }
+
+            state.LastUpdatedTicks = nowTicks;
             state.Chunks[frame.ChunkIndex] = frame.Data.ToArray();
             state.ReceivedCount++;
             state.ReceivedBytes += frame.Data.Length;
+            _totalBufferedBytes += frame.Data.Length;
 
             if (state.ReceivedCount < state.TotalChunks)
             {
                 return true;
             }
 
+            _totalBufferedBytes = Math.Max(0, _totalBufferedBytes - state.ReceivedBytes);
             _transfers.TryRemove(frame.TransferId, out _);
             if (state.ReceivedBytes != state.TotalBytes)
             {
@@ -379,9 +406,9 @@ public sealed class ServerBridgeChunkReassembler
 
             byte[] reassembled = new byte[state.TotalBytes];
             int writeOffset = 0;
-            for (int i = 0; i < state.TotalChunks; i++)
+            for (ushort i = 0; i < state.TotalChunks; i++)
             {
-                byte[] part = state.Chunks[i]!;
+                byte[] part = state.Chunks[i];
                 Buffer.BlockCopy(part, 0, reassembled, writeOffset, part.Length);
                 writeOffset += part.Length;
             }
@@ -406,6 +433,7 @@ public sealed class ServerBridgeChunkReassembler
         lock (_gate)
         {
             _transfers.Clear();
+            _totalBufferedBytes = 0;
         }
     }
 
@@ -415,8 +443,9 @@ public sealed class ServerBridgeChunkReassembler
         int removed = 0;
         foreach (KeyValuePair<uint, TransferState> kv in _transfers)
         {
-            if (kv.Value.LastUpdatedTicks < cutoff && _transfers.TryRemove(kv.Key, out _))
+            if (kv.Value.LastUpdatedTicks < cutoff && _transfers.TryRemove(kv.Key, out TransferState? expired))
             {
+                _totalBufferedBytes = Math.Max(0, _totalBufferedBytes - expired.ReceivedBytes);
                 removed++;
             }
         }
