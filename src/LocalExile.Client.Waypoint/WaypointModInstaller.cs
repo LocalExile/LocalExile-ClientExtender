@@ -1447,6 +1447,12 @@ public sealed class WaypointModInstaller
                 foreach (ModSpriteSheetPatch sp in spritePatches) includedMods.Add(sp.ModId);
                 overlays.Add(SpriteSheetMerger.UiImagesVirtualPath, spriteResult.EncodedBytes);
             }
+            else
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"[Waypoint] Skipped spritePatches merge: stock '{SpriteSheetMerger.UiImagesVirtualPath}' " +
+                    $"not found (stockClientDir='{effectiveStockDir ?? "<null>"}').");
+            }
         }
 
         if (textPatches.Count > 0)
@@ -1461,6 +1467,9 @@ public sealed class WaypointModInstaller
                 byte[]? stockBytes = TryReadStockAsset(effectiveStockDir, group.Key);
                 if (stockBytes is null)
                 {
+                    System.Diagnostics.Trace.TraceWarning(
+                        $"[Waypoint] Skipped textPatches for '{group.Key}': stock file not found " +
+                        $"(stockClientDir='{effectiveStockDir ?? "<null>"}').");
                     continue;
                 }
 

@@ -188,6 +188,7 @@ public sealed class StackExtensionService : IStackExtensionService, IDisposable
         bool pushMillions = false;
         bool nextMillions = false;
 
+        List<uint>? toReset = null;
         lock (_gate)
         {
             bool prevU32 = _u32StackOwners.Count > 0;
@@ -211,8 +212,19 @@ public sealed class StackExtensionService : IStackExtensionService, IDisposable
                     if (!_overrideOwners.Values.Any(set => set.Contains(entityId)))
                     {
                         _entityOverrides.Remove(entityId);
+                        toReset ??= [];
+                        toReset.Add(entityId);
                     }
                 }
+            }
+        }
+
+        if (toReset is not null)
+        {
+            foreach (uint entityId in toReset)
+            {
+                try { _bridge.SetEntityStackOverride(entityId, 0); }
+                catch { }
             }
         }
 

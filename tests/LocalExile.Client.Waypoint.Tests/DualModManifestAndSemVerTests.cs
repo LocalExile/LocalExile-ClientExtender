@@ -272,6 +272,13 @@ public sealed class DualModManifestAndSemVerTests
             "UniqueStashLayout",
             "ItemVisualEffect",
             "DivinationCardStashTabLayout",
+            "FragmentStashTabLayout",
+            "BlightStashTabLayout",
+            "CurrencyStashTabLayout",
+            "DeliriumStashTabLayout",
+            "DelveStashTabLayout",
+            "EssenceStashTabLayout",
+            "MetamorphosisStashTabLayout",
             "HarvestCraftOptions",
             "UniqueStashTypes",
             "DropEffects",
@@ -284,10 +291,15 @@ public sealed class DualModManifestAndSemVerTests
             // Cosmetic visual/slot links (live-verified 281 B on 3.29.3d):
             "ItemisedVisualEffect",
             // Detached ascendancy rows (live-verified on 3.29.3d):
-            "Ascendancy"
+            "Ascendancy",
+            // Companion item-type tables required for custom BaseItemTypes rows:
+            "ArmourTypes",
+            "Flasks",
+            "WeaponTypes",
+            "ShieldTypes"
         ];
 
-        Assert.Equal(81, DualModPackageValidator.AppendableRegistryTables.Count);
+        Assert.Equal(92, DualModPackageValidator.AppendableRegistryTables.Count);
         Assert.DoesNotContain("PassiveSkills", DualModPackageValidator.AppendableRegistryTables);
         Assert.DoesNotContain("PassiveJewelSlots", DualModPackageValidator.AppendableRegistryTables);
         foreach (string table in expected)

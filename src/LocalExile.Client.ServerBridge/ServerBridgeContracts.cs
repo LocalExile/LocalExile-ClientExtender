@@ -132,6 +132,16 @@ public sealed record ClientBridgeOptions
     public int MaxChatChunkPayloadBytes { get; init; } = ServerBridgeChunkCodec.DefaultChatFallbackChunkPayloadBytes;
 
     /// <summary>
+    /// Maximum number of concurrent incomplete chunked <c>NMCK</c> transfers tracked per session.
+    /// </summary>
+    public int MaxPendingTransfers { get; init; } = ServerBridgeChunkReassembler.DefaultMaxPendingTransfers;
+
+    /// <summary>
+    /// Time-to-live after which incomplete chunked <c>NMCK</c> transfers are evicted.
+    /// </summary>
+    public TimeSpan TransferTimeout { get; init; } = ServerBridgeChunkReassembler.DefaultTransferTimeout;
+
+    /// <summary>
     /// Maximum total reassembled byte length accepted for incoming chunked <c>NMCK</c> transfers (default 16 MiB).
     /// </summary>
     public int MaxReassembledEnvelopeBytes { get; init; } = ServerBridgeChunkCodec.DefaultMaxReassembledBytes;

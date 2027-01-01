@@ -509,13 +509,25 @@ public static class PoeSmdWriter
         IReadOnlyList<PoeShapeRange> shapes,
         PoeBounds bounds)
     {
+        if (shapes.Count > ushort.MaxValue)
+        {
+            throw new InvalidDataException(
+                $"SMD shape count {shapes.Count} exceeds uint16 limit ({ushort.MaxValue}).");
+        }
+
         byte[][] utf16Names = new byte[shapes.Count][];
-        uint totalNameBytes = 0;
+        long totalNameBytesLong = 0;
         for (int i = 0; i < shapes.Count; i++)
         {
             utf16Names[i] = Encoding.Unicode.GetBytes(shapes[i].Name);
-            totalNameBytes += (uint)utf16Names[i].Length;
+            totalNameBytesLong += utf16Names[i].Length;
+            if (totalNameBytesLong > uint.MaxValue)
+            {
+                throw new InvalidDataException("SMD total shape name byte length exceeds uint32 limit.");
+            }
         }
+
+        uint totalNameBytes = (uint)totalNameBytesLong;
 
         using var ms = new MemoryStream();
         using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);

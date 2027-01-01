@@ -132,6 +132,12 @@ public sealed record LiteBridgeOptions
 
     /// <summary>Maximum total reassembled envelope size in bytes (default 16 MiB).</summary>
     public int MaxReassembledBytes { get; init; } = LiteWireCodec.DefaultMaxReassembledBytes;
+
+    /// <summary>Maximum number of concurrent incomplete chunked <c>NMCK</c> transfers tracked per client.</summary>
+    public int MaxPendingTransfers { get; init; } = LiteChunkReassembler.DefaultMaxPendingTransfers;
+
+    /// <summary>Time-to-live after which incomplete chunked <c>NMCK</c> transfers are evicted.</summary>
+    public TimeSpan TransferTimeout { get; init; } = LiteChunkReassembler.DefaultTransferTimeout;
 }
 
 /// <summary>
@@ -168,8 +174,16 @@ public static class LiteJsonCodec
         return ReadValue(doc.RootElement, targetType);
     }
 
-    private static void WriteValue(Utf8JsonWriter writer, object? value, Type type)
+    private const int MaxSerializationDepth = 64;
+
+    private static void WriteValue(Utf8JsonWriter writer, object? value, Type type, int depth = 0)
     {
+        if (depth > MaxSerializationDepth)
+        {
+            throw new InvalidOperationException(
+                $"JSON serialization exceeded maximum depth ({MaxSerializationDepth}).");
+        }
+
         if (value is null)
         {
             writer.WriteNullValue();
@@ -322,7 +336,7 @@ public static class LiteJsonCodec
             {
                 string key = Convert.ToString(entry.Key, CultureInfo.InvariantCulture) ?? string.Empty;
                 writer.WritePropertyName(key);
-                WriteValue(writer, entry.Value, entry.Value?.GetType() ?? typeof(object));
+                WriteValue(writer, entry.Value, entry.Value?.GetType() ?? typeof(object), depth + 1);
             }
 
             writer.WriteEndObject();
@@ -335,7 +349,7 @@ public static class LiteJsonCodec
             foreach ((string key, object? val) in roEntries!)
             {
                 writer.WritePropertyName(key);
-                WriteValue(writer, val, val?.GetType() ?? typeof(object));
+                WriteValue(writer, val, val?.GetType() ?? typeof(object), depth + 1);
             }
 
             writer.WriteEndObject();
@@ -347,7 +361,7 @@ public static class LiteJsonCodec
             writer.WriteStartArray();
             foreach (object? item in enumerable)
             {
-                WriteValue(writer, item, item?.GetType() ?? typeof(object));
+                WriteValue(writer, item, item?.GetType() ?? typeof(object), depth + 1);
             }
 
             writer.WriteEndArray();
@@ -382,7 +396,7 @@ public static class LiteJsonCodec
             JsonPropertyNameAttribute? nameAttr = prop.GetCustomAttribute<JsonPropertyNameAttribute>();
             string jsonName = nameAttr is not null ? nameAttr.Name : ToCamelCase(prop.Name);
             writer.WritePropertyName(jsonName);
-            WriteValue(writer, propVal, propVal?.GetType() ?? prop.PropertyType);
+            WriteValue(writer, propVal, propVal?.GetType() ?? prop.PropertyType, depth + 1);
         }
 
         writer.WriteEndObject();
@@ -1284,6 +1298,7 @@ public static class LiteWireCodec
             chunkIndex >= totalChunks ||
             totalBytes == 0 ||
             totalBytes > (uint)maxReassembledBytes ||
+            totalChunks > totalBytes ||
             chunkLen == 0 ||
             chunkLen > totalBytes ||
             ChunkHeaderBytes + (long)chunkLen > frame.Length)
@@ -1575,33 +1590,82 @@ public static class LiteWireCodec
 }
 
 /// <summary>
-/// Per-client bounded, out-of-order-tolerant <c>NMCK</c> chunk reassembler used by <see cref="ServerBridgeLite{TClient}"/>.
+/// Per-client bounded, out-of-order-tolerant <c>NMCK</c> chunk reassembler used by
+/// <see cref="ServerBridgeLite{TClient}"/>.
 /// </summary>
-public sealed class LiteChunkReassembler(int maxReassembledBytes = LiteWireCodec.DefaultMaxReassembledBytes)
+public sealed class LiteChunkReassembler
 {
+    /// <summary>Default maximum number of concurrent incomplete chunked transfers tracked per client.</summary>
+    public const int DefaultMaxPendingTransfers = 128;
+
+    /// <summary>Default aggregate byte cap across all buffered incomplete transfers per client (64 MiB).</summary>
+    public const long DefaultMaxTotalBufferedBytes = 64L * 1024 * 1024;
+
+    /// <summary>Default time-to-live after which incomplete chunked transfers are evicted.</summary>
+    public static readonly TimeSpan DefaultTransferTimeout = TimeSpan.FromSeconds(30);
+
     private sealed class Transfer(ushort totalChunks, int totalBytes, long nowTicks)
     {
         public ushort TotalChunks { get; } = totalChunks;
         public int TotalBytes { get; } = totalBytes;
-        public byte[]?[] Chunks { get; } = new byte[]?[totalChunks];
+        public Dictionary<ushort, byte[]> Chunks { get; } = [];
         public int ReceivedCount;
         public long ReceivedBytes;
         public long LastTicks = nowTicks;
     }
 
-    private const int MaxPendingTransfers = 32;
-    private static readonly long TimeoutTicks = TimeSpan.FromSeconds(30).Ticks;
+    private readonly int _maxReassembledBytes;
+    private readonly int _maxPendingTransfers;
+    private readonly long _maxTotalBufferedBytes;
+    private readonly long _timeoutTicks;
 
     private readonly Dictionary<uint, Transfer> _transfers = [];
+    private long _totalBufferedBytes;
     private readonly Lock _gate = new();
 
-    /// <summary>Feeds a raw <c>NMCK</c> chunk frame and outputs the complete reassembled <c>NMOD</c> buffer once all chunks arrive.</summary>
+    /// <summary>Creates a new <see cref="LiteChunkReassembler"/> with default transfer cap and timeout.</summary>
+    public LiteChunkReassembler(int maxReassembledBytes = LiteWireCodec.DefaultMaxReassembledBytes)
+        : this(maxReassembledBytes, DefaultMaxPendingTransfers, DefaultTransferTimeout)
+    {
+    }
+
+    /// <summary>Creates a new <see cref="LiteChunkReassembler"/> with explicit transfer cap and timeout.</summary>
+    public LiteChunkReassembler(
+        int maxReassembledBytes,
+        int maxPendingTransfers,
+        TimeSpan? transferTimeout = null)
+    {
+        if (maxReassembledBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxReassembledBytes), "maxReassembledBytes must be positive.");
+        }
+
+        if (maxPendingTransfers <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxPendingTransfers), "maxPendingTransfers must be positive.");
+        }
+
+        if (transferTimeout.HasValue && transferTimeout.Value <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(transferTimeout), "transferTimeout must be positive.");
+        }
+
+        _maxReassembledBytes = maxReassembledBytes;
+        _maxPendingTransfers = maxPendingTransfers;
+        _maxTotalBufferedBytes = Math.Max(DefaultMaxTotalBufferedBytes, maxReassembledBytes);
+        _timeoutTicks = (transferTimeout ?? DefaultTransferTimeout).Ticks;
+    }
+
+    /// <summary>
+    /// Feeds a raw <c>NMCK</c> chunk frame and outputs the complete reassembled <c>NMOD</c> buffer
+    /// once all chunks arrive.
+    /// </summary>
     public bool TryFeedChunk(ReadOnlyMemory<byte> chunkFrame, out byte[]? reassembled)
     {
         reassembled = null;
         if (!LiteWireCodec.TryDecodeChunkFrame(
                 chunkFrame,
-                maxReassembledBytes,
+                _maxReassembledBytes,
                 out uint transferId,
                 out ushort chunkIndex,
                 out ushort totalChunks,
@@ -1614,49 +1678,81 @@ public sealed class LiteChunkReassembler(int maxReassembledBytes = LiteWireCodec
         long now = DateTime.UtcNow.Ticks;
         lock (_gate)
         {
-            long cutoff = now - TimeoutTicks;
-            foreach (uint expiredId in _transfers.Where(kv => kv.Value.LastTicks < cutoff).Select(kv => kv.Key).ToArray())
+            long cutoff = now - _timeoutTicks;
+            List<uint>? expiredIds = null;
+            foreach (KeyValuePair<uint, Transfer> kv in _transfers)
             {
-                _transfers.Remove(expiredId);
+                if (kv.Value.LastTicks < cutoff)
+                {
+                    expiredIds ??= [];
+                    expiredIds.Add(kv.Key);
+                }
             }
 
+            if (expiredIds is not null)
+            {
+                foreach (uint expiredId in expiredIds)
+                {
+                    if (_transfers.Remove(expiredId, out Transfer? expired))
+                    {
+                        _totalBufferedBytes = Math.Max(0, _totalBufferedBytes - expired.ReceivedBytes);
+                    }
+                }
+            }
+
+            bool isNew = false;
             if (!_transfers.TryGetValue(transferId, out Transfer? transfer))
             {
-                if (_transfers.Count >= MaxPendingTransfers)
+                if (_transfers.Count >= _maxPendingTransfers)
                 {
                     return false;
                 }
 
                 transfer = new Transfer(totalChunks, (int)totalBytes, now);
                 _transfers[transferId] = transfer;
+                isNew = true;
             }
             else if (transfer.TotalChunks != totalChunks || transfer.TotalBytes != (int)totalBytes)
             {
+                _totalBufferedBytes = Math.Max(0, _totalBufferedBytes - transfer.ReceivedBytes);
                 _transfers.Remove(transferId);
                 return false;
             }
 
-            transfer.LastTicks = now;
-            if (transfer.Chunks[chunkIndex] is { } dup)
+            if (transfer.Chunks.TryGetValue(chunkIndex, out byte[]? dup))
             {
                 return dup.Length == data.Length;
             }
 
             if (transfer.ReceivedBytes + data.Length > transfer.TotalBytes)
             {
+                _totalBufferedBytes = Math.Max(0, _totalBufferedBytes - transfer.ReceivedBytes);
                 _transfers.Remove(transferId);
                 return false;
             }
 
+            if (_totalBufferedBytes + data.Length > _maxTotalBufferedBytes)
+            {
+                if (isNew)
+                {
+                    _transfers.Remove(transferId);
+                }
+
+                return false;
+            }
+
+            transfer.LastTicks = now;
             transfer.Chunks[chunkIndex] = data.ToArray();
             transfer.ReceivedCount++;
             transfer.ReceivedBytes += data.Length;
+            _totalBufferedBytes += data.Length;
 
             if (transfer.ReceivedCount < transfer.TotalChunks)
             {
                 return true;
             }
 
+            _totalBufferedBytes = Math.Max(0, _totalBufferedBytes - transfer.ReceivedBytes);
             _transfers.Remove(transferId);
             if (transfer.ReceivedBytes != transfer.TotalBytes)
             {
@@ -1665,9 +1761,9 @@ public sealed class LiteChunkReassembler(int maxReassembledBytes = LiteWireCodec
 
             byte[] merged = new byte[transfer.TotalBytes];
             int offset = 0;
-            for (int i = 0; i < transfer.TotalChunks; i++)
+            for (ushort i = 0; i < transfer.TotalChunks; i++)
             {
-                byte[] part = transfer.Chunks[i]!;
+                byte[] part = transfer.Chunks[i];
                 Buffer.BlockCopy(part, 0, merged, offset, part.Length);
                 offset += part.Length;
             }
@@ -1683,6 +1779,7 @@ public sealed class LiteChunkReassembler(int maxReassembledBytes = LiteWireCodec
         lock (_gate)
         {
             _transfers.Clear();
+            _totalBufferedBytes = 0;
         }
     }
 }
@@ -1697,7 +1794,7 @@ public sealed class LiteChunkReassembler(int maxReassembledBytes = LiteWireCodec
 /// <typeparam name="TClient">Connected player/client handle type (for example LocalExile's <c>Player</c> or a <see cref="string"/> connection ID).</typeparam>
 public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : class
 {
-    private sealed class ClientState(int maxReassembledBytes)
+    private sealed class ClientState(int maxReassembledBytes, int maxPendingTransfers, TimeSpan transferTimeout)
     {
         private int _removed;
 
@@ -1705,7 +1802,8 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
         public bool HasTargetPlugin;
         public bool UseChatFallback;
         public LiteClientHandshake? Handshake;
-        public LiteChunkReassembler Reassembler { get; } = new(maxReassembledBytes);
+        public LiteChunkReassembler Reassembler { get; } =
+            new(maxReassembledBytes, maxPendingTransfers, transferTimeout);
         public ConcurrentDictionary<string, TaskCompletionSource<RpcDelivery>> PendingRpcs { get; } = new(StringComparer.Ordinal);
         public bool IsRemoved => Volatile.Read(ref _removed) != 0;
 
@@ -1787,6 +1885,16 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
         if (_options.MaxReassembledBytes <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "MaxReassembledBytes must be positive.");
+        }
+
+        if (_options.MaxPendingTransfers <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxPendingTransfers must be positive.");
+        }
+
+        if (_options.TransferTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "TransferTimeout must be positive.");
         }
 
         _sendFullPacketAsync = sendFullPacketAsync ?? throw new ArgumentNullException(nameof(sendFullPacketAsync));
@@ -2206,6 +2314,9 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
         {
             if (!state.Reassembler.TryFeedChunk(inner, out byte[]? reassembled))
             {
+                _onError?.Invoke(
+                    $"LiteChunkReassembler({_options.Channel})",
+                    new InvalidDataException("Dropped malformed or overflowed ruleset NMCK chunk frame."));
                 return false;
             }
 
@@ -2267,7 +2378,15 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
             }
 
             state.UseChatFallback = true;
-            if (!state.Reassembler.TryFeedChunk(chunkFrame, out byte[]? reassembled) || reassembled is null)
+            if (!state.Reassembler.TryFeedChunk(chunkFrame, out byte[]? reassembled))
+            {
+                _onError?.Invoke(
+                    $"LiteChunkReassembler({_options.Channel})",
+                    new InvalidDataException("Dropped malformed or overflowed chat NMCK chunk frame."));
+                return false;
+            }
+
+            if (reassembled is null)
             {
                 return false;
             }
@@ -2504,7 +2623,10 @@ public sealed class ServerBridgeLite<TClient> : IDisposable where TClient : clas
     }
 
     private ClientState GetOrCreateState(TClient client) =>
-        _clients.GetValue(client, _ => new ClientState(_options.MaxReassembledBytes));
+        _clients.GetValue(
+            client,
+            _ => new ClientState(
+                _options.MaxReassembledBytes, _options.MaxPendingTransfers, _options.TransferTimeout));
 
     private ClientState? TryGetOrHydrateState(TClient client)
     {

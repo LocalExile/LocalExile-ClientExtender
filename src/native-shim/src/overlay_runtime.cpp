@@ -968,6 +968,12 @@ nm_status_t OverlayRuntime::upload_texture(uint32_t texture_id, uint32_t width, 
     op.rgba.assign(rgba_pixels, rgba_pixels + static_cast<size_t>(byte_count));
 
     std::lock_guard<std::mutex> lock(tex_mutex_);
+    if (tracked_texture_ids_.find(texture_id) == tracked_texture_ids_.end()) {
+        if (tracked_texture_ids_.size() >= kMaxTextureCount) {
+            return NM_ERR_QUEUE_FULL;
+        }
+        tracked_texture_ids_.insert(texture_id);
+    }
     // Coalesce pending ops for the same texture_id so rapid updates never bloat RAM.
     pending_textures_.erase(
         std::remove_if(pending_textures_.begin(), pending_textures_.end(),
@@ -984,6 +990,13 @@ nm_status_t OverlayRuntime::destroy_texture(uint32_t texture_id) {
     op.destroy = true;
 
     std::lock_guard<std::mutex> lock(tex_mutex_);
+    tracked_texture_ids_.erase(texture_id);
+    const bool already_queued_destroy = std::any_of(
+        pending_textures_.begin(), pending_textures_.end(),
+        [texture_id](const PendingTextureOp& p) { return p.texture_id == texture_id && p.destroy; });
+    if (already_queued_destroy) {
+        return NM_OK;
+    }
     pending_textures_.erase(
         std::remove_if(pending_textures_.begin(), pending_textures_.end(),
             [texture_id](const PendingTextureOp& p) { return p.texture_id == texture_id; }),
@@ -992,12 +1005,26 @@ nm_status_t OverlayRuntime::destroy_texture(uint32_t texture_id) {
     return NM_OK;
 }
 
+void OverlayRuntime::prune_expired_completed_shots_locked() {
+    const auto cutoff = std::chrono::steady_clock::now() - std::chrono::seconds(60);
+    while (!completed_shots_.empty() &&
+           completed_shots_.front().completed_at != std::chrono::steady_clock::time_point{} &&
+           completed_shots_.front().completed_at < cutoff) {
+        const size_t sz = completed_shots_.front().rgba.size();
+        completed_shot_bytes_ = (completed_shot_bytes_ >= sz) ? (completed_shot_bytes_ - sz) : 0u;
+        completed_shots_.pop_front();
+    }
+}
+
 nm_status_t OverlayRuntime::request_screenshot(int32_t include_overlay, uint64_t* out_request_id) {
     if (!out_request_id) return NM_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(shot_mutex_);
+    prune_expired_completed_shots_locked();
+    if (pending_shots_.size() >= kMaxPendingScreenshots) {
+        return NM_ERR_QUEUE_FULL;
+    }
     const uint64_t id = next_shot_id_++;
-    shot_pending_ = true;
-    pending_shot_ = ScreenshotRequest{id, include_overlay != 0};
+    pending_shots_.push_back(ScreenshotRequest{id, include_overlay != 0});
     *out_request_id = id;
     return NM_OK;
 }
@@ -1011,27 +1038,42 @@ nm_status_t OverlayRuntime::read_screenshot(
     uint32_t* out_len) {
     if (!out_len) return NM_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(shot_mutex_);
-    if (completed_shot_id_ != request_id) {
+    prune_expired_completed_shots_locked();
+    auto it = std::find_if(completed_shots_.begin(), completed_shots_.end(),
+        [request_id](const CompletedScreenshot& s) { return s.id == request_id; });
+    if (it == completed_shots_.end()) {
+        const bool is_in_flight = (request_id != 0 && request_id == in_flight_shot_id_);
+        const bool is_pending = std::any_of(pending_shots_.begin(), pending_shots_.end(),
+            [request_id](const ScreenshotRequest& r) { return r.request_id == request_id; });
         *out_len = 0;
-        return NM_ERR_NOT_FOUND; // Still pending (or superseded)
+        return (is_in_flight || is_pending) ? NM_ERR_NOT_FOUND : NM_ERR_INVALID_ARG;
     }
-    if (!completed_shot_ok_) {
+    if (!it->ok) {
         *out_len = 0;
+        const size_t sz = it->rgba.size();
+        completed_shot_bytes_ = (completed_shot_bytes_ >= sz) ? (completed_shot_bytes_ - sz) : 0u;
+        completed_shots_.erase(it);
         return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
     }
-    if (out_width) *out_width = completed_shot_w_;
-    if (out_height) *out_height = completed_shot_h_;
-    const size_t n = completed_shot_rgba_.size();
+    if (it->rgba.size() > kMaxSingleScreenshotBytes) {
+        *out_len = 0;
+        const size_t sz = it->rgba.size();
+        completed_shot_bytes_ = (completed_shot_bytes_ >= sz) ? (completed_shot_bytes_ - sz) : 0u;
+        completed_shots_.erase(it);
+        return NM_ERR_PAYLOAD_TOO_LARGE;
+    }
+    if (out_width) *out_width = it->width;
+    if (out_height) *out_height = it->height;
+    const size_t n = it->rgba.size();
     *out_len = static_cast<uint32_t>(n);
     if (!out_rgba || capacity < n) {
         return NM_ERR_BUFFER_TOO_SMALL;
     }
     if (n > 0) {
-        std::memcpy(out_rgba, completed_shot_rgba_.data(), n);
+        std::memcpy(out_rgba, it->rgba.data(), n);
     }
-    completed_shot_rgba_.clear();
-    completed_shot_rgba_.shrink_to_fit();
-    completed_shot_id_ = 0;
+    completed_shot_bytes_ = (completed_shot_bytes_ >= n) ? (completed_shot_bytes_ - n) : 0u;
+    completed_shots_.erase(it);
     return NM_OK;
 }
 
@@ -1275,6 +1317,13 @@ bool OverlayRuntime::shutdown(bool in_loader_lock) {
     }
 #endif
     hooks_ref_ = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(shot_mutex_);
+        pending_shots_.clear();
+        completed_shots_.clear();
+        completed_shot_bytes_ = 0u;
+        in_flight_shot_id_ = 0u;
+    }
     destroy_imgui_context();
     backend_.store(NM_OVERLAY_BACKEND_NONE, std::memory_order_release);
     initialized_.store(false, std::memory_order_release);
@@ -1343,13 +1392,14 @@ void OverlayRuntime::reset_for_tests() {
     {
         std::lock_guard<std::mutex> lock(tex_mutex_);
         pending_textures_.clear();
+        tracked_texture_ids_.clear();
     }
     {
         std::lock_guard<std::mutex> lock(shot_mutex_);
-        shot_pending_ = false;
-        completed_shot_id_ = 0;
-        completed_shot_ok_ = false;
-        completed_shot_rgba_.clear();
+        pending_shots_.clear();
+        completed_shots_.clear();
+        completed_shot_bytes_ = 0u;
+        in_flight_shot_id_ = 0u;
     }
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
@@ -1357,6 +1407,7 @@ void OverlayRuntime::reset_for_tests() {
         ini_path_dirty_ = false;
     }
     input_text_buffers_.clear();
+    input_text_use_seq_ = 0;
     canvas_sizes_.clear();
     layout_cache_.clear();
     clipper_heights_.clear();
@@ -1469,11 +1520,23 @@ void OverlayRuntime::process_font_op_commit(
     uint32_t custom_max) {
     if (font_id == 0) return;
     auto sit = staging_font_chunks_.find(font_id);
-    if (sit == staging_font_chunks_.end()) return;
+    if (sit == staging_font_chunks_.end()) {
+        push_event(EvtKind::FontFailed, 2u, font_id);
+        return;
+    }
     std::vector<uint8_t> bytes = std::move(sit->second);
     staging_font_chunks_.erase(sit);
-    if (!is_valid_ttf_or_otf(bytes)) return;
-    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) return;
+    if (!is_valid_ttf_or_otf(bytes)) {
+        logger_logf("WARN", "[OVERLAY] Font %u rejected: invalid TTF/OTF data or size (%zu bytes)",
+                    font_id, bytes.size());
+        push_event(EvtKind::FontFailed, 2u, font_id);
+        return;
+    }
+    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) {
+        logger_logf("WARN", "[OVERLAY] Font limit reached (%u). Font %u refused.", kMaxRegisteredFonts, font_id);
+        push_event(EvtKind::FontFailed, 1u, font_id);
+        return;
+    }
 
     auto& existing = registered_fonts_[font_id];
     const bool replacing = existing.committed;
@@ -1512,18 +1575,35 @@ void OverlayRuntime::process_font_op_file(
     uint32_t custom_max,
     const std::string& utf8_path) {
     if (font_id == 0 || utf8_path.empty()) return;
-    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) return;
+    if (registered_fonts_.find(font_id) == registered_fonts_.end() && registered_fonts_.size() >= kMaxRegisteredFonts) {
+        logger_logf("WARN", "[OVERLAY] Font limit reached (%u). Font %u ('%s') refused.",
+                    kMaxRegisteredFonts, font_id, utf8_path.c_str());
+        push_event(EvtKind::FontFailed, 1u, font_id);
+        return;
+    }
 
     std::error_code ec;
     const std::filesystem::path fpath(std::u8string_view(
         reinterpret_cast<const char8_t*>(utf8_path.data()), utf8_path.size()));
     const auto fsize = std::filesystem::file_size(fpath, ec);
-    if (ec || fsize <= 100u || fsize > kMaxFontBytes) return;
+    if (ec || fsize <= 100u || fsize > kMaxFontBytes) {
+        logger_logf("WARN", "[OVERLAY] Font %u file invalid or unreadable: '%s'", font_id, utf8_path.c_str());
+        push_event(EvtKind::FontFailed, ec ? 3u : 2u, font_id);
+        return;
+    }
 
     std::ifstream ifs(fpath, std::ios::binary);
-    if (!ifs) return;
+    if (!ifs) {
+        logger_logf("WARN", "[OVERLAY] Font %u failed to open file: '%s'", font_id, utf8_path.c_str());
+        push_event(EvtKind::FontFailed, 3u, font_id);
+        return;
+    }
     std::vector<uint8_t> bytes(static_cast<size_t>(fsize));
-    if (!ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) return;
+    if (!ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+        logger_logf("WARN", "[OVERLAY] Font %u failed to read file: '%s'", font_id, utf8_path.c_str());
+        push_event(EvtKind::FontFailed, 3u, font_id);
+        return;
+    }
 
     staging_font_chunks_[font_id] = std::move(bytes);
     process_font_op_commit(font_id, size_px, glyph_range, merge_mode, custom_min, custom_max);
@@ -1582,6 +1662,7 @@ void OverlayRuntime::destroy_imgui_context() {
     for (auto& kv : registered_fonts_) {
         kv.second.font_ptr = nullptr;
     }
+    staging_font_chunks_.clear();
     retired_font_bytes_.clear();
     font_atlas_dirty_ = false;
     applied_scale_ = 0.0f;
@@ -1591,11 +1672,39 @@ void OverlayRuntime::destroy_imgui_context() {
         if (!ini_path_.empty()) ini_path_dirty_ = true;
     }
     input_text_buffers_.clear();
+    input_text_use_seq_ = 0;
     canvas_sizes_.clear();
     layout_cache_.clear();
     clipper_ranges_.clear();
     active_input_widget_id_ = 0;
     last_replayed_seq_ = UINT64_MAX;
+}
+
+std::string& OverlayRuntime::acquire_input_text_buffer(uint32_t id) {
+    const uint64_t seq = ++input_text_use_seq_;
+    auto it = input_text_buffers_.find(id);
+    if (it != input_text_buffers_.end()) {
+        it->second.last_use = seq;
+        return it->second.text;
+    }
+
+    if (input_text_buffers_.size() >= kMaxInputTextBuffers) {
+        auto evict_it = input_text_buffers_.end();
+        uint64_t oldest_seq = UINT64_MAX;
+        for (auto cur = input_text_buffers_.begin(); cur != input_text_buffers_.end(); ++cur) {
+            if (cur->first == active_input_widget_id_) continue;
+            if (evict_it == input_text_buffers_.end() || cur->second.last_use < oldest_seq) {
+                oldest_seq = cur->second.last_use;
+                evict_it = cur;
+            }
+        }
+        if (evict_it != input_text_buffers_.end()) {
+            input_text_buffers_.erase(evict_it);
+        }
+    }
+
+    auto [inserted, _] = input_text_buffers_.emplace(id, InputTextBufferEntry{{}, seq});
+    return inserted->second.text;
 }
 
 void OverlayRuntime::set_backend_info(nm_overlay_backend_t backend, uint64_t hwnd, bool initialized, bool failed) {
@@ -1607,6 +1716,40 @@ void OverlayRuntime::set_backend_info(nm_overlay_backend_t backend, uint64_t hwn
 
 void OverlayRuntime::set_texture_count(uint32_t count) {
     texture_count_.store(count, std::memory_order_relaxed);
+}
+
+void OverlayRuntime::notify_texture_failed(uint32_t texture_id, uint8_t reason, bool had_live_texture) {
+    bool retained = had_live_texture;
+    if (texture_id != 0) {
+        std::lock_guard<std::mutex> lock(tex_mutex_);
+        const bool has_newer_upload = std::any_of(
+            pending_textures_.begin(), pending_textures_.end(),
+            [texture_id](const PendingTextureOp& p) {
+                return p.texture_id == texture_id && !p.destroy;
+            });
+        if (has_newer_upload) {
+            retained = true;
+        } else if (!had_live_texture) {
+            tracked_texture_ids_.erase(texture_id);
+        }
+    }
+    const uint8_t ev_flags = static_cast<uint8_t>((reason & 0x7Fu) | (retained ? kTexFailedRetainedLiveFlag : 0u));
+    push_event(EvtKind::TextureFailed, ev_flags, texture_id);
+}
+
+void OverlayRuntime::notify_textures_invalidated() {
+    {
+        std::lock_guard<std::mutex> lock(tex_mutex_);
+        pending_textures_.clear();
+        tracked_texture_ids_.clear();
+    }
+    set_texture_count(0);
+    push_event(EvtKind::TexturesInvalidated, 0u, 0u);
+}
+
+uint32_t OverlayRuntime::tracked_texture_count() const {
+    std::lock_guard<std::mutex> lock(tex_mutex_);
+    return static_cast<uint32_t>(tracked_texture_ids_.size());
 }
 
 std::vector<PendingTextureOp> OverlayRuntime::take_pending_textures() {
@@ -1637,9 +1780,10 @@ void OverlayRuntime::requeue_pending_textures(std::vector<PendingTextureOp>&& op
 
 bool OverlayRuntime::try_take_screenshot_request(ScreenshotRequest& out_req) {
     std::lock_guard<std::mutex> lock(shot_mutex_);
-    if (!shot_pending_) return false;
-    out_req = pending_shot_;
-    shot_pending_ = false;
+    if (pending_shots_.empty()) return false;
+    out_req = pending_shots_.front();
+    pending_shots_.pop_front();
+    in_flight_shot_id_ = out_req.request_id;
     return true;
 }
 
@@ -1649,12 +1793,45 @@ void OverlayRuntime::complete_screenshot(
     uint32_t height,
     std::vector<uint8_t> rgba,
     bool ok) {
-    std::lock_guard<std::mutex> lock(shot_mutex_);
-    completed_shot_id_ = request_id;
-    completed_shot_w_ = width;
-    completed_shot_h_ = height;
-    completed_shot_rgba_ = std::move(rgba);
-    completed_shot_ok_ = ok;
+    const auto now = std::chrono::steady_clock::now();
+    bool oversized = false;
+    {
+        std::lock_guard<std::mutex> lock(shot_mutex_);
+        if (in_flight_shot_id_ == request_id) {
+            in_flight_shot_id_ = 0u;
+        }
+        prune_expired_completed_shots_locked();
+        for (auto it = completed_shots_.begin(); it != completed_shots_.end();) {
+            if (it->id == request_id) {
+                const size_t sz = it->rgba.size();
+                completed_shot_bytes_ = (completed_shot_bytes_ >= sz) ? (completed_shot_bytes_ - sz) : 0u;
+                it = completed_shots_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (ok && rgba.size() > kMaxSingleScreenshotBytes) {
+            oversized = true;
+            ok = false;
+            width = 0u;
+            height = 0u;
+            rgba.clear();
+        }
+        const size_t add_bytes = rgba.size();
+        while (!completed_shots_.empty() &&
+               (completed_shots_.size() >= kMaxCompletedScreenshots ||
+                completed_shot_bytes_ + add_bytes > kMaxCompletedScreenshotBytes)) {
+            const size_t sz = completed_shots_.front().rgba.size();
+            completed_shot_bytes_ = (completed_shot_bytes_ >= sz) ? (completed_shot_bytes_ - sz) : 0u;
+            completed_shots_.pop_front();
+        }
+        completed_shot_bytes_ += add_bytes;
+        completed_shots_.push_back(CompletedScreenshot{request_id, ok, width, height, std::move(rgba), now});
+    }
+    if (oversized) {
+        logger_logf("WARN", "[OVERLAY] Screenshot %llu exceeded %zu bytes; rejected.",
+                    static_cast<unsigned long long>(request_id), kMaxSingleScreenshotBytes);
+    }
 }
 
 void OverlayRuntime::push_event(
@@ -1687,7 +1864,12 @@ bool OverlayRuntime::is_passthrough_vk(uint16_t vk) const {
 
 void OverlayRuntime::push_input_event(const InputEvent& ev) {
     std::lock_guard<std::mutex> lock(input_mutex_);
-    if (input_queue_.size() < 2048) {
+    if (ev.kind == InputEvent::Kind::MousePos && !input_queue_.empty() &&
+        input_queue_.back().kind == InputEvent::Kind::MousePos) {
+        input_queue_.back() = ev;
+        return;
+    }
+    if (input_queue_.size() < 8192) {
         input_queue_.push_back(ev);
     }
 }
@@ -1817,6 +1999,9 @@ ImDrawData* OverlayRuntime::build_frame(
     }
 
     if (render_cmds_.size() < 8) {
+        if (font_atlas_dirty_) {
+            sync_font_atlas_before_new_frame();
+        }
         has_interactive_windows_.store(false, std::memory_order_release);
         want_mouse_.store(false, std::memory_order_release);
         want_keyboard_.store(false, std::memory_order_release);
@@ -2012,7 +2197,8 @@ uint32_t OverlayRuntime::replay_command_buffer(
     };
 
     uint32_t executed = 0;
-    while (r.pos < r.len && executed < 200000u) {
+    static constexpr uint32_t kMaxExecutedOpsPerFrame = 1000000u;
+    while (r.pos < r.len && executed < kMaxExecutedOpsPerFrame) {
         uint8_t op_raw = 0, flags_byte = 0;
         uint16_t reserved = 0;
         if (!r.read(op_raw) || !r.read(flags_byte) || !r.read(reserved)) break;
@@ -2176,11 +2362,20 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (!r.read(skip_to) || !r.read(id) || !r.read(cols) || !r.read(tflags) ||
                     !r.read(ow) || !r.read(oh) || !r.read_str(s1)) goto done;
                 (void)id;
-                if (cols > 0 && cols <= 64 &&
+                if (cols > 0 && cols <= 511 &&
                     ImGui::BeginTable(s1.c_str(), cols, static_cast<ImGuiTableFlags>(tflags), ImVec2(ow, oh))) {
                     push_scope(ScopeKind::Table);
-                } else if (!r.jump(skip_to)) {
-                    goto done;
+                } else {
+                    if (cols <= 0 || cols > 511) {
+                        static std::atomic<uint32_t> s_tbl_warns{0};
+                        if (s_tbl_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                            logger_logf("WARN", "[OVERLAY] BeginTable '%s' invalid columns %d (max 511); skipping.",
+                                        s1.c_str(), cols);
+                        }
+                    }
+                    if (!r.jump(skip_to)) {
+                        goto done;
+                    }
                 }
                 break;
             }
@@ -2505,10 +2700,9 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (!r.read(id) || !r.read(iflags) || !r.read(max_len) || !r.read(force_set) ||
                     !r.read_str(s1) || !r.read_str(s2) || !r.read_str(s3)) goto done;
                 if (max_len == 0) max_len = 256;
-                if (max_len > 16384) max_len = 16384;
 
                 const size_t fixed_cap = static_cast<size_t>(max_len) + 1u;
-                auto& buf = input_text_buffers_[id];
+                auto& buf = acquire_input_text_buffer(id);
                 const bool is_active = (active_input_widget_id_ == id);
                 const bool do_force = (force_set != 0 && fresh_frame);
                 const size_t copy_len = utf8_clamp_len(s3, max_len);
@@ -2822,7 +3016,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint8_t shaded = 0;
                 float x_start = 0.0f, x_step = 1.0f;
                 if (!r.read(abgr) || !r.read(shaded) || !r.read(count) || !r.read(x_start) || !r.read(x_step)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_pl_warns{0};
+                    if (s_pl_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotLine '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_ys.resize(count);
                 if (count > 0) {
                     std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
@@ -2846,7 +3050,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
             case CmdOp::PlotLineXY: {
                 uint32_t abgr = 0xFFFFFFFFu, count = 0;
                 if (!r.read(abgr) || !r.read(count)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float) * 2u;
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_plxy_warns{0};
+                    if (s_plxy_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotLineXY '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_xs.resize(count);
                 plot_ys.resize(count);
                 if (count > 0) {
@@ -3020,9 +3234,10 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 break;
             }
             case CmdOp::SetDragDropPayload: {
+                static_assert(kMaxDndPayloadBytes == UINT16_MAX);
                 uint16_t plen = 0;
                 if (!r.read_str(s1) || !r.read(plen)) goto done;
-                if (plen > kMaxDndPayloadBytes || !r.has(plen)) goto done;
+                if (!r.has(plen)) goto done;
                 dnd_buf.resize(plen);
                 if (plen > 0) {
                     std::memcpy(dnd_buf.data(), r.data + r.pos, plen);
@@ -3129,8 +3344,8 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (open_tables > 0) {
                     ImGuiTableSortSpecs* ss = ImGui::TableGetSortSpecs();
                     if (ss && ss->SpecsDirty) {
-                        const uint8_t cnt = static_cast<uint8_t>(std::min<int>(std::max(0, ss->SpecsCount), 16));
-                        uint8_t buf[1 + 16 * 9]{};
+                        const uint8_t cnt = static_cast<uint8_t>(std::min<int>(std::max(0, ss->SpecsCount), 64));
+                        uint8_t buf[1 + 64 * 9]{};
                         buf[0] = cnt;
                         for (uint8_t i = 0; i < cnt; ++i) {
                             const auto& sp = ss->Specs[i];
@@ -3198,10 +3413,9 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (!r.read(id) || !r.read(iflags) || !r.read(max_len) || !r.read(force_set) ||
                     !r.read(w) || !r.read(h) || !r.read_str(s1) || !r.read_str(s3)) goto done;
                 if (max_len == 0) max_len = 1024;
-                if (max_len > 16384) max_len = 16384;
 
                 const size_t fixed_cap = static_cast<size_t>(max_len) + 1u;
-                auto& buf = input_text_buffers_[id];
+                auto& buf = acquire_input_text_buffer(id);
                 const bool is_active = (active_input_widget_id_ == id);
                 const bool do_force = (force_set != 0 && fresh_frame);
                 const size_t copy_len = utf8_clamp_len(s3, max_len);
@@ -3520,7 +3734,15 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 float th = 1.0f;
                 uint8_t closed = 0;
                 if (!r.read(count) || !r.read(col) || !r.read(th) || !r.read(closed)) goto done;
-                if (count > 16384u || !r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (count > 16384u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float) * 2u;
+                    static std::atomic<uint32_t> s_dpl_warns{0};
+                    if (s_dpl_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] DrawPolyline count %u exceeds 16384; skipping.", count);
+                    }
+                    break;
+                }
                 plot_xs.resize(count);
                 plot_ys.resize(count);
                 if (count > 0) {
@@ -3543,7 +3765,15 @@ uint32_t OverlayRuntime::replay_command_buffer(
             case CmdOp::DrawConvexPolyFilled: {
                 uint32_t count = 0, col = 0xFFFFFFFFu;
                 if (!r.read(count) || !r.read(col)) goto done;
-                if (count > 16384u || !r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (count > 16384u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float) * 2u;
+                    static std::atomic<uint32_t> s_dcpf_warns{0};
+                    if (s_dcpf_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] DrawConvexPolyFilled count %u exceeds 16384; skipping.", count);
+                    }
+                    break;
+                }
                 plot_xs.resize(count);
                 plot_ys.resize(count);
                 if (count > 0) {
@@ -3603,13 +3833,32 @@ uint32_t OverlayRuntime::replay_command_buffer(
             case CmdOp::RegisterFontChunk: {
                 uint32_t fid = 0, total = 0, off = 0, clen = 0;
                 if (!r.read(fid) || !r.read(total) || !r.read(off) || !r.read(clen)) goto done;
-                if (clen > kMaxFontChunkBytes || !r.has(clen)) goto done;
+                if (clen > kMaxFontChunkBytes) {
+                    if (!r.has(clen)) goto done;
+                    r.pos += clen;
+                    static std::atomic<uint32_t> s_rfc_warns{0};
+                    if (s_rfc_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] RegisterFontChunk font %u chunk %u exceeds %u; skipping.",
+                                    fid, clen, kMaxFontChunkBytes);
+                    }
+                    break;
+                }
+                if (!r.has(clen)) goto done;
                 if (fresh_frame && fid != 0 && total > 100u && total <= kMaxFontBytes &&
                     static_cast<uint64_t>(off) + static_cast<uint64_t>(clen) <= static_cast<uint64_t>(total)) {
-                    auto& buf = staging_font_chunks_[fid];
-                    if (buf.size() != total) buf.assign(total, 0u);
-                    if (clen > 0) {
-                        std::memcpy(buf.data() + off, r.data + r.pos, clen);
+                    auto sit = staging_font_chunks_.find(fid);
+                    if (sit == staging_font_chunks_.end() && staging_font_chunks_.size() >= 64u) {
+                        static std::atomic<uint32_t> s_fst_warns{0};
+                        if (s_fst_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                            logger_logf("WARN", "[OVERLAY] Font staging table full (64). Dropping font %u.", fid);
+                        }
+                        push_event(EvtKind::FontFailed, 1u, fid);
+                    } else {
+                        auto& buf = staging_font_chunks_[fid];
+                        if (buf.size() != total) buf.assign(total, 0u);
+                        if (clen > 0) {
+                            std::memcpy(buf.data() + off, r.data + r.pos, clen);
+                        }
                     }
                 }
                 r.pos += clen;
@@ -3738,7 +3987,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 float fill_alpha = 0.25f, weight = 1.0f, marker_sz = 4.0f, x_start = 0.0f, x_step = 1.0f;
                 if (!r.read(abgr) || !r.read(shaded) || !r.read(fill_alpha) || !r.read(weight) ||
                     !r.read(marker) || !r.read(marker_sz) || !r.read(count) || !r.read(x_start) || !r.read(x_step)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_plex_warns{0};
+                    if (s_plex_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotLineEx '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_ys.resize(count);
                 if (count > 0) {
                     std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
@@ -3772,7 +4031,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint8_t horiz = 0;
                 double bar_sz = 0.67, shift = 0.0;
                 if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(horiz) || !r.read(bar_sz) || !r.read(shift) || !r.read(count)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_pb_warns{0};
+                    if (s_pb_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotBars '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_ys.resize(count);
                 if (count > 0) {
                     std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
@@ -3796,7 +4065,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint8_t horiz = 0;
                 double bar_sz = 0.67;
                 if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(horiz) || !r.read(bar_sz) || !r.read(count)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float) * 2u;
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_pbxy_warns{0};
+                    if (s_pbxy_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotBarsXY '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_xs.resize(count);
                 plot_ys.resize(count);
                 if (count > 0) {
@@ -3823,7 +4102,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 float fill_alpha = 1.0f, marker_sz = 4.0f;
                 int8_t marker = ImPlotMarker_Circle;
                 if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(marker) || !r.read(marker_sz) || !r.read(count)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float) * 2u)) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float) * 2u;
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_psc_warns{0};
+                    if (s_psc_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotScatter '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_xs.resize(count);
                 plot_ys.resize(count);
                 if (count > 0) {
@@ -3856,7 +4145,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 double bar_scale = 1.0, rmin = 0.0, rmax = 0.0;
                 if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(bins) || !r.read(bar_scale) ||
                     !r.read(rmin) || !r.read(rmax) || !r.read(hflags) || !r.read(count)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_ph_warns{0};
+                    if (s_ph_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotHistogram '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_ys.resize(count);
                 if (count > 0) {
                     std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
@@ -3883,7 +4182,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 if (!r.read(rows) || !r.read(cols) || !r.read(smin) || !r.read(smax) ||
                     !r.read(bminx) || !r.read(bminy) || !r.read(bmaxx) || !r.read(bmaxy) ||
                     !r.read(cmap) || !r.read(count)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                    if (!r.read_str(s1) || !r.read_str(s2)) goto done;
+                    static std::atomic<uint32_t> s_phm_warns{0};
+                    if (s_phm_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotHeatmap '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_ys.resize(count);
                 if (count > 0) {
                     std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
@@ -3908,7 +4217,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 float fill_alpha = 0.25f, x_start = 0.0f, x_step = 1.0f;
                 if (!r.read(abgr) || !r.read(shaded) || !r.read(pre_step) || !r.read(fill_alpha) ||
                     !r.read(count) || !r.read(x_start) || !r.read(x_step)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_pst_warns{0};
+                    if (s_pst_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotStairs '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_ys.resize(count);
                 if (count > 0) {
                     std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
@@ -3934,7 +4253,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 uint32_t abgr = 0xFFFFFFFFu, count = 0;
                 float fill_alpha = 0.25f;
                 if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(count)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float) * 3u)) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float) * 3u)) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float) * 3u;
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_psh_warns{0};
+                    if (s_psh_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotShaded '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_xs.resize(count);
                 plot_ys.resize(count);
                 plot_ys2.resize(count);
@@ -3958,7 +4287,17 @@ uint32_t OverlayRuntime::replay_command_buffer(
                 float fill_alpha = 0.25f, x_start = 0.0f, x_step = 1.0f;
                 double y_ref = 0.0;
                 if (!r.read(abgr) || !r.read(fill_alpha) || !r.read(y_ref) || !r.read(x_start) || !r.read(x_step) || !r.read(count)) goto done;
-                if (count > 100000u || !r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (!r.has(static_cast<size_t>(count) * sizeof(float))) goto done;
+                if (count > 100000u) {
+                    r.pos += static_cast<size_t>(count) * sizeof(float);
+                    if (!r.read_str(s1)) goto done;
+                    static std::atomic<uint32_t> s_pshr_warns{0};
+                    if (s_pshr_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                        logger_logf("WARN", "[OVERLAY] PlotShadedRef '%s' count %u exceeds 100000; skipping.",
+                                    s1.c_str(), count);
+                    }
+                    break;
+                }
                 plot_ys.resize(count);
                 if (count > 0) {
                     std::memcpy(plot_ys.data(), r.data + r.pos, static_cast<size_t>(count) * sizeof(float));
@@ -4309,8 +4648,9 @@ int run_overlay_160_selftests() {
     };
 #define OV_CHECK(cond) do { if (!(cond)) return fail(__LINE__, #cond); } while (0)
 
-    // 1. Texture cap upgraded to 512
-    OV_CHECK(kMaxTextureCount == 512u);
+    // 1. Texture and font caps upgraded
+    OV_CHECK(kMaxTextureCount == 2048u);
+    OV_CHECK(kMaxRegisteredFonts == 256u);
 
     // 2. UTF-16 surrogate pair decoding (BMP, emoji U+1F600, CJK Ext B U+20000, U+10FFFF, orphaned surrogates)
     {
@@ -4686,6 +5026,226 @@ int run_overlay_160_selftests() {
         OV_CHECK(rt.build_frame(1280, 720, 1.0f / 60.0f, [](uint32_t) -> uint64_t { return 0; }) != nullptr);
         OV_CHECK(io.Fonts->Fonts.Size == 2); // default font + surviving id=11!
         OV_CHECK(io.Fonts->Sources.Size == 3); // default + id=11 + id=12 (id=10 gone cleanly!)
+    }
+
+    // 9. Synchronous texture admission, coalescing, destroy+create at limit, double-destroy, failure & invalidation
+    {
+        rt.reset_for_tests();
+        const uint8_t px[4] = {0xFF, 0x00, 0x00, 0xFF};
+        for (uint32_t i = 1; i <= kMaxTextureCount; ++i) {
+            OV_CHECK(rt.upload_texture(i, 1, 1, px) == NM_OK);
+        }
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // Past limit: refused synchronously, no pending op added
+        OV_CHECK(rt.upload_texture(kMaxTextureCount + 1u, 1, 1, px) == NM_ERR_QUEUE_FULL);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // Updating an existing texture at the limit succeeds
+        const uint8_t px2[4] = {0x00, 0xFF, 0x00, 0xFF};
+        OV_CHECK(rt.upload_texture(1u, 1, 1, px2) == NM_OK);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // Destroy one + create one in the same frame succeeds (double-destroy keeps slot free)
+        OV_CHECK(rt.destroy_texture(2u) == NM_OK);
+        OV_CHECK(rt.destroy_texture(2u) == NM_OK);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount - 1u);
+        OV_CHECK(rt.upload_texture(kMaxTextureCount + 1u, 1, 1, px) == NM_OK);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // Drain pending queue: contains the queued destroy(2) plus kMaxTextureCount uploads
+        auto drained = rt.take_pending_textures();
+        OV_CHECK(drained.size() == kMaxTextureCount + 1u);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+
+        // notify_texture_failed frees the slot for non-live textures and emits EvtKind::TextureFailed
+        rt.notify_texture_failed(3u, 2u, false);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount - 1u);
+        uint8_t evbuf[256];
+        uint32_t evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::TextureFailed));
+        OV_CHECK(evbuf[1] == 2u);
+        uint32_t ev_tid = 0;
+        std::memcpy(&ev_tid, evbuf + 4, 4);
+        OV_CHECK(ev_tid == 3u);
+
+        // notify_texture_failed with had_live_texture=true sets retained_live flag and keeps slot
+        rt.notify_texture_failed(4u, 3u, true);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount - 1u);
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::TextureFailed));
+        OV_CHECK(evbuf[1] == (3u | kTexFailedRetainedLiveFlag));
+
+        // notify_texture_failed with newer pending upload sets retained_live flag and keeps slot
+        OV_CHECK(rt.upload_texture(3u, 1, 1, px) == NM_OK);
+        rt.notify_texture_failed(3u, 2u, false);
+        OV_CHECK(rt.tracked_texture_count() == kMaxTextureCount);
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::TextureFailed));
+        OV_CHECK(evbuf[1] == (2u | kTexFailedRetainedLiveFlag));
+
+        // notify_textures_invalidated clears both pending ops and tracked IDs, emitting TexturesInvalidated
+        rt.notify_textures_invalidated();
+        OV_CHECK(rt.tracked_texture_count() == 0u);
+        OV_CHECK(rt.take_pending_textures().empty());
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::TexturesInvalidated));
+
+        // Invalid font emits EvtKind::FontFailed instead of silently dropping
+        rt.ensure_imgui_context();
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        std::vector<uint8_t> bad_font(200, 0xAA);
+        Builder bfont;
+        bfont.hdr(CmdOp::RegisterFontChunk);
+        bfont.u32(77u);
+        bfont.u32(static_cast<uint32_t>(bad_font.size()));
+        bfont.u32(0u);
+        bfont.u32(static_cast<uint32_t>(bad_font.size()));
+        bfont.raw(bad_font.data(), bad_font.size());
+        bfont.hdr(CmdOp::CommitFont);
+        bfont.u32(77u); bfont.f32(16.0f); bfont.u8(0); bfont.u8(0); bfont.u32(0); bfont.u32(0);
+        bfont.finalize();
+        rt.set_visible(true);
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK); // drain VisibilityChanged
+        OV_CHECK(rt.submit_frame(bfont.buf.data(), static_cast<uint32_t>(bfont.buf.size()), 50u) == NM_OK);
+        (void)rt.build_frame(1280, 720, 1.0f / 60.0f, [](uint32_t) -> uint64_t { return 0; });
+        evlen = 0;
+        OV_CHECK(rt.poll_events(evbuf, sizeof(evbuf), &evlen) == NM_OK);
+        OV_CHECK(evlen >= 8u);
+        OV_CHECK(evbuf[0] == static_cast<uint8_t>(EvtKind::FontFailed));
+        OV_CHECK(evbuf[1] == 2u);
+        uint32_t ev_fid = 0;
+        std::memcpy(&ev_fid, evbuf + 4, 4);
+        OV_CHECK(ev_fid == 77u);
+    }
+
+    // 10. Batch 2: LOV1 safe skip, 100-col BeginTable, screenshot FIFO queue, MousePos coalescing
+    {
+        rt.reset_for_tests();
+        // Oversized DrawPolyline skips cleanly without dropping a subsequent window command
+        Builder skip;
+        skip.hdr(CmdOp::BeginCanvas);
+        const size_t cv = skip.skip();
+        skip.u32(500); skip.f32(100); skip.f32(100); skip.u32(0);
+        skip.hdr(CmdOp::DrawPolyline);
+        const uint32_t bad_pts = 16385u;
+        skip.u32(bad_pts); skip.u32(0xFFFFFFFFu); skip.f32(1.0f); skip.u8(0);
+        skip.buf.resize(skip.buf.size() + static_cast<size_t>(bad_pts) * sizeof(float) * 2u, 0);
+        skip.hdr(CmdOp::EndCanvas); skip.patch(cv);
+        skip.hdr(CmdOp::BeginWindow);
+        const size_t aw = skip.skip();
+        skip.u32(501); skip.u32(ImGuiWindowFlags_NoInputs); skip.u8(0); skip.str("AfterSkip##1");
+        skip.hdr(CmdOp::Text); skip.str("SurvivedSkip");
+        skip.hdr(CmdOp::EndWindow); skip.patch(aw);
+        skip.finalize();
+        uint32_t ops = 0;
+        OV_CHECK(rt.execute_commands_headless(
+            1280, 720, skip.buf.data(), static_cast<uint32_t>(skip.buf.size()), &ops));
+        OV_CHECK(ops == 6u);
+
+        // BeginTable with 100 columns (> old 64 cap, <= 511 cap) succeeds
+        Builder tbl;
+        tbl.hdr(CmdOp::BeginWindow);
+        const size_t tw = tbl.skip();
+        tbl.u32(510); tbl.u32(0); tbl.u8(0); tbl.str("WideTable##1");
+        tbl.hdr(CmdOp::BeginTable);
+        const size_t ts = tbl.skip();
+        tbl.u32(511); tbl.i32(100); tbl.u32(0); tbl.f32(0); tbl.f32(0); tbl.str("T100");
+        tbl.hdr(CmdOp::TableNextRow); tbl.u32(0); tbl.f32(0);
+        tbl.hdr(CmdOp::TableNextColumn);
+        tbl.hdr(CmdOp::Text); tbl.str("Cell0");
+        tbl.hdr(CmdOp::EndTable); tbl.patch(ts);
+        tbl.hdr(CmdOp::EndWindow); tbl.patch(tw);
+        tbl.finalize();
+        ops = 0;
+        OV_CHECK(rt.execute_commands_headless(1280, 720, tbl.buf.data(), static_cast<uint32_t>(tbl.buf.size()), &ops));
+        OV_CHECK(ops == 7u);
+
+        // Screenshot FIFO queue preserves multiple concurrent requests and reads out-of-order
+        uint64_t sid1 = 0, sid2 = 0;
+        OV_CHECK(rt.request_screenshot(1, &sid1) == NM_OK);
+        OV_CHECK(rt.request_screenshot(0, &sid2) == NM_OK);
+        OV_CHECK(sid1 != 0 && sid2 != 0 && sid1 != sid2);
+        uint32_t sw = 0, sh = 0, slen = 0;
+        uint8_t sbuf[16]{};
+        // Still pending returns NM_ERR_NOT_FOUND
+        OV_CHECK(rt.read_screenshot(sid1, &sw, &sh, sbuf, sizeof(sbuf), &slen) == NM_ERR_NOT_FOUND);
+        ScreenshotRequest r1{}, r2{};
+        OV_CHECK(rt.try_take_screenshot_request(r1) && r1.request_id == sid1 && r1.include_overlay);
+        // In-flight returns NM_ERR_NOT_FOUND
+        OV_CHECK(rt.read_screenshot(sid1, &sw, &sh, sbuf, sizeof(sbuf), &slen) == NM_ERR_NOT_FOUND);
+        OV_CHECK(rt.try_take_screenshot_request(r2) && r2.request_id == sid2 && !r2.include_overlay);
+        rt.complete_screenshot(sid1, 1, 1, {1, 2, 3, 255}, true);
+        rt.complete_screenshot(sid2, 1, 1, {4, 5, 6, 255}, true);
+        OV_CHECK(rt.read_screenshot(sid2, &sw, &sh, sbuf, sizeof(sbuf), &slen) == NM_OK && slen == 4 && sbuf[0] == 4);
+        OV_CHECK(rt.read_screenshot(sid1, &sw, &sh, sbuf, sizeof(sbuf), &slen) == NM_OK && slen == 4 && sbuf[0] == 1);
+        // Consumed/unknown IDs return NM_ERR_INVALID_ARG (terminal)
+        OV_CHECK(rt.read_screenshot(sid1, &sw, &sh, sbuf, sizeof(sbuf), &slen) == NM_ERR_INVALID_ARG);
+
+        // Completed queue holds all 8 concurrent screenshots
+        std::vector<uint64_t> cids;
+        for (int i = 0; i < 8; ++i) {
+            uint64_t qid = 0;
+            OV_CHECK(rt.request_screenshot(1, &qid) == NM_OK);
+            cids.push_back(qid);
+        }
+        uint64_t qover = 0;
+        OV_CHECK(rt.request_screenshot(1, &qover) == NM_ERR_QUEUE_FULL);
+        for (uint64_t qid : cids) {
+            ScreenshotRequest rq{};
+            OV_CHECK(rt.try_take_screenshot_request(rq) && rq.request_id == qid);
+            rt.complete_screenshot(qid, 1, 1, {7, 8, 9, 255}, true);
+        }
+        for (uint64_t qid : cids) {
+            OV_CHECK(rt.read_screenshot(qid, &sw, &sh, sbuf, sizeof(sbuf), &slen) == NM_OK && slen == 4);
+        }
+
+        // shutdown(false) clears pending and completed queues
+        uint64_t shut_id = 0;
+        OV_CHECK(rt.request_screenshot(1, &shut_id) == NM_OK);
+        (void)rt.shutdown(false);
+        OV_CHECK(rt.read_screenshot(shut_id, &sw, &sh, sbuf, sizeof(sbuf), &slen) == NM_ERR_INVALID_ARG);
+
+        // Consecutive MousePos events coalesce to a single queued event
+        InputEvent m1{};
+        m1.kind = InputEvent::Kind::MousePos;
+        m1.x = 10.0f; m1.y = 20.0f;
+        InputEvent m2{};
+        m2.kind = InputEvent::Kind::MousePos;
+        m2.x = 30.0f; m2.y = 40.0f;
+        rt.push_input_event(m1);
+        rt.push_input_event(m2);
+        OV_CHECK(rt.input_queue_size_for_tests() == 1u);
+
+        // InputText buffer LRU eviction preserves active_input_widget_id_ and refreshed entries.
+        for (uint32_t id = 1u; id <= 512u; ++id) {
+            rt.acquire_input_text_buffer_for_tests(id) = "v";
+        }
+        OV_CHECK(rt.input_text_buffer_count_for_tests() == 512u);
+        rt.set_active_input_widget_for_tests(1u);
+        rt.acquire_input_text_buffer_for_tests(513u) = "v";
+        OV_CHECK(rt.input_text_buffer_count_for_tests() == 512u);
+        OV_CHECK(rt.has_input_text_buffer_for_tests(1u));
+        OV_CHECK(!rt.has_input_text_buffer_for_tests(2u));
+        OV_CHECK(rt.has_input_text_buffer_for_tests(513u));
+
+        // Refreshing ID 3 promotes it past ID 4 so inserting ID 514 evicts ID 4 instead.
+        (void)rt.acquire_input_text_buffer_for_tests(3u);
+        rt.acquire_input_text_buffer_for_tests(514u) = "v";
+        OV_CHECK(rt.input_text_buffer_count_for_tests() == 512u);
+        OV_CHECK(rt.has_input_text_buffer_for_tests(3u));
+        OV_CHECK(!rt.has_input_text_buffer_for_tests(4u));
+        OV_CHECK(rt.has_input_text_buffer_for_tests(514u));
+        rt.set_active_input_widget_for_tests(0u);
     }
 
     rt.reset_for_tests();

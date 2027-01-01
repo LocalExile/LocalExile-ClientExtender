@@ -204,7 +204,7 @@ LECE exposes a generalized, mod-facing API for rendering custom **Central Atlas 
   - 7 fail-closed `3.29.3d` hooks (`AtlasScreen::ctor`, `AtlasScreen::Update`, `PrimordialBossTracker::Refresh`, `PrimordialBossTracker::UpdateProgress`, `GetPrimordialTooltip`, `PrimordialBossTracker::OnClick`, `PrimordialBossTracker::OnConfigChanged`).
   - Strings are written into PoE-heap `GameWString` buffers via `fn_wstring_assign` (no cross-allocator frees).
   - Counter plaques check `UIManager::hovered` so tooltips only display while actually hovered.
-  - Up to `32` simultaneous custom widgets across all loaded mods; offsets must be finite and within `[-10000, 10000]`.
+  - Up to `128` simultaneous custom widgets across all loaded mods; offsets must be finite and within `[-10000, 10000]`.
 
 #### C# SDK Usage Example
 

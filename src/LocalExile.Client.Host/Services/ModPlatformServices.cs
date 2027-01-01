@@ -1094,7 +1094,7 @@ public sealed class ModSettingsService : IModSettingsService
             default:
             {
                 string val = currentValue?.ToString() ?? string.Empty;
-                OverlayInputTextResult res = ui.InputText(label, ref val, maxLength: 512);
+                OverlayInputTextResult res = ui.InputText(label, ref val, maxLength: 4096);
                 if (res.Changed || res.Submitted)
                 {
                     svc.SetRawValue(field.Key, val);
@@ -1272,6 +1272,11 @@ public sealed class ModEventBus : IModEventBus
 {
     private sealed record SubscriberEntry(long Token, string Topic, Action<object?, Func<string>> Deliver);
 
+    private const int MaxPublishDepth = 16;
+
+    [ThreadStatic]
+    private static int _publishDepth;
+
     private readonly Dictionary<string, List<SubscriberEntry>> _subscribers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
     private long _nextToken;
@@ -1279,6 +1284,14 @@ public sealed class ModEventBus : IModEventBus
     /// <inheritdoc/>
     public void Publish<T>(T payload, string? topic = null)
     {
+        if (_publishDepth >= MaxPublishDepth)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"[ModEventBus] Recursion depth limit ({MaxPublishDepth}) reached publishing topic " +
+                $"'{topic ?? typeof(T).FullName}'; dropping re-entrant publish.");
+            return;
+        }
+
         string resolvedTopic = ResolveTopic<T>(topic);
         SubscriberEntry[] snapshot = GetSubscribers(resolvedTopic);
         if (snapshot.Length == 0)
@@ -1289,16 +1302,26 @@ public sealed class ModEventBus : IModEventBus
         string? cachedJson = null;
         string GetJson() => cachedJson ??= CollectibleJsonCodec.Serialize(payload, payload?.GetType() ?? typeof(T));
 
-        foreach (SubscriberEntry sub in snapshot)
+        _publishDepth++;
+        try
         {
-            try
+            foreach (SubscriberEntry sub in snapshot)
             {
-                sub.Deliver(payload, GetJson);
+                try
+                {
+                    sub.Deliver(payload, GetJson);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Trace.TraceError(
+                        $"[ModEventBus] Subscriber for topic '{resolvedTopic}' threw {ex.GetType().Name}: " +
+                        $"{ex.Message}");
+                }
             }
-            catch
-            {
-                // Keep publishing to remaining subscribers even if one throws.
-            }
+        }
+        finally
+        {
+            _publishDepth--;
         }
     }
 
@@ -1335,16 +1358,36 @@ public sealed class ModEventBus : IModEventBus
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topic);
         ArgumentNullException.ThrowIfNull(payloadJson);
-        SubscriberEntry[] snapshot = GetSubscribers(topic.Trim());
-        foreach (SubscriberEntry sub in snapshot)
+        if (_publishDepth >= MaxPublishDepth)
         {
-            try
+            System.Diagnostics.Trace.TraceWarning(
+                $"[ModEventBus] Recursion depth limit ({MaxPublishDepth}) reached publishing JSON topic " +
+                $"'{topic}'; dropping re-entrant publish.");
+            return;
+        }
+
+        string resolvedTopic = topic.Trim();
+        SubscriberEntry[] snapshot = GetSubscribers(resolvedTopic);
+        _publishDepth++;
+        try
+        {
+            foreach (SubscriberEntry sub in snapshot)
             {
-                sub.Deliver(null, () => payloadJson);
+                try
+                {
+                    sub.Deliver(null, () => payloadJson);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Trace.TraceError(
+                        $"[ModEventBus] JSON subscriber for topic '{resolvedTopic}' threw {ex.GetType().Name}: " +
+                        $"{ex.Message}");
+                }
             }
-            catch
-            {
-            }
+        }
+        finally
+        {
+            _publishDepth--;
         }
     }
 

@@ -443,11 +443,11 @@ public sealed class DatPatchWaypointPipelineTests
             }
 
             File.WriteAllBytes(installedPatch, before[installedPatch]);
-            File.AppendAllText(installedPatch, new string(' ', 16 * 1024 * 1024 - before[installedPatch].Length));
+            File.AppendAllText(installedPatch, new string(' ', 64 * 1024 * 1024 - before[installedPatch].Length));
             Assert.Equal(betaReport.MergedCacheDigest, installer.RebuildMergedCache(localExileRoot, stock).Digest);
             File.AppendAllText(installedPatch, " ");
             var oversized = Assert.Throws<InvalidDataException>(() => installer.RebuildMergedCache(localExileRoot, stock));
-            Assert.Contains("16 MiB", oversized.Message);
+            Assert.Contains("64 MiB", oversized.Message);
 
             File.Delete(installedPatch);
             Assert.DoesNotContain(installer.AuditPackage(pkgCollisionDir, localExileRoot, installOpts)

@@ -329,12 +329,12 @@ public sealed class OverlayAndControlPlane150Tests
         // Only good renderer's PushId + BeginWindow + Text + EndWindow + PopId = 5 commands survive.
         Assert.Equal(5u, BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(4, 4)));
 
-        // 2. Oversized (> 4 MiB) renderer is rolled back cleanly instead of throwing out of TickFrame.
+        // 2. Oversized (> 16 MiB) renderer is rolled back cleanly instead of throwing out of TickFrame.
         string big = new('A', 60_000);
         using IDisposable huge = runtime.Overlay.RegisterRenderer("huge", ui =>
         {
             ui.BeginWindow("Huge");
-            for (int i = 0; i < 80; i++) ui.Text(big);
+            for (int i = 0; i < 300; i++) ui.Text(big);
             ui.EndWindow();
         }, priority: 4);
         runtime.TickFrame();

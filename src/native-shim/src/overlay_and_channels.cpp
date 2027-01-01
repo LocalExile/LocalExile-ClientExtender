@@ -1091,15 +1091,28 @@ OverlayAndChannels::OverlayDirEntry OverlayAndChannels::scan_dir(const std::stri
         // The game can load this table before the managed host verifies its digest.
         auto area = files->find("data/worldareas.datc64");
         if (area != files->end()) {
-            auto bytes = std::make_unique<std::vector<uint8_t>>();
-            constexpr size_t max_table = 16u << 20;
-            if (read_disk_file(root, area->first, area->second, *bytes, std::min(max_table, *area_budget))) {
-                *area_budget -= bytes->size();
-                // Report the frozen snapshot's size even if the file changed between indexing and this read.
-                area->second.served_size.store(bytes->size(), std::memory_order_relaxed);
-                area->second.startup_bytes = std::move(bytes);
-            } else
+            if (*area_budget == 0u) {
+                logger_logf("WARN",
+                            "[OVERLAY] '%s': skipping startup snapshot of data/worldareas.datc64 "
+                            "(budget exhausted or shadowed by higher-priority layer)",
+                            root.c_str());
                 files->erase(area);
+            } else {
+                auto bytes = std::make_unique<std::vector<uint8_t>>();
+                constexpr size_t max_table = 64u << 20;
+                if (read_disk_file(root, area->first, area->second, *bytes, std::min(max_table, *area_budget))) {
+                    *area_budget -= bytes->size();
+                    // Report the frozen snapshot's size even if the file changed between indexing and this read.
+                    area->second.served_size.store(bytes->size(), std::memory_order_relaxed);
+                    area->second.startup_bytes = std::move(bytes);
+                } else {
+                    logger_logf("WARN",
+                                "[OVERLAY] '%s': dropped data/worldareas.datc64 startup snapshot "
+                                "(exceeds %zu MiB cap or remaining budget %zu bytes)",
+                                root.c_str(), max_table >> 20, *area_budget);
+                    files->erase(area);
+                }
+            }
         }
     }
     if (skipped_links != 0) {
@@ -1175,7 +1188,7 @@ nm_status_t OverlayAndChannels::register_file_overlay_dirs(
         out_file_counts->clear();
     }
     const auto epoch = lifecycle_.load();
-    size_t area_budget = 64u << 20;
+    size_t area_budget = 256u << 20;
     // Scan outside the registry lock, like register_file_overlay_dir. Later roots have higher LIFO priority, so scan
     // (and charge the startup WorldAreas budget) from highest to lowest priority to keep the tables that can win.
     std::vector<OverlayDirEntry> scanned(root_dirs_utf8.size());

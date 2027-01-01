@@ -47,7 +47,7 @@ inline bool atlas_valid_span(const void* begin, const void* end, size_t stride, 
 
 template <typename Visit>
 bool atlas_visit_edges(void* const* begin, void* const* end, size_t endpoint, Visit visit) {
-    if (!atlas_valid_span(begin, end, sizeof(void*), 64)) return false;
+    if (!atlas_valid_span(begin, end, sizeof(void*), 256)) return false;
     if (begin == end) return true;
     const size_t count = static_cast<size_t>(end - begin);
     if (!ptr_readable_cached(begin, count * sizeof(void*))) return false;
@@ -355,7 +355,7 @@ struct AtlasBindingSnapshot {
     void* attached_graph = nullptr;
 };
 
-inline constexpr size_t kMaxAttachedClusterGraphs = 256;
+inline constexpr size_t kMaxAttachedClusterGraphs = 1024;
 
 // Mutex-guarded Atlas binding state. Never hold mutex_ across guarded_access, game calls, or logging.
 class AtlasBindingState {
@@ -567,7 +567,7 @@ inline constexpr size_t kRendererHoverMapVecEndOffset   = 0x20;
 inline constexpr size_t kRendererJewelSocketsBeginOffset = 0x6D0;
 inline constexpr size_t kRendererJewelSocketsEndOffset   = 0x6D8;
 inline constexpr size_t kRendererJewelSocketEntryStride  = 0x10;
-inline constexpr size_t kMaxClusterGraphNodes           = 64;
+inline constexpr size_t kMaxClusterGraphNodes           = 256;
 inline constexpr size_t kMaxRendererNodeMapEntries      = 16384;
 inline constexpr size_t kMaxRendererHoverMapBuckets     = 16384;
 inline constexpr size_t kMaxRendererHoverMapVectorNodes = 4096;
@@ -1164,7 +1164,7 @@ inline bool atlas_should_reject_can_place_jewel(
 }
 
 // Generic registration API (empty rule tables by default; marker defaults to 0 / disabled).
-inline constexpr size_t kMaxAtlasEmptyNodeRewrites = 64;
+inline constexpr size_t kMaxAtlasEmptyNodeRewrites = 256;
 inline constexpr size_t kMaxAtlasNodeIdChars       = 128;
 
 struct AtlasAlsoGrantPair {
@@ -1192,6 +1192,7 @@ bool        atlas_cluster_match_empty_node_rewrite(const wchar_t* node_id, size_
 bool        atlas_cluster_set_marker_stat_id(uint32_t stat_id) noexcept;
 void        atlas_cluster_remove_marker_stat_id(uint32_t stat_id) noexcept;
 uint32_t    atlas_cluster_get_marker_stat_id() noexcept;
+size_t      atlas_cluster_copy_marker_stat_ids(std::vector<uint32_t>& out_ids) noexcept;
 void        atlas_cluster_reset_registrations() noexcept;
 
 } // namespace nativemods

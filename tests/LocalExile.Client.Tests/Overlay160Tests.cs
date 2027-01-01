@@ -921,15 +921,394 @@ public sealed class Overlay160Tests
         runtime.Overlay.DestroyTexture(hPng);
         Assert.False(runtime.Overlay.TryGetTextureSize(hPng, out _, out _));
 
-        // High texture budget (> 128 textures — up to 512)
+        // High texture budget (> 512 textures — up to 2048)
         byte[] px = [10, 20, 30, 255];
-        for (int i = 0; i < 200; i++)
+        for (int i = 0; i < 600; i++)
         {
             OverlayTextureHandle t = runtime.Overlay.CreateOrUpdateTexture(1, 1, px);
             Assert.True(t.IsValid);
         }
 
-        Assert.True(runtime.Overlay.GetState().TextureCount >= 200u);
+        Assert.True(runtime.Overlay.GetState().TextureCount >= 600u);
+    }
+
+    [Fact]
+    public void OverlayTextureLimit_EnforcesSynchronousBudgetLogsOnceAndIsolatesMods()
+    {
+        var bridge = new SimulatedNativeBridge();
+        bridge.SetSimulatedOverlayTextureLimit(4);
+        bridge.SetSimulatedOverlayFontLimit(2);
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Start();
+
+        byte[] px = [255, 0, 0, 255];
+        byte[] pxUpdated = [0, 255, 0, 255];
+
+        // Fill limit across two owners
+        OverlayTextureHandle a1 = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-a", 1, 1, px);
+        OverlayTextureHandle a2 = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-a", 1, 1, px);
+        OverlayTextureHandle a3 = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-a", 1, 1, px);
+        OverlayTextureHandle b1 = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-b", 1, 1, px);
+        Assert.True(a1.IsValid && a2.IsValid && a3.IsValid && b1.IsValid);
+
+        OverlayTextureBudget budgetA = runtime.Overlay.GetTextureBudgetForOwner("mod-a");
+        Assert.Equal(4, budgetA.Used);
+        Assert.Equal(3, budgetA.UsedByThisMod);
+        Assert.Equal(4, budgetA.Limit);
+
+        // Creating past limit returns invalid handle and logs exactly one warning with per-mod breakdown
+        OverlayTextureHandle refused1 = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-b", 1, 1, px);
+        OverlayTextureHandle refused2 = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-b", 1, 1, px);
+        Assert.False(refused1.IsValid);
+        Assert.False(refused2.IsValid);
+
+        var limitWarnings = runtime.Overlay.GetRecentLogs(500)
+            .Where(l => l.Level == "WARN" && l.Message.Contains("Texture limit reached (4).", StringComparison.Ordinal))
+            .ToList();
+        Assert.Single(limitWarnings);
+        Assert.Contains("mod-a 3", limitWarnings[0].Message, StringComparison.Ordinal);
+        Assert.Contains("mod-b 1", limitWarnings[0].Message, StringComparison.Ordinal);
+
+        // Updating an existing texture at the limit succeeds
+        OverlayTextureHandle updated = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-a", 1, 1, pxUpdated, a1);
+        Assert.Equal(a1, updated);
+
+        // Cross-mod destroy refused
+        Assert.False(runtime.Overlay.DestroyTextureForOwner("mod-b", a1, enforceOwnership: true));
+        Assert.True(runtime.Overlay.TryGetTextureSize(a1, out _, out _));
+
+        // Destroying one and creating one in the same frame succeeds; hitting limit again logs once more
+        Assert.True(runtime.Overlay.DestroyTextureForOwner("mod-a", a3, enforceOwnership: true));
+        OverlayTextureHandle b2 = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-b", 1, 1, px);
+        Assert.True(b2.IsValid);
+        OverlayTextureHandle refused3 = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-b", 1, 1, px);
+        Assert.False(refused3.IsValid);
+        limitWarnings = runtime.Overlay.GetRecentLogs(500)
+            .Where(l => l.Level == "WARN" && l.Message.Contains("Texture limit reached (4).", StringComparison.Ordinal))
+            .ToList();
+        Assert.Equal(2, limitWarnings.Count);
+
+        // Game texture cache is refcounted across mods: releasing mod-a does not destroy mod-b's texture
+        runtime.Overlay.AttachFileOverlay(runtime.FileOverlayService);
+        byte[] sharedHdr = BuildDdsHeader(1, 1, 0x4u, 0x30315844u, dxgiFormat: 28u);
+        byte[] sharedDds = [.. sharedHdr, 10, 20, 30, 255];
+        using IDisposable vShared = runtime.FileOverlayService.RegisterVirtualFile(
+            "Art/2DArt/SharedIcon.dds", sharedDds);
+        Assert.True(runtime.Overlay.DestroyTextureForOwner("mod-b", b2, enforceOwnership: true));
+        OverlayTextureHandle gA = runtime.Overlay.LoadGameTextureForOwner("mod-a", "Art/2DArt/SharedIcon.dds");
+        OverlayTextureHandle gB = runtime.Overlay.LoadGameTextureForOwner("mod-b", "Art/2DArt/SharedIcon.dds");
+        Assert.True(gA.IsValid);
+        Assert.Equal(gA, gB);
+        Assert.Equal(3, runtime.Overlay.GetTextureBudgetForOwner("mod-a").UsedByThisMod);
+        runtime.Overlay.ReleaseGameTexturesForOwner("mod-a", null);
+        Assert.True(runtime.Overlay.TryGetTextureSize(gB, out uint gw, out uint gh));
+        Assert.Equal(1u, gw);
+        Assert.Equal(1u, gh);
+        runtime.Overlay.ReleaseGameTexturesForOwner("mod-b", null);
+        Assert.False(runtime.Overlay.TryGetTextureSize(gB, out _, out _));
+
+        // Present-thread TextureFailed removes size entry and frees slot
+        bridge.InjectSimulatedOverlayEvent(0x1C, 2, a2.Id);
+        runtime.Overlay.Tick();
+        Assert.False(runtime.Overlay.TryGetTextureSize(a2, out _, out _));
+        Assert.Equal(2, runtime.Overlay.GetTextureBudgetForOwner("mod-a").Used);
+
+        // TexturesInvalidated clears remaining sizes and fires event
+        bool invalidatedFired = false;
+        runtime.Overlay.TexturesInvalidated += () => invalidatedFired = true;
+        bridge.InjectSimulatedOverlayEvent(0x1D, 0, 0);
+        runtime.Overlay.Tick();
+        Assert.True(invalidatedFired);
+        Assert.False(runtime.Overlay.TryGetTextureSize(a1, out _, out _));
+        Assert.Equal(0, runtime.Overlay.GetTextureBudgetForOwner("mod-a").Used);
+
+        // Font limit enforcement + per-mod budget + FontFailed event
+        byte[] fakeTtf = new byte[128];
+        fakeTtf[1] = 0x01; // 0x00010000 TrueType magic
+        OverlayFontHandle f1 = runtime.Overlay.LoadFontFromBytesForOwner("mod-a", fakeTtf);
+        OverlayFontHandle f2 = runtime.Overlay.LoadFontFromBytesForOwner("mod-b", fakeTtf);
+        OverlayFontHandle f3 = runtime.Overlay.LoadFontFromBytesForOwner("mod-b", fakeTtf);
+        Assert.True(f1.IsValid && f2.IsValid);
+        Assert.False(f3.IsValid);
+        OverlayFontBudget fb = runtime.Overlay.GetFontBudgetForOwner("mod-a");
+        Assert.Equal(2, fb.Used);
+        Assert.Equal(1, fb.UsedByThisMod);
+        Assert.Equal(2, fb.Limit);
+        bridge.InjectSimulatedOverlayEvent(0x1E, 2, f1.Id);
+        runtime.Overlay.Tick();
+        Assert.Equal(1, runtime.Overlay.GetFontBudgetForOwner("mod-a").Used);
+    }
+
+    private sealed class EmptyOverlayMod : LocalExile.Client.Sdk.IClientMod
+    {
+        public IOverlayService? Overlay { get; private set; }
+        public void Load(LocalExile.Client.Sdk.IClientContext context) => Overlay = context.Game.Overlay;
+        public void Unload() { }
+    }
+
+    [Fact]
+    public async Task TrackedOverlayService_IsolatesOwnershipRefcountsGameCacheAndFreesOnUnload()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        bridge.SetSimulatedOverlayTextureLimit(10);
+        using var host = new ClientHostRuntime(bridge);
+        host.Start();
+        host.Overlay.AttachFileOverlay(host.FileOverlayService);
+
+        byte[] ddsHdr = BuildDdsHeader(1, 1, 0x4u, 0x30315844u, dxgiFormat: 28u);
+        byte[] ddsBytes = [.. ddsHdr, 40, 50, 60, 255];
+        using IDisposable vShared = host.FileOverlayService.RegisterVirtualFile("Art/2DArt/TwoModIcon.dds", ddsBytes);
+
+        var modA = new EmptyOverlayMod();
+        var modB = new EmptyOverlayMod();
+        host.Loader.LoadInProcessMod(new LocalExile.Client.Sdk.ClientModManifest("mod-alpha", "Alpha", "1.0.0"), modA);
+        host.Loader.LoadInProcessMod(new LocalExile.Client.Sdk.ClientModManifest("mod-beta", "Beta", "1.0.0"), modB);
+        IOverlayService ovA = modA.Overlay!;
+        IOverlayService ovB = modB.Overlay!;
+
+        byte[] px = [255, 10, 20, 255];
+        OverlayTextureHandle aTex = ovA.CreateOrUpdateTexture(1, 1, px);
+        OverlayTextureHandle bTex = ovB.CreateOrUpdateTexture(1, 1, px);
+        Assert.True(aTex.IsValid && bTex.IsValid);
+
+        // Both mods share the same cached game texture via LoadGameTexture
+        OverlayTextureHandle sharedA = ovA.LoadGameTexture("Art/2DArt/TwoModIcon.dds");
+        OverlayTextureHandle sharedB = ovB.LoadGameTexture("Art/2DArt/TwoModIcon.dds");
+        Assert.True(sharedA.IsValid);
+        Assert.Equal(sharedA, sharedB);
+
+        // Each mod sees accurate Used / UsedByThisMod / Limit
+        Assert.Equal(new OverlayTextureBudget(Used: 3, UsedByThisMod: 2, Limit: 10), ovA.GetTextureBudget());
+        Assert.Equal(new OverlayTextureBudget(Used: 3, UsedByThisMod: 2, Limit: 10), ovB.GetTextureBudget());
+
+        // Mod B cannot update or destroy Mod A's explicit texture handle
+        Assert.False(ovB.CreateOrUpdateTexture(1, 1, px, aTex).IsValid);
+        ovB.DestroyTexture(aTex);
+        Assert.True(ovA.TryGetTextureSize(aTex, out _, out _));
+
+        // Mod A invalidating its game cache does NOT destroy Mod B's live shared texture
+        ovA.InvalidateGameTextureCache(null);
+        Assert.True(ovB.TryGetTextureSize(sharedB, out _, out _));
+        Assert.Equal(new OverlayTextureBudget(Used: 3, UsedByThisMod: 1, Limit: 10), ovA.GetTextureBudget());
+
+        // Unloading Mod A frees Mod A's explicit texture while keeping Mod B's textures alive
+        await host.Loader.UnloadModAsync("mod-alpha");
+        Assert.False(host.Overlay.TryGetTextureSize(aTex, out _, out _));
+        Assert.True(ovB.TryGetTextureSize(bTex, out _, out _));
+        Assert.True(ovB.TryGetTextureSize(sharedB, out _, out _));
+        Assert.Equal(new OverlayTextureBudget(Used: 2, UsedByThisMod: 2, Limit: 10), ovB.GetTextureBudget());
+
+        // Unloading Mod B frees both its explicit texture and the refcounted shared game texture
+        await host.Loader.UnloadModAsync("mod-beta");
+        Assert.False(host.Overlay.TryGetTextureSize(bTex, out _, out _));
+        Assert.False(host.Overlay.TryGetTextureSize(sharedB, out _, out _));
+        Assert.Equal(0, host.Overlay.GetTextureBudget().Used);
+    }
+
+    [Fact]
+    public void OverlayService_TextureFailedWithRetainedLiveFlag_KeepsOwnershipAndAllowsDestroy()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var logs = new List<string>();
+        using var runtime = new ClientHostRuntime(bridge, new ClientHostOptions
+        {
+            LogSink = (_, _, msg) => logs.Add(msg),
+        });
+        byte[] px = [255, 0, 0, 255];
+        OverlayTextureHandle h = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-a", 1, 1, px);
+        Assert.True(h.IsValid);
+
+        // 0x80 | 3 (UploadFailed, retained_live=true): managed must keep ownership/size.
+        bridge.InjectSimulatedOverlayEvent(0x1C, 0x83, h.Id);
+        runtime.Overlay.Tick();
+
+        Assert.True(runtime.Overlay.TryGetTextureSize(h, out uint w, out uint ht));
+        Assert.Equal(1u, w);
+        Assert.Equal(1u, ht);
+        Assert.True(runtime.Overlay.DestroyTextureForOwner("mod-a", h, enforceOwnership: true));
+        Assert.False(runtime.Overlay.TryGetTextureSize(h, out _, out _));
+        Assert.Contains(logs, m => m.Contains("retained", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void OverlayService_TexturesInvalidated_DestroysClearedIdsForInFlightUploads()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        byte[] px = [1, 2, 3, 255];
+        OverlayTextureHandle h1 = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-a", 1, 1, px);
+        Assert.True(h1.IsValid);
+        Assert.Equal(1, bridge.SimulatedOverlayTextureCount);
+
+        bridge.InjectSimulatedOverlayEvent(0x1D, 0x00, 0u);
+        runtime.Overlay.Tick();
+
+        Assert.False(runtime.Overlay.TryGetTextureSize(h1, out _, out _));
+        Assert.Equal(0, bridge.SimulatedOverlayTextureCount);
+        Assert.True(bridge.SimulatedOverlayDestroyCalls >= 1);
+    }
+
+    [Fact]
+    public void OverlayService_DestroyMidUpload_DoesNotResurrectAndDestroysOrphan()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        bridge.OnSimulatedOverlayUpload = id =>
+            runtime.Overlay.DestroyTextureForOwner("mod-a", new OverlayTextureHandle(id), true);
+
+        byte[] px = [9, 8, 7, 255];
+        OverlayTextureHandle h = runtime.Overlay.CreateOrUpdateTextureForOwner("mod-a", 1, 1, px);
+        Assert.False(h.IsValid);
+        Assert.Equal(0, runtime.Overlay.GetTextureBudgetForOwner("mod-a").Used);
+        Assert.Equal(0, bridge.SimulatedOverlayTextureCount);
+        Assert.True(bridge.SimulatedOverlayDestroyCalls >= 2);
+    }
+
+    [Fact]
+    public void TrackedOverlayService_LoadGameTexture_ReleasesIfDisposedDuringLoad()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        byte[] hdr = BuildDdsHeader(1, 1, 0x4u, 0x30315844u, dxgiFormat: 28u);
+        byte[] dds = [.. hdr, 10, 20, 30, 255];
+        using IDisposable vFile = host.FileOverlayService.RegisterVirtualFile(
+            "Art/2DArt/DisposedRace.dds", dds);
+
+        var mod = new EmptyOverlayMod();
+        host.Loader.LoadInProcessMod(new LocalExile.Client.Sdk.ClientModManifest("race-mod", "Race", "1.0.0"), mod);
+        IOverlayService ov = mod.Overlay!;
+
+        bool uploadTriggered = false;
+        int destroyCallsBefore = bridge.SimulatedOverlayDestroyCalls;
+        bridge.OnSimulatedOverlayUpload = _ =>
+        {
+            if (!uploadTriggered)
+            {
+                uploadTriggered = true;
+                ((IDisposable)ov).Dispose();
+            }
+        };
+
+        OverlayTextureHandle h = ov.LoadGameTexture("Art/2DArt/DisposedRace.dds");
+        Assert.True(uploadTriggered);
+        Assert.False(h.IsValid);
+        Assert.Equal(0, host.Overlay.GetTextureBudget().Used);
+        Assert.Equal(0, bridge.SimulatedOverlayTextureCount);
+        Assert.True(bridge.SimulatedOverlayDestroyCalls > destroyCallsBefore);
+    }
+
+    [Fact]
+    public void OverlayService_DisposeDuringUploadAndInvalidateGameCache_CleanUpUploadGen()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        byte[] hdr = BuildDdsHeader(1, 1, 0x4u, 0x30315844u, dxgiFormat: 28u);
+        byte[] dds = [.. hdr, 10, 20, 30, 255];
+        using IDisposable vFile = host.FileOverlayService.RegisterVirtualFile(
+            "Art/2DArt/GenCleanup.dds", dds);
+
+        var uploadGen = (Dictionary<uint, long>)typeof(OverlayService)
+            .GetField(
+                "_textureUploadGen",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(host.Overlay)!;
+
+        OverlayTextureHandle cached = host.Overlay.LoadGameTextureForOwner("mod-a", "Art/2DArt/GenCleanup.dds");
+        Assert.True(cached.IsValid);
+        Assert.True(uploadGen.ContainsKey(cached.Id));
+
+        host.Overlay.InvalidateGameTextureCache("Art/2DArt/GenCleanup.dds");
+        Assert.False(uploadGen.ContainsKey(cached.Id));
+
+        bool uploadTriggered = false;
+        int destroyCallsBefore = bridge.SimulatedOverlayDestroyCalls;
+        bridge.OnSimulatedOverlayUpload = _ =>
+        {
+            if (!uploadTriggered)
+            {
+                uploadTriggered = true;
+                host.Overlay.Dispose();
+            }
+        };
+
+        byte[] px = [255, 0, 0, 255];
+        OverlayTextureHandle orphan = host.Overlay.CreateOrUpdateTextureForOwner("mod-b", 1, 1, px);
+        Assert.True(uploadTriggered);
+        Assert.False(orphan.IsValid);
+        Assert.Equal(0, host.Overlay.GetTextureBudget().Used);
+        Assert.Equal(0, bridge.SimulatedOverlayTextureCount);
+        Assert.True(bridge.SimulatedOverlayDestroyCalls > destroyCallsBefore);
+        Assert.Empty(uploadGen);
+    }
+
+    [Fact]
+    public void OverlayService_RaisedFrameCap_AcceptsOver4MiBAndMatchesProtocol()
+    {
+        Assert.Equal(16 * 1024 * 1024, OverlayService.MaxFrameBytes);
+        Assert.Equal(65535, OverlayService.MaxDndPayloadBytes);
+
+        using var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Overlay.IsVisible = true;
+        string chunk = new('x', 60_000);
+        // ~4.8 MiB valid LOV1 frame via registered renderer (above old 4 MiB cap).
+        using IDisposable regLarge = runtime.Overlay.RegisterRenderer("large_ok", ui =>
+        {
+            ui.BeginWindow("LargeOk");
+            for (int i = 0; i < 84; i++)
+            {
+                ui.Text(chunk);
+            }
+
+            ui.EndWindow();
+        });
+        runtime.Overlay.Tick();
+        Assert.True(bridge.LastSubmittedOverlayFrame.Length > 4 * 1024 * 1024);
+        Assert.True(bridge.LastSubmittedOverlayFrame.Length < OverlayService.MaxFrameBytes);
+        regLarge.Dispose();
+
+        // Renderer exceeding 16 MiB rolls back instead of crashing.
+        using IDisposable regHuge = runtime.Overlay.RegisterRenderer("too_big", ui =>
+        {
+            ui.BeginWindow("TooBig");
+            for (int i = 0; i < 300; i++)
+            {
+                ui.Text(chunk);
+            }
+
+            ui.EndWindow();
+        });
+        runtime.Overlay.Tick();
+        Assert.True(bridge.LastSubmittedOverlayFrame.Length < OverlayService.MaxFrameBytes);
+    }
+
+    [Fact]
+    public void BoundedLruMap_EvictsOnlyOldestEntryAtCapacity()
+    {
+        var map = new OverlayService.BoundedLruMap<int>(OverlayService.FrameEventMap.MaxPersistentCacheEntries);
+        for (uint i = 0; i < OverlayService.FrameEventMap.MaxPersistentCacheEntries; i++)
+        {
+            map.Set(i, (int)i);
+        }
+
+        // Adding one more entry must evict only key 0, keeping all other 16,383 entries.
+        map.Set(OverlayService.FrameEventMap.MaxPersistentCacheEntries, 999999);
+        Assert.Equal(OverlayService.FrameEventMap.MaxPersistentCacheEntries, map.Count);
+        Assert.False(map.TryGetValue(0u, out _));
+        Assert.True(map.TryGetValue(1u, out int v1) && v1 == 1); // promotes key 1 past key 2
+        Assert.True(map.TryGetValue(OverlayService.FrameEventMap.MaxPersistentCacheEntries, out int vLast) &&
+            vLast == 999999);
+
+        // Next insert must evict key 2 (not key 1, which TryGetValue promoted).
+        map.Set(OverlayService.FrameEventMap.MaxPersistentCacheEntries + 1, 1000000);
+        Assert.False(map.TryGetValue(2u, out _));
+        Assert.Equal(1, map.GetValueOrDefault(1u));
+
+        // GetValueOrDefault(3u) promotes key 3 past key 4.
+        Assert.Equal(3, map.GetValueOrDefault(3u));
+        map.Set(OverlayService.FrameEventMap.MaxPersistentCacheEntries + 2, 1000001);
+        Assert.False(map.TryGetValue(4u, out _));
+        Assert.Equal(3, map.GetValueOrDefault(3u));
     }
 
     [Fact]
@@ -988,5 +1367,31 @@ public sealed class Overlay160Tests
             pumpCts.Cancel();
             await pump;
         }
+    }
+
+    [Fact]
+    public async Task CaptureScreenshotPngAsync_ReturnsNullWhenDisposedAndPropagatesCancellation()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        var shotSeqField = typeof(SimulatedNativeBridge).GetField(
+            "_simShotSeq",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => host.Overlay.CaptureScreenshotPngAsync(timeoutMs: 1000, cancellationToken: cts.Token));
+        Assert.Equal(0UL, (ulong)shotSeqField.GetValue(bridge)!);
+
+        host.Overlay.Dispose();
+        byte[]? result = await host.Overlay.CaptureScreenshotPngAsync(timeoutMs: 1000);
+        Assert.Null(result);
+        Assert.Equal(0UL, (ulong)shotSeqField.GetValue(bridge)!);
+
+        // Pre-cancelled token must still throw OperationCanceledException even after Dispose().
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => host.Overlay.CaptureScreenshotPngAsync(timeoutMs: 1000, cancellationToken: cts.Token));
+        Assert.Equal(0UL, (ulong)shotSeqField.GetValue(bridge)!);
     }
 }

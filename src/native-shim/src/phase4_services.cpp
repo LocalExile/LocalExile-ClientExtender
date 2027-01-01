@@ -21,6 +21,7 @@
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -64,8 +65,8 @@ static_assert(offsetof(nm_custom_ui_control_callbacks_t, on_destroyed) == 24u, "
 namespace {
 
 constexpr uint64_t kPhase4UiTokenTag       = 0x4000000000000000ull;
-constexpr size_t   kMaxGealBuiltins        = 128u;
-constexpr size_t   kMaxCustomUiKinds       = 64u;
+constexpr size_t   kMaxGealBuiltins        = 512u;
+constexpr size_t   kMaxCustomUiKinds       = 1024u;
 constexpr uint32_t kRulesetSlot6Sentinel   = 0x50u;
 constexpr uint32_t kTabEntryStride         = 0x90u;
 constexpr uint32_t kComboBoxItemStride     = 0x10u;
@@ -150,7 +151,7 @@ struct LiveCustomControlRecord {
 };
 
 std::mutex                                         g_custom_ui_mutex;
-std::array<CustomUiKindSlot, kMaxCustomUiKinds>    g_custom_ui_slots;
+std::deque<CustomUiKindSlot>                       g_custom_ui_slots;
 std::unordered_map<void*, LiveCustomControlRecord> g_live_custom_controls;
 std::atomic<uint64_t>                              g_next_custom_ui_handle{1};
 std::atomic<size_t>                                g_live_custom_control_count{0};
@@ -641,32 +642,54 @@ nm_status_t invoke_geal_slot_guarded(
         size_t                     out_cap;
         size_t*                    out_len;
         void*                      ud;
-    } ctx{
-        cb,
-        entity_id,
-        args_json_utf8 ? args_json_utf8 : "[]",
-        has_return ? buf.data() : nullptr,
-        has_return ? buf.size() : 0u,
-        &out_len,
-        ud,
     };
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<Ctx*>(raw);
         return static_cast<int64_t>(c->cb(c->entity_id, c->args_json, c->out_buf, c->out_cap, c->out_len, c->ud));
     };
+    constexpr size_t kMaxGealResultBytes = 1024u * 1024u;
     int64_t rc = 0;
     nm_exception_info_t ex{};
-    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
-    if (st != NM_OK) return st;
-    const auto cb_st = static_cast<nm_status_t>(rc);
-    if (cb_st == NM_OK && has_return) {
-        if (out_len > 0 && out_len < buf.size()) {
-            out_result.assign(buf.data(), out_len);
-        } else if (buf[0] != '\0') {
-            out_result.assign(buf.c_str());
+    for (int attempt = 0; attempt < 9; ++attempt) {
+        out_len = 0;
+        Ctx ctx{
+            cb,
+            entity_id,
+            args_json_utf8 ? args_json_utf8 : "[]",
+            has_return ? buf.data() : nullptr,
+            has_return ? buf.size() : 0u,
+            &out_len,
+            ud,
+        };
+        const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+        if (st != NM_OK) return st;
+        const auto cb_st = static_cast<nm_status_t>(rc);
+        if (cb_st == NM_ERR_BUFFER_TOO_SMALL && has_return) {
+            if (out_len >= kMaxGealResultBytes) {
+                return NM_ERR_BUFFER_TOO_SMALL;
+            }
+            if (buf.size() < kMaxGealResultBytes) {
+                const size_t wanted = out_len + 1u;
+                const size_t doubled = (buf.size() <= kMaxGealResultBytes / 2u)
+                    ? (buf.size() * 2u)
+                    : kMaxGealResultBytes;
+                const size_t next_cap = std::min<size_t>(std::max<size_t>(wanted, doubled), kMaxGealResultBytes);
+                if (next_cap > buf.size()) {
+                    buf.assign(next_cap, '\0');
+                    continue;
+                }
+            }
         }
+        if (cb_st == NM_OK && has_return) {
+            if (out_len > 0 && out_len < buf.size()) {
+                out_result.assign(buf.data(), out_len);
+            } else if (buf[0] != '\0') {
+                out_result.assign(buf.c_str());
+            }
+        }
+        return cb_st;
     }
-    return cb_st;
+    return static_cast<nm_status_t>(rc);
 }
 
 // geal.builtin_register_entry (0x141de9780) executes `movaps xmm0, XMMWORD PTR [rdi]`
@@ -1701,7 +1724,7 @@ GealFuncWrapper* build_geal_func_wrapper(size_t slot_idx, GealFuncWrapper* out_s
     const uint64_t compile_addr = sym_addr_p4(bid, base, "geal.compiled_arg_compile");
     if (args && args->begin && args->end && args->end > args->begin && compile_addr != 0) {
         const size_t n = static_cast<size_t>(args->end - args->begin) / 16u;
-        if (n > 0 && n <= 16u) {
+        if (n > 0 && n <= 64u) {
             holder = new GealCompiledArgsHolder();
             holder->count = static_cast<uint32_t>(n);
             holder->arg_storage.assign(n, GealCompiledArgSlot{});
@@ -1710,6 +1733,10 @@ GealFuncWrapper* build_geal_func_wrapper(size_t slot_idx, GealFuncWrapper* out_s
             for (size_t i = 0; i < n; ++i) {
                 compile_fn(holder->arg_storage[i].bytes, args->begin + i * 16u);
             }
+        } else if (n > 64u) {
+            logger_logf("WARN",
+                        "[GEAL] Builtin slot %zu called with %zu args (exceeds max 64); dropping args.",
+                        slot_idx, n);
         }
     }
 
@@ -1774,13 +1801,14 @@ void* NM_CALL custom_ui_impl_do_call(CustomUiFuncImpl* self) {
     void* pool = reinterpret_cast<PoolFn>(static_cast<uintptr_t>(pool_addr))();
     if (!pool) return nullptr;
     void* frame = reinterpret_cast<FrameCreateFn>(static_cast<uintptr_t>(frame_create_addr))(pool);
-    if (!frame || !self || self->slot_index >= kMaxCustomUiKinds) return frame;
+    if (!frame || !self) return frame;
 
     std::string kind_name;
     nm_custom_ui_created_cb_t on_created = nullptr;
     void* ud = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
+        if (self->slot_index >= g_custom_ui_slots.size()) return frame;
         auto& slot = g_custom_ui_slots[self->slot_index];
         if (slot.handle != 0 && slot.generation.load(std::memory_order_acquire) == self->expected_gen) {
             kind_name = slot.kind_utf8;
@@ -2053,7 +2081,7 @@ void NM_CALL hook_stash_get_affinity_targets_post(nm_hook_context_t* ctx, void* 
         std::vector<nm_affinity_target_t> merged;
         if (c->vec->begin && c->vec->end && c->vec->end > c->vec->begin) {
             const size_t existing = static_cast<size_t>(c->vec->end - c->vec->begin) / sizeof(nm_affinity_target_t);
-            if (existing <= 64u && ptr_readable_p4(c->vec->begin, existing * sizeof(nm_affinity_target_t))) {
+            if (existing <= 512u && ptr_readable_p4(c->vec->begin, existing * sizeof(nm_affinity_target_t))) {
                 merged.resize(existing);
                 std::memcpy(merged.data(), c->vec->begin, existing * sizeof(nm_affinity_target_t));
             }
@@ -2103,7 +2131,7 @@ void NM_CALL hook_parser_parse_property_pre(nm_hook_context_t* ctx, void* /*ud*/
     {
         std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
         auto it = g_live_custom_controls.find(ctrl);
-        if (it == g_live_custom_controls.end()) return;
+        if (it == g_live_custom_controls.end() || it->second.slot_idx >= g_custom_ui_slots.size()) return;
         auto& slot = g_custom_ui_slots[it->second.slot_idx];
         if (slot.handle == 0 || slot.generation.load(std::memory_order_acquire) != it->second.generation) return;
         on_prop = slot.callbacks.on_property;
@@ -2122,9 +2150,10 @@ void NM_CALL hook_parser_parse_property_pre(nm_hook_context_t* ctx, void* /*ud*/
         uint64_t      get_tok_addr;
         uint64_t      scan_tok_addr;
         bool          consumed = false;
+        bool          truncated = false;
         std::string   key;
         std::string   val;
-    } pctx{bid, parser, get_tok_addr, scan_tok_addr, false, {}, {}};
+    } pctx{bid, parser, get_tok_addr, scan_tok_addr, false, false, {}, {}};
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<ParsePropCtx*>(raw);
@@ -2174,15 +2203,18 @@ void NM_CALL hook_parser_parse_property_pre(nm_hook_context_t* ctx, void* /*ud*/
 
         // Consume value tokens until ';' (kind == 15) or EOF (kind == 0)
         int guard = 0;
-        while (guard++ < 32) {
+        bool terminated = false;
+        while (guard++ < 4096) {
             void* cur_la = nullptr;
             int32_t cur_kind = 0;
             if (!read_mem_p4(c->parser, la_off, cur_la) || !cur_la ||
                 !read_mem_p4(cur_la, kind_off, cur_kind)) {
+                terminated = true;
                 break;
             }
             if (cur_kind == 0 || cur_kind == 15) {
                 if (cur_kind == 15) get_tok(c->parser); // consume ';'
+                terminated = true;
                 break;
             }
             get_tok(c->parser);
@@ -2199,12 +2231,19 @@ void NM_CALL hook_parser_parse_property_pre(nm_hook_context_t* ctx, void* /*ud*/
                 }
             }
         }
+        if (!terminated) {
+            c->truncated = true;
+        }
         c->consumed = !c->key.empty();
         return 0;
     };
 
     nm_exception_info_t ex{};
-    if (invoke_guarded(fn, &pctx, nullptr, &ex) == NM_OK && pctx.consumed) {
+    const nm_status_t parse_st = invoke_guarded(fn, &pctx, nullptr, &ex);
+    if (pctx.truncated) {
+        logger_logf("WARN", "[UI] Custom property '%s' value exceeded 4096 tokens; truncated.", pctx.key.c_str());
+    }
+    if (parse_st == NM_OK && pctx.consumed) {
         ctx->skip_original = 1;
         if (on_prop) {
             struct CbCtx {
@@ -2524,16 +2563,15 @@ bool Phase4Services::reset(HookEngine* hooks) {
         }
     }
     {
-        uint64_t handles[kMaxCustomUiKinds]{};
-        size_t count = 0;
+        std::vector<uint64_t> handles;
         {
             std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
             for (const auto& s : g_custom_ui_slots) {
-                if (s.handle != 0 && count < kMaxCustomUiKinds) handles[count++] = s.handle;
+                if (s.handle != 0) handles.push_back(s.handle);
             }
         }
-        for (size_t i = 0; i < count; ++i) {
-            const nm_status_t st = ui_unregister_custom_control_kind(handles[i]);
+        for (uint64_t h : handles) {
+            const nm_status_t st = ui_unregister_custom_control_kind(h);
             if (st != NM_OK && st != NM_ERR_NOT_FOUND) ok = false;
         }
     }
@@ -4467,6 +4505,7 @@ nm_status_t Phase4Services::geal_register_builtin(
     size_t chosen_idx = kMaxGealBuiltins;
     uint64_t handle = 0;
 
+    bool queue_full = false;
     {
         std::lock_guard<std::mutex> lock(g_geal_mutex);
         for (size_t i = 0; i < kMaxGealBuiltins; ++i) {
@@ -4478,20 +4517,26 @@ nm_status_t Phase4Services::geal_register_builtin(
             }
         }
         if (chosen_idx == kMaxGealBuiltins) {
-            return NM_ERR_QUEUE_FULL;
+            queue_full = true;
+        } else {
+            handle = g_next_geal_handle.fetch_add(1u, std::memory_order_relaxed);
+            auto& slot = g_geal_slots[chosen_idx];
+            slot.generation.fetch_add(1u, std::memory_order_acq_rel);
+            slot.handle = handle;
+            slot.installed_in_live_table = false;
+            slot.name_utf8 = name_str;
+            slot.name_w = name_w;
+            slot.min_args = min_args;
+            slot.max_args = max_args;
+            slot.has_return = (has_return != 0);
+            slot.cb = cb;
+            slot.user_data = user_data;
         }
-        handle = g_next_geal_handle.fetch_add(1u, std::memory_order_relaxed);
-        auto& slot = g_geal_slots[chosen_idx];
-        slot.generation.fetch_add(1u, std::memory_order_acq_rel);
-        slot.handle = handle;
-        slot.installed_in_live_table = false;
-        slot.name_utf8 = name_str;
-        slot.name_w = name_w;
-        slot.min_args = min_args;
-        slot.max_args = max_args;
-        slot.has_return = (has_return != 0);
-        slot.cb = cb;
-        slot.user_data = user_data;
+    }
+    if (queue_full) {
+        logger_logf("WARN", "[GEAL] Builtin registry full (%zu/%zu); cannot register '%s'.",
+                    kMaxGealBuiltins, kMaxGealBuiltins, name_str.c_str());
+        return NM_ERR_QUEUE_FULL;
     }
 
 #if defined(_WIN32)
@@ -4961,9 +5006,11 @@ nm_status_t Phase4Services::ui_register_custom_control_kind(
     uint64_t handle = 0;
     uint64_t gen = 0;
 
+    bool queue_full = false;
+    size_t full_size = 0;
     {
         std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
-        for (size_t i = 0; i < kMaxCustomUiKinds; ++i) {
+        for (size_t i = 0; i < g_custom_ui_slots.size(); ++i) {
             if (g_custom_ui_slots[i].handle != 0 && ascii_iequals(g_custom_ui_slots[i].kind_utf8, kind_str)) {
                 return NM_ERR_ALREADY_EXISTS;
             }
@@ -4971,17 +5018,31 @@ nm_status_t Phase4Services::ui_register_custom_control_kind(
                 chosen_idx = i;
             }
         }
-        if (chosen_idx == kMaxCustomUiKinds) return NM_ERR_QUEUE_FULL;
-
-        auto& slot = g_custom_ui_slots[chosen_idx];
-        gen = slot.generation.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-        handle = g_next_custom_ui_handle.fetch_add(1u, std::memory_order_relaxed);
-        slot.handle = handle;
-        slot.kind_utf8 = kind_str;
-        slot.kind_w = kind_w;
-        slot.callbacks = *callbacks;
-        slot.user_data = user_data;
-        slot.installed_in_live_map = false;
+        if (chosen_idx == kMaxCustomUiKinds) {
+            if (g_custom_ui_slots.size() >= kMaxCustomUiKinds) {
+                queue_full = true;
+                full_size = g_custom_ui_slots.size();
+            } else {
+                chosen_idx = g_custom_ui_slots.size();
+                g_custom_ui_slots.emplace_back();
+            }
+        }
+        if (!queue_full) {
+            auto& slot = g_custom_ui_slots[chosen_idx];
+            gen = slot.generation.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+            handle = g_next_custom_ui_handle.fetch_add(1u, std::memory_order_relaxed);
+            slot.handle = handle;
+            slot.kind_utf8 = kind_str;
+            slot.kind_w = kind_w;
+            slot.callbacks = *callbacks;
+            slot.user_data = user_data;
+            slot.installed_in_live_map = false;
+        }
+    }
+    if (queue_full) {
+        logger_logf("WARN", "[UI] Custom UI kind registry full (%zu/%zu); cannot register '%s'.",
+                    full_size, kMaxCustomUiKinds, kind_str.c_str());
+        return NM_ERR_QUEUE_FULL;
     }
 
 #if defined(_WIN32)
@@ -5067,7 +5128,7 @@ nm_status_t Phase4Services::ui_unregister_custom_control_kind(uint64_t handle) {
     if (handle == 0) return NM_ERR_INVALID_ARG;
 
     std::unique_lock lock(g_custom_ui_mutex);
-    for (size_t i = 0; i < kMaxCustomUiKinds; ++i) {
+    for (size_t i = 0; i < g_custom_ui_slots.size(); ++i) {
         auto& slot = g_custom_ui_slots[i];
         if (slot.handle != handle) continue;
         if (slot.unlinking) return NM_ERR_ALLOC_FAILED;
@@ -5214,7 +5275,7 @@ void Phase4Services::simulate_custom_ui_created(const char* kind_name_utf8, void
     std::string canonical;
     {
         std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
-        for (size_t i = 0; i < kMaxCustomUiKinds; ++i) {
+        for (size_t i = 0; i < g_custom_ui_slots.size(); ++i) {
             if (g_custom_ui_slots[i].handle != 0 && ascii_iequals(g_custom_ui_slots[i].kind_utf8, target)) {
                 const uint64_t gen = g_custom_ui_slots[i].generation.load(std::memory_order_acquire);
                 g_live_custom_controls[control] = LiveCustomControlRecord{i, gen};
@@ -5240,7 +5301,7 @@ bool Phase4Services::simulate_custom_ui_property(void* control, const char* key_
     {
         std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
         auto it = g_live_custom_controls.find(control);
-        if (it == g_live_custom_controls.end()) return false;
+        if (it == g_live_custom_controls.end() || it->second.slot_idx >= g_custom_ui_slots.size()) return false;
         auto& slot = g_custom_ui_slots[it->second.slot_idx];
         if (slot.handle == 0 || slot.generation.load(std::memory_order_acquire) != it->second.generation) return false;
         on_prop = slot.callbacks.on_property;
@@ -5261,7 +5322,7 @@ bool Phase4Services::simulate_custom_ui_destroyed(void* control) {
     {
         std::lock_guard<std::mutex> lock(g_custom_ui_mutex);
         auto it = g_live_custom_controls.find(control);
-        if (it == g_live_custom_controls.end()) return false;
+        if (it == g_live_custom_controls.end() || it->second.slot_idx >= g_custom_ui_slots.size()) return false;
         auto& slot = g_custom_ui_slots[it->second.slot_idx];
         if (slot.handle != 0 && slot.generation.load(std::memory_order_acquire) == it->second.generation) {
             on_destroyed = slot.callbacks.on_destroyed;
@@ -5377,8 +5438,8 @@ void Phase4Services::resolve_item_inventory_identity_raw(
     if (!item_entity) return;
 
     constexpr size_t kInvMgrEntryStride = 24u; // { uint32_t inv_id (+0x00), uint32_t pad (+0x04), Inventory* (+0x08), void* ctrl (+0x10) }
-    constexpr size_t kMaxInvMgrEntries  = 256u;
-    constexpr size_t kMaxSlotMapNodes   = 4096u;
+    constexpr size_t kMaxInvMgrEntries  = 4096u;
+    constexpr size_t kMaxSlotMapNodes   = 32768u;
 
     auto find_entity_in_inventory = [&](const void* inv, uint32_t& out_item_id, int32_t& out_gx, int32_t& out_gy) -> bool {
         if (!inv) return false;
@@ -5582,9 +5643,9 @@ uint32_t Phase4Services::collect_and_invalidate_item_popups_raw(
     void*                          destroy_ws_ud) noexcept {
     if (!ui_manager || layout.vt_item_popup == 0) return 0u;
 
-    constexpr size_t   kMaxPopups             = 16u;
-    constexpr size_t   kMaxVisited            = 64u;
-    constexpr uint8_t  kMaxSubtreeDepth       = 6u;
+    constexpr size_t   kMaxPopups             = 64u;
+    constexpr size_t   kMaxVisited            = 256u;
+    constexpr uint8_t  kMaxSubtreeDepth       = 16u;
     constexpr size_t   kTooltipEntryStride    = 24u;
     constexpr uint16_t kTagItemHoverContainer = 0x44DFu;
 
@@ -5645,7 +5706,7 @@ uint32_t Phase4Services::collect_and_invalidate_item_popups_raw(
                 read_mem_p4(node, layout.ctrl_children_end_off, ch_end) &&
                 ch_begin && ch_end && ch_end >= ch_begin) {
                 const size_t count = std::min<size_t>(
-                    static_cast<size_t>(ch_end - ch_begin) / sizeof(void*), 32u);
+                    static_cast<size_t>(ch_end - ch_begin) / sizeof(void*), 128u);
                 for (size_t i = 0; i < count && sp < kMaxVisited; ++i) {
                     void* child = nullptr;
                     if (read_mem_p4(ch_begin, i * sizeof(void*), child) && child) {
@@ -5675,7 +5736,7 @@ uint32_t Phase4Services::collect_and_invalidate_item_popups_raw(
             return;
         }
         const size_t count = std::min<size_t>(
-            static_cast<size_t>(end - begin) / kTooltipEntryStride, 16u);
+            static_cast<size_t>(end - begin) / kTooltipEntryStride, 64u);
         for (size_t i = 0; i < count; ++i) {
             void* tip = nullptr;
             if (read_mem_p4(begin, i * kTooltipEntryStride, tip) && tip) {

@@ -172,15 +172,15 @@ public sealed class AtlasExtensionServiceTests
                 }
             });
 
-        var handles = new List<IAtlasExtensionHandle>(64);
-        for (int i = 0; i < 64; i++)
+        var handles = new List<IAtlasExtensionHandle>(256);
+        for (int i = 0; i < 256; i++)
         {
             IAtlasExtensionHandle h = service.RegisterEmptyNodeRewrite($"prefix_{i}_", $"target_{i}");
             Assert.True(h.IsRegistered);
             handles.Add(h);
         }
 
-        // 65th distinct prefix hits native ErrQueueFull and returns inert handle cleanly.
+        // 257th distinct prefix hits native ErrQueueFull and returns inert handle cleanly.
         using IAtlasExtensionHandle overflow = service.RegisterEmptyNodeRewrite("overflow_", "target_overflow");
         Assert.False(overflow.IsRegistered);
         Assert.NotEmpty(warnings);
@@ -189,7 +189,7 @@ public sealed class AtlasExtensionServiceTests
         handles[0].Dispose();
         using IAtlasExtensionHandle replacement = service.RegisterEmptyNodeRewrite("replacement_", "target_rep");
         Assert.True(replacement.IsRegistered);
-        Assert.Equal(64, bridge.GetSimulatedAtlasEmptyNodeRewrites().Count);
+        Assert.Equal(256, bridge.GetSimulatedAtlasEmptyNodeRewrites().Count);
 
         foreach (IAtlasExtensionHandle h in handles)
         {

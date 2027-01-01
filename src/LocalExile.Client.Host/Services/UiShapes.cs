@@ -618,16 +618,52 @@ internal static class UiDdsEncoder
 /// </summary>
 internal sealed class UiShapeService : IUiShapeService
 {
-    private const int MaxCacheEntries = 512;
+    internal const int MaxCacheEntries = 2048;
     private const string TextureDirectory = "Art/2DArt/UIImages/Mods/LECE/Generated/";
 
-    private sealed record CacheEntry(string Path, LinkedListNode<UiShape> Node, IDisposable DdsRegistration, IDisposable HeaderRegistration);
+    private sealed class CacheEntry(
+        UiShape shape,
+        string path,
+        LinkedListNode<UiShape> node,
+        IDisposable ddsRegistration,
+        IDisposable headerRegistration,
+        bool isEphemeral)
+    {
+        public UiShape Shape { get; } = shape;
+        public string Path { get; } = path;
+        public LinkedListNode<UiShape> Node { get; } = node;
+        public IDisposable DdsRegistration { get; } = ddsRegistration;
+        public IDisposable HeaderRegistration { get; } = headerRegistration;
+        public bool IsEphemeral { get; set; } = isEphemeral;
+        public bool IsDisposed { get; set; }
+        public int RefCount { get; set; }
+    }
+
+    private sealed class PictureBinding(IPicture picture, CacheEntry entry)
+    {
+        public WeakReference<IPicture> PictureRef { get; } = new(picture);
+        public CacheEntry Entry { get; set; } = entry;
+    }
 
     private readonly UiService _ui;
     private readonly IFileOverlayService _files;
     private readonly Dictionary<UiShape, CacheEntry> _cache = new();
     private readonly LinkedList<UiShape> _lru = new();
+    private readonly HashSet<PictureBinding> _activeBindings = [];
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IPicture, PictureBinding>
+        _pictureBindings = new();
     private readonly Lock _gate = new();
+
+    internal int CachedEntryCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _cache.Count;
+            }
+        }
+    }
 
     internal UiShapeService(UiService ui, IFileOverlayService files)
     {
@@ -636,93 +672,332 @@ internal sealed class UiShapeService : IUiShapeService
     }
 
     /// <inheritdoc/>
-    public string GetOrCreateTexture(UiShape shape)
+    public string GetOrCreateTexture(UiShape shape) =>
+        AcquireTextureCore(shape, ephemeral: false, pinRef: false).Path;
+
+    private (string Path, CacheEntry Entry) AcquireTextureCore(UiShape shape, bool ephemeral, bool pinRef)
     {
         UiShapeRasterizer.ValidateShape(shape);
         lock (_gate)
         {
             if (_cache.TryGetValue(shape, out CacheEntry? existing))
             {
+                if (!ephemeral)
+                {
+                    existing.IsEphemeral = false;
+                }
+
+                if (pinRef)
+                {
+                    existing.RefCount++;
+                }
+
                 _lru.Remove(existing.Node);
                 _lru.AddFirst(existing.Node);
-                return existing.Path;
+                return (existing.Path, existing);
             }
-
-            string path = BuildTexturePath(shape);
-            ShapeImage image = UiShapeRasterizer.Render(shape);
-            GeneratedDdsPair encoded = UiDdsEncoder.Encode(image.Pixels, image.Width, image.Height);
-            IDisposable ddsRegistration = _files.RegisterVirtualFile(path, encoded.DdsBytes);
-            IDisposable headerRegistration;
-            try
-            {
-                headerRegistration = _files.RegisterVirtualFile(path + ".header", encoded.HeaderBytes);
-            }
-            catch
-            {
-                ddsRegistration.Dispose();
-                throw;
-            }
-
-            while (_cache.Count >= MaxCacheEntries)
-            {
-                EvictOldestLocked();
-            }
-
-            LinkedListNode<UiShape> node = _lru.AddFirst(shape);
-            _cache[shape] = new CacheEntry(path, node, ddsRegistration, headerRegistration);
-            return path;
         }
+
+        string path = BuildTexturePath(shape);
+        ShapeImage image = UiShapeRasterizer.Render(shape);
+        GeneratedDdsPair encoded = UiDdsEncoder.Encode(image.Pixels, image.Width, image.Height);
+        IDisposable ddsRegistration = _files.RegisterVirtualFile(path, encoded.DdsBytes);
+        IDisposable headerRegistration;
+        try
+        {
+            headerRegistration = _files.RegisterVirtualFile(path + ".header", encoded.HeaderBytes);
+        }
+        catch
+        {
+            ddsRegistration.Dispose();
+            throw;
+        }
+
+        List<CacheEntry>? toDispose = null;
+        CacheEntry? resultEntry = null;
+        string resultPath;
+        bool disposeNewRegistrations = false;
+        lock (_gate)
+        {
+            if (_cache.TryGetValue(shape, out CacheEntry? raced))
+            {
+                if (!ephemeral)
+                {
+                    raced.IsEphemeral = false;
+                }
+
+                if (pinRef)
+                {
+                    raced.RefCount++;
+                }
+
+                _lru.Remove(raced.Node);
+                _lru.AddFirst(raced.Node);
+                resultEntry = raced;
+                resultPath = raced.Path;
+                disposeNewRegistrations = true;
+            }
+            else
+            {
+                if (_cache.Count >= MaxCacheEntries)
+                {
+                    SweepDeadBindingsLocked(ref toDispose);
+                    while (_cache.Count >= MaxCacheEntries && TryEvictOldestLocked(ref toDispose))
+                    {
+                    }
+                }
+
+                LinkedListNode<UiShape> node = _lru.AddFirst(shape);
+                resultEntry = new CacheEntry(shape, path, node, ddsRegistration, headerRegistration, ephemeral)
+                {
+                    RefCount = pinRef ? 1 : 0,
+                };
+                _cache[shape] = resultEntry;
+                resultPath = path;
+            }
+        }
+
+        if (disposeNewRegistrations)
+        {
+            try { headerRegistration.Dispose(); }
+            catch { }
+            try { ddsRegistration.Dispose(); }
+            catch { }
+        }
+
+        DisposeEntries(toDispose);
+        return (resultPath, resultEntry);
     }
 
     /// <inheritdoc/>
     public IPicture CreatePicture(IUiControl parent, UiShape shape, string? id = null)
     {
         ArgumentNullException.ThrowIfNull(parent);
-        string path = GetOrCreateTexture(shape);
-        IPicture picture = _ui.CreatePicture(parent, null, id);
+        (string path, CacheEntry pinned) = AcquireTextureCore(shape, ephemeral: false, pinRef: true);
+        IPicture? picture = null;
         try
         {
+            picture = _ui.CreatePicture(parent, null, id);
             picture.SetTexture(path, resizeToImage: true);
             picture.SetSize(shape.Width, shape.Height);
+            List<CacheEntry>? toDispose = null;
+            lock (_gate)
+            {
+                BindPictureLocked(picture, pinned, ref toDispose);
+            }
+
+            DisposeEntries(toDispose);
+            return picture;
         }
         catch
         {
-            picture.Destroy();
+            List<CacheEntry>? toDispose = null;
+            lock (_gate)
+            {
+                DecrementEntryRefLocked(pinned, ref toDispose);
+            }
+
+            DisposeEntries(toDispose);
+            picture?.Destroy();
             throw;
         }
-
-        return picture;
     }
 
     /// <inheritdoc/>
-    public void ApplyShape(IPicture picture, UiShape shape, bool resize = true)
+    public void ApplyShape(IPicture picture, UiShape shape, bool resize = true) =>
+        ApplyShape(picture, shape, resize, ephemeral: false);
+
+    internal void ApplyShape(IPicture picture, UiShape shape, bool resize, bool ephemeral)
     {
         ArgumentNullException.ThrowIfNull(picture);
-        string path = GetOrCreateTexture(shape);
-        picture.SetTexture(path, resizeToImage: resize);
-        if (resize)
+        (string path, CacheEntry pinned) = AcquireTextureCore(shape, ephemeral, pinRef: true);
+        try
         {
-            picture.SetSize(shape.Width, shape.Height);
+            picture.SetTexture(path, resizeToImage: resize);
+            if (resize)
+            {
+                picture.SetSize(shape.Width, shape.Height);
+            }
+
+            List<CacheEntry>? toDispose = null;
+            lock (_gate)
+            {
+                BindPictureLocked(picture, pinned, ref toDispose);
+            }
+
+            DisposeEntries(toDispose);
+        }
+        catch
+        {
+            List<CacheEntry>? toDispose = null;
+            lock (_gate)
+            {
+                DecrementEntryRefLocked(pinned, ref toDispose);
+            }
+
+            DisposeEntries(toDispose);
+            throw;
         }
     }
 
-    private void EvictOldestLocked()
+    internal void ReleasePicture(IPicture picture)
     {
-        LinkedListNode<UiShape>? last = _lru.Last;
-        if (last is null)
+        ArgumentNullException.ThrowIfNull(picture);
+        List<CacheEntry>? toDispose = null;
+        lock (_gate)
+        {
+            UnbindPictureLocked(picture, ref toDispose);
+        }
+
+        DisposeEntries(toDispose);
+    }
+
+    private void BindPictureLocked(IPicture picture, CacheEntry pinned, ref List<CacheEntry>? toDispose)
+    {
+        if (pinned.IsDisposed)
+        {
+            DecrementEntryRefLocked(pinned, ref toDispose);
+            return;
+        }
+
+        if (_pictureBindings.TryGetValue(picture, out PictureBinding? prev))
+        {
+            if (ReferenceEquals(prev.Entry, pinned))
+            {
+                // Transfer of temporary pin is redundant when already bound to the exact same entry.
+                DecrementEntryRefLocked(pinned, ref toDispose);
+                return;
+            }
+
+            CacheEntry oldEntry = prev.Entry;
+            prev.Entry = pinned;
+            if (picture is UiPictureNode reboundNode)
+            {
+                reboundNode.SetShapeReleaseCallback(ReleasePicture);
+            }
+
+            DecrementEntryRefLocked(oldEntry, ref toDispose);
+        }
+        else
+        {
+            if (_activeBindings.Count >= MaxCacheEntries)
+            {
+                SweepDeadBindingsLocked(ref toDispose);
+            }
+
+            var binding = new PictureBinding(picture, pinned);
+            _pictureBindings.Add(picture, binding);
+            _activeBindings.Add(binding);
+            if (picture is UiPictureNode node)
+            {
+                node.SetShapeReleaseCallback(ReleasePicture);
+            }
+        }
+    }
+
+    private void UnbindPictureLocked(IPicture picture, ref List<CacheEntry>? toDispose)
+    {
+        if (picture is UiPictureNode node)
+        {
+            node.SetShapeReleaseCallback(null);
+        }
+
+        if (_pictureBindings.TryGetValue(picture, out PictureBinding? prev))
+        {
+            _pictureBindings.Remove(picture);
+            _activeBindings.Remove(prev);
+            DecrementEntryRefLocked(prev.Entry, ref toDispose);
+        }
+    }
+
+    private void SweepDeadBindingsLocked(ref List<CacheEntry>? toDispose)
+    {
+        List<PictureBinding>? deadBindings = null;
+        foreach (PictureBinding binding in _activeBindings)
+        {
+            if (!binding.PictureRef.TryGetTarget(out _))
+            {
+                deadBindings ??= [];
+                deadBindings.Add(binding);
+            }
+        }
+
+        if (deadBindings is null)
         {
             return;
         }
 
-        UiShape key = last.Value;
-        _lru.RemoveLast();
-        if (_cache.Remove(key, out CacheEntry? entry))
+        foreach (PictureBinding binding in deadBindings)
         {
-            try { entry.HeaderRegistration.Dispose(); }
-            catch { }
-            try { entry.DdsRegistration.Dispose(); }
-            catch { }
+            if (_activeBindings.Remove(binding))
+            {
+                DecrementEntryRefLocked(binding.Entry, ref toDispose);
+            }
         }
+    }
+
+    private void DecrementEntryRefLocked(CacheEntry entry, ref List<CacheEntry>? toDispose)
+    {
+        if (entry.RefCount > 0)
+        {
+            entry.RefCount--;
+        }
+
+        if (entry.RefCount == 0 && entry.IsEphemeral && !entry.IsDisposed)
+        {
+            if (_cache.TryGetValue(entry.Shape, out CacheEntry? cur) && ReferenceEquals(cur, entry))
+            {
+                _lru.Remove(entry.Node);
+                _cache.Remove(entry.Shape);
+                entry.IsDisposed = true;
+                toDispose ??= [];
+                toDispose.Add(entry);
+            }
+        }
+    }
+
+    private bool TryEvictOldestLocked(ref List<CacheEntry>? toDispose)
+    {
+        LinkedListNode<UiShape>? node = _lru.Last;
+        while (node is not null)
+        {
+            LinkedListNode<UiShape>? prev = node.Previous;
+            UiShape key = node.Value;
+            if (_cache.TryGetValue(key, out CacheEntry? entry) && entry.RefCount <= 0)
+            {
+                _lru.Remove(node);
+                _cache.Remove(key);
+                entry.IsDisposed = true;
+                toDispose ??= [];
+                toDispose.Add(entry);
+                return true;
+            }
+
+            node = prev;
+        }
+
+        return false;
+    }
+
+    private static void DisposeEntries(List<CacheEntry>? entries)
+    {
+        if (entries is null)
+        {
+            return;
+        }
+
+        foreach (CacheEntry entry in entries)
+        {
+            DisposeEntry(entry);
+        }
+    }
+
+    private static void DisposeEntry(CacheEntry entry)
+    {
+        try { entry.HeaderRegistration.Dispose(); }
+        catch { }
+        try { entry.DdsRegistration.Dispose(); }
+        catch { }
     }
 
     internal void ClearCache()
@@ -730,22 +1005,26 @@ internal sealed class UiShapeService : IUiShapeService
         CacheEntry[] snapshot;
         lock (_gate)
         {
+            _activeBindings.Clear();
+            _pictureBindings.Clear();
             if (_cache.Count == 0)
             {
                 return;
             }
 
             snapshot = [.. _cache.Values];
+            foreach (CacheEntry entry in snapshot)
+            {
+                entry.IsDisposed = true;
+            }
+
             _cache.Clear();
             _lru.Clear();
         }
 
         foreach (CacheEntry entry in snapshot)
         {
-            try { entry.HeaderRegistration.Dispose(); }
-            catch { }
-            try { entry.DdsRegistration.Dispose(); }
-            catch { }
+            DisposeEntry(entry);
         }
     }
 

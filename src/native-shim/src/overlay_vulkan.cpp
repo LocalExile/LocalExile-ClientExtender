@@ -525,6 +525,7 @@ void teardown_device_locked(bool device_lost) {
     }
     drain_pending_buffers_locked(true, device_lost);
 
+    const bool had_textures = !g_vk.textures.empty();
     if (!device_lost && g_vk.device != VK_NULL_HANDLE) {
         for (auto& kv : g_vk.textures) {
             if (kv.second.desc_set && g_vk.imgui_vk_inited) ImGui_ImplVulkan_RemoveTexture(kv.second.desc_set);
@@ -534,7 +535,11 @@ void teardown_device_locked(bool device_lost) {
         }
     }
     g_vk.textures.clear();
-    OverlayRuntime::instance().set_texture_count(0);
+    if (had_textures) {
+        OverlayRuntime::instance().notify_textures_invalidated();
+    } else {
+        OverlayRuntime::instance().set_texture_count(0);
+    }
 
     if (g_vk.imgui_vk_inited) {
         g_vk.imgui_vk_inited = false;
@@ -769,7 +774,12 @@ bool ensure_initialized_locked(VkQueue queue) {
     info.Device = g_vk.device;
     info.QueueFamily = g_vk.queue_family;
     info.Queue = queue;
-    info.DescriptorPoolSize = 1024;
+    info.DescriptorPoolSize = 4096;
+    info.CheckVkResultFn = [](VkResult err) {
+        if (err != VK_SUCCESS) {
+            logger_logf("WARN", "[OVERLAY] ImGui Vulkan backend returned VkResult=%d", static_cast<int>(err));
+        }
+    };
     info.MinImageCount = std::max<uint32_t>(2u, g_vk.min_image_count);
     info.ImageCount = std::max<uint32_t>(info.MinImageCount, static_cast<uint32_t>(g_vk.swap_images.size()));
     info.PipelineInfoMain.RenderPass = g_vk.render_pass;
@@ -811,28 +821,46 @@ void process_pending_textures_locked(VkQueue queue) {
         OverlayRuntime::instance().requeue_pending_textures(std::move(ops));
         return;
     }
+    // Pass 1: process all destroys first so freed descriptor slots and capacity are available to uploads.
+    for (const auto& op : ops) {
+        if (!op.destroy) continue;
+        auto it = g_vk.textures.find(op.texture_id);
+        if (it != g_vk.textures.end()) {
+            if (it->second.desc_set) ImGui_ImplVulkan_RemoveTexture(it->second.desc_set);
+            if (it->second.view) g_vk.procs.destroy_image_view(g_vk.device, it->second.view, nullptr);
+            if (it->second.image) g_vk.procs.destroy_image(g_vk.device, it->second.image, nullptr);
+            if (it->second.memory) g_vk.procs.free_mem(g_vk.device, it->second.memory, nullptr);
+            g_vk.textures.erase(it);
+        }
+    }
+
+    // Pass 2: process uploads.
     for (size_t oi = 0; oi < ops.size(); ++oi) {
         const auto& op = ops[oi];
+        if (op.destroy) continue;
         auto it = g_vk.textures.find(op.texture_id);
-        if (op.destroy) {
-            if (it != g_vk.textures.end()) {
-                if (it->second.desc_set) ImGui_ImplVulkan_RemoveTexture(it->second.desc_set);
-                if (it->second.view) g_vk.procs.destroy_image_view(g_vk.device, it->second.view, nullptr);
-                if (it->second.image) g_vk.procs.destroy_image(g_vk.device, it->second.image, nullptr);
-                if (it->second.memory) g_vk.procs.free_mem(g_vk.device, it->second.memory, nullptr);
-                g_vk.textures.erase(it);
-            }
+        const bool replacing = (it != g_vk.textures.end());
+        if (!replacing && g_vk.textures.size() >= kMaxTextureCount) {
+            logger_logf("WARN", "[OVERLAY] Vulkan texture limit reached (%u). Texture %u (%ux%u) refused.",
+                        kMaxTextureCount, op.texture_id, op.width, op.height);
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 1u, false);
             continue;
         }
-        if (it == g_vk.textures.end() && g_vk.textures.size() >= kMaxTextureCount) continue;
         if (!ensure_upload_resources_locked()) {
             std::vector<PendingTextureOp> rem;
-            for (size_t r = oi; r < ops.size(); ++r) rem.push_back(std::move(ops[r]));
+            for (size_t r = oi; r < ops.size(); ++r) {
+                if (!ops[r].destroy) rem.push_back(std::move(ops[r]));
+            }
             OverlayRuntime::instance().requeue_pending_textures(std::move(rem));
             break;
         }
         const VkDeviceSize byte_sz = static_cast<VkDeviceSize>(op.width) * op.height * 4ull;
-        if (op.rgba.size() < static_cast<size_t>(byte_sz)) continue;
+        if (op.rgba.size() < static_cast<size_t>(byte_sz)) {
+            logger_logf("WARN", "[OVERLAY] Vulkan texture %u (%ux%u) failed: RGBA buffer too small (%zu bytes)",
+                        op.texture_id, op.width, op.height, op.rgba.size());
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 3u, replacing);
+            continue;
+        }
 
         VkBuffer staging = VK_NULL_HANDLE;
         VkDeviceMemory staging_mem = VK_NULL_HANDLE;
@@ -841,7 +869,13 @@ void process_pending_textures_locked(VkQueue queue) {
         bi.size = byte_sz;
         bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (g_vk.procs.create_buffer(g_vk.device, &bi, nullptr, &staging) != VK_SUCCESS) continue;
+        VkResult vr = g_vk.procs.create_buffer(g_vk.device, &bi, nullptr, &staging);
+        if (vr != VK_SUCCESS) {
+            logger_logf("WARN", "[OVERLAY] Vulkan texture %u (%ux%u) failed: vkCreateBuffer rc=%d",
+                        op.texture_id, op.width, op.height, static_cast<int>(vr));
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 2u, replacing);
+            continue;
+        }
         VkMemoryRequirements breq{};
         g_vk.procs.get_buf_mem_req(g_vk.device, staging, &breq);
         const uint32_t st_idx = find_memory_type(breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -850,13 +884,23 @@ void process_pending_textures_locked(VkQueue queue) {
             g_vk.procs.bind_buf_mem(g_vk.device, staging, staging_mem, 0) != VK_SUCCESS) {
             if (staging_mem) g_vk.procs.free_mem(g_vk.device, staging_mem, nullptr);
             g_vk.procs.destroy_buffer(g_vk.device, staging, nullptr);
+            logger_logf("WARN", "[OVERLAY] Vulkan texture %u (%ux%u) failed: staging memory allocation failed",
+                        op.texture_id, op.width, op.height);
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 2u, replacing);
             continue;
         }
         void* mapped = nullptr;
-        if (g_vk.procs.map_mem(g_vk.device, staging_mem, 0, byte_sz, 0, &mapped) == VK_SUCCESS) {
-            std::memcpy(mapped, op.rgba.data(), static_cast<size_t>(byte_sz));
-            g_vk.procs.unmap_mem(g_vk.device, staging_mem);
+        vr = g_vk.procs.map_mem(g_vk.device, staging_mem, 0, byte_sz, 0, &mapped);
+        if (vr != VK_SUCCESS || !mapped) {
+            g_vk.procs.free_mem(g_vk.device, staging_mem, nullptr);
+            g_vk.procs.destroy_buffer(g_vk.device, staging, nullptr);
+            logger_logf("WARN", "[OVERLAY] Vulkan texture %u (%ux%u) failed: vkMapMemory rc=%d",
+                        op.texture_id, op.width, op.height, static_cast<int>(vr));
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 3u, replacing);
+            continue;
         }
+        std::memcpy(mapped, op.rgba.data(), static_cast<size_t>(byte_sz));
+        g_vk.procs.unmap_mem(g_vk.device, staging_mem);
 
         VkUserTexture ut{};
         ut.width = op.width;
@@ -883,6 +927,7 @@ void process_pending_textures_locked(VkQueue queue) {
                   g_vk.procs.bind_img_mem(g_vk.device, ut.image, ut.memory, 0) == VK_SUCCESS);
         }
         bool deferred = false;
+        uint8_t fail_reason = 2u;
         if (ok) {
             g_vk.procs.reset_cmd_pool(g_vk.device, g_vk.upload_pool, 0);
             VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
@@ -926,9 +971,11 @@ void process_pending_textures_locked(VkQueue queue) {
                     g_vk.upload_fence = VK_NULL_HANDLE;
                     deferred = true;
                     ok = false;
+                    fail_reason = 3u;
                 }
             } else {
                 ok = false;
+                fail_reason = 3u;
             }
         }
         if (!deferred) {
@@ -945,20 +992,40 @@ void process_pending_textures_locked(VkQueue queue) {
             vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             if (g_vk.procs.create_image_view(g_vk.device, &vi, nullptr, &ut.view) == VK_SUCCESS) {
                 ut.desc_set = ImGui_ImplVulkan_AddTexture(ut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-                if (it != g_vk.textures.end()) {
-                    if (it->second.desc_set) ImGui_ImplVulkan_RemoveTexture(it->second.desc_set);
-                    if (it->second.view) g_vk.procs.destroy_image_view(g_vk.device, it->second.view, nullptr);
-                    if (it->second.image) g_vk.procs.destroy_image(g_vk.device, it->second.image, nullptr);
-                    if (it->second.memory) g_vk.procs.free_mem(g_vk.device, it->second.memory, nullptr);
+                if (ut.desc_set != VK_NULL_HANDLE) {
+                    if (replacing) {
+                        if (it->second.desc_set) ImGui_ImplVulkan_RemoveTexture(it->second.desc_set);
+                        if (it->second.view) g_vk.procs.destroy_image_view(g_vk.device, it->second.view, nullptr);
+                        if (it->second.image) g_vk.procs.destroy_image(g_vk.device, it->second.image, nullptr);
+                        if (it->second.memory) g_vk.procs.free_mem(g_vk.device, it->second.memory, nullptr);
+                    }
+                    g_vk.textures[op.texture_id] = ut;
+                } else {
+                    g_vk.procs.destroy_image_view(g_vk.device, ut.view, nullptr);
+                    g_vk.procs.destroy_image(g_vk.device, ut.image, nullptr);
+                    g_vk.procs.free_mem(g_vk.device, ut.memory, nullptr);
+                    logger_logf("WARN", "[OVERLAY] Vulkan texture %u (%ux%u) failed: descriptor set allocation failed",
+                                op.texture_id, op.width, op.height);
+                    OverlayRuntime::instance().notify_texture_failed(op.texture_id, 2u, replacing);
                 }
-                g_vk.textures[op.texture_id] = ut;
             } else {
                 g_vk.procs.destroy_image(g_vk.device, ut.image, nullptr);
                 g_vk.procs.free_mem(g_vk.device, ut.memory, nullptr);
+                logger_logf("WARN", "[OVERLAY] Vulkan texture %u (%ux%u) failed: vkCreateImageView failed",
+                            op.texture_id, op.width, op.height);
+                OverlayRuntime::instance().notify_texture_failed(op.texture_id, 2u, replacing);
             }
-        } else if (!deferred) {
-            if (ut.image) g_vk.procs.destroy_image(g_vk.device, ut.image, nullptr);
-            if (ut.memory) g_vk.procs.free_mem(g_vk.device, ut.memory, nullptr);
+        } else {
+            if (!deferred) {
+                if (ut.image) g_vk.procs.destroy_image(g_vk.device, ut.image, nullptr);
+                if (ut.memory) g_vk.procs.free_mem(g_vk.device, ut.memory, nullptr);
+            }
+            const char* stage = deferred
+                ? "fence wait timeout"
+                : (fail_reason == 3u ? "queue submit" : "image allocation");
+            logger_logf("WARN", "[OVERLAY] Vulkan texture %u (%ux%u) failed during %s",
+                        op.texture_id, op.width, op.height, stage);
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, fail_reason, replacing);
         }
     }
     OverlayRuntime::instance().set_texture_count(static_cast<uint32_t>(g_vk.textures.size()));

@@ -303,6 +303,10 @@ public sealed class Dat64SchemaRegistry
     public static IReadOnlySet<string> AppendableRegistryTables { get; } = new HashSet<string>(SkillTables, StringComparer.OrdinalIgnoreCase)
     {
         "BaseItemTypes",
+        "ArmourTypes",
+        "Flasks",
+        "WeaponTypes",
+        "ShieldTypes",
         "ItemVisualIdentity",
         "CurrencyItems",
         "MtxTypes",
@@ -332,6 +336,13 @@ public sealed class Dat64SchemaRegistry
         "UniqueStashLayout",
         "ItemVisualEffect",
         "DivinationCardStashTabLayout",
+        "FragmentStashTabLayout",
+        "BlightStashTabLayout",
+        "CurrencyStashTabLayout",
+        "DeliriumStashTabLayout",
+        "DelveStashTabLayout",
+        "EssenceStashTabLayout",
+        "MetamorphosisStashTabLayout",
         "HarvestCraftOptions",
         "UniqueStashTypes",
         "DropEffects",
@@ -703,8 +714,16 @@ public sealed class Dat64SchemaRegistry
     /// <summary>
     /// Builds exact 3.29.3d stride-verified schemas for supplementary appendable tables:
     /// <c>ItemVisualEffect</c> (131 B, 336 stock rows), <c>DivinationCardStashTabLayout</c> (18 B, 470 stock rows),
+    /// <c>FragmentStashTabLayout</c> (72 B, 305 stock rows), <c>BlightStashTabLayout</c> (53 B, 23 stock rows),
+    /// <c>CurrencyStashTabLayout</c> (49 B, 141 stock rows), <c>DeliriumStashTabLayout</c> (49 B, 29 stock rows),
+    /// <c>DelveStashTabLayout</c> (57 B, 35 stock rows), <c>EssenceStashTabLayout</c> (45 B, 109 stock rows),
+    /// <c>MetamorphosisStashTabLayout</c> (48 B, 13 stock rows),
     /// <c>HarvestCraftOptions</c> (112 B, 74 stock rows), <c>UniqueStashTypes</c> (53 B, 23 stock rows),
-    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), <c>NPCTextAudio</c> (127 B, 27,828 stock rows), <c>Topologies</c> (48 B, 2,655 stock rows), <c>Ascendancy</c> (141 B, 21 stock rows), and <c>PassiveSkillTreeUIArtAscendancy</c> (112 B, 15 stock rows).
+    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>ArmourTypes</c> (60 B, 481 stock rows),
+    /// <c>Flasks</c> (92 B, 51 stock rows), <c>WeaponTypes</c> (40 B, 366 stock rows),
+    /// <c>ShieldTypes</c> (20 B, 98 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B),
+    /// <c>NPCTextAudio</c> (127 B, 27,828 stock rows), <c>Topologies</c> (48 B, 2,655 stock rows),
+    /// <c>Ascendancy</c> (141 B, 21 stock rows), and <c>PassiveSkillTreeUIArtAscendancy</c> (112 B, 15 stock rows).
     /// </summary>
     private static IReadOnlyList<Dat64TableSchema> BuildSupplementaryVerified329Schemas()
     {
@@ -765,6 +784,100 @@ public sealed class Dat64SchemaRegistry
                 ("IsInGame", Dat64ColumnType.Bool, false, false, false, null),
                 ("IsEnabled", Dat64ColumnType.Bool, false, false, false, null)),
 
+            // 72 B, 305 stock rows (3.29.3c/3.29.3d). StoredItems is a foreignrow[] referencing BaseItemTypes.
+            Build("FragmentStashTabLayout", 1,
+                ("Id", Dat64ColumnType.String, false, false, false, null),
+                ("XOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("YOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("FirstSlotIndex", Dat64ColumnType.I32, false, false, false, null),
+                ("Width", Dat64ColumnType.I32, false, false, false, null),
+                ("Height", Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                ("Tab", Dat64ColumnType.I32, false, false, false, null),
+                ("SlotSize", Dat64ColumnType.I32, false, false, false, null),
+                ("HideIfEmpty", Dat64ColumnType.Bool, false, false, false, null),
+                ("Subtab", Dat64ColumnType.I32, false, false, false, null),
+                ("StoredItems", Dat64ColumnType.ForeignRow, true, false, false, "BaseItemTypes"),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.String, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null)),
+
+            // 53 B, 23 stock rows (3.29.3c/3.29.3d).
+            Build("BlightStashTabLayout", 1,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
+                ("XOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("YOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("FirstSlotIndex", Dat64ColumnType.I32, false, false, false, null),
+                ("Width", Dat64ColumnType.I32, false, false, false, null),
+                ("Height", Dat64ColumnType.I32, false, false, false, null),
+                ("SlotSize", Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null)),
+
+            // 49 B, 141 stock rows (3.29.3c/3.29.3d).
+            Build("CurrencyStashTabLayout", 1,
+                ("Id", Dat64ColumnType.String, false, false, false, null),
+                ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
+                ("XOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("YOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("FirstSlotIndex", Dat64ColumnType.I32, false, false, false, null),
+                ("Width", Dat64ColumnType.I32, false, false, false, null),
+                ("Height", Dat64ColumnType.I32, false, false, false, null),
+                ("ShowIfEmpty", Dat64ColumnType.Bool, false, false, false, null),
+                ("SlotGroup", Dat64ColumnType.I32, false, false, false, null)),
+
+            // 49 B, 29 stock rows (3.29.3c/3.29.3d).
+            Build("DeliriumStashTabLayout", 1,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
+                ("XOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("YOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("FirstSlotIndex", Dat64ColumnType.I32, false, false, false, null),
+                ("Width", Dat64ColumnType.I32, false, false, false, null),
+                ("Height", Dat64ColumnType.I32, false, false, false, null),
+                ("SlotSize", Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null)),
+
+            // 57 B, 35 stock rows (3.29.3c/3.29.3d).
+            Build("DelveStashTabLayout", 3,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
+                ("XOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("YOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("FirstSlotIndex", Dat64ColumnType.I32, false, false, false, null),
+                ("Width", Dat64ColumnType.I32, false, false, false, null),
+                ("Height", Dat64ColumnType.I32, false, false, false, null),
+                ("SlotSize", Dat64ColumnType.I32, false, false, false, null),
+                ("HideIfEmpty", Dat64ColumnType.Bool, false, false, false, null),
+                ("Image", Dat64ColumnType.String, false, false, false, null)),
+
+            // 45 B, 109 stock rows (3.29.3c/3.29.3d).
+            Build("EssenceStashTabLayout", 1,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
+                ("XOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("YOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("FirstSlotIndex", Dat64ColumnType.I32, false, false, false, null),
+                ("Width", Dat64ColumnType.I32, false, false, false, null),
+                ("Height", Dat64ColumnType.I32, false, false, false, null),
+                ("IsUpgradableEssenceSlot", Dat64ColumnType.Bool, false, false, false, null)),
+
+            // 48 B, 13 stock rows (3.29.3c/3.29.3d).
+            Build("MetamorphosisStashTabLayout", 1,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("StoredItem", Dat64ColumnType.ForeignRow, false, false, false, "BaseItemTypes"),
+                ("XOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("YOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("FirstSlotIndex", Dat64ColumnType.I32, false, false, false, null),
+                ("Width", Dat64ColumnType.I32, false, false, false, null),
+                ("Height", Dat64ColumnType.I32, false, false, false, null),
+                ("SlotSize", Dat64ColumnType.I32, false, false, false, null)),
+
             Build("HarvestCraftOptions", 1,
                 ("Id", Dat64ColumnType.String, false, true, false, null),
                 ("Text", Dat64ColumnType.String, false, false, false, null),
@@ -799,6 +912,50 @@ public sealed class Dat64SchemaRegistry
             Build("DropEffects", 3,
                 ("Id", Dat64ColumnType.String, false, true, false, null),
                 ("AOFile", Dat64ColumnType.String, false, false, false, null)),
+
+            // 60 B, 481 stock rows. Companion table required by Game.exe for armour (and shield) BaseItemTypes rows.
+            Build("ArmourTypes", 1,
+                ("BaseItemTypesKey", Dat64ColumnType.ForeignRow, false, true, false, "BaseItemTypes"),
+                ("ArmourMin", Dat64ColumnType.I32, false, false, false, null),
+                ("ArmourMax", Dat64ColumnType.I32, false, false, false, null),
+                ("EvasionMin", Dat64ColumnType.I32, false, false, false, null),
+                ("EvasionMax", Dat64ColumnType.I32, false, false, false, null),
+                ("EnergyShieldMin", Dat64ColumnType.I32, false, false, false, null),
+                ("EnergyShieldMax", Dat64ColumnType.I32, false, false, false, null),
+                ("IncreasedMovementSpeed", Dat64ColumnType.I32, false, false, false, null),
+                ("WardMin", Dat64ColumnType.I32, false, false, false, null),
+                ("WardMax", Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null)),
+
+            // 92 B, 51 stock rows. Companion table required by Game.exe for flask BaseItemTypes rows.
+            Build("Flasks", 1,
+                ("BaseItemTypesKey", Dat64ColumnType.ForeignRow, false, true, false, "BaseItemTypes"),
+                ("Name", Dat64ColumnType.String, false, false, false, null),
+                ("Type", Dat64ColumnType.EnumRow, false, false, false, "FlaskType"),
+                ("LifePerUse", Dat64ColumnType.I32, false, false, false, null),
+                ("ManaPerUse", Dat64ColumnType.I32, false, false, false, null),
+                ("RecoveryTime", Dat64ColumnType.I32, false, false, false, null),
+                ("BuffDefinitionsKey", Dat64ColumnType.ForeignRow, false, false, false, "BuffDefinitions"),
+                ("BuffStatValues", Dat64ColumnType.I32, true, false, false, null),
+                ("RecoveryTime2", Dat64ColumnType.I32, false, false, false, null),
+                ("BuffStatValues2", Dat64ColumnType.I32, true, false, false, null)),
+
+            // 40 B, 366 stock rows. Companion table required by Game.exe for weapon BaseItemTypes rows.
+            Build("WeaponTypes", 1,
+                ("BaseItemTypesKey", Dat64ColumnType.ForeignRow, false, true, false, "BaseItemTypes"),
+                ("Critical", Dat64ColumnType.I32, false, false, false, null),
+                ("Speed", Dat64ColumnType.I32, false, false, false, null),
+                ("DamageMin", Dat64ColumnType.I32, false, false, false, null),
+                ("DamageMax", Dat64ColumnType.I32, false, false, false, null),
+                ("RangeMax", Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null)),
+
+            // 20 B, 98 stock rows. Companion table required by Game.exe for shield BaseItemTypes rows
+            // (alongside ArmourTypes).
+            Build("ShieldTypes", 1,
+                ("BaseItemTypesKey", Dat64ColumnType.ForeignRow, false, true, false, "BaseItemTypes"),
+                ("Block", Dat64ColumnType.I32, false, false, false, null)),
 
             Build("Maps", 1,
                 ("BaseItemTypesKey", Dat64ColumnType.ForeignRow, false, true, false, "BaseItemTypes"),

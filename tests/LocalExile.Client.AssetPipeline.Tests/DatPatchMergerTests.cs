@@ -129,11 +129,11 @@ public sealed class DatPatchMergerTests
         {
             using (FileStream file = File.OpenWrite(path))
             {
-                file.SetLength(16 * 1024 * 1024 + 1);
+                file.SetLength(64 * 1024 * 1024 + 1);
             }
 
             var error = Assert.Throws<InvalidDataException>(() => DatPatchDocument.LoadStandaloneMergeInput(path));
-            Assert.Contains("16 MiB", error.Message);
+            Assert.Contains("64 MiB", error.Message);
         }
         finally
         {
@@ -690,10 +690,12 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 103 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
-        // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + Ascendancy + PassiveSkillTreeUIArtAscendancy + 22 node tables + 41 skill and art tables + gated ActionTypes) must be present
-        // in the bundled schema.
-        Assert.Equal(103, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        // All 114 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // + 7 specialty stash tab layouts + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies
+        // + ItemisedVisualEffect + Ascendancy + PassiveSkillTreeUIArtAscendancy
+        // + ArmourTypes, Flasks, WeaponTypes, ShieldTypes + 22 node tables
+        // + 41 skill and art tables + gated ActionTypes) must be present in the bundled schema.
+        Assert.Equal(114, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         (string Name, int Stride)[] nodeTables =
         [
             ("PassiveSkills", 354), ("PassiveSkillMasteryGroups", 81), ("PassiveSkillMasteryEffects", 70),
@@ -728,9 +730,20 @@ public sealed class DatPatchMergerTests
         Assert.Equal(141, schema.GetRequiredTable("Ascendancy").RowStride);
         Assert.Equal(281, schema.GetRequiredTable("ItemisedVisualEffect").RowStride);
         Assert.Equal(18, schema.GetRequiredTable("DivinationCardStashTabLayout").RowStride);
+        Assert.Equal(72, schema.GetRequiredTable("FragmentStashTabLayout").RowStride);
+        Assert.Equal(53, schema.GetRequiredTable("BlightStashTabLayout").RowStride);
+        Assert.Equal(49, schema.GetRequiredTable("CurrencyStashTabLayout").RowStride);
+        Assert.Equal(49, schema.GetRequiredTable("DeliriumStashTabLayout").RowStride);
+        Assert.Equal(57, schema.GetRequiredTable("DelveStashTabLayout").RowStride);
+        Assert.Equal(45, schema.GetRequiredTable("EssenceStashTabLayout").RowStride);
+        Assert.Equal(48, schema.GetRequiredTable("MetamorphosisStashTabLayout").RowStride);
         Assert.Equal(112, schema.GetRequiredTable("HarvestCraftOptions").RowStride);
         Assert.Equal(53, schema.GetRequiredTable("UniqueStashTypes").RowStride);
         Assert.Equal(16, schema.GetRequiredTable("DropEffects").RowStride);
+        Assert.Equal(60, schema.GetRequiredTable("ArmourTypes").RowStride);
+        Assert.Equal(92, schema.GetRequiredTable("Flasks").RowStride);
+        Assert.Equal(40, schema.GetRequiredTable("WeaponTypes").RowStride);
+        Assert.Equal(20, schema.GetRequiredTable("ShieldTypes").RowStride);
 
         // Closed/unsafe/PoE2-only tables MUST NEVER be appendable
         Assert.DoesNotContain("Stats", Dat64SchemaRegistry.AppendableRegistryTables);
@@ -2376,6 +2389,377 @@ public sealed class DatPatchMergerTests
         return off;
     }
 
+    [Fact]
+    public void Merge_ItemTypeCompanionTables_AppendAndWarnWhenMissing()
+    {
+        Dat64SchemaRegistry registry = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema baseSchema = registry.GetRequiredTable("BaseItemTypes");
+        Dat64TableSchema armourSchema = registry.GetRequiredTable("ArmourTypes");
+        Dat64TableSchema flaskSchema = registry.GetRequiredTable("Flasks");
+        Dat64TableSchema weaponSchema = registry.GetRequiredTable("WeaponTypes");
+        Dat64TableSchema shieldSchema = registry.GetRequiredTable("ShieldTypes");
+
+        byte[] baseStock = BuildItemBaseTypes(baseSchema);
+        byte[] armourStock = BuildCompanionTable(armourSchema, [0, 1]);
+        byte[] shieldStock = BuildCompanionTable(shieldSchema, [1]);
+        byte[] flaskStock = BuildFlaskStock(flaskSchema, baseRow: 2);
+        byte[] weaponStock = BuildWeaponStock(weaponSchema, baseRow: 3);
+
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["BaseItemTypes"] = baseStock,
+            ["ArmourTypes"] = armourStock,
+            ["ShieldTypes"] = shieldStock,
+            ["Flasks"] = flaskStock,
+            ["WeaponTypes"] = weaponStock,
+        });
+
+        // 1. Appending BaseItemTypes rows cloned from armour, shield, flask, and weapon bases without companions warns.
+        var missingPatch = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "test.missing",
+              "tables": {
+                "BaseItemTypes": {
+                  "append": [
+                    {
+                      "key": "custom_body_missing",
+                      "cloneFromId": "Metadata/Items/Armours/BodyArmours/BodyStr15",
+                      "fields": {
+                        "Id": "Metadata/Items/Armours/BodyArmours/CustomMissing",
+                        "Name": "Custom Missing"
+                      }
+                    },
+                    {
+                      "key": "custom_shield_missing",
+                      "cloneFromId": "Metadata/Items/Armours/Shields/ShieldStr1",
+                      "fields": {
+                        "Id": "Metadata/Items/Armours/Shields/CustomShieldMissing",
+                        "Name": "Custom Shield Missing"
+                      }
+                    },
+                    {
+                      "key": "custom_flask_missing",
+                      "cloneFromId": "Metadata/Items/Flasks/FlaskUtility1",
+                      "fields": {
+                        "Id": "Metadata/Items/Flasks/CustomFlaskMissing",
+                        "Name": "Custom Flask Missing"
+                      }
+                    },
+                    {
+                      "key": "custom_weapon_missing",
+                      "cloneFromId": "Metadata/Items/Weapons/OneHandWeapons/OneHandSwords/OneHandSword1",
+                      "fields": {
+                        "Id": "Metadata/Items/Weapons/OneHandWeapons/OneHandSwords/CustomSwordMissing",
+                        "Name": "Custom Sword Missing"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+        DatPatchMergeResult missingResult = DatPatchMerger.Merge(source, [missingPatch], registry);
+        Assert.Contains(
+            missingResult.Warnings,
+            w => w.Contains("ArmourTypes", StringComparison.Ordinal) &&
+                 w.Contains("custom_body_missing", StringComparison.Ordinal));
+        Assert.Contains(
+            missingResult.Warnings,
+            w => w.Contains("ArmourTypes", StringComparison.Ordinal) &&
+                 w.Contains("custom_shield_missing", StringComparison.Ordinal));
+        Assert.Contains(
+            missingResult.Warnings,
+            w => w.Contains("ShieldTypes", StringComparison.Ordinal) &&
+                 w.Contains("custom_shield_missing", StringComparison.Ordinal));
+        Assert.Contains(
+            missingResult.Warnings,
+            w => w.Contains("Flasks", StringComparison.Ordinal) &&
+                 w.Contains("custom_flask_missing", StringComparison.Ordinal));
+        Assert.Contains(
+            missingResult.Warnings,
+            w => w.Contains("WeaponTypes", StringComparison.Ordinal) &&
+                 w.Contains("custom_weapon_missing", StringComparison.Ordinal));
+
+        // 2. Appending all 4 companion tables via cloneFromId FK chain and $ref succeeds with zero warnings.
+        var pairedPatch = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "test.paired",
+              "tables": {
+                "BaseItemTypes": {
+                  "append": [
+                    {
+                      "key": "custom_body",
+                      "cloneFromId": "Metadata/Items/Armours/BodyArmours/BodyStr15",
+                      "fields": {
+                        "Id": "Metadata/Items/Armours/BodyArmours/CustomBody",
+                        "Name": "Custom Body"
+                      }
+                    },
+                    {
+                      "key": "custom_shield",
+                      "cloneFromId": "Metadata/Items/Armours/Shields/ShieldStr1",
+                      "fields": {
+                        "Id": "Metadata/Items/Armours/Shields/CustomShield",
+                        "Name": "Custom Shield"
+                      }
+                    },
+                    {
+                      "key": "custom_flask",
+                      "cloneFromId": "Metadata/Items/Flasks/FlaskUtility1",
+                      "fields": {
+                        "Id": "Metadata/Items/Flasks/CustomFlask",
+                        "Name": "Custom Flask"
+                      }
+                    },
+                    {
+                      "key": "custom_weapon",
+                      "cloneFromId": "Metadata/Items/Weapons/OneHandWeapons/OneHandSwords/OneHandSword1",
+                      "fields": {
+                        "Id": "Metadata/Items/Weapons/OneHandWeapons/OneHandSwords/CustomSword",
+                        "Name": "Custom Sword"
+                      }
+                    }
+                  ]
+                },
+                "ArmourTypes": {
+                  "append": [
+                    {
+                      "key": "custom_body_armour",
+                      "cloneFromId": "Metadata/Items/Armours/BodyArmours/BodyStr15",
+                      "fields": {
+                        "BaseItemTypesKey": "$ref:BaseItemTypes:custom_body",
+                        "ArmourMin": 500,
+                        "ArmourMax": 600
+                      }
+                    },
+                    {
+                      "key": "custom_shield_armour",
+                      "cloneFromId": "Metadata/Items/Armours/Shields/ShieldStr1",
+                      "fields": {
+                        "BaseItemTypesKey": "$ref:BaseItemTypes:custom_shield",
+                        "ArmourMin": 200,
+                        "ArmourMax": 250
+                      }
+                    }
+                  ]
+                },
+                "ShieldTypes": {
+                  "append": [
+                    {
+                      "key": "custom_shield_block",
+                      "cloneFromId": "Metadata/Items/Armours/Shields/ShieldStr1",
+                      "fields": {
+                        "BaseItemTypesKey": "$ref:BaseItemTypes:custom_shield",
+                        "Block": 30
+                      }
+                    }
+                  ]
+                },
+                "Flasks": {
+                  "append": [
+                    {
+                      "key": "custom_flask_row",
+                      "cloneFromId": "Metadata/Items/Flasks/FlaskUtility1",
+                      "fields": {
+                        "BaseItemTypesKey": "$ref:BaseItemTypes:custom_flask",
+                        "Name": "Custom Utility Flask",
+                        "RecoveryTime": 75
+                      }
+                    }
+                  ]
+                },
+                "WeaponTypes": {
+                  "append": [
+                    {
+                      "key": "custom_weapon_row",
+                      "cloneFromId": "Metadata/Items/Weapons/OneHandWeapons/OneHandSwords/OneHandSword1",
+                      "fields": {
+                        "BaseItemTypesKey": "$ref:BaseItemTypes:custom_weapon",
+                        "DamageMin": 40,
+                        "DamageMax": 80
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+        DatPatchMergeResult pairedResult = DatPatchMerger.Merge(source, [pairedPatch], registry);
+        Assert.Empty(pairedResult.Warnings);
+        Dat64Table mergedArmour = Dat64Table.Parse(pairedResult.MergedTables["ArmourTypes"]);
+        Dat64Table mergedShield = Dat64Table.Parse(pairedResult.MergedTables["ShieldTypes"]);
+        Dat64Table mergedFlask = Dat64Table.Parse(pairedResult.MergedTables["Flasks"]);
+        Dat64Table mergedWeapon = Dat64Table.Parse(pairedResult.MergedTables["WeaponTypes"]);
+        Assert.Equal(4, mergedArmour.RowCount);
+        Assert.Equal(2, mergedShield.RowCount);
+        Assert.Equal(2, mergedFlask.RowCount);
+        Assert.Equal(2, mergedWeapon.RowCount);
+        Assert.Equal(500, mergedArmour.ReadInt32(2, 16));
+        Assert.Equal(30, mergedShield.ReadInt32(1, 16));
+        Assert.Equal(4, mergedFlask.ReadInt32(1, 24));
+        Assert.Equal(75, mergedFlask.ReadInt32(1, 36));
+        Assert.Equal([40, 5], ReadInt32Array(mergedFlask, 1, 56));
+        Assert.Equal([40, 5], ReadInt32Array(mergedFlask, 1, 76));
+        Assert.Equal(40, mergedWeapon.ReadInt32(1, 24));
+        Assert.Equal(80, mergedWeapon.ReadInt32(1, 28));
+
+        // 3. Repointing a stock companion row does not suppress missing-companion warnings for clones of its template.
+        var repointPatch = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "test.repoint",
+              "tables": {
+                "BaseItemTypes": {
+                  "append": [
+                    {
+                      "key": "custom_body_after_repoint",
+                      "cloneFromId": "Metadata/Items/Armours/BodyArmours/BodyStr15",
+                      "fields": {
+                        "Id": "Metadata/Items/Armours/BodyArmours/CustomRepointed",
+                        "Name": "Custom Repointed"
+                      }
+                    }
+                  ]
+                },
+                "ArmourTypes": {
+                  "modify": [
+                    {
+                      "rowIndex": 0,
+                      "fields": { "BaseItemTypesKey": null }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+        DatPatchMergeResult repointResult = DatPatchMerger.Merge(source, [repointPatch], registry);
+        Assert.Contains(
+            repointResult.Warnings,
+            w => w.Contains("ArmourTypes", StringComparison.Ordinal) &&
+                 w.Contains("custom_body_after_repoint", StringComparison.Ordinal));
+
+        // 4. Malformed untouched companion table warns on cloned append without aborting, and is skipped on blank.
+        var malformedSource = new InMemoryDat64Source(new Dictionary<string, byte[]>
+        {
+            ["BaseItemTypes"] = baseStock,
+            ["ArmourTypes"] = [1, 2, 3],
+        });
+        var blankPatch = DatPatchDocument.Parse("""
+            {
+              "schemaVersion": 1,
+              "modId": "test.blank",
+              "tables": {
+                "BaseItemTypes": {
+                  "append": [
+                    {
+                      "key": "blank_item",
+                      "fields": {
+                        "Id": "Metadata/Items/Currency/BlankTest",
+                        "Name": "Blank Test"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """);
+        DatPatchMergeResult blankResult = DatPatchMerger.Merge(malformedSource, [blankPatch], registry);
+        Assert.Empty(blankResult.Warnings);
+
+        var malformedClonedResult = DatPatchMerger.Merge(malformedSource, [missingPatch], registry);
+        Assert.Contains(
+            malformedClonedResult.Warnings,
+            w => w.Contains("Skipped missing-companion check for 'ArmourTypes'", StringComparison.Ordinal));
+
+        static byte[] BuildItemBaseTypes(Dat64TableSchema schema)
+        {
+            using var varMs = new MemoryStream();
+            WriteSentinel(varMs);
+            (string Id, string Name, int Class)[] items =
+            [
+                ("Metadata/Items/Armours/BodyArmours/BodyStr15", "Astral Plate", 101),
+                ("Metadata/Items/Armours/Shields/ShieldStr1", "Splintered Tower Shield", 102),
+                ("Metadata/Items/Flasks/FlaskUtility1", "Ruby Flask", 103),
+                ("Metadata/Items/Weapons/OneHandWeapons/OneHandSwords/OneHandSword1", "Rusted Sword", 104),
+            ];
+            byte[] fixedRows = new byte[items.Length * schema.RowStride];
+            for (int i = 0; i < items.Length; i++)
+            {
+                Span<byte> row = fixedRows.AsSpan(i * schema.RowStride, schema.RowStride);
+                ulong idOff = AppendStr(varMs, items[i].Id);
+                ulong nameOff = AppendStr(varMs, items[i].Name);
+                BinaryPrimitives.WriteUInt64LittleEndian(row[..8], idOff);
+                Dat64TablePatcher.WriteForeignRow(row, 8, (ulong)items[i].Class);
+                Dat64TablePatcher.WriteInt32(row, 24, 2);
+                Dat64TablePatcher.WriteInt32(row, 28, 3);
+                BinaryPrimitives.WriteUInt64LittleEndian(row.Slice(32, 8), nameOff);
+                Dat64TablePatcher.WriteUInt32(row, 140, PoeHashing.Hash32Seed0(items[i].Id));
+            }
+            return new Dat64Table(items.Length, schema.RowStride, fixedRows, varMs.ToArray()).Serialize();
+        }
+
+        static byte[] BuildCompanionTable(Dat64TableSchema schema, int[] baseRows)
+        {
+            using var varMs = new MemoryStream();
+            WriteSentinel(varMs);
+            byte[] fixedRows = new byte[baseRows.Length * schema.RowStride];
+            for (int i = 0; i < baseRows.Length; i++)
+            {
+                Span<byte> row = fixedRows.AsSpan(i * schema.RowStride, schema.RowStride);
+                Dat64TablePatcher.WriteForeignRow(row, 0, (ulong)baseRows[i]);
+            }
+            return new Dat64Table(baseRows.Length, schema.RowStride, fixedRows, varMs.ToArray()).Serialize();
+        }
+
+        static byte[] BuildFlaskStock(Dat64TableSchema schema, int baseRow)
+        {
+            using var varMs = new MemoryStream();
+            WriteSentinel(varMs);
+            ulong nameOff = AppendStr(varMs, "Ruby Flask");
+            ulong buffVals1Off = AppendInt32Array(varMs, [40, 5]);
+            ulong buffVals2Off = AppendInt32Array(varMs, [40, 5]);
+            byte[] row = new byte[schema.RowStride];
+            Dat64TablePatcher.WriteForeignRow(row, 0, (ulong)baseRow);
+            BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(16, 8), nameOff);
+            Dat64TablePatcher.WriteInt32(row, 24, 4);
+            Dat64TablePatcher.WriteInt32(row, 36, 80);
+            Dat64TablePatcher.WriteForeignRow(row, 40, 117UL);
+            Dat64TablePatcher.WriteArrayHeader(row, 56, 2UL, buffVals1Off);
+            Dat64TablePatcher.WriteInt32(row, 72, 55);
+            Dat64TablePatcher.WriteArrayHeader(row, 76, 2UL, buffVals2Off);
+            return new Dat64Table(1, schema.RowStride, row, varMs.ToArray()).Serialize();
+        }
+
+        static byte[] BuildWeaponStock(Dat64TableSchema schema, int baseRow)
+        {
+            using var varMs = new MemoryStream();
+            WriteSentinel(varMs);
+            byte[] row = new byte[schema.RowStride];
+            Dat64TablePatcher.WriteForeignRow(row, 0, (ulong)baseRow);
+            Dat64TablePatcher.WriteInt32(row, 16, 500);
+            Dat64TablePatcher.WriteInt32(row, 20, 667);
+            Dat64TablePatcher.WriteInt32(row, 24, 10);
+            Dat64TablePatcher.WriteInt32(row, 28, 20);
+            Dat64TablePatcher.WriteInt32(row, 32, 11);
+            return new Dat64Table(1, schema.RowStride, row, varMs.ToArray()).Serialize();
+        }
+
+        static int[] ReadInt32Array(Dat64Table table, int row, int offset)
+        {
+            int count = checked((int)table.ReadUInt64(row, offset));
+            int start = checked((int)table.ReadUInt64(row, offset + 8));
+            int[] values = new int[count];
+            for (int i = 0; i < count; i++)
+            {
+                values[i] = BinaryPrimitives.ReadInt32LittleEndian(
+                    table.VariableSection.Span.Slice(start + (i * 4), 4));
+            }
+            return values;
+        }
+    }
+
     private static ulong AppendUInt64Array(MemoryStream ms, ulong[] values)
     {
         ulong off = (ulong)ms.Length;
@@ -2400,5 +2784,198 @@ public sealed class DatPatchMergerTests
         }
 
         return off;
+    }
+
+    [Fact]
+    public void Merge_FragmentStashTabLayout_AppendsUnaliasedForeignRowArrayAndResolvesBaseItemTypeRef()
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema fragSchema = schema.GetRequiredTable("FragmentStashTabLayout");
+        Assert.Equal(72, fragSchema.RowStride);
+
+        using var varMs = new MemoryStream();
+        WriteSentinel(varMs);
+        ulong idOff = AppendStr(varMs, "Metadata/Items/MapFragments/ResplendenceAllflamePack");
+        ulong artOff = AppendStr(varMs, "Art/2DArt/UIImages/InGame/MTX/FragmentTab/TestSlot");
+        ulong storedItemsOff = AppendForeignRowArray(varMs, [0UL, 0UL]);
+
+        byte[] fragRow = new byte[72];
+        BinaryPrimitives.WriteUInt64LittleEndian(fragRow.AsSpan(0, 8), idOff);
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(8, 4), 278);   // XOffset
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(12, 4), 364);  // YOffset
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(16, 4), 3);    // FirstSlotIndex
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(20, 4), 1);    // Width
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(24, 4), 1);    // Height
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(29, 4), 4);    // Tab
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(33, 4), 75);   // SlotSize
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(38, 4), 1);    // Subtab
+        Dat64TablePatcher.WriteArrayHeader(fragRow, 42, 2UL, storedItemsOff); // StoredItems (multi-element)
+        BinaryPrimitives.WriteUInt64LittleEndian(fragRow.AsSpan(59, 8), artOff);
+        byte[] fragBytes = new Dat64Table(1, 72, fragRow, varMs.ToArray()).Serialize();
+
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BaseItemTypes"] = BuildStockBaseItemTypes(),
+            ["FragmentStashTabLayout"] = fragBytes,
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "test.fragtab",
+          "tables": {
+            "BaseItemTypes": {
+              "append": [
+                {
+                  "key": "CustomOrb",
+                  "cloneFromRow": 0,
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/TestCustomOrb"
+                  }
+                }
+              ]
+            },
+            "FragmentStashTabLayout": {
+              "append": [
+                {
+                  "key": "CustomOrbSlot",
+                  "cloneFromId": "Metadata/Items/MapFragments/ResplendenceAllflamePack",
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/TestCustomOrb",
+                    "FirstSlotIndex": 11,
+                    "XOffset": 278,
+                    "YOffset": 604,
+                    "StoredItems": ["$ref:BaseItemTypes:CustomOrb"]
+                  }
+                },
+                {
+                  "key": "ClonedMultiSlot",
+                  "cloneFromId": "Metadata/Items/MapFragments/ResplendenceAllflamePack",
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/TestClonedMultiSlot",
+                    "FirstSlotIndex": 12
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch], schema);
+        Dat64Table merged = Dat64Table.Parse(result.MergedTables["FragmentStashTabLayout"]);
+        Assert.Equal(3, merged.RowCount);
+        Assert.Equal(72, merged.RowStride);
+
+        // Verify pointer-array and non-empty string non-aliasing between stock row 0 and appended row 1.
+        Assert.NotEqual(merged.ReadUInt64(0, 42 + 8), merged.ReadUInt64(1, 42 + 8));
+        Assert.NotEqual(merged.ReadUInt64(0, 59), merged.ReadUInt64(1, 59));
+        Assert.Equal("Art/2DArt/UIImages/InGame/MTX/FragmentTab/TestSlot", merged.ReadString(1, 59));
+
+        // Verify $ref:BaseItemTypes:CustomOrb resolved to appended BaseItemTypes row 1.
+        Assert.Equal([1UL], merged.ReadForeignRowArray(1, 42));
+        Assert.Equal(4, merged.ReadInt32(1, 29));
+        Assert.Equal(1, merged.ReadInt32(1, 38));
+        Assert.Equal(11, merged.ReadInt32(1, 16));
+        Assert.Equal("Metadata/Items/Currency/TestCustomOrb", merged.ReadString(1, 0));
+
+        // Verify cloned multi-element StoredItems array is preserved and unaliased.
+        Assert.NotEqual(merged.ReadUInt64(0, 42 + 8), merged.ReadUInt64(2, 42 + 8));
+        Assert.Equal([0UL, 0UL], merged.ReadForeignRowArray(2, 42));
+        Assert.NotEqual(merged.ReadUInt64(0, 59), merged.ReadUInt64(2, 59));
+        Assert.Equal("Art/2DArt/UIImages/InGame/MTX/FragmentTab/TestSlot", merged.ReadString(2, 59));
+    }
+
+    [Theory]
+    [InlineData("BlightStashTabLayout", 53, false)]
+    [InlineData("CurrencyStashTabLayout", 49, false)]
+    [InlineData("DeliriumStashTabLayout", 49, false)]
+    [InlineData("DelveStashTabLayout", 57, true)]
+    [InlineData("EssenceStashTabLayout", 45, false)]
+    [InlineData("MetamorphosisStashTabLayout", 48, false)]
+    public void Merge_SpecialtyStashTabLayout_ClonesRowAndResolvesBaseItemTypeRef(
+        string tableName,
+        int expectedStride,
+        bool hasImageStringColumn)
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema tableSchema = schema.GetRequiredTable(tableName);
+        Assert.Equal(expectedStride, tableSchema.RowStride);
+
+        using var varMs = new MemoryStream();
+        WriteSentinel(varMs);
+        ulong idOff = AppendStr(varMs, $"Metadata/Items/Currency/Stock_{tableName}");
+        ulong imageOff = hasImageStringColumn
+            ? AppendStr(varMs, "Art/2DArt/UIImages/InGame/MTX/DelveTab/StockSlot")
+            : 0UL;
+
+        byte[] row = new byte[expectedStride];
+        BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(0, 8), idOff);
+        Dat64TablePatcher.WriteForeignRow(row, 8, 0UL);       // StoredItem -> BaseItemTypes[0]
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(24, 4), 100); // XOffset
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(28, 4), 200); // YOffset
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(32, 4), 0);   // FirstSlotIndex
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(36, 4), 1);   // Width
+        BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(40, 4), 1);   // Height
+        if (hasImageStringColumn)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(row.AsSpan(49, 8), imageOff);
+        }
+
+        byte[] tableBytes = new Dat64Table(1, expectedStride, row, varMs.ToArray()).Serialize();
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BaseItemTypes"] = BuildStockBaseItemTypes(),
+            [tableName] = tableBytes,
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse($$"""
+        {
+          "schemaVersion": 1,
+          "modId": "test.stashtab",
+          "tables": {
+            "BaseItemTypes": {
+              "append": [
+                {
+                  "key": "CustomItem",
+                  "cloneFromRow": 0,
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/Custom_{{tableName}}"
+                  }
+                }
+              ]
+            },
+            "{{tableName}}": {
+              "append": [
+                {
+                  "key": "CustomSlot",
+                  "cloneFromId": "Metadata/Items/Currency/Stock_{{tableName}}",
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/Custom_{{tableName}}",
+                    "FirstSlotIndex": 99,
+                    "StoredItem": "$ref:BaseItemTypes:CustomItem"
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch], schema);
+        Dat64Table merged = Dat64Table.Parse(result.MergedTables[tableName]);
+        Assert.Equal(2, merged.RowCount);
+        Assert.Equal(expectedStride, merged.RowStride);
+        Assert.Equal($"Metadata/Items/Currency/Custom_{tableName}", merged.ReadString(1, 0));
+        Assert.Equal(1UL, merged.ReadForeignRow(1, 8));
+        Assert.Equal(99, merged.ReadInt32(1, 32));
+        Assert.Equal(100, merged.ReadInt32(1, 24));
+        Assert.Equal(200, merged.ReadInt32(1, 28));
+
+        if (hasImageStringColumn)
+        {
+            Assert.NotEqual(merged.ReadUInt64(0, 49), merged.ReadUInt64(1, 49));
+            Assert.Equal("Art/2DArt/UIImages/InGame/MTX/DelveTab/StockSlot", merged.ReadString(1, 49));
+        }
     }
 }

@@ -70,7 +70,7 @@ bool atlas_can_refund_cluster_node(
     component.insert(target_id);
     explore.push(target_id);
 
-    constexpr size_t kMaxClusterComponent = 1024;
+    constexpr size_t kMaxClusterComponent = 4096;
     while (!explore.empty()) {
         const uint16_t cur = explore.front();
         explore.pop();
@@ -451,6 +451,17 @@ uint32_t atlas_cluster_get_marker_stat_id() noexcept {
     return g_atlas_jewel_marker_stat_id.load(std::memory_order_acquire);
 }
 
+size_t atlas_cluster_copy_marker_stat_ids(std::vector<uint32_t>& out_ids) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(g_reg_mutex);
+        out_ids = g_marker_stat_stack;
+        return out_ids.size();
+    } catch (...) {
+        out_ids.clear();
+        return 0;
+    }
+}
+
 void atlas_cluster_reset_registrations() noexcept {
     std::shared_ptr<const std::vector<AtlasAlsoGrantPair>> retired_also_grants;
     {
@@ -595,7 +606,7 @@ constexpr size_t kDatTableRowsVecOffset        = 0x28;
 constexpr size_t kExpansionSkillsRowStride     = 0x40;
 constexpr size_t kUiNodeRowSlotOffset          = 0x298; // PassiveSkillNodeUI -> {?, PassiveSkills*, dat_ref*}
 constexpr size_t kGoldRespecUnitCostOffset     = 0x74;
-constexpr size_t kMaxAllocatedNodes            = 4096;
+constexpr size_t kMaxAllocatedNodes            = 16384;
 
 struct NodeRef {
     const uint8_t* row;       // +0x00 PassiveSkills.dat row*
@@ -1139,7 +1150,7 @@ void refresh_graph_renderer_layout(void* renderer) {
 
 void replay_pending_atlas_cluster_allocs(void* cg, uint64_t revision, void* view = nullptr, bool refresh_layout = true);
 
-bool collect_atlas_cluster_graphs(void* atlas, void* (&matches)[256], size_t& out_count) {
+bool collect_atlas_cluster_graphs(void* atlas, void* (&matches)[1024], size_t& out_count) {
     out_count = 0;
     void* main_psg = get_main_psg();
     if (!atlas || !main_psg || !ptr_readable(atlas, kGraphPsgOffset + sizeof(void*))) {
@@ -1152,7 +1163,7 @@ bool collect_atlas_cluster_graphs(void* atlas, void* (&matches)[256], size_t& ou
     }
     void** node  = reinterpret_cast<void**>(*head);
     size_t guard = 0;
-    while (node != head && guard++ < 256 && ptr_readable(node, 0x20)) {
+    while (node != head && guard++ < 1024 && ptr_readable(node, 0x20)) {
         void* cg = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(node) + 0x18);
         if (ptr_readable(cg, kClusterGraphOwnerOffset + sizeof(void*))) {
             void* owner = *reinterpret_cast<void**>(static_cast<uint8_t*>(cg) + kClusterGraphOwnerOffset);
@@ -1281,16 +1292,16 @@ bool attach_existing_atlas_clusters_to_renderer(
     if (!renderer || !atlas || (remove ? !rem_fn : !add_fn)) {
         return false;
     }
-    void* matches[256]{};
+    void* matches[1024]{};
     size_t attached = 0;
     bool collected = false;
     if (!guarded_access([&] { collected = collect_atlas_cluster_graphs(atlas, matches, attached); }) || !collected) {
         return false;
     }
     if (remove) {
-        size_t pruned_counts[256]{};
-        size_t pruned_sockets[256]{};
-        bool   removed_flags[256]{};
+        size_t pruned_counts[1024]{};
+        size_t pruned_sockets[1024]{};
+        bool   removed_flags[1024]{};
         bool   ok = true;
         for (size_t i = 0; i < attached; ++i) {
             bool valid = false;
@@ -2018,7 +2029,7 @@ bool find_atlas_cluster_to_detach(
     if (!target_psg || !ptr_readable(head, sizeof(void*))) return false;
     void** node  = reinterpret_cast<void**>(*head);
     size_t guard = 0;
-    while (node != head && guard++ < 256 && ptr_readable(node, 0x20)) {
+    while (node != head && guard++ < 1024 && ptr_readable(node, 0x20)) {
         void* cg = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(node) + 0x18);
         if (ptr_readable(cg, kClusterGraphOwnerOffset + sizeof(void*))) {
             const uint32_t cg_slot = *reinterpret_cast<const uint32_t*>(
@@ -2272,7 +2283,7 @@ static void rewrite_atlas_empty_nodes(void* cg) noexcept {
         if (!ptr_readable(cg, 0x28)) return;
         auto* nb = *reinterpret_cast<uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x18);
         auto* ne = *reinterpret_cast<uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x20);
-        if (!nb || !atlas_valid_span(nb, ne, 0x18, 64)) return;
+        if (!nb || !atlas_valid_span(nb, ne, 0x18, kMaxClusterGraphNodes)) return;
         const size_t n = static_cast<size_t>(ne - nb) / 0x18;
         for (size_t i = 0; i < n; ++i) {
             if (!ptr_readable(nb + i * 0x18, 0x18)) break;
@@ -2555,7 +2566,7 @@ void __fastcall detour_psg_for_each_cluster_graph(void* psg, void* std_fn) {
         if (ptr_readable(head, sizeof(void*))) {
             void** node  = reinterpret_cast<void**>(*head);
             size_t guard = 0;
-            while (node != head && guard++ < 256 && ptr_readable(node, 0x20)) {
+            while (node != head && guard++ < 1024 && ptr_readable(node, 0x20)) {
                 void** cg_slot = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(node) + 0x18);
                 void*  cg      = *cg_slot;
                 bool   matches = false;
@@ -2624,12 +2635,12 @@ void* find_cluster_node_in_psg_graphs(void* main_psg, void* atlas, uint16_t id) 
     }
     void** node  = reinterpret_cast<void**>(*head);
     size_t guard = 0;
-    while (node != head && guard++ < 256 && ptr_readable(node, 0x20)) {
+    while (node != head && guard++ < 1024 && ptr_readable(node, 0x20)) {
         void* cg = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(node) + 0x18);
         if (cluster_graph_matches_atlas(cg, atlas)) {
             const auto* nb = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x18);
             const auto* ne = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x20);
-            if (nb && atlas_valid_span(nb, ne, 0x18, 64)) {
+            if (nb && atlas_valid_span(nb, ne, 0x18, kMaxClusterGraphNodes)) {
                 const size_t n = static_cast<size_t>(ne - nb) / 0x18;
                 for (size_t i = 0; i < n; ++i) {
                     if (!ptr_readable(nb + i * 0x18, 0x18)) {
@@ -2654,7 +2665,7 @@ bool cluster_graph_contains_node(void* cg, void* target_node) noexcept {
     if (!cg || !target_node || !ptr_readable_cached(cg, 0x28)) return false;
     const auto* nb = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x18);
     const auto* ne = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x20);
-    if (!nb || !atlas_valid_span(nb, ne, 0x18, 64)) return false;
+    if (!nb || !atlas_valid_span(nb, ne, 0x18, kMaxClusterGraphNodes)) return false;
     const size_t n = static_cast<size_t>(ne - nb) / 0x18;
     for (size_t i = 0; i < n; ++i) {
         if (!ptr_readable_cached(nb + i * 0x18, 0x18)) return false;
@@ -2673,7 +2684,7 @@ void* find_cluster_node_owner_cg(void* main_psg, void* atlas, void* target_node)
     if (!ptr_readable_cached(head, sizeof(void*))) return nullptr;
     void** node  = reinterpret_cast<void**>(*head);
     size_t guard = 0;
-    while (node != head && guard++ < 256 && ptr_readable_cached(node, 0x20)) {
+    while (node != head && guard++ < 1024 && ptr_readable_cached(node, 0x20)) {
         void* cg = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(node) + 0x18);
         if (cluster_graph_matches_atlas(cg, atlas) &&
             cluster_graph_contains_node(cg, target_node)) {
@@ -2828,7 +2839,11 @@ void replay_pending_atlas_cluster_allocs(void* cg, uint64_t revision, void* view
         if (!atlas_replay_matches(owner, view, active, owner_psg, active_psg)) return;
         const auto* begin = *reinterpret_cast<const uint8_t**>(bytes + 0x18);
         const auto* end   = *reinterpret_cast<const uint8_t**>(bytes + 0x20);
-        if (!begin || !atlas_valid_span(begin, end, 0x18, 64) || !ptr_readable(begin, end - begin)) return;
+        if (!begin ||
+            !atlas_valid_span(begin, end, 0x18, kMaxClusterGraphNodes) ||
+            !ptr_readable(begin, end - begin)) {
+            return;
+        }
         atlas = active;
         const size_t count = static_cast<size_t>(end - begin) / 0x18;
         candidates.reserve(count);
@@ -3145,12 +3160,12 @@ bool has_atlas_cluster_attached_to_socket(
     }
     void** node  = reinterpret_cast<void**>(*head);
     size_t guard = 0;
-    while (node != head && guard++ < 256 && ptr_readable(node, 0x20)) {
+    while (node != head && guard++ < 1024 && ptr_readable(node, 0x20)) {
         void* cg = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(node) + 0x18);
         if (cg && cg != exclude_cg && cluster_graph_matches_atlas(cg, atlas)) {
             const auto* nb = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x18);
             const auto* ne = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x20);
-            if (nb && atlas_valid_span(nb, ne, 0x18, 64)) {
+            if (nb && atlas_valid_span(nb, ne, 0x18, kMaxClusterGraphNodes)) {
                 const size_t n = static_cast<size_t>(ne - nb) / 0x18;
                 for (size_t i = 0; i < n; ++i) {
                     if (!ptr_readable(nb + i * 0x18, 0x18)) {
@@ -3228,14 +3243,14 @@ uint8_t __fastcall detour_atlas_can_refund(void* atlas, const NodeRef* ref) {
         uint16_t                              target_id = 0;
 
         // Pre-reserve outside guarded_access so VEH recovery never skips heap allocator unwinding.
-        neighbors.reserve(64);
+        neighbors.reserve(256);
         alloc_copy.reserve(kMaxAllocatedNodes);
         static_alloc.reserve(kMaxAllocatedNodes);
-        static_adj_nbs.reserve(2048);
+        static_adj_nbs.reserve(32768);
         static_adj.reserve(kMaxAllocatedNodes);
-        tmp_static_nbs.reserve(64);
-        nb_owners.reserve(64);
-        cluster_adj_nbs.reserve(2048);
+        tmp_static_nbs.reserve(256);
+        nb_owners.reserve(256);
+        cluster_adj_nbs.reserve(32768);
         cluster_adj.reserve(kMaxAllocatedNodes);
 
         const bool guard_ok = guarded_access([&] {
@@ -3488,7 +3503,7 @@ void* find_atlas_cluster_graph_by_slot(void* main_psg, void* atlas, uint32_t slo
     }
     void** node  = reinterpret_cast<void**>(*head);
     size_t guard = 0;
-    while (node != head && guard++ < 256 && ptr_readable(node, 0x20)) {
+    while (node != head && guard++ < 1024 && ptr_readable(node, 0x20)) {
         void* cg = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(node) + 0x18);
         if (cg && cluster_graph_matches_atlas(cg, atlas) &&
             ptr_readable(cg, kClusterGraphSlotOffset + sizeof(uint32_t)) &&
@@ -3977,6 +3992,8 @@ static bool try_classify_jewel(void* item, bool& out_is_cluster, bool& out_is_at
         }
     }
 
+    std::vector<uint32_t> marker_stats;
+    atlas_cluster_copy_marker_stat_ids(marker_stats);
     ok = false;
     guarded_access([&] {
         // Stock ClusterGraph_Build (sub_141F16A00 @ 0x141f16d8c) reads jewel stats via
@@ -3988,8 +4005,13 @@ static bool try_classify_jewel(void* item, bool& out_is_cluster, bool& out_is_at
         if (!vtbl || !ptr_readable(vtbl, sizeof(void*))) return;
         auto fn_get_stat = reinterpret_cast<ModsGetStatFn>(vtbl[0]);
         if (!fn_get_stat) return;
-        const uint32_t marker_stat_id = atlas_cluster_get_marker_stat_id();
-        const bool has_atlas_marker = (marker_stat_id != 0u && fn_get_stat(stats_iface, marker_stat_id) != 0);
+        bool has_atlas_marker = false;
+        for (uint32_t mid : marker_stats) {
+            if (mid != 0u && fn_get_stat(stats_iface, mid) != 0) {
+                has_atlas_marker = true;
+                break;
+            }
+        }
         const int32_t theme_id = fn_get_stat(stats_iface, kClusterJewelThemeStatId);
         if (theme_id <= 0) {
             out_is_atlas = atlas_is_atlas_cluster_jewel(false, 0, nullptr, has_atlas_marker);
@@ -4539,12 +4561,12 @@ bool is_atlas_nested_socket_allocated(
     size_t guard = 0;
     size_t row_matches = 0;
     bool   single_match_allocated = false;
-    while (node != head && guard++ < 256 && ptr_readable(node, 0x20)) {
+    while (node != head && guard++ < 1024 && ptr_readable(node, 0x20)) {
         void* cg = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(node) + 0x18);
         if (cg && cluster_graph_matches_atlas(cg, atlas)) {
             const auto* nb = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x18);
             const auto* ne = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(cg) + 0x20);
-            if (nb && atlas_valid_span(nb, ne, 0x18, 64)) {
+            if (nb && atlas_valid_span(nb, ne, 0x18, kMaxClusterGraphNodes)) {
                 const size_t n = static_cast<size_t>(ne - nb) / 0x18;
                 for (size_t i = 0; i < n; ++i) {
                     if (!ptr_readable(nb + i * 0x18, 0x18)) {

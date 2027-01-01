@@ -16,12 +16,13 @@ namespace LocalExile.Client.Host.Services;
 public sealed class OverlayService : IOverlayService, IDisposable
 {
     internal const uint CmdMagic = 0x31564F4Cu; // 'LOV1'
-    internal const int MaxFrameBytes = 4 * 1024 * 1024;
+    internal const int MaxFrameBytes = 16 * 1024 * 1024;
     internal const int MaxFontBytes = 64 * 1024 * 1024;
     internal const int FontChunkSizeBytes = 1 * 1024 * 1024;
     internal const int FontFrameBudgetBytes = 2 * 1024 * 1024;
     internal const int MaxTextureDim = 4096;
-    internal const int MaxDndPayloadBytes = 4096;
+    internal const int MaxDndPayloadBytes = 65535;
+    private const long OverflowLogCooldownMs = 5000;
     private const int MaxLogEntries = 4096;
 
     private sealed class FrameOverflowException(long requestedBytes) : Exception
@@ -273,6 +274,9 @@ public sealed class OverlayService : IOverlayService, IDisposable
         ListClipperRange = 0x19,
         DragDropPayload = 0x1A,
         PlotMouseState = 0x1B,
+        TextureFailed = 0x1C,
+        TexturesInvalidated = 0x1D,
+        FontFailed = 0x1E,
     }
 
     private enum PendingFontOpKind : byte
@@ -309,9 +313,20 @@ public sealed class OverlayService : IOverlayService, IDisposable
     private readonly List<RendererEntry> _renderers = [];
     private readonly List<TabEntry> _tabs = [];
     private readonly Dictionary<string, Func<string?, string>> _controlActions = new(StringComparer.OrdinalIgnoreCase);
+    private const string HostOwnerKey = "<host>";
+    private const string GameCacheOwnerKey = "<game-cache>";
+
     private readonly Dictionary<uint, (uint Width, uint Height)> _textureSizes = [];
+    private readonly Dictionary<uint, string> _textureOwners = [];
+    private readonly Dictionary<uint, long> _textureUploadGen = [];
+    private long _invalidationEpoch;
+    private long _nextUploadGen;
     private readonly Dictionary<string, OverlayTextureHandle> _gameTextureCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HashSet<string>> _gameCacheHolders = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<uint, string> _fontOwners = [];
     private readonly Queue<PendingFontOp> _pendingFontOps = new();
+    private bool _textureLimitWarned;
+    private bool _fontLimitWarned;
     private readonly Queue<OverlayLogEntry> _logRing = new(256);
     private readonly OverlayDrawWriter _writer = new();
     private readonly FrameEventMap _events = new();
@@ -333,8 +348,20 @@ public sealed class OverlayService : IOverlayService, IDisposable
     private int _controlPort;
     private bool _lastSubmittedNonEmpty;
     private bool _hadActivePassthroughHotkeys;
-    private bool _loggedOverflow;
+    private long _lastOverflowLogTickMs;
+    private bool _hasLoggedOverflow;
     private bool _disposed;
+
+    private void LogOverflowRateLimited(string message)
+    {
+        long now = Environment.TickCount64;
+        if (!_hasLoggedOverflow || now - _lastOverflowLogTickMs >= OverflowLogCooldownMs)
+        {
+            _hasLoggedOverflow = true;
+            _lastOverflowLogTickMs = now;
+            _log("ERROR", "overlay", message);
+        }
+    }
 
     /// <summary>Creates a new <see cref="OverlayService"/> bound to <paramref name="bridge"/>.</summary>
     public OverlayService(
@@ -445,6 +472,9 @@ public sealed class OverlayService : IOverlayService, IDisposable
     public event Action<ushort>? HotkeyCaptured;
 
     /// <inheritdoc/>
+    public event Action? TexturesInvalidated;
+
+    /// <inheritdoc/>
     public OverlayState GetState() => _bridge.OverlayGetState();
 
     /// <inheritdoc/>
@@ -520,11 +550,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 if (w.Overflowed)
                 {
                     w.Rollback(cp);
-                    if (!_loggedOverflow)
-                    {
-                        _loggedOverflow = true;
-                        _log("ERROR", "overlay", $"Overlay frame exceeded {MaxFrameBytes} bytes; rolling back tab '{normalized.Id}'.");
-                    }
+                    LogOverflowRateLimited(
+                        $"Overlay frame exceeded {MaxFrameBytes} bytes; rolling back tab '{normalized.Id}'.");
                 }
                 else if (w.HasScopeMismatch(cp))
                 {
@@ -581,7 +608,119 @@ public sealed class OverlayService : IOverlayService, IDisposable
     }
 
     /// <inheritdoc/>
+    public OverlayTextureBudget GetTextureBudget() => GetTextureBudgetForOwner(HostOwnerKey);
+
+    internal OverlayTextureBudget GetTextureBudgetForOwner(string owner)
+    {
+        int limit = _bridge.OverlayMaxTextureCount;
+        lock (_gate)
+        {
+            int used = _textureSizes.Count;
+            int mine = CountTexturesForOwnerLocked(owner);
+            return new OverlayTextureBudget(used, mine, limit);
+        }
+    }
+
+    /// <inheritdoc/>
+    public OverlayFontBudget GetFontBudget() => GetFontBudgetForOwner(HostOwnerKey);
+
+    internal OverlayFontBudget GetFontBudgetForOwner(string owner)
+    {
+        int limit = _bridge.OverlayMaxFontCount;
+        lock (_gate)
+        {
+            int used = _fontOwners.Count;
+            int mine = 0;
+            foreach (string o in _fontOwners.Values)
+            {
+                if (string.Equals(o, owner, StringComparison.Ordinal))
+                {
+                    mine++;
+                }
+            }
+
+            return new OverlayFontBudget(used, mine, limit);
+        }
+    }
+
+    private int CountTexturesForOwnerLocked(string owner)
+    {
+        int count = 0;
+        foreach (string o in _textureOwners.Values)
+        {
+            if (string.Equals(o, owner, StringComparison.Ordinal))
+            {
+                count++;
+            }
+        }
+
+        foreach (HashSet<string> holders in _gameCacheHolders.Values)
+        {
+            if (holders.Contains(owner))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private string? TryBuildTextureLimitWarningLocked(int limit)
+    {
+        if (_textureLimitWarned)
+        {
+            return null;
+        }
+
+        _textureLimitWarned = true;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (string owner in _textureOwners.Values)
+        {
+            counts[owner] = counts.GetValueOrDefault(owner) + 1;
+        }
+
+        string breakdown = counts.Count == 0
+            ? "none"
+            : string.Join(", ", counts
+                .OrderByDescending(static kv => kv.Value)
+                .ThenBy(static kv => kv.Key, StringComparer.Ordinal)
+                .Select(static kv => $"{kv.Key} {kv.Value}"));
+        return $"Texture limit reached ({limit}). Held by: {breakdown}. New textures are refused.";
+    }
+
+    private string? TryBuildFontLimitWarningLocked(int limit)
+    {
+        if (_fontLimitWarned)
+        {
+            return null;
+        }
+
+        _fontLimitWarned = true;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (string owner in _fontOwners.Values)
+        {
+            counts[owner] = counts.GetValueOrDefault(owner) + 1;
+        }
+
+        string breakdown = counts.Count == 0
+            ? "none"
+            : string.Join(", ", counts
+                .OrderByDescending(static kv => kv.Value)
+                .ThenBy(static kv => kv.Key, StringComparer.Ordinal)
+                .Select(static kv => $"{kv.Key} {kv.Value}"));
+        return $"Font limit reached ({limit}). Held by: {breakdown}. New fonts are refused.";
+    }
+
+    /// <inheritdoc/>
     public OverlayTextureHandle CreateOrUpdateTexture(
+        uint width,
+        uint height,
+        ReadOnlySpan<byte> rgba32,
+        OverlayTextureHandle existing = default) =>
+        CreateOrUpdateTextureForOwner(HostOwnerKey, width, height, rgba32, existing);
+
+    internal OverlayTextureHandle CreateOrUpdateTextureForOwner(
+        string owner,
         uint width,
         uint height,
         ReadOnlySpan<byte> rgba32,
@@ -595,39 +734,163 @@ public sealed class OverlayService : IOverlayService, IDisposable
         long expectedBytes = (long)width * height * 4L;
         if (rgba32.Length < expectedBytes)
         {
-            throw new ArgumentException($"Expected at least {expectedBytes} RGBA32 bytes, got {rgba32.Length}.", nameof(rgba32));
+            throw new ArgumentException(
+                $"Expected at least {expectedBytes} RGBA32 bytes, got {rgba32.Length}.", nameof(rgba32));
         }
 
-        uint id = existing.IsValid ? existing.Id : Interlocked.Increment(ref _nextTextureId);
+        int limit = _bridge.OverlayMaxTextureCount;
+        uint id;
+        bool isUpdate;
+        long epoch = 0;
+        long gen = 0;
+        string? limitWarning = null;
+        lock (_gate)
+        {
+            isUpdate = existing.IsValid && _textureSizes.ContainsKey(existing.Id);
+            if (isUpdate)
+            {
+                id = existing.Id;
+            }
+            else
+            {
+                if (_textureSizes.Count >= limit)
+                {
+                    limitWarning = TryBuildTextureLimitWarningLocked(limit);
+                    id = 0;
+                    epoch = 0;
+                    gen = 0;
+                }
+                else
+                {
+                    id = existing.IsValid ? existing.Id : Interlocked.Increment(ref _nextTextureId);
+                    if (id == 0)
+                    {
+                        id = Interlocked.Increment(ref _nextTextureId);
+                    }
+
+                    // Reserve slot atomically before calling into the native bridge so concurrent calls
+                    // in the same frame cannot overshoot the limit.
+                    _textureSizes[id] = (width, height);
+                    _textureOwners[id] = owner;
+                    epoch = _invalidationEpoch;
+                    gen = ++_nextUploadGen;
+                    _textureUploadGen[id] = gen;
+                }
+            }
+
+            if (isUpdate)
+            {
+                epoch = _invalidationEpoch;
+                gen = ++_nextUploadGen;
+                _textureUploadGen[id] = gen;
+            }
+        }
+
         if (id == 0)
         {
-            id = Interlocked.Increment(ref _nextTextureId);
+            if (limitWarning is not null)
+            {
+                _log("WARN", "overlay", limitWarning);
+            }
+
+            return default;
         }
 
         if (!_bridge.OverlayUploadTexture(id, width, height, rgba32))
         {
+            bool atLimit = !isUpdate && _bridge.OverlayGetState().TextureCount >= (uint)limit;
+            lock (_gate)
+            {
+                if (!isUpdate &&
+                    _invalidationEpoch == epoch &&
+                    _textureUploadGen.TryGetValue(id, out long curGen) &&
+                    curGen == gen)
+                {
+                    _textureSizes.Remove(id);
+                    _textureOwners.Remove(id);
+                    _textureUploadGen.Remove(id);
+                }
+
+                if (atLimit)
+                {
+                    limitWarning = TryBuildTextureLimitWarningLocked(limit);
+                }
+            }
+
+            if (atLimit)
+            {
+                if (limitWarning is not null)
+                {
+                    _log("WARN", "overlay", limitWarning);
+                }
+            }
+            else
+            {
+                _log("WARN", "overlay",
+                    $"Failed to upload overlay texture {id} ({width}x{height}) for '{owner}'.");
+            }
+
             return default;
         }
 
+        bool destroyOrphan = false;
         lock (_gate)
         {
-            _textureSizes[id] = (width, height);
+            bool stillValid = _invalidationEpoch == epoch &&
+                _textureUploadGen.TryGetValue(id, out long curGen);
+            if (!stillValid)
+            {
+                destroyOrphan = true;
+            }
+            else if (_textureUploadGen[id] == gen)
+            {
+                _textureSizes[id] = (width, height);
+                if (!isUpdate || !_textureOwners.ContainsKey(id))
+                {
+                    _textureOwners[id] = owner;
+                }
+            }
+        }
+
+        if (destroyOrphan)
+        {
+            _bridge.OverlayDestroyTexture(id);
+            return default;
         }
 
         return new OverlayTextureHandle(id);
     }
 
     /// <inheritdoc/>
-    public void DestroyTexture(OverlayTextureHandle handle)
+    public void DestroyTexture(OverlayTextureHandle handle) =>
+        DestroyTextureForOwner(HostOwnerKey, handle, enforceOwnership: false);
+
+    internal bool DestroyTextureForOwner(string owner, OverlayTextureHandle handle, bool enforceOwnership)
     {
         if (!handle.IsValid)
         {
-            return;
+            return false;
         }
 
         lock (_gate)
         {
+            if (enforceOwnership)
+            {
+                if (!_textureOwners.TryGetValue(handle.Id, out string? actual) ||
+                    !string.Equals(actual, owner, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
             _textureSizes.Remove(handle.Id);
+            _textureOwners.Remove(handle.Id);
+            _textureUploadGen.Remove(handle.Id);
+            if (_textureSizes.Count < _bridge.OverlayMaxTextureCount)
+            {
+                _textureLimitWarned = false;
+            }
+
             string? cachedKey = null;
             foreach (KeyValuePair<string, OverlayTextureHandle> kv in _gameTextureCache)
             {
@@ -641,10 +904,12 @@ public sealed class OverlayService : IOverlayService, IDisposable
             if (cachedKey is not null)
             {
                 _gameTextureCache.Remove(cachedKey);
+                _gameCacheHolders.Remove(cachedKey);
             }
         }
 
         _bridge.OverlayDestroyTexture(handle.Id);
+        return true;
     }
 
     /// <inheritdoc/>
@@ -673,29 +938,42 @@ public sealed class OverlayService : IOverlayService, IDisposable
     }
 
     /// <inheritdoc/>
-    public OverlayTextureHandle CreateTextureFromDds(ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default)
+    public OverlayTextureHandle CreateTextureFromDds(
+        ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default) =>
+        CreateTextureFromDdsForOwner(HostOwnerKey, ddsBytes, existing);
+
+    internal OverlayTextureHandle CreateTextureFromDdsForOwner(
+        string owner, ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default)
     {
         if (!TryDecodeDdsRgba32(ddsBytes, out uint width, out uint height, out byte[]? rgba) || rgba is null)
         {
             return default;
         }
 
-        return CreateOrUpdateTexture(width, height, rgba, existing);
+        return CreateOrUpdateTextureForOwner(owner, width, height, rgba, existing);
     }
 
     /// <inheritdoc/>
-    public OverlayTextureHandle CreateTextureFromPng(ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default)
+    public OverlayTextureHandle CreateTextureFromPng(
+        ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default) =>
+        CreateTextureFromPngForOwner(HostOwnerKey, pngBytes, existing);
+
+    internal OverlayTextureHandle CreateTextureFromPngForOwner(
+        string owner, ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default)
     {
         if (!TryDecodePngRgba32(pngBytes, out uint width, out uint height, out byte[]? rgba) || rgba is null)
         {
             return default;
         }
 
-        return CreateOrUpdateTexture(width, height, rgba, existing);
+        return CreateOrUpdateTextureForOwner(owner, width, height, rgba, existing);
     }
 
     /// <inheritdoc/>
-    public OverlayTextureHandle LoadGameTexture(string virtualPath)
+    public OverlayTextureHandle LoadGameTexture(string virtualPath) =>
+        LoadGameTextureForOwner(HostOwnerKey, virtualPath);
+
+    internal OverlayTextureHandle LoadGameTextureForOwner(string owner, string virtualPath)
     {
         if (string.IsNullOrWhiteSpace(virtualPath))
         {
@@ -712,6 +990,13 @@ public sealed class OverlayService : IOverlayService, IDisposable
         {
             if (_gameTextureCache.TryGetValue(norm, out OverlayTextureHandle cached) && cached.IsValid)
             {
+                if (!_gameCacheHolders.TryGetValue(norm, out HashSet<string>? holders))
+                {
+                    holders = new HashSet<string>(StringComparer.Ordinal);
+                    _gameCacheHolders[norm] = holders;
+                }
+
+                holders.Add(owner);
                 return cached;
             }
         }
@@ -722,29 +1007,50 @@ public sealed class OverlayService : IOverlayService, IDisposable
             return default;
         }
 
-        OverlayTextureHandle handle = DecodeAndUploadAuto(bytes);
+        OverlayTextureHandle handle = DecodeAndUploadAuto(bytes, GameCacheOwnerKey);
         if (!handle.IsValid)
         {
             return default;
         }
 
         OverlayTextureHandle? superseded = null;
+        bool invalidatedMidUpload = false;
         lock (_gate)
         {
-            if (_gameTextureCache.TryGetValue(norm, out OverlayTextureHandle existing) && existing.IsValid)
+            if (!_textureSizes.ContainsKey(handle.Id))
             {
-                superseded = handle;
-                handle = existing;
+                invalidatedMidUpload = true;
             }
             else
             {
-                _gameTextureCache[norm] = handle;
+                if (_gameTextureCache.TryGetValue(norm, out OverlayTextureHandle existing) && existing.IsValid)
+                {
+                    superseded = handle;
+                    handle = existing;
+                }
+                else
+                {
+                    _gameTextureCache[norm] = handle;
+                }
+
+                if (!_gameCacheHolders.TryGetValue(norm, out HashSet<string>? holders))
+                {
+                    holders = new HashSet<string>(StringComparer.Ordinal);
+                    _gameCacheHolders[norm] = holders;
+                }
+
+                holders.Add(owner);
             }
+        }
+
+        if (invalidatedMidUpload)
+        {
+            return default;
         }
 
         if (superseded.HasValue)
         {
-            DestroyTexture(superseded.Value);
+            DestroyTextureForOwner(GameCacheOwnerKey, superseded.Value, enforceOwnership: false);
         }
 
         return handle;
@@ -764,10 +1070,13 @@ public sealed class OverlayService : IOverlayService, IDisposable
                     {
                         toDestroy.Add(h);
                         _textureSizes.Remove(h.Id);
+                        _textureOwners.Remove(h.Id);
+                        _textureUploadGen.Remove(h.Id);
                     }
                 }
 
                 _gameTextureCache.Clear();
+                _gameCacheHolders.Clear();
             }
             else
             {
@@ -776,7 +1085,16 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 {
                     toDestroy.Add(h);
                     _textureSizes.Remove(h.Id);
+                    _textureOwners.Remove(h.Id);
+                    _textureUploadGen.Remove(h.Id);
                 }
+
+                _gameCacheHolders.Remove(norm);
+            }
+
+            if (_textureSizes.Count < _bridge.OverlayMaxTextureCount)
+            {
+                _textureLimitWarned = false;
             }
         }
 
@@ -786,22 +1104,82 @@ public sealed class OverlayService : IOverlayService, IDisposable
         }
     }
 
-    private OverlayTextureHandle DecodeAndUploadAuto(ReadOnlySpan<byte> bytes)
+    internal void ReleaseGameTexturesForOwner(string owner, string? virtualPath = null)
+    {
+        List<OverlayTextureHandle> toDestroy = [];
+        lock (_gate)
+        {
+            if (virtualPath is null)
+            {
+                List<string> emptyPaths = [];
+                foreach (KeyValuePair<string, HashSet<string>> kv in _gameCacheHolders)
+                {
+                    if (kv.Value.Remove(owner) && kv.Value.Count == 0)
+                    {
+                        emptyPaths.Add(kv.Key);
+                    }
+                }
+
+                foreach (string path in emptyPaths)
+                {
+                    _gameCacheHolders.Remove(path);
+                    if (_gameTextureCache.Remove(path, out OverlayTextureHandle h) && h.IsValid)
+                    {
+                        toDestroy.Add(h);
+                        _textureSizes.Remove(h.Id);
+                        _textureOwners.Remove(h.Id);
+                        _textureUploadGen.Remove(h.Id);
+                    }
+                }
+            }
+            else
+            {
+                string norm = NormalizeVirtualPath(virtualPath);
+                if (_gameCacheHolders.TryGetValue(norm, out HashSet<string>? holders))
+                {
+                    holders.Remove(owner);
+                    if (holders.Count == 0)
+                    {
+                        _gameCacheHolders.Remove(norm);
+                        if (_gameTextureCache.Remove(norm, out OverlayTextureHandle h) && h.IsValid)
+                        {
+                            toDestroy.Add(h);
+                            _textureSizes.Remove(h.Id);
+                            _textureOwners.Remove(h.Id);
+                            _textureUploadGen.Remove(h.Id);
+                        }
+                    }
+                }
+            }
+
+            if (_textureSizes.Count < _bridge.OverlayMaxTextureCount)
+            {
+                _textureLimitWarned = false;
+            }
+        }
+
+        foreach (OverlayTextureHandle h in toDestroy)
+        {
+            _bridge.OverlayDestroyTexture(h.Id);
+        }
+    }
+
+    private OverlayTextureHandle DecodeAndUploadAuto(ReadOnlySpan<byte> bytes, string owner = HostOwnerKey)
     {
         if (IsPngSignature(bytes))
         {
-            return CreateTextureFromPng(bytes);
+            return CreateTextureFromPngForOwner(owner, bytes);
         }
 
         if (bytes.Length >= 128 && BinaryPrimitives.ReadUInt32LittleEndian(bytes) == 0x20534444u)
         {
-            return CreateTextureFromDds(bytes);
+            return CreateTextureFromDdsForOwner(owner, bytes);
         }
 
         // PoE .dds.header embeds a legacy DDS mip-tail starting at byte offset 28.
         if (bytes.Length >= 28 + 128 && BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(28, 4)) == 0x20534444u)
         {
-            return CreateTextureFromDds(bytes.Slice(28));
+            return CreateTextureFromDdsForOwner(owner, bytes.Slice(28));
         }
 
         return default;
@@ -832,6 +1210,17 @@ public sealed class OverlayService : IOverlayService, IDisposable
         OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default,
         bool mergeIntoPrevious = false,
         uint customRangeMin = 0,
+        uint customRangeMax = 0) =>
+        LoadFontFromBytesForOwner(
+            HostOwnerKey, fontBytes, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
+
+    internal OverlayFontHandle LoadFontFromBytesForOwner(
+        string owner,
+        ReadOnlySpan<byte> fontBytes,
+        float sizePixels = 16f,
+        OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default,
+        bool mergeIntoPrevious = false,
+        uint customRangeMin = 0,
         uint customRangeMax = 0)
     {
         if (fontBytes.Length <= 100 || fontBytes.Length > MaxFontBytes || !IsValidFontMagic(fontBytes))
@@ -840,37 +1229,59 @@ public sealed class OverlayService : IOverlayService, IDisposable
         }
 
         float clampedSize = float.IsFinite(sizePixels) ? Math.Clamp(sizePixels, 4f, 128f) : 16f;
-        uint id = Interlocked.Increment(ref _nextFontId);
-        if (id == 0)
-        {
-            id = Interlocked.Increment(ref _nextFontId);
-        }
-
+        uint id;
         uint total = (uint)fontBytes.Length;
+        int fontLimit = _bridge.OverlayMaxFontCount;
+        string? fontLimitWarning = null;
         lock (_gate)
         {
-            int off = 0;
-            while (off < fontBytes.Length)
+            if (_fontOwners.Count >= fontLimit)
             {
-                int clen = Math.Min(FontChunkSizeBytes, fontBytes.Length - off);
-                byte[] copy = fontBytes.Slice(off, clen).ToArray();
+                fontLimitWarning = TryBuildFontLimitWarningLocked(fontLimit);
+                id = 0;
+            }
+            else
+            {
+                id = Interlocked.Increment(ref _nextFontId);
+                if (id == 0)
+                {
+                    id = Interlocked.Increment(ref _nextFontId);
+                }
+
+                _fontOwners[id] = owner;
+                int off = 0;
+                while (off < fontBytes.Length)
+                {
+                    int clen = Math.Min(FontChunkSizeBytes, fontBytes.Length - off);
+                    byte[] copy = fontBytes.Slice(off, clen).ToArray();
+                    _pendingFontOps.Enqueue(new PendingFontOp(
+                        PendingFontOpKind.Chunk,
+                        id,
+                        TotalBytes: total,
+                        Offset: (uint)off,
+                        ChunkBytes: copy));
+                    off += clen;
+                }
+
                 _pendingFontOps.Enqueue(new PendingFontOp(
-                    PendingFontOpKind.Chunk,
+                    PendingFontOpKind.Commit,
                     id,
-                    TotalBytes: total,
-                    Offset: (uint)off,
-                    ChunkBytes: copy));
-                off += clen;
+                    SizePixels: clampedSize,
+                    GlyphRange: glyphRange,
+                    MergeMode: mergeIntoPrevious,
+                    CustomMin: customRangeMin,
+                    CustomMax: customRangeMax));
+            }
+        }
+
+        if (id == 0)
+        {
+            if (fontLimitWarning is not null)
+            {
+                _log("WARN", "overlay", fontLimitWarning);
             }
 
-            _pendingFontOps.Enqueue(new PendingFontOp(
-                PendingFontOpKind.Commit,
-                id,
-                SizePixels: clampedSize,
-                GlyphRange: glyphRange,
-                MergeMode: mergeIntoPrevious,
-                CustomMin: customRangeMin,
-                CustomMax: customRangeMax));
+            return default;
         }
 
         return new OverlayFontHandle(id);
@@ -878,6 +1289,17 @@ public sealed class OverlayService : IOverlayService, IDisposable
 
     /// <inheritdoc/>
     public OverlayFontHandle LoadFontFromFile(
+        string path,
+        float sizePixels = 16f,
+        OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default,
+        bool mergeIntoPrevious = false,
+        uint customRangeMin = 0,
+        uint customRangeMax = 0) =>
+        LoadFontFromFileForOwner(
+            HostOwnerKey, path, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
+
+    internal OverlayFontHandle LoadFontFromFileForOwner(
+        string owner,
         string path,
         float sizePixels = 16f,
         OverlayFontGlyphRange glyphRange = OverlayFontGlyphRange.Default,
@@ -917,23 +1339,45 @@ public sealed class OverlayService : IOverlayService, IDisposable
             }
 
             float clampedSize = float.IsFinite(sizePixels) ? Math.Clamp(sizePixels, 4f, 128f) : 16f;
-            uint id = Interlocked.Increment(ref _nextFontId);
-            if (id == 0)
-            {
-                id = Interlocked.Increment(ref _nextFontId);
-            }
-
+            int fontLimit = _bridge.OverlayMaxFontCount;
+            uint id;
+            string? fontLimitWarning = null;
             lock (_gate)
             {
-                _pendingFontOps.Enqueue(new PendingFontOp(
-                    PendingFontOpKind.File,
-                    id,
-                    SizePixels: clampedSize,
-                    GlyphRange: glyphRange,
-                    MergeMode: mergeIntoPrevious,
-                    CustomMin: customRangeMin,
-                    CustomMax: customRangeMax,
-                    FilePath: fullPath));
+                if (_fontOwners.Count >= fontLimit)
+                {
+                    fontLimitWarning = TryBuildFontLimitWarningLocked(fontLimit);
+                    id = 0;
+                }
+                else
+                {
+                    id = Interlocked.Increment(ref _nextFontId);
+                    if (id == 0)
+                    {
+                        id = Interlocked.Increment(ref _nextFontId);
+                    }
+
+                    _fontOwners[id] = owner;
+                    _pendingFontOps.Enqueue(new PendingFontOp(
+                        PendingFontOpKind.File,
+                        id,
+                        SizePixels: clampedSize,
+                        GlyphRange: glyphRange,
+                        MergeMode: mergeIntoPrevious,
+                        CustomMin: customRangeMin,
+                        CustomMax: customRangeMax,
+                        FilePath: fullPath));
+                }
+            }
+
+            if (id == 0)
+            {
+                if (fontLimitWarning is not null)
+                {
+                    _log("WARN", "overlay", fontLimitWarning);
+                }
+
+                return default;
             }
 
             return new OverlayFontHandle(id);
@@ -945,21 +1389,42 @@ public sealed class OverlayService : IOverlayService, IDisposable
             return default;
         }
 
-        return LoadFontFromBytes(virtualBytes, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
+        return LoadFontFromBytesForOwner(
+            owner, virtualBytes, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
     }
 
     /// <inheritdoc/>
-    public void DestroyFont(OverlayFontHandle handle)
+    public void DestroyFont(OverlayFontHandle handle) =>
+        DestroyFontForOwner(HostOwnerKey, handle, enforceOwnership: false);
+
+    internal bool DestroyFontForOwner(string owner, OverlayFontHandle handle, bool enforceOwnership)
     {
         if (!handle.IsValid)
         {
-            return;
+            return false;
         }
 
         lock (_gate)
         {
+            if (enforceOwnership)
+            {
+                if (!_fontOwners.TryGetValue(handle.Id, out string? actual) ||
+                    !string.Equals(actual, owner, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            _fontOwners.Remove(handle.Id);
+            if (_fontOwners.Count < _bridge.OverlayMaxFontCount)
+            {
+                _fontLimitWarned = false;
+            }
+
             _pendingFontOps.Enqueue(new PendingFontOp(PendingFontOpKind.Destroy, handle.Id));
         }
+
+        return true;
     }
 
     private static bool IsValidFontMagic(ReadOnlySpan<byte> bytes)
@@ -982,15 +1447,28 @@ public sealed class OverlayService : IOverlayService, IDisposable
         int timeoutMs = 3000,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _disposed))
+        {
+            return null;
+        }
+
         if (!_bridge.OverlayRequestScreenshot(includeOverlay, out ulong requestId) || requestId == 0)
         {
             return null;
         }
 
+        // Abandoned captures on cancel/timeout are evicted by native's bounded queue
+        // (8 entries / 128 MiB / 60 s TTL) so we never allocate up to 256 MiB or mask cancellation.
         long deadline = Environment.TickCount64 + Math.Clamp(timeoutMs, 100, 30_000);
         while (Environment.TickCount64 <= deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _disposed))
+            {
+                return null;
+            }
+
             if (_bridge.OverlayTryReadScreenshot(requestId, out uint w, out uint h, out byte[]? rgba))
             {
                 if (rgba is null || w == 0 || h == 0)
@@ -1002,6 +1480,10 @@ public sealed class OverlayService : IOverlayService, IDisposable
             }
 
             await Task.Delay(15, cancellationToken).ConfigureAwait(false);
+            if (Volatile.Read(ref _disposed))
+            {
+                return null;
+            }
         }
 
         return null;
@@ -1264,11 +1746,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
                     _writer.Rollback(cp);
                     if (wasOverflow)
                     {
-                        if (!_loggedOverflow)
-                        {
-                            _loggedOverflow = true;
-                            _log("ERROR", "overlay", $"Overlay frame exceeded {MaxFrameBytes} bytes; dropping renderer '{entry.Id}'.");
-                        }
+                        LogOverflowRateLimited(
+                            $"Overlay frame exceeded {MaxFrameBytes} bytes; dropping renderer '{entry.Id}'.");
                     }
                     else
                     {
@@ -1303,11 +1782,9 @@ public sealed class OverlayService : IOverlayService, IDisposable
             catch (FrameOverflowException ex)
             {
                 _writer.Rollback(cp);
-                if (!_loggedOverflow)
-                {
-                    _loggedOverflow = true;
-                    _log("ERROR", "overlay", $"Overlay frame exceeded {MaxFrameBytes} bytes ({ex.RequestedBytes}); dropping renderer '{entry.Id}'.");
-                }
+                LogOverflowRateLimited(
+                    $"Overlay frame exceeded {MaxFrameBytes} bytes ({ex.RequestedBytes}); " +
+                    $"dropping renderer '{entry.Id}'.");
             }
             catch (Exception ex)
             {
@@ -1372,11 +1849,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             }
             else
             {
-                if (!_loggedOverflow)
-                {
-                    _loggedOverflow = true;
-                    _log("ERROR", "overlay", $"Native overlay rejected frame ({payload.Length} bytes); clearing display.");
-                }
+                LogOverflowRateLimited($"Native overlay rejected frame ({payload.Length} bytes); clearing display.");
 
                 if (_lastSubmittedNonEmpty && _bridge.OverlaySubmitFrame([], ++_frameSeq))
                 {
@@ -1456,9 +1929,9 @@ public sealed class OverlayService : IOverlayService, IDisposable
                     _events.ItemStates[widgetId] = (byte)(_events.ItemStates.GetValueOrDefault(widgetId) | p[0]);
                     break;
                 case EvtKind.LayoutVec2 when plen >= 8:
-                    _events.PersistentLayout[widgetId] = new OverlayVec2(
+                    _events.PersistentLayout.Set(widgetId, new OverlayVec2(
                         BinaryPrimitives.ReadSingleLittleEndian(p.Slice(0, 4)),
-                        BinaryPrimitives.ReadSingleLittleEndian(p.Slice(4, 4)));
+                        BinaryPrimitives.ReadSingleLittleEndian(p.Slice(4, 4))));
                     break;
                 case EvtKind.TableSortSpecs when plen >= 1:
                 {
@@ -1474,7 +1947,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
                         list[i] = new OverlayTableColumnSortSpec(ci, uid, so, dir);
                     }
 
-                    _events.PersistentTableSortSpecs[widgetId] = new OverlayTableSortSpecs(list, false);
+                    _events.PersistentTableSortSpecs.Set(widgetId, new OverlayTableSortSpecs(list, false));
                     _events.DirtySortTables.Add(widgetId);
                     break;
                 }
@@ -1483,7 +1956,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
                     int st = BinaryPrimitives.ReadInt32LittleEndian(p.Slice(0, 4));
                     int en = BinaryPrimitives.ReadInt32LittleEndian(p.Slice(4, 4));
                     float rh = BinaryPrimitives.ReadSingleLittleEndian(p.Slice(8, 4));
-                    _events.PersistentClipperRanges[widgetId] = new OverlayListClipperRange(st, en, 0, rh);
+                    _events.PersistentClipperRanges.Set(widgetId, new OverlayListClipperRange(st, en, 0, rh));
                     break;
                 }
                 case EvtKind.DragDropPayload:
@@ -1517,7 +1990,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
                 {
                     bool open = p[0] != 0;
                     _events.CollapsingStates[widgetId] = open;
-                    _events.PersistentTreeStates[widgetId] = open;
+                    _events.PersistentTreeStates.Set(widgetId, open);
                     break;
                 }
                 case EvtKind.CanvasInput when plen >= 32:
@@ -1593,6 +2066,116 @@ public sealed class OverlayService : IOverlayService, IDisposable
                     ushort cvk = BinaryPrimitives.ReadUInt16LittleEndian(p);
                     SafeInvoke(() => HotkeyCaptured?.Invoke(cvk));
                     break;
+                case EvtKind.TextureFailed:
+                {
+                    byte reasonCode = (byte)(flags & 0x7F);
+                    bool retainedLive = (flags & 0x80) != 0;
+                    string reason = reasonCode switch
+                    {
+                        1 => "limit reached",
+                        2 => "GPU allocation failed",
+                        3 => "upload failed",
+                        _ => $"code {reasonCode}",
+                    };
+                    string? owner = null;
+                    lock (_gate)
+                    {
+                        if (retainedLive)
+                        {
+                            _textureOwners.TryGetValue(widgetId, out owner);
+                        }
+                        else
+                        {
+                            _textureOwners.Remove(widgetId, out owner);
+                            _textureSizes.Remove(widgetId);
+                            _textureUploadGen.Remove(widgetId);
+                            string? cachedKey = null;
+                            foreach (KeyValuePair<string, OverlayTextureHandle> kv in _gameTextureCache)
+                            {
+                                if (kv.Value.Id == widgetId)
+                                {
+                                    cachedKey = kv.Key;
+                                    break;
+                                }
+                            }
+
+                            if (cachedKey is not null)
+                            {
+                                _gameTextureCache.Remove(cachedKey);
+                                _gameCacheHolders.Remove(cachedKey);
+                            }
+
+                            if (_textureSizes.Count < _bridge.OverlayMaxTextureCount)
+                            {
+                                _textureLimitWarned = false;
+                            }
+                        }
+                    }
+
+                    if (!retainedLive)
+                    {
+                        _bridge.OverlayDestroyTexture(widgetId);
+                    }
+
+                    string suffix = retainedLive ? " (previous/newer texture retained)" : string.Empty;
+                    _log("WARN", "overlay",
+                        $"Overlay texture {widgetId} (owner '{owner ?? "unknown"}') " +
+                        $"failed on GPU thread: {reason}{suffix}.");
+                    break;
+                }
+                case EvtKind.TexturesInvalidated:
+                {
+                    uint[] clearedIds;
+                    lock (_gate)
+                    {
+                        _invalidationEpoch++;
+                        clearedIds = [.. _textureSizes.Keys];
+                        _textureSizes.Clear();
+                        _textureOwners.Clear();
+                        _textureUploadGen.Clear();
+                        _gameTextureCache.Clear();
+                        _gameCacheHolders.Clear();
+                        _textureLimitWarned = false;
+                    }
+
+                    foreach (uint clearedId in clearedIds)
+                    {
+                        _bridge.OverlayDestroyTexture(clearedId);
+                    }
+
+                    if (clearedIds.Length > 0)
+                    {
+                        _log("WARN", "overlay",
+                            $"Graphics backend reset invalidated {clearedIds.Length} " +
+                            "dynamic overlay texture(s); mods should re-upload.");
+                    }
+
+                    SafeInvoke(() => TexturesInvalidated?.Invoke());
+                    break;
+                }
+                case EvtKind.FontFailed:
+                {
+                    string reason = flags switch
+                    {
+                        1 => "limit reached",
+                        2 => "invalid TTF/OTF",
+                        3 => "file read failed",
+                        _ => $"code {flags}",
+                    };
+                    string? owner = null;
+                    lock (_gate)
+                    {
+                        _fontOwners.Remove(widgetId, out owner);
+                        if (_fontOwners.Count < _bridge.OverlayMaxFontCount)
+                        {
+                            _fontLimitWarned = false;
+                        }
+                    }
+
+                    _log("WARN", "overlay",
+                        $"Overlay font {widgetId} (owner '{owner ?? "unknown"}') failed: {reason}.");
+                    break;
+                }
             }
         }
     }
@@ -1721,7 +2304,8 @@ public sealed class OverlayService : IOverlayService, IDisposable
         }
 
         Volatile.Write(ref _disposed, true);
-        List<OverlayTextureHandle> cachedHandles = [];
+        List<uint> textureIdsToDestroy = [];
+        List<uint> fontIdsToDestroy = [];
         lock (_gate)
         {
             _renderers.Clear();
@@ -1729,21 +2313,56 @@ public sealed class OverlayService : IOverlayService, IDisposable
             _sortedTabs = [];
             _controlActions.Clear();
             _pendingFontOps.Clear();
-            foreach (OverlayTextureHandle h in _gameTextureCache.Values)
+            foreach (uint tid in _textureSizes.Keys)
             {
-                if (h.IsValid)
+                if (tid != 0)
                 {
-                    cachedHandles.Add(h);
+                    textureIdsToDestroy.Add(tid);
                 }
             }
 
+            foreach (OverlayTextureHandle h in _gameTextureCache.Values)
+            {
+                if (h.IsValid && !textureIdsToDestroy.Contains(h.Id))
+                {
+                    textureIdsToDestroy.Add(h.Id);
+                }
+            }
+
+            foreach (uint fid in _fontOwners.Keys)
+            {
+                if (fid != 0)
+                {
+                    fontIdsToDestroy.Add(fid);
+                }
+            }
+
+            _invalidationEpoch++;
             _gameTextureCache.Clear();
+            _gameCacheHolders.Clear();
             _textureSizes.Clear();
+            _textureOwners.Clear();
+            _textureUploadGen.Clear();
+            _fontOwners.Clear();
+            _textureLimitWarned = false;
+            _fontLimitWarned = false;
         }
 
-        foreach (OverlayTextureHandle h in cachedHandles)
+        foreach (uint tid in textureIdsToDestroy)
         {
-            _bridge.OverlayDestroyTexture(h.Id);
+            _bridge.OverlayDestroyTexture(tid);
+        }
+
+        if (fontIdsToDestroy.Count > 0)
+        {
+            _writer.BeginFrame(OverlayState.Empty, _events);
+            foreach (uint fid in fontIdsToDestroy)
+            {
+                _writer.WritePendingFontOp(new PendingFontOp(PendingFontOpKind.Destroy, fid));
+            }
+
+            ReadOnlySpan<byte> destroyFrame = _writer.FinishFrame();
+            _bridge.OverlaySubmitFrame(destroyFrame, ++_frameSeq);
         }
 
         _latchedPassthroughVks.Clear();
@@ -1770,7 +2389,67 @@ public sealed class OverlayService : IOverlayService, IDisposable
         return w.HashId(label);
     }
 
-    private sealed class FrameEventMap
+    internal sealed class BoundedLruMap<T>(int maxEntries)
+    {
+        private readonly Dictionary<uint, (T Value, LinkedListNode<uint> Node)> _map = [];
+        private readonly LinkedList<uint> _lru = [];
+
+        public int Count => _map.Count;
+
+        public T this[uint key]
+        {
+            set => Set(key, value);
+        }
+
+        public bool TryGetValue(uint key, out T value)
+        {
+            if (_map.TryGetValue(key, out (T Value, LinkedListNode<uint> Node) entry))
+            {
+                if (!ReferenceEquals(_lru.First, entry.Node))
+                {
+                    _lru.Remove(entry.Node);
+                    _lru.AddFirst(entry.Node);
+                }
+
+                value = entry.Value;
+                return true;
+            }
+
+            value = default!;
+            return false;
+        }
+
+        public T GetValueOrDefault(uint key) =>
+            TryGetValue(key, out T value) ? value : default!;
+
+        public void Set(uint key, T value)
+        {
+            if (_map.TryGetValue(key, out (T Value, LinkedListNode<uint> Node) existing))
+            {
+                _lru.Remove(existing.Node);
+                _lru.AddFirst(existing.Node);
+                _map[key] = (value, existing.Node);
+                return;
+            }
+
+            if (_map.Count >= maxEntries && _lru.Last is { } oldest)
+            {
+                _map.Remove(oldest.Value);
+                _lru.RemoveLast();
+            }
+
+            LinkedListNode<uint> node = _lru.AddFirst(key);
+            _map[key] = (value, node);
+        }
+
+        public void Clear()
+        {
+            _map.Clear();
+            _lru.Clear();
+        }
+    }
+
+    internal sealed class FrameEventMap
     {
         public readonly Dictionary<uint, byte> Clicks = [];
         public readonly Dictionary<uint, bool> Bools = [];
@@ -1794,10 +2473,11 @@ public sealed class OverlayService : IOverlayService, IDisposable
         public readonly Dictionary<uint, OverlayCanvasInput> CanvasInputs = [];
 
         // Persistent caches updated on change by native replay.
-        public readonly Dictionary<uint, OverlayVec2> PersistentLayout = [];
-        public readonly Dictionary<uint, OverlayTableSortSpecs> PersistentTableSortSpecs = [];
-        public readonly Dictionary<uint, OverlayListClipperRange> PersistentClipperRanges = [];
-        public readonly Dictionary<uint, bool> PersistentTreeStates = [];
+        internal const int MaxPersistentCacheEntries = 16384;
+        public readonly BoundedLruMap<OverlayVec2> PersistentLayout = new(MaxPersistentCacheEntries);
+        public readonly BoundedLruMap<OverlayTableSortSpecs> PersistentTableSortSpecs = new(MaxPersistentCacheEntries);
+        public readonly BoundedLruMap<OverlayListClipperRange> PersistentClipperRanges = new(MaxPersistentCacheEntries);
+        public readonly BoundedLruMap<bool> PersistentTreeStates = new(MaxPersistentCacheEntries);
 
         public void ClearTransient()
         {
@@ -3252,7 +3932,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             WriteHdr(CmdOp.InputText);
             WriteU32(id);
             WriteU32((uint)flags);
-            WriteU16((ushort)Math.Clamp(maxLength, 16, 16384));
+            WriteU16((ushort)Math.Clamp(maxLength, 16, 65535));
             WriteU8(forceSetBuffer ? (byte)1 : (byte)0);
             WriteStr(label);
             WriteStr(hint);
@@ -3275,7 +3955,7 @@ public sealed class OverlayService : IOverlayService, IDisposable
             WriteHdr(CmdOp.InputTextMultiline);
             WriteU32(id);
             WriteU32((uint)flags);
-            WriteU16((ushort)Math.Clamp(maxLength, 16, 16384));
+            WriteU16((ushort)Math.Clamp(maxLength, 16, 65535));
             WriteU8(forceSetBuffer ? (byte)1 : (byte)0);
             WriteF32(width);
             WriteF32(height);

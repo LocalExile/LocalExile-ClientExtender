@@ -1834,7 +1834,9 @@ nm_status_t Phase1Services::screens_get_state(nm_screens_state_t* out_state, nm_
                                         read_val(view, off_or(bid, "ui.stash_tab_view.child_views_end", 0x168u), cend) &&
                                         cbegin && cend && cend > cbegin) {
                                         const size_t child_cnt = static_cast<size_t>(cend - cbegin);
-                                        if (child_cnt <= 256 && ptr_readable(cbegin, child_cnt * sizeof(void*)) && cbegin[0]) {
+                                        if (child_cnt <= 4096 &&
+                                            ptr_readable(cbegin, child_cnt * sizeof(void*)) &&
+                                            cbegin[0]) {
                                             void* sub_bar = nullptr;
                                             if (read_val(cbegin[0], off_or(bid, "ui.stash_tab_view.owner_tab_bar", 0x48u), sub_bar) && sub_bar) {
                                                 uint8_t sub_has = 0;
@@ -2017,7 +2019,7 @@ nm_status_t Phase1Services::hover_get_state(nm_hover_state_t* out_state) const {
             const uint64_t vt_item_view = sym_addr(bid, base, "items.vtable_inv_item_view");
             void* cur = out->hovered_control;
             void* item_view = nullptr;
-            for (int hop = 0; hop < 16 && cur != nullptr; ++hop) {
+            for (int hop = 0; hop < 64 && cur != nullptr; ++hop) {
                 uint16_t tag = 0;
                 uint64_t vt = 0;
                 if ((read_val(cur, tag_off, tag) && tag == NM_TAG_INV_ITEM_VIEW) ||
@@ -2180,7 +2182,7 @@ int32_t Phase1Services::parse_map_key_tier(const char* metadata_id_utf8) noexcep
     int32_t val = 0;
     while (*p >= '0' && *p <= '9') {
         val = val * 10 + (*p - '0');
-        if (val > 99) return -1;
+        if (val > 999) return -1;
         ++p;
     }
     if (*p != '\0') return -1;

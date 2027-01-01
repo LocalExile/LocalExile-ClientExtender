@@ -219,13 +219,22 @@ public sealed class Pe32PlusImage
         return offset;
     }
 
-    public string ReadNullTerminatedAsciiAtRva(uint rva, int maxLen = 512)
+    public string ReadNullTerminatedAsciiAtRva(uint rva) =>
+        ReadNullTerminatedAsciiAtRva(rva, 4096);
+
+    public string ReadNullTerminatedAsciiAtRva(uint rva, int maxLen)
     {
+        if (maxLen <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxLen), "maxLen must be positive.");
+
         int offset = RvaToFileOffset(rva, 1);
         int end = offset;
-        int limit = Math.Min(RawBytes.Length, offset + maxLen);
+        int limit = offset + Math.Min(maxLen, RawBytes.Length - offset);
         while (end < limit && RawBytes[end] != 0)
             end++;
+        if (end == limit && (end >= RawBytes.Length || RawBytes[end] != 0))
+            throw new InvalidDataException(
+                $"Unterminated ASCII string at RVA 0x{rva:X} (exceeded {maxLen} bytes or EOF).");
         return Encoding.ASCII.GetString(RawBytes, offset, end - offset);
     }
 

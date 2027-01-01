@@ -24,7 +24,7 @@ public sealed class OverlayControlServer : IDisposable
 {
     private const int MaxHeaderBytes = 16 * 1024;
     private const int MaxBodyBytes = 1024 * 1024;
-    private const int MaxMemoryFileBodyBytes = 12 * 1024 * 1024;
+    internal const int MaxMemoryFileBodyBytes = 33 * 1024 * 1024;
     private const int MaxConcurrentConnections = 8;
     private const int MaxSseConnections = 4;
     private const int MaxHotReloadPaths = 256;

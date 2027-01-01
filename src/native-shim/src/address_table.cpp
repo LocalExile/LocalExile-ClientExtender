@@ -24,7 +24,7 @@ constexpr std::array<BuildDescriptor, 3> kKnownBuilds = {{
     {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228, 0x6af26d5eu, 0x45d6fe8ull},
 }};
 
-constexpr std::array<EmbeddedSymbol, 629> kSymbols3293d = {{
+constexpr std::array<EmbeddedSymbol, 636> kSymbols3293d = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -332,6 +332,10 @@ constexpr std::array<EmbeddedSymbol, 629> kSymbols3293d = {{
     {"ui.world_label_mgr_update",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0ca4450ull,  "488bc45556488d68984881ec58010000"},
     {"ui.world_label_mgr_create",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0ca6710ull,  "4885d20f84b607000048895c24084c89"},
     {"ui.world_label_mgr_highlight",       "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0cae970ull,  "48895c24205556574154415541564157"},
+    {"ui.label_layout_add_or_update",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0c56cf0ull,  "895424105356574883ec40498bf8c601"},
+    {"ui.label_layout_update",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0c57560ull,  "41564883ec308039004c8bf17425488b"},
+    {"ui.label_layout_remove",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0c578d0ull,  "4889742410574883ec20488bf18bfa48"},
+    {"ui.label_layout_dtor",               "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0ca11f0ull,  "40534883ec20488bd94883c138e8beb5"},
     {"ui.world_item_label_ctor",           "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0c998a0ull,  "488bc448894808555356574154415541"},
     {"ui.world_item_label_update",         "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0cacac0ull,  "48895c24084c894c2420555657415441"},
     {"ui.world_item_label_apply_style",    "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0c9b550ull,  "48895c24104889742418555741544156"},
@@ -654,9 +658,12 @@ constexpr std::array<EmbeddedSymbol, 629> kSymbols3293d = {{
     {"world.vtable_passive_atlas_allocation", "world",        NM_SYM_VTABLE,       NM_SYM_STATUS_LIVE_VERIFIED,    0x35c1670ull,  nullptr},
     {"ui.dat_key_ui_art_ascendancy",       "ui",           NM_SYM_DATA,         NM_SYM_STATUS_LIVE_VERIFIED,    0x3185128ull,  nullptr},
     {"ui.dat_ref_state",                   "ui",           NM_SYM_DATA,         NM_SYM_STATUS_LIVE_VERIFIED,    0x3a6b028ull,  nullptr},
+    {"ui.crucible_on_weapon_clicked",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x03e6630ull,  "48895c2410574883ec3048c744242814000000"},
+    {"ui.crucible_on_back_clicked",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x03e8540ull,  "48895c2408574883ec30488bfa488bd9488b81e8"},
+    {"ui.crucible_on_node_pressed",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x03f7bf0ull,  "48895c2410488974241848897c24205541544155"},
 }};
 
-constexpr std::array<EmbeddedSymbol, 629> kSymbols3293c327984 = {{
+constexpr std::array<EmbeddedSymbol, 636> kSymbols3293c327984 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -964,6 +971,10 @@ constexpr std::array<EmbeddedSymbol, 629> kSymbols3293c327984 = {{
     {"ui.world_label_mgr_update",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0ca4450ull,  "488bc45556488d68984881ec58010000"},
     {"ui.world_label_mgr_create",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0ca6710ull,  "4885d20f84b607000048895c24084c89"},
     {"ui.world_label_mgr_highlight",       "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0cae970ull,  "48895c24205556574154415541564157"},
+    {"ui.label_layout_add_or_update",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "895424105356574883ec40498bf8c601"},
+    {"ui.label_layout_update",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "41564883ec308039004c8bf17425488b"},
+    {"ui.label_layout_remove",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "4889742410574883ec20488bf18bfa48"},
+    {"ui.label_layout_dtor",               "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "40534883ec20488bd94883c138e8beb5"},
     {"ui.world_item_label_ctor",           "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0c998a0ull,  "488bc448894808555356574154415541"},
     {"ui.world_item_label_update",         "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0cacac0ull,  "48895c24084c894c2420555657415441"},
     {"ui.world_item_label_apply_style",    "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0c9b550ull,  "48895c24104889742418555741544156"},
@@ -1286,9 +1297,12 @@ constexpr std::array<EmbeddedSymbol, 629> kSymbols3293c327984 = {{
     {"world.vtable_passive_atlas_allocation", "world",        NM_SYM_VTABLE,       NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"ui.dat_key_ui_art_ascendancy",       "ui",           NM_SYM_DATA,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"ui.dat_ref_state",                   "ui",           NM_SYM_DATA,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"ui.crucible_on_weapon_clicked",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03e6630ull,  "48895c2410574883ec3048c744242814000000"},
+    {"ui.crucible_on_back_clicked",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03e8540ull,  "48895c2408574883ec30488bfa488bd9488b81e8"},
+    {"ui.crucible_on_node_pressed",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03f7bf0ull,  "48895c2410488974241848897c24205541544155"},
 }};
 
-constexpr std::array<EmbeddedSymbol, 629> kSymbols3293c328126 = {{
+constexpr std::array<EmbeddedSymbol, 636> kSymbols3293c328126 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -1596,6 +1610,10 @@ constexpr std::array<EmbeddedSymbol, 629> kSymbols3293c328126 = {{
     {"ui.world_label_mgr_update",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0ca4450ull,  "488bc45556488d68984881ec58010000"},
     {"ui.world_label_mgr_create",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0ca6710ull,  "4885d20f84b607000048895c24084c89"},
     {"ui.world_label_mgr_highlight",       "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0cae970ull,  "48895c24205556574154415541564157"},
+    {"ui.label_layout_add_or_update",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "895424105356574883ec40498bf8c601"},
+    {"ui.label_layout_update",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "41564883ec308039004c8bf17425488b"},
+    {"ui.label_layout_remove",             "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "4889742410574883ec20488bf18bfa48"},
+    {"ui.label_layout_dtor",               "ui",           NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "40534883ec20488bd94883c138e8beb5"},
     {"ui.world_item_label_ctor",           "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0c998a0ull,  "488bc448894808555356574154415541"},
     {"ui.world_item_label_update",         "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0cacac0ull,  "48895c24084c894c2420555657415441"},
     {"ui.world_item_label_apply_style",    "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0c9b550ull,  "48895c24104889742418555741544156"},
@@ -1918,6 +1936,9 @@ constexpr std::array<EmbeddedSymbol, 629> kSymbols3293c328126 = {{
     {"world.vtable_passive_atlas_allocation", "world",        NM_SYM_VTABLE,       NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"ui.dat_key_ui_art_ascendancy",       "ui",           NM_SYM_DATA,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
     {"ui.dat_ref_state",                   "ui",           NM_SYM_DATA,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
+    {"ui.crucible_on_weapon_clicked",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03e6630ull,  "48895c2410574883ec3048c744242814000000"},
+    {"ui.crucible_on_back_clicked",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03e8540ull,  "48895c2408574883ec30488bfa488bd9488b81e8"},
+    {"ui.crucible_on_node_pressed",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03f7bf0ull,  "48895c2410488974241848897c24205541544155"},
 }};
 
 constexpr std::array<EmbeddedOffset, 569> kOffsets3293d = {{

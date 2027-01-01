@@ -1870,22 +1870,12 @@ public sealed class ScreensService : IScreensService, IDisposable
             edgeX = dockLeft ? panelRect.X : panelRect.X + panelRect.Width;
         }
 
-        // Compute max item width and stacked vertical height.
+        // Compute max item width.
         float railContentW = m.Face;
-        float totalH = 0f;
         for (int i = 0; i < visibleItems.Count; i++)
         {
             float w = visibleItems[i].Options.Width > 0f ? MathF.Round(visibleItems[i].Options.Width) : m.Face;
-            float h = visibleItems[i].Options.Height > 0f ? MathF.Round(visibleItems[i].Options.Height) : m.Face;
             railContentW = Math.Max(railContentW, w);
-            totalH += h;
-            if (i + 1 < visibleItems.Count)
-            {
-                float itemGap = visibleItems[i].Options.Spacing > 0f
-                    ? Math.Max(m.Gap, MathF.Round(visibleItems[i].Options.Spacing))
-                    : m.Gap;
-                totalH += itemGap;
-            }
         }
 
         float railX = dockLeft
@@ -1918,10 +1908,9 @@ public sealed class ScreensService : IScreensService, IDisposable
             }
         }
 
-        bool fits = railX - m.Pad >= leftLimit
-            && railX + railContentW + m.Pad <= rightLimit
-            && railY + totalH + m.Pad <= 1360f;
-        if (!fits)
+        bool horizFits = railX - m.Pad >= leftLimit
+            && railX + railContentW + m.Pad <= rightLimit;
+        if (!horizFits)
         {
             HideAttachments(items);
             HideRailBackdrop(slot, destroyNative: false);
@@ -1929,17 +1918,54 @@ public sealed class ScreensService : IScreensService, IDisposable
             return;
         }
 
+        // Fit the longest prefix of items that stays within the vertical rail limit (1360f) instead of hiding all.
+        int fitCount = 0;
+        float fitH = 0f;
+        for (int i = 0; i < visibleItems.Count; i++)
+        {
+            float h = visibleItems[i].Options.Height > 0f ? MathF.Round(visibleItems[i].Options.Height) : m.Face;
+            float gap = (fitCount > 0)
+                ? (visibleItems[i - 1].Options.Spacing > 0f
+                    ? Math.Max(m.Gap, MathF.Round(visibleItems[i - 1].Options.Spacing))
+                    : m.Gap)
+                : 0f;
+            float nextH = fitH + gap + h;
+            if (railY + nextH + m.Pad > 1360f)
+            {
+                break;
+            }
+
+            fitH = nextH;
+            fitCount++;
+        }
+
+        if (fitCount == 0)
+        {
+            HideAttachments(items);
+            HideRailBackdrop(slot, destroyNative: false);
+            ClearSlotBounds(slot);
+            return;
+        }
+
+        for (int i = fitCount; i < visibleItems.Count; i++)
+        {
+            if (visibleItems[i].Control is { Visible: true } overflowCtrl)
+            {
+                overflowCtrl.Visible = false;
+            }
+        }
+
         var backdropRect = new UiRect(
             MathF.Round(railX - m.Pad),
             MathF.Round(railY - m.Pad),
             MathF.Round(railContentW + (2f * m.Pad)),
-            MathF.Round(totalH + (2f * m.Pad)));
+            MathF.Round(fitH + (2f * m.Pad)));
 
         // Mount/place shared rail backdrop BEFORE buttons so it always stays behind every mod button in z-order.
         EnsureRailBackdrop(slot, hudHandle, hudCtrl, backdropRect);
 
         float cursorY = railY;
-        for (int i = 0; i < visibleItems.Count; i++)
+        for (int i = 0; i < fitCount; i++)
         {
             ManagedSlotAttachment item = visibleItems[i];
             float w = item.Options.Width > 0f ? MathF.Round(item.Options.Width) : m.Face;
@@ -2751,19 +2777,43 @@ public sealed class ScreensService : IScreensService, IDisposable
 
     private static string SanitizeControlId(string raw)
     {
+        if (string.IsNullOrEmpty(raw))
+        {
+            return "item";
+        }
+
         Span<char> buffer = stackalloc char[Math.Min(raw.Length, 48)];
         int len = 0;
+        bool truncated = false;
         foreach (char c in raw)
         {
             if (len >= buffer.Length)
             {
+                truncated = true;
                 break;
             }
 
             buffer[len++] = char.IsLetterOrDigit(c) || c == '_' ? c : '_';
         }
 
-        return len > 0 ? new string(buffer[..len]) : "item";
+        if (len == 0)
+        {
+            return "item";
+        }
+
+        if (!truncated)
+        {
+            return new string(buffer[..len]);
+        }
+
+        uint hash = 2166136261u;
+        foreach (char c in raw)
+        {
+            hash ^= c;
+            hash *= 16777619u;
+        }
+
+        return $"{new string(buffer[..39])}_{hash:x8}";
     }
 
     /// <inheritdoc/>

@@ -113,7 +113,7 @@ public:
     static size_t traverse_rb_tree_entities(
         const void*         map_head_ptr,
         std::vector<void*>& out_entities,
-        size_t              max_nodes = 16384u) noexcept;
+        size_t              max_nodes = 65536u) noexcept;
 
     static void* find_entity_in_rb_tree(
         const void* map_head_ptr,
