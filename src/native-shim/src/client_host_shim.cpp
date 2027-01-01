@@ -2,6 +2,7 @@
 
 #include "action_services.hpp"
 #include "address_table.hpp"
+#include "allflame_tooltip_patch.hpp"
 #include "atlas_cluster_jewels.hpp"
 #include "atlas_widgets_patch.hpp"
 #include "coreclr_bootstrap.hpp"
@@ -609,6 +610,7 @@ static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_l
         s.frame_hook_handle = NM_HOOK_INVALID;
     }
     bool teardown_ok = true;
+    if (!nativemods::allflame_tooltip_patch::uninstall()) teardown_ok = false;
     if (!nativemods::uninstall_atlas_widgets_patch(&s.hooks)) teardown_ok = false;
     LiveAudioManager::stop_game_studio_capture();
     if (!s.phase6.reset(&s.hooks)) teardown_ok = false;
@@ -3203,6 +3205,7 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         if (!install([&] { passive_tree_class_patch::install(detected_build, base, s.hooks); })) return 0;
         if (!install([&] { install_atlas_cluster_hooks(detected_build, base, s.hooks); })) return 0;
         if (!install([&] { install_atlas_widgets_patch(detected_build, base, s.hooks); })) return 0;
+        if (!install([&] { allflame_tooltip_patch::install(detected_build, base); })) return 0;
         auto stage = s.startup.enter(s.init_mutex, startup_epoch);
         if (!stage) return 0;
         overlay::OverlayRuntime::instance().start_live_hooks(&s.hooks);
