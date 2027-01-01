@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Player action events (`IPlayerService.ActionChanged`, 3.29.3d):** a mod can follow every start, end and rejection of the local player's actions with the skill, action sequence, target, time and the client's own reason (`PlayerActionEvent`). The client records only while a mod is subscribed. `ActionEventsAvailable` is false on both 3.29.3c builds, where the six new `skills.action_*` addresses are unverified. Native side: `.def`-only export `nm_player_poll_action_events` (`300` exports), so the C ABI stays `0.12.0`.
 - **Overlay control-plane SSE stream, in-memory file overrides, and C ABI 0.12.0 hot-reload (`OverlayControlServer`, `OverlayEventStream`, `FileOverlayService`, native shim):**
   - Added `GET /events/stream` (`text/event-stream`) backed by bounded `OverlayEventStream` (`256`-event replay ring, `?topics=` filtering, `?after=` / `Last-Event-ID` replay, dedicated `4`-connection SSE gate, `15 s` `: ping` keepalives, and `10 s` per-write timeout) streaming `shader_error` diagnostics from `Log::WriteMessage`, `reload_done`, and `memory_file` events.
   - Added `POST /overlay/memory-file` and `DELETE /overlay/memory-file` for highest-precedence in-memory virtual file overrides (`8 MiB` per-file / `64 MiB` total budget, strict pre/post-normalization virtual path validation, optional immediate `nm_files_invalidate`).

@@ -272,6 +272,8 @@ public sealed class PlayerService : IPlayerService, IDisposable
     private event Action<PlayerDiedEventArgs>? _playerDied;
     private event Action<PlayerRespawnedEventArgs>? _playerRespawned;
     private event Action<PlayerLevelUpEventArgs>? _levelUp;
+    private Action<PlayerActionEvent>? _actionChanged;
+    private bool _recordingActions;
     private bool _disposed;
 
     /// <summary>Creates a new <see cref="PlayerService"/> wired to <paramref name="bridge"/> and <paramref name="lifecycle"/>.</summary>
@@ -301,6 +303,47 @@ public sealed class PlayerService : IPlayerService, IDisposable
     {
         add { lock (_gate) { _levelUp += value; EnsureSubscribedLocked(); } }
         remove { lock (_gate) { _levelUp -= value; ReleaseIfUnusedLocked(); } }
+    }
+
+    /// <inheritdoc/>
+    public bool ActionEventsAvailable => _bridge.ActionEventsAvailable;
+
+    /// <inheritdoc/>
+    public event Action<PlayerActionEvent>? ActionChanged
+    {
+        add { lock (_gate) { if (!_disposed) _actionChanged += value; } }
+        remove { lock (_gate) { _actionChanged -= value; } }
+    }
+
+    /// <summary>Delivers the action events of the last frame. Recording follows the subscriptions.</summary>
+    internal void TickActionEvents()
+    {
+        IReadOnlyList<PlayerActionEvent> events;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            if (_actionChanged is null)
+            {
+                if (_recordingActions) _bridge.StopActionEvents();
+                _recordingActions = false;
+                return;
+            }
+
+            _recordingActions = true;
+            events = _bridge.PollActionEvents();
+        }
+
+        foreach (PlayerActionEvent actionEvent in events)
+        {
+            Action<PlayerActionEvent>? handlers;
+            // Read again for every event: a handler can unsubscribe, or unload a mod, part-way through the batch.
+            lock (_gate) handlers = _actionChanged;
+            foreach (Action<PlayerActionEvent> handler in Delegate.EnumerateInvocationList(handlers))
+            {
+                try { handler(actionEvent); }
+                catch (Exception ex) { _log?.Invoke("ERROR", "player", $"ActionChanged handler failed: {ex.Message}"); }
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -425,6 +468,9 @@ public sealed class PlayerService : IPlayerService, IDisposable
             _playerDied = null;
             _playerRespawned = null;
             _levelUp = null;
+            _actionChanged = null;
+            if (_recordingActions) _bridge.StopActionEvents();
+            _recordingActions = false;
         }
 
         sub?.Dispose();

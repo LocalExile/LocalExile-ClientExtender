@@ -116,6 +116,170 @@ public sealed class ActionServicesTests
         Assert.Equal(0u, bridge.GetDiagnostics().ProjectilePolicies);
     }
 
+    private sealed class ActionEventMod : IClientMod
+    {
+        public List<PlayerActionEvent> Events { get; } = [];
+        public void Load(IClientContext context)
+        {
+            Assert.True(context.Game.Player.ActionEventsAvailable);
+            context.Game.Player.ActionChanged += Events.Add;
+        }
+    }
+
+    [Fact]
+    public async Task ActionEventsRecordOnlyWhileAModListens()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        var started = new PlayerActionEvent(1, DateTime.UtcNow, 7, PlayerActionEventKind.Started, PlayerActionSlot.Main,
+            PlayerActionOutcome.None, 100, 0x2A01, 0x1234, 0x8001);
+        var ended = started with
+            { Order = 2, Kind = PlayerActionEventKind.Ended, Outcome = PlayerActionOutcome.Finished };
+        Assert.True(started.IsServerSequence);
+        Assert.False((started with { Sequence = 0x7FFF }).IsServerSequence);
+
+        host.TickFrame();
+        bridge.SimulateActionEvent(started);
+        Assert.False(bridge.RecordingActionEvents);
+
+        // One failing listener must not hide the event from the others.
+        host.Player.ActionChanged += Throw;
+        var mod = new ActionEventMod();
+        var manifest = new ClientModManifest("action-events", "Action events", "1.0.0");
+        host.Loader.LoadInProcessMod(manifest, mod);
+        host.TickFrame();
+        Assert.True(bridge.RecordingActionEvents);
+        Assert.Empty(mod.Events);
+        bridge.SimulateActionEvent(started);
+        bridge.SimulateActionEvent(ended);
+        host.TickFrame();
+        Assert.Equal([started, ended], mod.Events);
+
+        host.Player.ActionChanged -= Throw;
+        Assert.True((await host.Loader.UnloadModAsync(manifest.Id)).UnloadedCleanly);
+        bridge.SimulateActionEvent(started);
+        host.TickFrame();
+        Assert.False(bridge.RecordingActionEvents);
+        Assert.Equal(2, mod.Events.Count);
+
+        static void Throw(PlayerActionEvent _) => throw new InvalidOperationException("listener");
+    }
+
+    [Fact]
+    public void ActionEventsStopAtOnceForAModUnloadedPartWayThroughABatch()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        var started = new PlayerActionEvent(1, DateTime.UtcNow, 7, PlayerActionEventKind.Started, PlayerActionSlot.Main,
+            PlayerActionOutcome.None, 100, 0x2A01, 0x1234, 0x8001);
+        var ended = started with { Order = 2, Kind = PlayerActionEventKind.Ended };
+        var manifest = new ClientModManifest("action-events", "Action events", "1.0.0");
+        ActionEventMod old = new(), replacement = new();
+
+        host.Player.ActionChanged += Replace;
+        host.Loader.LoadInProcessMod(manifest, old);
+        host.TickFrame();
+        bridge.SimulateActionEvent(started);
+        bridge.SimulateActionEvent(ended);
+        host.TickFrame();
+        Assert.Empty(old.Events);
+        Assert.Equal([ended], replacement.Events);
+
+        void Replace(PlayerActionEvent e)
+        {
+            if (e.Order != 1) return;
+            Assert.True(host.Loader.UnloadModAsync(manifest.Id).IsCompletedSuccessfully);
+            host.Loader.LoadInProcessMod(manifest, replacement);
+        }
+    }
+
+    [Fact]
+    public void DisposingPlayerOrBridgeStopsActionEvents()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        host.Player.ActionChanged += _ => { };
+        host.TickFrame();
+        Assert.True(bridge.RecordingActionEvents);
+        host.Player.Dispose();
+        host.TickFrame();
+        Assert.False(bridge.RecordingActionEvents);
+        host.Dispose();
+
+        bridge.PollActionEvents();
+        bridge.SimulateActionEvent(new PlayerActionEvent(1, DateTime.UtcNow, 1, PlayerActionEventKind.Started,
+            PlayerActionSlot.Main, PlayerActionOutcome.None, 1, 1, 1, 1));
+        bridge.Dispose();
+        Assert.False(bridge.RecordingActionEvents);
+        Assert.Empty(bridge.PollActionEvents());
+        Assert.False(bridge.RecordingActionEvents);
+    }
+
+    private static uint s_mockEventsLeft;
+    private static ulong s_mockEventOrder;
+    private static int s_mockStops;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe NmStatus MockPollActionEvents(
+        NmActionEvent* events, uint capacity, uint* count, ulong* dropped)
+    {
+        *count = 0;
+        *dropped = 0;
+        if (capacity == 0) { s_mockStops++; return NmStatus.Ok; }
+        if (s_mockEventsLeft == uint.MaxValue) { *count = capacity + 1; return NmStatus.Ok; }
+        for (; *count < capacity && s_mockEventsLeft > 0; s_mockEventsLeft--)
+            events[(*count)++] = new NmActionEvent
+            {
+                Order = ++s_mockEventOrder, AgeUs = 2_000_000, EntityId = 100, Instance = 9,
+                Kind = 2, Slot = 1, Outcome = 4, Stage = 3, SkillId = 0x2909, Sequence = 0x8003,
+                Flags = 5, ActionTypeId = 0x4321, NextSkillId = 0x2A01,
+                TargetEntityId = 55, TargetGridX = -4, TargetGridY = 6,
+            };
+        return NmStatus.Ok;
+    }
+
+    [Fact]
+    public unsafe void NativeShimBridgeDrainsEveryPageOfActionEvents()
+    {
+        Assert.Equal(48, sizeof(NmActionEvent));
+        lock (MockActionGate)
+        {
+            NmAbiTable table = new()
+            {
+                AbiVersion = NativeShimConstants.AbiVersion,
+                StructSize = (uint)sizeof(NmAbiTable),
+                ActionGetDiagnostics = &MockActionGetDiagnostics,
+            };
+            using var bridge = new NativeShimBridge((nint)(&table));
+            Assert.False(bridge.ActionEventsAvailable);
+            Assert.Empty(bridge.PollActionEvents());
+            bridge.StopActionEvents();
+
+            bridge.PollActionEventsOverride = &MockPollActionEvents;
+            Assert.False(bridge.ActionEventsAvailable); // the mock hook mask has no lifecycle hooks
+            (s_mockEventsLeft, s_mockEventOrder, s_mockStops) = (150, 0, 0);
+            var before = DateTime.UtcNow;
+            var events = bridge.PollActionEvents();
+            Assert.Equal(Enumerable.Range(1, 150).Select(i => (long)i), events.Select(e => e.Order));
+            Assert.InRange(events[0].TimestampUtc, before.AddSeconds(-2.1), DateTime.UtcNow.AddSeconds(-1.9));
+            Assert.Equal(new PlayerActionEvent(
+                1, events[0].TimestampUtc, 9, PlayerActionEventKind.Ended, PlayerActionSlot.Movement,
+                PlayerActionOutcome.HandedOver, 100, 0x2909, 0x4321, 0x8003, 5, 3, 0x2A01, 55, -4, 6), events[0]);
+            bridge.StopActionEvents();
+            Assert.Equal(1, s_mockStops);
+
+            s_mockEventsLeft = 1025;
+            Assert.Equal(1024, bridge.PollActionEvents().Count);
+            Assert.Single(bridge.PollActionEvents());
+            s_mockEventsLeft = uint.MaxValue;
+            Assert.Empty(bridge.PollActionEvents());
+            s_mockEventsLeft = 0;
+            bridge.Dispose();
+            Assert.Equal(2, s_mockStops);
+            Assert.Empty(bridge.PollActionEvents());
+        }
+    }
+
     [Fact]
     public async Task PayloadOnlyModLoadsBothDeclarationSourcesAndRollsBackFailures()
     {

@@ -232,6 +232,99 @@ public sealed record PlayerLevelUpEventArgs(
     int NewLevel,
     int PreviousLevel = 0);
 
+/// <summary>What happened to an action of the local player.</summary>
+public enum PlayerActionEventKind : byte
+{
+    /// <summary>The action started running in its slot.</summary>
+    Started = 1,
+
+    /// <summary>A started action left its slot.</summary>
+    Ended = 2,
+
+    /// <summary>The client created the action but never ran it.</summary>
+    Rejected = 3,
+}
+
+/// <summary>The place an action occupies on the actor. Both can be busy at once.</summary>
+public enum PlayerActionSlot : byte
+{
+    /// <summary>Skills and attacks.</summary>
+    Main = 0,
+
+    /// <summary>Walking, including the approach of a skill that needs to get closer.</summary>
+    Movement = 1,
+}
+
+/// <summary>Why an action ended or never ran, as far as the client itself decided it.</summary>
+public enum PlayerActionOutcome : byte
+{
+    /// <summary>No outcome: the action started.</summary>
+    None = 0,
+
+    /// <summary>Ended through the action's own finish path. This says nothing about the server's result.</summary>
+    Finished = 1,
+
+    /// <summary>Ended early while <see cref="PlayerActionEvent.NextSkillId"/> was waiting to take over.</summary>
+    Replaced = 2,
+
+    /// <summary>Ended early with no other action waiting.</summary>
+    Stopped = 3,
+
+    /// <summary>The same <see cref="PlayerActionEvent.Instance"/> starts in the main slot after approach.</summary>
+    HandedOver = 4,
+
+    /// <summary>Movement ended. The client gives no reason.</summary>
+    Ended = 5,
+
+    /// <summary>Rejected when it was requested, for example because the current action cannot be interrupted.</summary>
+    NotAdmitted = 6,
+
+    /// <summary>Rejected after waiting in the queue: another request took its place, or it was dropped.</summary>
+    Discarded = 7,
+
+    /// <summary>Rejected by its start checks, such as cost or cooldown.</summary>
+    NotExecuted = 8,
+}
+
+/// <summary>A local player action starting, ending or being rejected by the client.</summary>
+/// <param name="Order">Counts up by one per event while recording. A gap means that events were lost.</param>
+/// <param name="TimestampUtc">When it happened, by the local clock. Events arrive on the following frame.</param>
+/// <param name="Instance">Shared by the start and end of one action.</param>
+/// <param name="Kind">Start, end or rejection.</param>
+/// <param name="Slot">Slot the action used.</param>
+/// <param name="Outcome">Reason for an end or rejection.</param>
+/// <param name="EntityId">Local player entity id.</param>
+/// <param name="SkillId">Skill id, see <see cref="ActorSkillInfo.SkillId"/>.</param>
+/// <param name="ActionTypeId">Action type hash, see <see cref="ActorSkillInfo.ActionTypeId"/>.</param>
+/// <param name="Sequence">Sequence shared with the server. It wraps, so compare it with the skill id.</param>
+/// <param name="Flags">Raw action flags.</param>
+/// <param name="Stage">Raw action stage.</param>
+/// <param name="NextSkillId">Skill that was waiting when the action ended, or 0.</param>
+/// <param name="TargetEntityId">Target entity, or 0.</param>
+/// <param name="TargetGridX">Target grid X.</param>
+/// <param name="TargetGridY">Target grid Y.</param>
+public sealed record PlayerActionEvent(
+    long Order,
+    DateTime TimestampUtc,
+    uint Instance,
+    PlayerActionEventKind Kind,
+    PlayerActionSlot Slot,
+    PlayerActionOutcome Outcome,
+    uint EntityId,
+    ushort SkillId,
+    ushort ActionTypeId,
+    ushort Sequence,
+    ushort Flags = 0,
+    byte Stage = 0,
+    ushort NextSkillId = 0,
+    uint TargetEntityId = 0,
+    int TargetGridX = 0,
+    int TargetGridY = 0)
+{
+    /// <summary>Whether the server chose the sequence, as it does for every action in Lockstep.</summary>
+    public bool IsServerSequence => (Sequence & 0x8000) != 0;
+}
+
 /// <summary>
 /// Inspects player identity, class/ascendancy, level/XP, death/respawn/level-up lifecycle events,
 /// and actor skills, cooldowns, Vaal souls, and deployed objects (SDK 1.6.0+).
@@ -261,6 +354,17 @@ public interface IPlayerService
 
     /// <summary>Raised on the game thread when the player gains a level.</summary>
     event Action<PlayerLevelUpEventArgs>? LevelUp;
+
+    /// <summary>
+    /// Whether <see cref="ActionChanged"/> is supported on this client (currently 3.29.3d only).
+    /// </summary>
+    bool ActionEventsAvailable => false;
+
+    /// <summary>
+    /// Raised on the game thread for each start, end and rejection of a local player action, in order.
+    /// Recording follows the subscription list at the next frame.
+    /// </summary>
+    event Action<PlayerActionEvent>? ActionChanged { add { } remove { } }
 }
 
 // ── Terrain Walkability Grid & Minimap Icons ──────────────────────────────────────────────────
