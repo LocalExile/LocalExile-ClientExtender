@@ -1541,6 +1541,8 @@ public static partial class DatPatchMerger
             if (isCosmetic) hasCosmetic = true;
             else hasGameplay = true;
         }
+        WarnMissingBaseItemTypeCompanions(tableStates, mergedTableBytes, source, registry, auxReadTables, warnings);
+
         string? areaDigest = AreaRowsDigest.Compute(areaRows);
         var rowMap = new ContentRowMap
         {
@@ -1790,6 +1792,75 @@ public static partial class DatPatchMerger
         }
 
         return ordered;
+    }
+
+    private static readonly string[] BaseItemTypeCompanionTables =
+    [
+        "ArmourTypes",
+        "Flasks",
+        "WeaponTypes",
+        "ShieldTypes",
+    ];
+
+    private static void WarnMissingBaseItemTypeCompanions(
+        Dictionary<string, TableMergeState> tableStates,
+        SortedDictionary<string, byte[]> mergedTableBytes,
+        IDat64Source source,
+        Dat64SchemaRegistry registry,
+        Dictionary<string, Dat64Table> auxReadTables,
+        List<string> warnings)
+    {
+        if (!tableStates.TryGetValue("BaseItemTypes", out TableMergeState? baseState) ||
+            baseState.RowMapEntries.Count == 0)
+        {
+            return;
+        }
+
+        foreach (string companionName in BaseItemTypeCompanionTables)
+        {
+            if (!registry.TryGetTable(companionName, out Dat64TableSchema? companionSchema) ||
+                companionSchema is null ||
+                !companionSchema.TryResolveColumn("BaseItemTypesKey", out Dat64ColumnSchema? fkCol) ||
+                fkCol is null)
+            {
+                continue;
+            }
+
+            Dat64Table? companionTable = mergedTableBytes.TryGetValue(companionName, out byte[]? mergedBytes)
+                ? Dat64Table.Parse(mergedBytes)
+                : TryGetReadOnlyStockTable(companionName, source, tableStates, auxReadTables);
+            if (companionTable is null || companionTable.RowStride != companionSchema.RowStride)
+            {
+                continue;
+            }
+
+            var linkedBaseRows = new HashSet<ulong>(companionTable.RowCount);
+            for (int r = 0; r < companionTable.RowCount; r++)
+            {
+                ulong refIdx = companionTable.ReadUInt64(r, fkCol.Offset);
+                if (refIdx is not (0xFEFEFEFEUL or 0xFEFEFEFEFEFEFEFEUL))
+                {
+                    linkedBaseRows.Add(refIdx);
+                }
+            }
+
+            foreach ((string key, ContentRowMapEntry entry) in baseState.RowMapEntries)
+            {
+                if (entry.StockId is not { } stockId ||
+                    !baseState.StockRowByPrimaryId.TryGetValue(stockId, out int tmplRow))
+                {
+                    continue;
+                }
+
+                if (linkedBaseRows.Contains((ulong)tmplRow) && !linkedBaseRows.Contains((ulong)entry.RowIndex))
+                {
+                    warnings.Add(
+                        $"Mod '{entry.ModId}' appended BaseItemTypes row '{key}' (row {entry.RowIndex}) cloned from '{stockId}' (row {tmplRow}), " +
+                        $"which has a row in '{companionName}', but no matching '{companionName}' row with BaseItemTypesKey={entry.RowIndex} was found. " +
+                        "Game.exe may crash when this item spawns.");
+                }
+            }
+        }
     }
 
     private static void ValidateTableAppendable(Dat64TableSchema schema, string modId)
