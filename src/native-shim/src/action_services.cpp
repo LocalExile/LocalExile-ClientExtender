@@ -482,7 +482,7 @@ struct {
     uint32_t instances;
     Word running[2]; // Started action per slot, with the instance its end will report.
     uint32_t instance[2];
-    Word ended; // Last movement action reported as ended: its teardown can re-enter.
+    Word ended[2]; // Teardown can re-enter after the other slot changes.
 } capture{};
 
 HookOriginal<uint64_t (*)(Word, Word*, const int32_t*)> admit;
@@ -552,19 +552,20 @@ void record(Word actor, Word action, nm_action_event_kind_t kind, nm_action_slot
             approach.outcome = NM_ACTION_OUTCOME_HANDED_OVER;
             push_locked(approach, now);
             capture.running[NM_ACTION_SLOT_MOVEMENT] = 0;
+            capture.ended[NM_ACTION_SLOT_MOVEMENT] = action;
         }
         if (!event.instance) event.instance = ++capture.instances;
         running = action;
         capture.instance[slot] = event.instance;
-        capture.ended = 0;
+        capture.ended[slot] = 0;
     } else if (kind == NM_ACTION_EVENT_ENDED && running == action) {
         event.instance = capture.instance[slot];
         running = 0;
-        capture.ended = action;
+        capture.ended[slot] = action;
     } else {
-        if (kind == NM_ACTION_EVENT_ENDED && capture.ended == action) return;
+        if (kind == NM_ACTION_EVENT_ENDED && capture.ended[slot] == action) return;
         event.instance = ++capture.instances; // Rejected, or already running when recording started.
-        if (kind == NM_ACTION_EVENT_ENDED) capture.ended = action;
+        if (kind == NM_ACTION_EVENT_ENDED) capture.ended[slot] = action;
     }
     push_locked(event, now);
 }
@@ -655,7 +656,8 @@ nm_status_t poll_events(Word actor, nm_action_event_t* out, uint32_t capacity, u
     }
     *dropped = capture.dropped;
     if (captured_actor.load(std::memory_order_acquire) != actor) {
-        capture.running[0] = capture.running[1] = capture.ended = 0;
+        capture.running[0] = capture.running[1] = 0;
+        capture.ended[0] = capture.ended[1] = 0;
         captured_actor.store(teardown_pending.load(std::memory_order_acquire) ? 0 : actor, std::memory_order_release);
     }
     return NM_OK;

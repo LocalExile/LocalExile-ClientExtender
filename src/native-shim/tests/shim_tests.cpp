@@ -8659,13 +8659,17 @@ int test_action_events() {
     queue(action(b, 32, 8));
     assign(self, &slot(0x1b8));
     end_movement(self, 0);
+    run(action(a, 33, 9)); // The main slot changes before movement teardown re-enters.
+    end(self, 1);
     slot(0x1b8) = ptr(b);
     end_movement(self, 0);
-    CHECK(poll() == NM_OK && count == 5);
+    CHECK(poll() == NM_OK && count == 7);
     CHECK(is(0, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_DISCARDED, 21));
     CHECK(is(1, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NOT_EXECUTED, 30));
     CHECK(is(2, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NOT_ADMITTED, 31));
     CHECK(is(4, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MOVEMENT, NM_ACTION_OUTCOME_ENDED, 32));
+    CHECK(is(5, NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NONE, 33));
+    CHECK(is(6, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_FINISHED, 33));
 
     // Other actors are ignored, overflow drops the oldest, and capacity 0 stops recording.
     CHECK(poll_events(self + 8, events, 1, &count, &dropped) == NM_OK && count == 0);
