@@ -103,6 +103,7 @@ public sealed partial class SimulatedNativeBridge : IActionRegistry, IActionPres
     {
         lock (_actionGate)
         {
+            if (Volatile.Read(ref _disposed)) return [];
             RecordingActionEvents = ActionEventsAvailable;
             PlayerActionEvent[] events = [.. _actionEvents];
             _actionEvents.Clear();

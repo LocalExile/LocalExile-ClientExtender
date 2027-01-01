@@ -223,6 +223,8 @@ public sealed unsafe partial class NativeShimBridge : IActionRegistry, IActionPr
 
     // Bits 12..17 of the action hook mask are the six lifecycle hooks.
     private const uint ActionEventHooks = 0x3Fu << 12;
+    private readonly Lock _actionEventGate = new();
+    private bool _capturingActions;
     private const int ActionPageSize = 64;
     private const int ActionRingSize = 1024;
 
@@ -240,39 +242,47 @@ public sealed unsafe partial class NativeShimBridge : IActionRegistry, IActionPr
 
     public IReadOnlyList<PlayerActionEvent> PollActionEvents()
     {
-        var poll = PollActionEventsExport;
-        if (poll is null || Volatile.Read(ref _disposed)) return [];
-        List<PlayerActionEvent>? events = null;
-        NmActionEvent* buffer = stackalloc NmActionEvent[ActionPageSize];
-        // Drain at most one ring per frame, even if a producer keeps refilling it.
-        for (int page = 0; page < ActionRingSize / ActionPageSize; ++page)
+        lock (_actionEventGate)
         {
-            uint count;
-            ulong dropped;
-            if (poll(buffer, ActionPageSize, &count, &dropped) != NmStatus.Ok || count > ActionPageSize) break;
-            if (count == 0) break;
-            DateTime now = DateTime.UtcNow;
-            for (int i = 0; i < count; ++i)
+            var poll = PollActionEventsExport;
+            if (poll is null || Volatile.Read(ref _disposed)) return [];
+            List<PlayerActionEvent>? events = null;
+            NmActionEvent* buffer = stackalloc NmActionEvent[ActionPageSize];
+            // Drain at most one ring per frame, even if a producer keeps refilling it.
+            for (int page = 0; page < ActionRingSize / ActionPageSize; ++page)
             {
-                ref readonly NmActionEvent e = ref buffer[i];
-                (events ??= []).Add(new PlayerActionEvent(
-                    (long)e.Order, now.AddMicroseconds(-(double)e.AgeUs), e.Instance,
-                    (PlayerActionEventKind)e.Kind, (PlayerActionSlot)e.Slot, (PlayerActionOutcome)e.Outcome, e.EntityId,
-                    e.SkillId, e.ActionTypeId, e.Sequence, e.Flags, e.Stage, e.NextSkillId, e.TargetEntityId,
-                    e.TargetGridX, e.TargetGridY));
+                uint count;
+                ulong dropped;
+                if (poll(buffer, ActionPageSize, &count, &dropped) != NmStatus.Ok) break;
+                _capturingActions = true;
+                if (count is 0 or > ActionPageSize) break;
+                DateTime now = DateTime.UtcNow;
+                for (int i = 0; i < count; ++i)
+                {
+                    ref readonly NmActionEvent e = ref buffer[i];
+                    (events ??= []).Add(new PlayerActionEvent(
+                        (long)e.Order, now.AddMicroseconds(-(double)e.AgeUs), e.Instance,
+                        (PlayerActionEventKind)e.Kind, (PlayerActionSlot)e.Slot, (PlayerActionOutcome)e.Outcome, e.EntityId,
+                        e.SkillId, e.ActionTypeId, e.Sequence, e.Flags, e.Stage, e.NextSkillId, e.TargetEntityId,
+                        e.TargetGridX, e.TargetGridY));
+                }
+                if (count < ActionPageSize) break;
             }
-            if (count < ActionPageSize) break;
+            return events ?? (IReadOnlyList<PlayerActionEvent>)[];
         }
-        return events ?? (IReadOnlyList<PlayerActionEvent>)[];
     }
 
     public void StopActionEvents()
     {
-        var poll = PollActionEventsExport;
-        if (poll is null || Volatile.Read(ref _disposed)) return;
-        uint count;
-        ulong dropped;
-        poll(null, 0, &count, &dropped);
+        lock (_actionEventGate)
+        {
+            if (!_capturingActions) return;
+            _capturingActions = false;
+            uint count;
+            ulong dropped;
+            var poll = PollActionEventsExport;
+            if (poll is not null) poll(null, 0, &count, &dropped);
+        }
     }
 
     public ActionDiagnostics GetDiagnostics()

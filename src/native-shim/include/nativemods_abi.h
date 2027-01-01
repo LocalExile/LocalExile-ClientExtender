@@ -2394,7 +2394,8 @@ NM_API nm_status_t NM_CALL nm_action_get_diagnostics(nm_action_diagnostics_t* ou
 /* Drains the local player's action events. Polling turns recording on; call it once per frame. A call with
  * capacity 0 turns it off, clears the buffer and reports whether the hooks are installed
  * (NM_ERR_SYMBOL_UNVERIFIED if not). out_dropped counts events overwritten since recording started.
- * Game thread only. Export only, not an ABI table slot: hosts resolve it by name. */
+ * Poll on the game thread. A capacity-zero stop only clears synchronized state and is safe during
+ * teardown on any thread. Both output counters are required. Hosts resolve this export by name. */
 NM_API nm_status_t NM_CALL nm_player_poll_action_events(
     nm_action_event_t* out_events,
     uint32_t           capacity,

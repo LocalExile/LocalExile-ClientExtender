@@ -318,18 +318,24 @@ public sealed class PlayerService : IPlayerService, IDisposable
     /// <summary>Delivers the action events of the last frame. Recording follows the subscriptions.</summary>
     internal void TickActionEvents()
     {
-        Action<PlayerActionEvent>? handlers;
-        lock (_gate) handlers = _actionChanged;
-        if (handlers is null)
+        IReadOnlyList<PlayerActionEvent> events;
+        lock (_gate)
         {
-            if (_recordingActions) _bridge.StopActionEvents();
-            _recordingActions = false;
-            return;
+            if (_disposed) return;
+            if (_actionChanged is null)
+            {
+                if (_recordingActions) _bridge.StopActionEvents();
+                _recordingActions = false;
+                return;
+            }
+
+            _recordingActions = true;
+            events = _bridge.PollActionEvents();
         }
 
-        _recordingActions = true;
-        foreach (PlayerActionEvent actionEvent in _bridge.PollActionEvents())
+        foreach (PlayerActionEvent actionEvent in events)
         {
+            Action<PlayerActionEvent>? handlers;
             // Read again for every event: a handler can unsubscribe, or unload a mod, part-way through the batch.
             lock (_gate) handlers = _actionChanged;
             foreach (Action<PlayerActionEvent> handler in Delegate.EnumerateInvocationList(handlers))
@@ -463,10 +469,11 @@ public sealed class PlayerService : IPlayerService, IDisposable
             _playerRespawned = null;
             _levelUp = null;
             _actionChanged = null;
+            if (_recordingActions) _bridge.StopActionEvents();
+            _recordingActions = false;
         }
 
         sub?.Dispose();
-        TickActionEvents();
     }
 }
 

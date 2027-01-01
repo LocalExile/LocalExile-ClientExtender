@@ -6448,6 +6448,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         }
 
         Volatile.Write(ref _disposed, true);
+        StopActionEvents();
         foreach (var lease in _actionHandles.Values)
         {
             try { lease.Dispose(); }

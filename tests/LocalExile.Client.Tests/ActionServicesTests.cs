@@ -192,6 +192,28 @@ public sealed class ActionServicesTests
         }
     }
 
+    [Fact]
+    public void DisposingPlayerOrBridgeStopsActionEvents()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        host.Player.ActionChanged += _ => { };
+        host.TickFrame();
+        Assert.True(bridge.RecordingActionEvents);
+        host.Player.Dispose();
+        host.TickFrame();
+        Assert.False(bridge.RecordingActionEvents);
+        host.Dispose();
+
+        bridge.PollActionEvents();
+        bridge.SimulateActionEvent(new PlayerActionEvent(1, DateTime.UtcNow, 1, PlayerActionEventKind.Started,
+            PlayerActionSlot.Main, PlayerActionOutcome.None, 1, 1, 1, 1));
+        bridge.Dispose();
+        Assert.False(bridge.RecordingActionEvents);
+        Assert.Empty(bridge.PollActionEvents());
+        Assert.False(bridge.RecordingActionEvents);
+    }
+
     private static uint s_mockEventsLeft;
     private static ulong s_mockEventOrder;
     private static int s_mockStops;
@@ -248,6 +270,9 @@ public sealed class ActionServicesTests
             s_mockEventsLeft = uint.MaxValue;
             Assert.Empty(bridge.PollActionEvents());
             s_mockEventsLeft = 0;
+            bridge.Dispose();
+            Assert.Equal(2, s_mockStops);
+            Assert.Empty(bridge.PollActionEvents());
         }
     }
 
