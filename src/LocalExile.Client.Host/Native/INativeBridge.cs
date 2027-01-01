@@ -8024,7 +8024,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             st = _table->OverlayPollEvents(pBuf, (uint)buffer.Length, &len);
         }
 
-        if (st == NmStatus.ErrBufferTooSmall && len > 0 && len <= 2u * 1024u * 1024u)
+        if (st == NmStatus.ErrBufferTooSmall && len > 0 && len <= 8u * 1024u * 1024u)
         {
             buffer = new byte[len];
             fixed (byte* pBuf = buffer)
@@ -8063,7 +8063,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     public bool OverlayRequestScreenshot(bool includeOverlay, out ulong requestId)
     {
         requestId = 0;
-        if (_table->OverlayRequestScreenshot is null)
+        if (Volatile.Read(ref _disposed) || _table->OverlayRequestScreenshot is null)
         {
             return false;
         }
@@ -8084,7 +8084,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         width = 0;
         height = 0;
         rgba = null;
-        if (_table->OverlayReadScreenshot is null)
+        if (Volatile.Read(ref _disposed) || _table->OverlayReadScreenshot is null)
         {
             return true;
         }
@@ -8096,7 +8096,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             return false;
         }
 
-        if (st == NmStatus.ErrBufferTooSmall && len > 0 && len <= 128u * 1024u * 1024u)
+        if (st == NmStatus.ErrBufferTooSmall && len > 0 && len <= 256u * 1024u * 1024u)
         {
             byte[] buf = new byte[len];
             fixed (byte* pBuf = buf)

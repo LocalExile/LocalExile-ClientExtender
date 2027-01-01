@@ -5369,7 +5369,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public bool OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence)
     {
-        if (commandBytes.Length > 4 * 1024 * 1024)
+        if (commandBytes.Length > 16 * 1024 * 1024)
         {
             return false;
         }

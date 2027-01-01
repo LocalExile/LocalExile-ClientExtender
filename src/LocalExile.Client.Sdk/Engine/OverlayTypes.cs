@@ -1806,7 +1806,7 @@ public interface IOverlayDraw
     /// <summary>Begins a drag-and-drop source attached to the preceding item. Always pair with <see cref="EndDragDropSource"/>.</summary>
     void BeginDragDropSource(OverlayDragDropFlags flags = OverlayDragDropFlags.None) { }
 
-    /// <summary>Attaches a typed binary payload (up to 4096 bytes) inside an active drag-and-drop source.</summary>
+    /// <summary>Attaches a typed binary payload (up to 65535 bytes) inside an active drag-and-drop source.</summary>
     void SetDragDropPayload(string type, ReadOnlySpan<byte> payload) { }
 
     /// <summary>Ends the current drag-and-drop source scope.</summary>
@@ -1827,7 +1827,7 @@ public interface IOverlayDraw
 
     /// <summary>
     /// Begins a virtualized list/table clipper returning the visible index range <c>[DisplayStart, DisplayEnd)</c>
-    /// so huge lists (100k+ rows) never exceed the 4 MiB frame cap. Always pair with <see cref="EndListClipper"/>.
+    /// so huge lists (100k+ rows) never exceed the 16 MiB frame cap. Always pair with <see cref="EndListClipper"/>.
     /// </summary>
     OverlayListClipperRange BeginListClipper(string id, int itemCount, float itemHeight = 0f) =>
         new(0, Math.Min(Math.Max(0, itemCount), 64), Math.Max(0, itemCount), itemHeight);

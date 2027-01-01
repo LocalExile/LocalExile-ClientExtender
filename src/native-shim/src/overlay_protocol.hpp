@@ -6,14 +6,14 @@ namespace nativemods::overlay {
 
 // Binary command-stream magic ('LOV1' little-endian).
 inline constexpr uint32_t kCmdMagic = 0x31564F4Cu;
-inline constexpr uint32_t kMaxCmdBytes = 4u * 1024u * 1024u; // 4 MiB safety cap
-inline constexpr uint32_t kMaxEventBytes = 512u * 1024u;     // 512 KiB ring cap
+inline constexpr uint32_t kMaxCmdBytes = 16u * 1024u * 1024u; // 16 MiB safety cap
+inline constexpr uint32_t kMaxEventBytes = 2u * 1024u * 1024u;   // 2 MiB ring cap
 inline constexpr uint32_t kMaxTextureDim = 4096u;
 inline constexpr uint32_t kMaxTextureCount = 2048u;
 inline constexpr uint32_t kMaxFontBytes = 64u * 1024u * 1024u; // 64 MiB max single font (e.g. CJK OTF/TTF)
 inline constexpr uint32_t kMaxFontChunkBytes = 2u * 1024u * 1024u;
 inline constexpr uint32_t kMaxRegisteredFonts = 256u;
-inline constexpr uint32_t kMaxDndPayloadBytes = 4096u;
+inline constexpr uint32_t kMaxDndPayloadBytes = 65535u;
 
 // Opcodes encoded by managed OverlayWriter and replayed on the GPU Present thread.
 // Layout per command: u8 opcode, u8 flags, u16 reserved, [payload].

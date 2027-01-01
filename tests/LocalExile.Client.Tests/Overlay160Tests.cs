@@ -1242,6 +1242,76 @@ public sealed class Overlay160Tests
     }
 
     [Fact]
+    public void OverlayService_RaisedFrameCap_AcceptsOver4MiBAndMatchesProtocol()
+    {
+        Assert.Equal(16 * 1024 * 1024, OverlayService.MaxFrameBytes);
+        Assert.Equal(65535, OverlayService.MaxDndPayloadBytes);
+
+        using var bridge = new SimulatedNativeBridge();
+        using var runtime = new ClientHostRuntime(bridge);
+        runtime.Overlay.IsVisible = true;
+        string chunk = new('x', 60_000);
+        // ~4.8 MiB valid LOV1 frame via registered renderer (above old 4 MiB cap).
+        using IDisposable regLarge = runtime.Overlay.RegisterRenderer("large_ok", ui =>
+        {
+            ui.BeginWindow("LargeOk");
+            for (int i = 0; i < 84; i++)
+            {
+                ui.Text(chunk);
+            }
+
+            ui.EndWindow();
+        });
+        runtime.Overlay.Tick();
+        Assert.True(bridge.LastSubmittedOverlayFrame.Length > 4 * 1024 * 1024);
+        Assert.True(bridge.LastSubmittedOverlayFrame.Length < OverlayService.MaxFrameBytes);
+        regLarge.Dispose();
+
+        // Renderer exceeding 16 MiB rolls back instead of crashing.
+        using IDisposable regHuge = runtime.Overlay.RegisterRenderer("too_big", ui =>
+        {
+            ui.BeginWindow("TooBig");
+            for (int i = 0; i < 300; i++)
+            {
+                ui.Text(chunk);
+            }
+
+            ui.EndWindow();
+        });
+        runtime.Overlay.Tick();
+        Assert.True(bridge.LastSubmittedOverlayFrame.Length < OverlayService.MaxFrameBytes);
+    }
+
+    [Fact]
+    public void BoundedLruMap_EvictsOnlyOldestEntryAtCapacity()
+    {
+        var map = new OverlayService.BoundedLruMap<int>(OverlayService.FrameEventMap.MaxPersistentCacheEntries);
+        for (uint i = 0; i < OverlayService.FrameEventMap.MaxPersistentCacheEntries; i++)
+        {
+            map.Set(i, (int)i);
+        }
+
+        // Adding one more entry must evict only key 0, keeping all other 16,383 entries.
+        map.Set(OverlayService.FrameEventMap.MaxPersistentCacheEntries, 999999);
+        Assert.Equal(OverlayService.FrameEventMap.MaxPersistentCacheEntries, map.Count);
+        Assert.False(map.TryGetValue(0u, out _));
+        Assert.True(map.TryGetValue(1u, out int v1) && v1 == 1); // promotes key 1 past key 2
+        Assert.True(map.TryGetValue(OverlayService.FrameEventMap.MaxPersistentCacheEntries, out int vLast) &&
+            vLast == 999999);
+
+        // Next insert must evict key 2 (not key 1, which TryGetValue promoted).
+        map.Set(OverlayService.FrameEventMap.MaxPersistentCacheEntries + 1, 1000000);
+        Assert.False(map.TryGetValue(2u, out _));
+        Assert.Equal(1, map.GetValueOrDefault(1u));
+
+        // GetValueOrDefault(3u) promotes key 3 past key 4.
+        Assert.Equal(3, map.GetValueOrDefault(3u));
+        map.Set(OverlayService.FrameEventMap.MaxPersistentCacheEntries + 2, 1000001);
+        Assert.False(map.TryGetValue(4u, out _));
+        Assert.Equal(3, map.GetValueOrDefault(3u));
+    }
+
+    [Fact]
     public async Task ControlServerListsActionsAndRoutesNamespacedModActions()
     {
         var bridge = new SimulatedNativeBridge();
@@ -1297,5 +1367,31 @@ public sealed class Overlay160Tests
             pumpCts.Cancel();
             await pump;
         }
+    }
+
+    [Fact]
+    public async Task CaptureScreenshotPngAsync_ReturnsNullWhenDisposedAndPropagatesCancellation()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+        var shotSeqField = typeof(SimulatedNativeBridge).GetField(
+            "_simShotSeq",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => host.Overlay.CaptureScreenshotPngAsync(timeoutMs: 1000, cancellationToken: cts.Token));
+        Assert.Equal(0UL, (ulong)shotSeqField.GetValue(bridge)!);
+
+        host.Overlay.Dispose();
+        byte[]? result = await host.Overlay.CaptureScreenshotPngAsync(timeoutMs: 1000);
+        Assert.Null(result);
+        Assert.Equal(0UL, (ulong)shotSeqField.GetValue(bridge)!);
+
+        // Pre-cancelled token must still throw OperationCanceledException even after Dispose().
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => host.Overlay.CaptureScreenshotPngAsync(timeoutMs: 1000, cancellationToken: cts.Token));
+        Assert.Equal(0UL, (ulong)shotSeqField.GetValue(bridge)!);
     }
 }

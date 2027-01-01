@@ -402,7 +402,7 @@ public sealed class OverlayControlServerSseAndMemoryTests
                 $"Host: 127.0.0.1:{ctl.Port}\r\n" +
                 $"Authorization: Bearer {ctl.BearerToken}\r\n" +
                 $"Content-Type: application/json\r\n" +
-                $"Content-Length: {13 * 1024 * 1024}\r\n\r\n";
+                $"Content-Length: {OverlayControlServer.MaxMemoryFileBodyBytes + 1024 * 1024}\r\n\r\n";
             await ns.WriteAsync(Encoding.ASCII.GetBytes(rawReq));
             using var sr = new StreamReader(ns, Encoding.ASCII);
             string? statusLine = await sr.ReadLineAsync();
