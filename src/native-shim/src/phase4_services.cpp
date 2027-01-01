@@ -2003,6 +2003,8 @@ void NM_CALL hook_item_popup_rebuild_post(nm_hook_context_t* ctx, void* /*ud*/) 
 }
 
 void NM_CALL hook_compute_affinity_bitset_post(nm_hook_context_t* ctx, void* /*ud*/) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!ctx || !g_has_affinity_cb.load(std::memory_order_acquire)) return;
     auto* out7b = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(ctx->args[0]));
     void* item_entity = reinterpret_cast<void*>(static_cast<uintptr_t>(ctx->args[1]));
@@ -2027,13 +2029,15 @@ void NM_CALL hook_compute_affinity_bitset_post(nm_hook_context_t* ctx, void* /*u
 
     nm_affinity_route_result_t res{};
     if (fire_affinity_route_guarded(&rctx.snap, -1, &res) != 0 && res.stock_affinity_bitmask != 0u) {
-        if (ptr_readable_p4(out7b, 7u)) {
+        if (ptr_writable(out7b, 7u)) {
             Phase4Services::apply_affinity_bitset_mask(out7b, res.stock_affinity_bitmask);
         }
     }
 }
 
 void NM_CALL hook_stash_get_affinity_targets_post(nm_hook_context_t* ctx, void* /*ud*/) {
+    ActiveWork work;
+    if (!work.admitted()) return;
     if (!ctx || !g_has_affinity_cb.load(std::memory_order_acquire)) return;
     void* stash_ctrl = reinterpret_cast<void*>(static_cast<uintptr_t>(ctx->args[0]));
     auto* out_vec = reinterpret_cast<MsvcVectorRaw*>(static_cast<uintptr_t>(ctx->args[1]));
@@ -2066,74 +2070,82 @@ void NM_CALL hook_stash_get_affinity_targets_post(nm_hook_context_t* ctx, void* 
         return;
     }
 
+    constexpr size_t kMaxExistingTargets = 512u;
+    nm_affinity_target_t merged[kMaxExistingTargets + NM_AFFINITY_MAX_TARGETS]{};
     struct PatchVecCtx {
         nm_build_id_t                     bid;
         uint64_t                          base;
         MsvcVectorRaw*                    vec;
         const nm_affinity_route_result_t* res;
-    } pctx{bid, base, out_vec, &res};
+        nm_affinity_target_t*             merged;
+        size_t                            merged_cap;
+    } pctx{bid, base, out_vec, &res, merged, kMaxExistingTargets + NM_AFFINITY_MAX_TARGETS};
 
     auto pfn = [](void* raw) -> int64_t {
         auto* c = static_cast<PatchVecCtx*>(raw);
-        if (!ptr_readable_p4(c->vec, sizeof(MsvcVectorRaw))) return -1;
+        if (!ptr_writable(c->vec, sizeof(MsvcVectorRaw))) return -1;
 
-        std::vector<nm_affinity_target_t> merged;
-        if (c->vec->begin && c->vec->end && c->vec->end > c->vec->begin) {
-            const size_t existing = static_cast<size_t>(c->vec->end - c->vec->begin) / sizeof(nm_affinity_target_t);
-            if (existing <= 512u && ptr_readable_p4(c->vec->begin, existing * sizeof(nm_affinity_target_t))) {
-                merged.resize(existing);
-                std::memcpy(merged.data(), c->vec->begin, existing * sizeof(nm_affinity_target_t));
-            }
+        size_t merged_count = 0;
+        if (c->res->action == NM_AFFINITY_ACTION_APPEND &&
+            c->vec->begin && c->vec->end && c->vec->end > c->vec->begin) {
+            const size_t existing =
+                static_cast<size_t>(c->vec->end - c->vec->begin) / sizeof(nm_affinity_target_t);
+            if (existing > kMaxExistingTargets) return -2;
+            const size_t existing_bytes = existing * sizeof(nm_affinity_target_t);
+            if (!ptr_readable_p4(c->vec->begin, existing_bytes)) return -3;
+            std::memcpy(c->merged, c->vec->begin, existing_bytes);
+            merged_count = existing;
         }
-        Phase4Services::apply_affinity_targets(merged, *c->res);
 
-        if (merged.empty()) {
+        const uint32_t add_count = std::min<uint32_t>(c->res->target_count, NM_AFFINITY_MAX_TARGETS);
+        for (uint32_t i = 0; i < add_count; ++i) {
+            if (merged_count >= c->merged_cap) return -4;
+            c->merged[merged_count++] = c->res->targets[i];
+        }
+
+        if (merged_count == 0) {
             c->vec->end = c->vec->begin;
             return 0;
         }
 
-        const size_t needed_bytes = merged.size() * sizeof(nm_affinity_target_t);
+        const size_t needed_bytes = merged_count * sizeof(nm_affinity_target_t);
         const size_t current_cap_bytes =
             (c->vec->begin && c->vec->cap && c->vec->cap >= c->vec->begin)
                 ? static_cast<size_t>(c->vec->cap - c->vec->begin)
                 : 0u;
         if (needed_bytes > current_cap_bytes) {
-            // Game.exe's std::vector<AffinityTarget> allocates via operator new (0x2c8cb50 -> mi_malloc)
-            // and frees via operator delete (0x2c8cac0 -> mi_free) with NO 16-byte GameAllocator header.
+            // Game.exe's std::vector<AffinityTarget> allocates via operator new (0x2c8cb50,
+            // jumping to mi_heap_malloc 0x2c8cad0) and frees via 0x2c8cac0 (jmp thunk to mi_free
+            // 0x2c8ca30) with NO 16-byte GameAllocator header.
             // Using GameAllocator::alloc/free shifts pointers by +16/-16 and corrupts mimalloc freelists.
+            // Allocations >= MSVC _Big_allocation_threshold (0x1000) use a [ptr-8] base header;
+            // refuse to reallocate past that threshold so raw mi_malloc_aligned/mi_free stay exact.
             constexpr size_t kMsvcBigAllocThreshold = 0x1000u;
             const size_t alloc_bytes = std::max<size_t>(needed_bytes, 16u);
-            if (alloc_bytes >= kMsvcBigAllocThreshold) return -2;
+            if (alloc_bytes >= kMsvcBigAllocThreshold) return -5;
 
             const uint64_t fn_alloc = sym_addr_p4(c->bid, c->base, "allocator.alloc");
             const uint64_t fn_free  = sym_addr_p4(c->bid, c->base, "allocator.free");
-            if (fn_alloc == 0 || (c->vec->begin && fn_free == 0)) return -3;
+            if (fn_alloc == 0 || (c->vec->begin && fn_free == 0)) return -6;
 
-            void* old_raw = nullptr;
-            if (c->vec->begin) {
-                old_raw = c->vec->begin;
-                if (current_cap_bytes >= kMsvcBigAllocThreshold) {
-                    if (!ptr_readable_p4(c->vec->begin - sizeof(void*), sizeof(void*))) return -4;
-                    void* base_ptr = *reinterpret_cast<void* const*>(c->vec->begin - sizeof(void*));
-                    const uintptr_t diff =
-                        reinterpret_cast<uintptr_t>(c->vec->begin) - reinterpret_cast<uintptr_t>(base_ptr);
-                    if (!base_ptr || diff < sizeof(void*) || diff > 0x27u) return -4;
-                    old_raw = base_ptr;
-                }
-            }
-
+            uint8_t* old_raw = c->vec->begin;
             auto raw_alloc = reinterpret_cast<GameAllocator::RawAllocFn>(static_cast<uintptr_t>(fn_alloc));
             void* new_buf = raw_alloc(static_cast<uint64_t>(alloc_bytes), 16u);
-            if (!new_buf) return -5;
+            if (!new_buf) return -7;
 
+            std::memcpy(new_buf, c->merged, needed_bytes);
+            auto* new_bytes = static_cast<uint8_t*>(new_buf);
+            c->vec->begin = new_bytes;
+            c->vec->end = new_bytes + needed_bytes;
+            c->vec->cap = new_bytes + alloc_bytes;
             if (old_raw) {
                 auto raw_free = reinterpret_cast<GameAllocator::RawFreeFn>(static_cast<uintptr_t>(fn_free));
                 raw_free(old_raw);
             }
-            c->vec->begin = static_cast<uint8_t*>(new_buf);
-            c->vec->cap = c->vec->begin + alloc_bytes;
+            return 0;
         }
-        std::memcpy(c->vec->begin, merged.data(), needed_bytes);
+        if (!ptr_writable(c->vec->begin, needed_bytes)) return -8;
+        std::memcpy(c->vec->begin, c->merged, needed_bytes);
         c->vec->end = c->vec->begin + needed_bytes;
         return 0;
     };
