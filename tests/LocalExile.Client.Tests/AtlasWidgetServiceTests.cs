@@ -155,10 +155,10 @@ public sealed class AtlasWidgetServiceTests
             mod.Widgets.RegisterBeacon(new AtlasBeaconOptions("A", "B")).Unregister();
         }
         Assert.Equal(baseline, loaded.TrackedDisposables.Count);
-        for (int i = 0; i < 32; ++i)
+        for (int i = 0; i < 128; ++i)
             Assert.True(mod.Widgets.RegisterCounter(new AtlasCounterOptions("2")).IsRegistered);
         Assert.False(mod.Widgets.RegisterBeacon(new AtlasBeaconOptions("A", "B")).IsRegistered);
-        Assert.Equal(baseline + 32, loaded.TrackedDisposables.Count);
+        Assert.Equal(baseline + 128, loaded.TrackedDisposables.Count);
         await host.Loader.UnloadModAsync("widgets");
         Assert.Empty(bridge.GetSimulatedAtlasWidgets());
     }
@@ -386,12 +386,12 @@ public sealed class AtlasWidgetServiceTests
     {
         var bridge = new SimulatedNativeBridge();
         var ids = new List<uint>(32);
-        for (int i = 0; i < 32; i++)
+        for (int i = 0; i < 128; i++)
         {
             uint id = bridge.RegisterAtlasWidget(
                 AtlasWidgetKind.Counter,
                 title: null,
-                text: $"{i}/32",
+                text: $"{i}/128",
                 tooltip: null,
                 activeTooltip: null,
                 progress: 0,
@@ -403,11 +403,11 @@ public sealed class AtlasWidgetServiceTests
             ids.Add(id);
         }
 
-        // 33rd registration must fail (mirrors native kMaxRegisteredAtlasWidgets = 32).
+        // 129th registration must fail (mirrors native kMaxRegisteredAtlasWidgets = 128).
         uint overflow = bridge.RegisterAtlasWidget(
             AtlasWidgetKind.Counter,
             title: null,
-            text: "33/32",
+            text: "129/128",
             tooltip: null,
             activeTooltip: null,
             progress: 0,
@@ -416,7 +416,7 @@ public sealed class AtlasWidgetServiceTests
             offsetX: 0f,
             offsetY: 0f);
         Assert.Equal(0u, overflow);
-        Assert.Equal(32, bridge.GetSimulatedAtlasWidgets().Count);
+        Assert.Equal(128, bridge.GetSimulatedAtlasWidgets().Count);
 
         // Unregistering one frees a slot.
         Assert.True(bridge.UnregisterAtlasWidget(ids[0]));
@@ -432,7 +432,7 @@ public sealed class AtlasWidgetServiceTests
             offsetX: 0f,
             offsetY: 0f);
         Assert.NotEqual(0u, replacement);
-        Assert.Equal(32, bridge.GetSimulatedAtlasWidgets().Count);
+        Assert.Equal(128, bridge.GetSimulatedAtlasWidgets().Count);
     }
 
     [Fact]

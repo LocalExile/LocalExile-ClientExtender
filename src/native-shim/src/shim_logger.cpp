@@ -265,22 +265,35 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen) {
         st.file_handle = INVALID_HANDLE_VALUE;
     }
 
-    std::wstring target_path;
-    wchar_t env_buf[1024] = {};
-    DWORD env_len = GetEnvironmentVariableW(L"LECE_LOG_PATH", env_buf, 1024);
-    if (env_len == 0 || env_len >= 1024) {
-        env_len = GetEnvironmentVariableW(L"NATIVEMODS_LOG_PATH", env_buf, 1024);
-    }
-    if (env_len > 0 && env_len < 1024) {
-        target_path.assign(env_buf, env_len);
-    } else if (!default_dir_utf8.empty()) {
-        target_path = utf8_to_wide_log(default_dir_utf8);
-        if (!target_path.empty() && target_path.back() != L'\\' && target_path.back() != L'/') {
-            target_path.push_back(L'\\');
+    auto read_env_wide = [](const wchar_t* name) -> std::wstring {
+        DWORD cap = 1024;
+        while (cap <= 32768) {
+            std::wstring buf(cap, L'\0');
+            const DWORD n = GetEnvironmentVariableW(name, buf.data(), cap);
+            if (n == 0) return {};
+            if (n < cap) {
+                buf.resize(n);
+                return buf;
+            }
+            if (n > 32768 || cap == 32768) return {};
+            cap = std::min<DWORD>(32768, std::max<DWORD>(cap * 2, n));
         }
-        target_path += L"nativemods-shim.log";
-    } else {
-        target_path = L"nativemods-shim.log";
+        return {};
+    };
+    std::wstring target_path = read_env_wide(L"LECE_LOG_PATH");
+    if (target_path.empty()) {
+        target_path = read_env_wide(L"NATIVEMODS_LOG_PATH");
+    }
+    if (target_path.empty()) {
+        if (!default_dir_utf8.empty()) {
+            target_path = utf8_to_wide_log(default_dir_utf8);
+            if (!target_path.empty() && target_path.back() != L'\\' && target_path.back() != L'/') {
+                target_path.push_back(L'\\');
+            }
+            target_path += L"nativemods-shim.log";
+        } else {
+            target_path = L"nativemods-shim.log";
+        }
     }
 
     HANDLE opened = CreateFileW(
@@ -326,24 +339,72 @@ void logger_init(const std::string& default_dir_utf8, bool force_reopen) {
 }
 
 void logger_logf(const char* level, const char* fmt, ...) {
-    char msg[2048];
+    char msg_stack[2048];
+    std::string msg_heap;
+    const char* msg_ptr = msg_stack;
+
     va_list args;
     va_start(args, fmt);
-    std::vsnprintf(msg, sizeof(msg), fmt, args);
+    va_list args_copy;
+    va_copy(args_copy, args);
+    struct VaListGuard {
+        va_list& list;
+        ~VaListGuard() { va_end(list); }
+    } args_copy_guard{args_copy};
+    const int msg_n = std::vsnprintf(msg_stack, sizeof(msg_stack), fmt, args);
     va_end(args);
+    if (msg_n < 0) {
+        return;
+    }
+    constexpr size_t kMaxLogMsgBytes = 256u * 1024u;
+    constexpr const char kTruncSuffix[] = "... [truncated]";
+    if (static_cast<size_t>(msg_n) >= sizeof(msg_stack)) {
+        if (static_cast<size_t>(msg_n) > kMaxLogMsgBytes) {
+            msg_heap.resize(kMaxLogMsgBytes + 1u);
+            std::vsnprintf(msg_heap.data(), msg_heap.size(), fmt, args_copy);
+            size_t cut = kMaxLogMsgBytes - (sizeof(kTruncSuffix) - 1u);
+            while (cut > 0 && (static_cast<uint8_t>(msg_heap[cut]) & 0xC0u) == 0x80u) {
+                --cut;
+            }
+            msg_heap.resize(cut);
+            msg_heap.append(kTruncSuffix, sizeof(kTruncSuffix) - 1u);
+        } else {
+            msg_heap.resize(static_cast<size_t>(msg_n) + 1u);
+            std::vsnprintf(msg_heap.data(), msg_heap.size(), fmt, args_copy);
+        }
+        msg_ptr = msg_heap.c_str();
+    }
 
     const double ms = logger_elapsed_ms();
-    char line[2200];
-    const int n = std::snprintf(line, sizeof(line), "[+%9.3fms] [%s] %s\n", ms, level ? level : "INFO", msg);
+    const char* lvl = level ? level : "INFO";
+    char line_stack[2200];
+    std::string line_heap;
+    const char* line_ptr = line_stack;
+    size_t safe_len = 0;
+
+    const int n = std::snprintf(line_stack, sizeof(line_stack), "[+%9.3fms] [%s] %s\n", ms, lvl, msg_ptr);
     if (n <= 0) return;
+    if (static_cast<size_t>(n) < sizeof(line_stack)) {
+        safe_len = static_cast<size_t>(n);
+    } else {
+        line_heap.resize(static_cast<size_t>(n) + 1u);
+        const int n2 = std::snprintf(line_heap.data(), line_heap.size(), "[+%9.3fms] [%s] %s\n", ms, lvl, msg_ptr);
+        if (n2 <= 0) return;
+        safe_len = std::min(static_cast<size_t>(n2), line_heap.size() - 1u);
+        line_heap.resize(safe_len);
+        if (line_heap.empty() || line_heap.back() != '\n') {
+            line_heap.push_back('\n');
+            safe_len = line_heap.size();
+        }
+        line_ptr = line_heap.data();
+    }
 
     auto& st = log_state();
     std::lock_guard<std::mutex> lock(st.mutex);
-    const size_t safe_len = (static_cast<size_t>(n) < sizeof(line)) ? static_cast<size_t>(n) : (sizeof(line) - 1);
     if (st.ring.size() >= LoggerState::kMaxRingEntries) {
         st.ring.pop_front();
     }
-    st.ring.push_back(LogRingEntry{st.next_seq++, std::string(line, safe_len)});
+    st.ring.push_back(LogRingEntry{st.next_seq++, std::string(line_ptr, safe_len)});
 #if defined(_WIN32)
     if (st.file_handle != INVALID_HANDLE_VALUE) {
         RawIoLockGuard io_lock;
@@ -351,12 +412,12 @@ void logger_logf(const char* level, const char* fmt, ...) {
         const DWORD len = static_cast<DWORD>(safe_len);
         // No FlushFileBuffers here: the OS cache keeps the line if the game crashes, and a disk flush on the
         // game thread cost tens of ms (a hitch every time a line was logged).
-        WriteFile(st.file_handle, line, len, &written, nullptr);
+        WriteFile(st.file_handle, line_ptr, len, &written, nullptr);
     }
 #else
     if (st.file_ptr != nullptr) {
         RawIoLockGuard io_lock;
-        std::fwrite(line, 1, safe_len, st.file_ptr);
+        std::fwrite(line_ptr, 1, safe_len, st.file_ptr);
         std::fflush(st.file_ptr);
     }
 #endif
@@ -384,7 +445,9 @@ size_t logger_read_since(
     uint64_t  since_seq,
     char*     out_buf,
     size_t    capacity,
-    uint64_t* out_next_seq) {
+    uint64_t* out_next_seq,
+    bool*     out_too_small) {
+    if (out_too_small) *out_too_small = false;
     auto& st = log_state();
     std::lock_guard<std::mutex> lock(st.mutex);
     uint64_t highest = since_seq;
@@ -393,6 +456,11 @@ size_t logger_read_since(
         if (entry.seq <= since_seq) continue;
         if (out_buf && capacity > 0) {
             if (written + entry.line.size() > capacity) {
+                if (written == 0 && entry.line.size() > capacity) {
+                    if (out_too_small) *out_too_small = true;
+                    if (out_next_seq) *out_next_seq = highest;
+                    return entry.line.size();
+                }
                 break;
             }
             std::memcpy(out_buf + written, entry.line.data(), entry.line.size());

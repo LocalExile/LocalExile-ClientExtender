@@ -61,7 +61,7 @@ std::atomic<bool> g_compact_sockets_enabled{false};
 std::atomic<bool> g_compact_sockets_ever_enabled{false};
 std::atomic<Phase5Services*> g_p5_self{nullptr};
 
-constexpr size_t kMaxTrackedEphemeralEffects = 64u;
+constexpr size_t kMaxTrackedEphemeralEffects = 512u;
 std::mutex           g_effect_handles_mutex;
 std::deque<uint64_t> g_ephemeral_effect_handles;
 
@@ -1197,6 +1197,15 @@ nm_status_t Phase5Services::world_play_effect(uint32_t target_entity_id, const c
         };
         nm_exception_info_t ev_ex{};
         (void)invoke_guarded(evict_fn, &ectx, nullptr, &ev_ex);
+
+        static std::atomic<uint32_t> s_ephemeral_warns{0};
+        if (s_ephemeral_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+            try {
+                logger_logf("WARN", "[PHASE5] Ephemeral effect pool exceeded %zu; evicting oldest handle 0x%llx.",
+                            kMaxTrackedEphemeralEffects, static_cast<unsigned long long>(evicted));
+            } catch (...) {
+            }
+        }
     }
     return NM_OK;
 #else
@@ -1498,8 +1507,8 @@ constexpr size_t   kOffPositionedScaleFlags        = 0x1e6u;
 constexpr size_t   kOffPositionedScale             = 0x2b0u;
 constexpr size_t   kOffEntityMgrDeferredBegin      = 0xe8u;
 constexpr size_t   kOffEntityMgrDeferredEnd        = 0xf0u;
-constexpr size_t   kMaxDeferredEntitiesScan        = 4096u;
-constexpr size_t   kMaxPreloadedEffectHandles      = 256u;
+constexpr size_t   kMaxDeferredEntitiesScan        = 32768u;
+constexpr size_t   kMaxPreloadedEffectHandles      = 2048u;
 constexpr size_t   kOffAnimatedChildEntity         = 0x260u;
 constexpr size_t   kOffClientAnimCtrlSkeleton      = 0x190u;
 constexpr size_t   kOffResHandleRefCount           = 0x3cu;
@@ -2609,19 +2618,25 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
     if (rc == -2 || ctx.res_handle == 0u) return NM_ERR_NOT_FOUND;
 
     bool tracked = false;
+    bool already_tracked = false;
+    bool over_cap = false;
     bool alloc_failed = false;
     {
         std::lock_guard<std::mutex> lock(live_fx_mutex_);
-        const bool already_tracked = std::find(
+        already_tracked = std::find(
             preloaded_effect_handles_.begin(),
             preloaded_effect_handles_.end(),
             ctx.res_handle) != preloaded_effect_handles_.end();
-        if (!already_tracked && preloaded_effect_handles_.size() < kMaxPreloadedEffectHandles) {
-            try {
-                preloaded_effect_handles_.push_back(ctx.res_handle);
-                tracked = true;
-            } catch (const std::bad_alloc&) {
-                alloc_failed = true;
+        if (!already_tracked) {
+            if (preloaded_effect_handles_.size() < kMaxPreloadedEffectHandles) {
+                try {
+                    preloaded_effect_handles_.push_back(ctx.res_handle);
+                    tracked = true;
+                } catch (const std::bad_alloc&) {
+                    alloc_failed = true;
+                }
+            } else {
+                over_cap = true;
             }
         }
     }
@@ -2635,7 +2650,13 @@ nm_status_t Phase5Services::world_preload_effect(const char* effect_path_utf8) {
         };
         (void)invoke_guarded(release_dup_fn, &ctx.res_handle, &rc, &ex);
     }
-    return alloc_failed ? NM_ERR_ALLOC_FAILED : NM_OK;
+    if (alloc_failed) return NM_ERR_ALLOC_FAILED;
+    if (over_cap) {
+        logger_logf("WARN", "[PHASE5] Preloaded effect handle pool full (%zu/%zu); releasing unpinned handle.",
+                    kMaxPreloadedEffectHandles, kMaxPreloadedEffectHandles);
+        return NM_ERR_QUEUE_FULL;
+    }
+    return NM_OK;
 #else
     return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 #endif

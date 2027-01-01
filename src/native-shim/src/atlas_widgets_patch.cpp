@@ -329,7 +329,7 @@ static_assert(offsetof(nm_atlas_widget_desc_t, text) == 0x260, "text offset mism
 // Synthetic PrimordialBossOptions boss_id base (stock IDs are 1=Maven, 2=Eater, 3=Exarch).
 constexpr int32_t  kSyntheticBossIdBase            = 100000;
 
-constexpr size_t kMaxRegisteredAtlasWidgets = 32;
+constexpr size_t kMaxRegisteredAtlasWidgets = 128;
 
 std::mutex                     g_registry_mutex;
 std::vector<AtlasWidgetRecord> g_registry;
@@ -533,7 +533,7 @@ struct RuntimeState {
     // Game-thread only. Teardown drains detours before touching live UI state.
     void*                                              atlas_screen      = nullptr;
     uint64_t                                           synced_generation = 0;
-    // Screen-owned children cannot be deleted here. Reuse up to 32 of each kind.
+    // Screen-owned children cannot be deleted here. Reuse up to 128 of each kind.
     std::array<LiveWidgetInstance, 2 * kMaxRegisteredAtlasWidgets> instances{};
     bool has_widgets = false;
 };
@@ -1508,20 +1508,34 @@ nm_status_t atlas_widget_register(const nm_atlas_widget_desc_t* desc, uint32_t* 
         return NM_ERR_INVALID_ARG;
     }
     try {
-        std::lock_guard<std::mutex> lock(g_registry_mutex);
-        if (g_registry.size() >= kMaxRegisteredAtlasWidgets) {
+        bool full = false;
+        size_t full_size = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_registry_mutex);
+            if (g_registry.size() >= kMaxRegisteredAtlasWidgets) {
+                full = true;
+                full_size = g_registry.size();
+            } else {
+                // A delayed handle can outlive a registry reset. Never recycle its synthetic boss id.
+                if (g_next_widget_id > static_cast<uint32_t>(INT32_MAX - kSyntheticBossIdBase)) {
+                    return NM_ERR_QUEUE_FULL;
+                }
+                AtlasWidgetRecord rec{};
+                apply_desc(rec, *desc);
+                const uint32_t id = g_next_widget_id++;
+                rec.widget_id = id;
+                g_registry.push_back(std::move(rec));
+                ++g_registry_gen;
+                *out_widget_id = id;
+                return NM_OK;
+            }
+        }
+        if (full) {
+            logger_logf("WARN", "[ATLAS-WIDGET] Registry full (%zu/%zu); rejecting registration.",
+                        full_size, kMaxRegisteredAtlasWidgets);
             return NM_ERR_QUEUE_FULL;
         }
-        // A delayed handle can outlive a registry reset. Never recycle its synthetic boss id.
-        if (g_next_widget_id > static_cast<uint32_t>(INT32_MAX - kSyntheticBossIdBase)) return NM_ERR_QUEUE_FULL;
-        AtlasWidgetRecord rec{};
-        apply_desc(rec, *desc);
-        const uint32_t id = g_next_widget_id++;
-        rec.widget_id = id;
-        g_registry.push_back(std::move(rec));
-        ++g_registry_gen;
-        *out_widget_id = id;
-        return NM_OK;
+        return NM_ERR_QUEUE_FULL;
     } catch (...) {
         return NM_ERR_ALLOC_FAILED;
     }

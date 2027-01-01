@@ -41,11 +41,11 @@ public sealed record MergedCacheMountResult(
 public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider, IGameDataDecompressor
 {
     private sealed record VirtualFileLayer(long Id, string NormalizedPath, byte[] Bytes, string OwnerModId, int Priority);
-    internal const int MaxAreaTableBytes = 16 << 20;
+    internal const int MaxAreaTableBytes = 64 << 20;
     internal const int MaxMemoryOverlayFileBytes = 8 * 1024 * 1024;
     internal const long MaxTotalMemoryOverlayBytes = 64L * 1024 * 1024;
     private const int MaxVirtualPathChars = 512;
-    private const int MaxAreaSnapshotBytes = 64 << 20;
+    private const int MaxAreaSnapshotBytes = 256 << 20;
     private const string WorldAreasPath = "data/worldareas.datc64";
     private sealed record DirectoryLayer(long Id, string RootDirectory, string OwnerModId, int Priority, Dictionary<string, string> IndexedFiles,
         IReadOnlySet<string>? ExcludedNormalizedPaths = null, byte[]? ValidatedAreaBytes = null);

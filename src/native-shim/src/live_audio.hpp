@@ -226,7 +226,7 @@ private:
     bool release_fmod_locked();
     int32_t update_fallback_3d_volumes_locked();
     void apply_game_volume_locked();
-    void evict_excess_event_tracks_locked(int32_t protected_handle);
+    void evict_excess_event_tracks_locked(int32_t protected_handle, std::vector<int32_t>* out_evicted = nullptr);
     int32_t allocate_handle_locked() noexcept;
 #if defined(_WIN32)
     void update_fmod_system_locked(const char* context) noexcept;

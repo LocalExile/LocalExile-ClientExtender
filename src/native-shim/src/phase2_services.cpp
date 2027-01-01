@@ -652,7 +652,7 @@ bool find_ground_label_rect_unguarded(
     void* sentinel = nullptr;
     uint64_t map_size = 0;
     if (!read_mem(wlm, map_off + 0x08u, sentinel) || !sentinel) return false;
-    if (!read_mem(wlm, map_off + 0x10u, map_size) || map_size == 0 || map_size > 8192u) return false;
+    if (!read_mem(wlm, map_off + 0x10u, map_size) || map_size == 0 || map_size > 65536u) return false;
 
     // Doubly-linked list node: { +0x00 next, +0x08 prev, +0x10 key Entity*, +0x18 val Control* }
     void* cur = nullptr;

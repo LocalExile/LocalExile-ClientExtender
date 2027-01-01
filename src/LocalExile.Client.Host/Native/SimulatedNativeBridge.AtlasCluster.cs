@@ -2,7 +2,7 @@ namespace LocalExile.Client.Host.Native;
 
 public sealed partial class SimulatedNativeBridge
 {
-    private const int MaxSimAtlasEmptyNodeRewrites = 64;
+    private const int MaxSimAtlasEmptyNodeRewrites = 256;
     private const int MaxSimAtlasNodeIdChars = 128;
 
     private readonly List<(uint ReusedStatId, uint TargetStatId)> _simAtlasAlsoGrants = [];

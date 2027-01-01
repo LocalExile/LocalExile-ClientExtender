@@ -8126,16 +8126,33 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         byte[] buf = new byte[32768];
         uint len = 0;
         ulong next = sinceSeq;
-        fixed (byte* pBuf = buf)
+        const int maxCap = 4 * 1024 * 1024;
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            if (_table->OverlayReadLogs(sinceSeq, pBuf, (uint)buf.Length, &len, &next) != NmStatus.Ok)
+            NmStatus st;
+            fixed (byte* pBuf = buf)
             {
-                return null;
+                st = _table->OverlayReadLogs(sinceSeq, pBuf, (uint)buf.Length, &len, &next);
             }
+
+            if (st == NmStatus.Ok)
+            {
+                sinceSeq = next;
+                int safeLen = (int)Math.Min(len, (uint)buf.Length);
+                return safeLen > 0 ? Encoding.UTF8.GetString(buf, 0, safeLen) : null;
+            }
+
+            if (st == NmStatus.ErrBufferTooSmall && buf.Length < maxCap)
+            {
+                int needed = (int)Math.Min(Math.Max((long)len, (long)buf.Length * 2L), maxCap);
+                buf = new byte[needed];
+                continue;
+            }
+
+            return null;
         }
 
-        sinceSeq = next;
-        return len > 0 ? Encoding.UTF8.GetString(buf, 0, (int)len) : null;
+        return null;
     }
 
     /// <inheritdoc/>

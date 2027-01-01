@@ -131,14 +131,15 @@ uint64_t                         g_pkt_obs_next_token = 1;
 std::atomic<uint32_t>            g_pkt_obs_flags_mask{0u};
 
 #if defined(_WIN32)
-constexpr size_t kMaxObservedPacketBytes = 65536u;
+constexpr size_t kMaxObservedPacketBytes = 1048576u; // 1 MiB
 struct C2sSendCaptureTls {
-    bool     active = false;
-    void*    target_stream = nullptr;
-    uint16_t opcode = 0;
-    uint32_t ruleset_id = 0;
-    size_t   len = 0;
-    uint8_t  buf[kMaxObservedPacketBytes];
+    bool                 active = false;
+    bool                 truncated_warned = false;
+    void*                target_stream = nullptr;
+    uint16_t             opcode = 0;
+    uint32_t             ruleset_id = 0;
+    size_t               len = 0;
+    std::vector<uint8_t> buf;
 };
 thread_local C2sSendCaptureTls g_c2s_capture_tls{};
 #endif
@@ -725,7 +726,7 @@ void NM_CALL hook_entity_mgr_insert_post(nm_hook_context_t* ctx, void* /*ud*/) {
     if (invoke_guarded(fn, &rctx, nullptr, &ex) == NM_OK && rctx.snap.entity_id != 0u) {
         if (rctx.stats_ptr) {
             std::lock_guard<std::mutex> lock(g_stats_cache_mutex);
-            if (g_stats_to_entity_cache.size() > 4096u) g_stats_to_entity_cache.clear();
+            if (g_stats_to_entity_cache.size() > 32768u) g_stats_to_entity_cache.clear();
             g_stats_to_entity_cache[rctx.stats_ptr] = rctx.snap.entity_id;
         }
         if (need_cb) {
@@ -826,7 +827,7 @@ void NM_CALL hook_stats_notify_listeners_post(nm_hook_context_t* ctx, void* /*ud
     if (invoke_guarded(fn, &rctx, nullptr, &ex) == NM_OK) {
         if (rctx.found_eid && cached_eid == 0u) {
             std::lock_guard<std::mutex> lock(g_stats_cache_mutex);
-            if (g_stats_to_entity_cache.size() > 4096u) g_stats_to_entity_cache.clear();
+            if (g_stats_to_entity_cache.size() > 32768u) g_stats_to_entity_cache.clear();
             g_stats_to_entity_cache[stats_comp] = rctx.eid;
         }
         fire_stat_changed_guarded(rctx.eid, stat_id, rctx.val);
@@ -978,7 +979,7 @@ void NM_CALL hook_buffs_add_buff_post(nm_hook_context_t* ctx, void* /*ud*/) {
             !begin || !end || end <= begin) {
             return 0;
         }
-        const size_t n = std::min<size_t>(static_cast<size_t>(end - begin), 256u);
+        const size_t n = std::min<size_t>(static_cast<size_t>(end - begin), 2048u);
         if (!ptr_readable_p6(begin, n * sizeof(void*))) return 0;
         const size_t id_off = off_or_p6(c->bid, "components.buff.instance_id", 0x9Cu);
         for (size_t i = n; i > 0; --i) {
@@ -1131,7 +1132,23 @@ void NM_CALL hook_socket_send_locked_pre(nm_hook_context_t* ctx, void* /*ud*/) {
         if (inst) {
             (void)read_mem_p6(inst, off_or_p6(bid, "network.instance_client.socket", 0xC288u), target_stream);
         }
-        g_c2s_capture_tls.active = (target_stream != nullptr);
+        if (target_stream == nullptr) {
+            g_c2s_capture_tls.active = false;
+            g_c2s_capture_tls.target_stream = nullptr;
+            return;
+        }
+        // Pre-allocate lazily OUTSIDE the SRW lock so hook_socket_write_pre stays allocation-free.
+        if (g_c2s_capture_tls.buf.size() < kMaxObservedPacketBytes) {
+            try {
+                g_c2s_capture_tls.buf.resize(kMaxObservedPacketBytes);
+            } catch (...) {
+                g_c2s_capture_tls.active = false;
+                g_c2s_capture_tls.target_stream = nullptr;
+                return;
+            }
+        }
+        g_c2s_capture_tls.active = true;
+        g_c2s_capture_tls.truncated_warned = false;
         g_c2s_capture_tls.target_stream = target_stream;
         g_c2s_capture_tls.opcode = opcode;
         g_c2s_capture_tls.ruleset_id = 0u;
@@ -1157,10 +1174,17 @@ void NM_CALL hook_socket_write_pre(nm_hook_context_t* ctx, void* /*ud*/) {
     const auto* src = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(ctx->args[1]));
     const size_t n = static_cast<size_t>(ctx->args[2]);
     if (!src || n == 0u) return;
-    const size_t avail = kMaxObservedPacketBytes - g_c2s_capture_tls.len;
-    if (avail == 0u) return;
+    const size_t cap = g_c2s_capture_tls.buf.size();
+    const size_t avail = (cap > g_c2s_capture_tls.len) ? (cap - g_c2s_capture_tls.len) : 0u;
+    if (avail == 0u) {
+        g_c2s_capture_tls.truncated_warned = true;
+        return;
+    }
     const size_t to_copy = std::min(n, avail);
-    std::memcpy(g_c2s_capture_tls.buf + g_c2s_capture_tls.len, src, to_copy);
+    if (to_copy < n) {
+        g_c2s_capture_tls.truncated_warned = true;
+    }
+    std::memcpy(g_c2s_capture_tls.buf.data() + g_c2s_capture_tls.len, src, to_copy);
     g_c2s_capture_tls.len += to_copy;
 }
 
@@ -1168,8 +1192,16 @@ void NM_CALL hook_socket_send_locked_post(nm_hook_context_t* /*ctx*/, void* /*ud
     // SRW lock stream+0x248 has ALREADY been released before socket_send_locked returns!
     if (!g_c2s_capture_tls.active) return;
     g_c2s_capture_tls.active = false;
+    if (g_c2s_capture_tls.truncated_warned) {
+        static std::atomic<uint32_t> s_pkt_trunc_warns{0};
+        if (s_pkt_trunc_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+            logger_logf("WARN", "[PACKET] Observed C2S opcode 0x%04X truncated at %zu bytes.",
+                        g_c2s_capture_tls.opcode, kMaxObservedPacketBytes);
+        }
+        g_c2s_capture_tls.truncated_warned = false;
+    }
     if (g_c2s_capture_tls.len == 0u) return;
-    const uint8_t* payload = g_c2s_capture_tls.buf;
+    const uint8_t* payload = g_c2s_capture_tls.buf.data();
     uint32_t payload_len = static_cast<uint32_t>(g_c2s_capture_tls.len);
     uint16_t opcode = g_c2s_capture_tls.opcode;
     // Strip the 2-byte big-endian opcode prefix if present so observers get payload bytes consistently.
@@ -2616,7 +2648,7 @@ nm_status_t Phase6Services::filter_list_installed(
             return 0;
         }
         constexpr size_t kEntryStride = 0xD0u;
-        const size_t n = std::min<size_t>(static_cast<size_t>(end - begin) / kEntryStride, 512u);
+        const size_t n = std::min<size_t>(static_cast<size_t>(end - begin) / kEntryStride, 2048u);
         if (n > 0 && !ptr_readable_p6(begin, n * kEntryStride)) return -2;
 
         for (size_t i = 0; i < n; ++i) {
@@ -2685,7 +2717,7 @@ nm_status_t Phase6Services::filter_select(const char* name_or_path_utf8, uint32_
             return -2;
         }
         constexpr size_t kEntryStride = 0xD0u;
-        const size_t n = std::min<size_t>(static_cast<size_t>(end - begin) / kEntryStride, 512u);
+        const size_t n = std::min<size_t>(static_cast<size_t>(end - begin) / kEntryStride, 2048u);
         const uint8_t* matched = nullptr;
         for (size_t i = 0; i < n; ++i) {
             const uint8_t* e = begin + i * kEntryStride;
@@ -3177,7 +3209,7 @@ nm_status_t Phase6Services::parse_stash_tab_info_buffer(
     const size_t byte_len = static_cast<size_t>(vec_end - vec_begin);
     if ((byte_len % kStashTabStride) != 0u) return NM_ERR_GAME_EXCEPTION;
     const size_t n = byte_len / kStashTabStride;
-    if (n > 2048u) return NM_ERR_GAME_EXCEPTION;
+    if (n > 16384u) return NM_ERR_GAME_EXCEPTION;
     if (byte_len > 0 && !ptr_readable_p6(vec_begin, byte_len)) return NM_ERR_GAME_EXCEPTION;
 
     const uint32_t eff_cap = (out_buf != nullptr) ? capacity : 0u;
@@ -3343,7 +3375,7 @@ nm_status_t Phase6Services::parse_magic_properties_mods(
         }
         const size_t byte_len = static_cast<size_t>(vend - vbegin);
         if ((byte_len % kModRecordStride) != 0u) continue;
-        const size_t n = std::min<size_t>(byte_len / kModRecordStride, 64u);
+        const size_t n = std::min<size_t>(byte_len / kModRecordStride, 256u);
         if (!ptr_readable_p6(vbegin, n * kModRecordStride)) continue;
 
         for (size_t i = 0; i < n; ++i) {
@@ -3829,7 +3861,7 @@ nm_status_t Phase6Services::world_list_entity_buffs(
             !begin || !end || end <= begin) {
             return 0;
         }
-        const size_t n = std::min<size_t>(static_cast<size_t>(end - begin), 256u);
+        const size_t n = std::min<size_t>(static_cast<size_t>(end - begin), 2048u);
         if (!ptr_readable_p6(begin, n * sizeof(void*))) return 0;
 
         const uint32_t eff_cap = (c->out_buf != nullptr) ? c->cap : 0u;
@@ -3895,7 +3927,7 @@ nm_status_t Phase6Services::parse_deployed_objects_buffer(
     constexpr size_t kStride = 0x0Cu;
     const size_t byte_len = static_cast<size_t>(vec_end - vec_begin);
     if ((byte_len % kStride) != 0u) return NM_ERR_GAME_EXCEPTION;
-    const size_t n = std::min<size_t>(byte_len / kStride, 256u);
+    const size_t n = std::min<size_t>(byte_len / kStride, 2048u);
     if (n > 0 && !ptr_readable_p6(vec_begin, n * kStride)) return NM_ERR_GAME_EXCEPTION;
 
     const uint32_t eff_cap = (out_buf != nullptr) ? capacity : 0u;
@@ -4181,21 +4213,21 @@ nm_status_t Phase6Services::world_list_actor_skills(
             !sb || !se || se <= sb) {
             return 0;
         }
-        const size_t sn = std::min<size_t>(static_cast<size_t>(se - sb) / 0x10u, 128u);
+        const size_t sn = std::min<size_t>(static_cast<size_t>(se - sb) / 0x10u, 1024u);
         if (!ptr_readable_p6(sb, sn * 0x10u)) return 0;
 
         const uint8_t* cb = nullptr;
         const uint8_t* ce = nullptr;
         (void)read_mem_p6(actor, off_or_p6(c->bid, "components.actor.cooldowns_begin", 0x708u), cb);
         (void)read_mem_p6(actor, off_or_p6(c->bid, "components.actor.cooldowns_end", 0x710u), ce);
-        const size_t cn = (cb && ce && ce > cb) ? std::min<size_t>(static_cast<size_t>(ce - cb) / 0x48u, 128u) : 0u;
+        const size_t cn = (cb && ce && ce > cb) ? std::min<size_t>(static_cast<size_t>(ce - cb) / 0x48u, 1024u) : 0u;
         const bool cd_ok = (cn > 0u && ptr_readable_p6(cb, cn * 0x48u));
 
         const uint8_t* vb = nullptr;
         const uint8_t* ve = nullptr;
         (void)read_mem_p6(actor, off_or_p6(c->bid, "components.actor.vaal_souls_begin", 0x720u), vb);
         (void)read_mem_p6(actor, off_or_p6(c->bid, "components.actor.vaal_souls_end", 0x728u), ve);
-        const size_t vn = (vb && ve && ve > vb) ? std::min<size_t>(static_cast<size_t>(ve - vb) / 0x20u, 64u) : 0u;
+        const size_t vn = (vb && ve && ve > vb) ? std::min<size_t>(static_cast<size_t>(ve - vb) / 0x20u, 512u) : 0u;
         const bool vaal_ok = (vn > 0u && ptr_readable_p6(vb, vn * 0x20u));
 
         const uint32_t eff_cap = (c->out_buf != nullptr) ? c->cap : 0u;
@@ -4556,11 +4588,11 @@ nm_status_t Phase6Services::world_list_minimap_icons(
         raw_entities.reserve(256u);
         void* awake_head = nullptr;
         if (read_mem_p6(em, awake_off, awake_head) && awake_head) {
-            (void)Phase2Services::traverse_rb_tree_entities(awake_head, raw_entities, 16384u);
+            (void)Phase2Services::traverse_rb_tree_entities(awake_head, raw_entities, 65536u);
         }
         void* asleep_head = nullptr;
         if (read_mem_p6(em, asleep_off, asleep_head) && asleep_head) {
-            (void)Phase2Services::traverse_rb_tree_entities(asleep_head, raw_entities, 16384u);
+            (void)Phase2Services::traverse_rb_tree_entities(asleep_head, raw_entities, 65536u);
         }
 
         const uint32_t eff_cap = (c->out_buf != nullptr) ? c->cap : 0u;
@@ -4745,7 +4777,7 @@ nm_status_t Phase6Services::passive_list_allocated(
 
         auto append_vec = [&](const uint16_t* b, const uint16_t* e) {
             if (!b || !e || e <= b) return;
-            const size_t n = std::min<size_t>(static_cast<size_t>(e - b), 4096u);
+            const size_t n = std::min<size_t>(static_cast<size_t>(e - b), 16384u);
             if (!ptr_readable_p6(b, n * sizeof(uint16_t))) return;
             const uint32_t eff_cap = (c->out_ids != nullptr) ? c->cap : 0u;
             for (size_t i = 0; i < n; ++i) {
@@ -5151,7 +5183,7 @@ int32_t Phase6Services::find_component_index_in_flat_table(
     constexpr size_t kEntryStride = 16u;
     const size_t byte_len = static_cast<size_t>(e - b);
     if ((byte_len % kEntryStride) != 0u) return -1;
-    const size_t n = std::min<size_t>(byte_len / kEntryStride, 512u);
+    const size_t n = std::min<size_t>(byte_len / kEntryStride, 2048u);
     if (!ptr_readable_p6(b, n * kEntryStride)) return -1;
 
     const size_t target_len = std::strlen(comp_name);
