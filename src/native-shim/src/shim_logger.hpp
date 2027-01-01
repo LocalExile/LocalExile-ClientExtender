@@ -25,11 +25,13 @@ void logger_try_write_raw_noalloc(const char* data, size_t len) noexcept;
 
 // Copies native shim log lines with seq > since_seq as UTF-8 '\n'-delimited bytes.
 // Always sets *out_next_seq (if non-null) to the highest sequence copied (or current head when empty).
+// If written == 0 and the next entry exceeds capacity, sets *out_too_small = true (if non-null) and returns entry size.
 size_t logger_read_since(
     uint64_t  since_seq,
     char*     out_buf,
     size_t    capacity,
-    uint64_t* out_next_seq);
+    uint64_t* out_next_seq,
+    bool*     out_too_small = nullptr);
 
 // Flushes and closes the active log handle.
 void logger_close();

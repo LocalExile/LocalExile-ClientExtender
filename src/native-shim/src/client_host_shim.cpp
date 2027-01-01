@@ -356,7 +356,7 @@ const nm_abi_table_t kAbiTable = {
 };
 
 #if defined(_WIN32)
-wchar_t               g_dll_dir_w[MAX_PATH] = {};
+wchar_t               g_dll_dir_w[4096] = {};
 HookOriginal<void*>   g_frame_trampoline;
 std::atomic<uint64_t> g_frame_startup_epoch{0};
 std::atomic<uint64_t> g_live_frame_count{0};
@@ -384,10 +384,19 @@ bool file_exists_utf8(const std::string& path_utf8) {
 }
 
 std::string get_env_utf8(const wchar_t* name) {
-    wchar_t buf[1024] = {};
-    const DWORD n = GetEnvironmentVariableW(name, buf, 1024);
-    if (n == 0 || n >= 1024) return {};
-    return wide_to_utf8(buf);
+    DWORD cap = 1024;
+    while (cap <= 32768) {
+        std::wstring buf(cap, L'\0');
+        const DWORD n = GetEnvironmentVariableW(name, buf.data(), cap);
+        if (n == 0) return {};
+        if (n < cap) {
+            buf.resize(n);
+            return wide_to_utf8(buf.c_str());
+        }
+        if (n > 32768 || cap == 32768) return {};
+        cap = std::min<DWORD>(32768, std::max<DWORD>(cap * 2, n));
+    }
+    return {};
 }
 
 bool is_memory_readable(uint64_t address, size_t len) {
@@ -2279,9 +2288,10 @@ NM_API nm_status_t NM_CALL nm_overlay_read_logs(
     uint64_t* out_next_seq) {
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     if (!out_len) return NM_ERR_INVALID_ARG;
-    const size_t n = logger_read_since(since_seq, out_utf8, capacity, out_next_seq);
+    bool too_small = false;
+    const size_t n = logger_read_since(since_seq, out_utf8, capacity, out_next_seq, &too_small);
     *out_len = static_cast<uint32_t>(n);
-    return NM_OK;
+    return too_small ? NM_ERR_BUFFER_TOO_SMALL : NM_OK;
 }
 
 NM_API nm_status_t NM_CALL nm_overlay_set_window_mode(
@@ -3008,9 +3018,18 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         return 0;
     }
 
-    wchar_t exe_path_w[MAX_PATH * 2] = {};
-    const DWORD exe_path_len = GetModuleFileNameW(main_mod, exe_path_w, MAX_PATH * 2);
-    const std::string exe_path_utf8 = (exe_path_len > 0) ? wide_to_utf8(exe_path_w) : std::string("<unknown>");
+    std::wstring exe_path_w(MAX_PATH * 2, L'\0');
+    DWORD exe_path_len = 0;
+    for (;;) {
+        exe_path_len = GetModuleFileNameW(main_mod, exe_path_w.data(), static_cast<DWORD>(exe_path_w.size()));
+        if (exe_path_len == 0 || exe_path_len < exe_path_w.size() || exe_path_w.size() >= 32768) {
+            break;
+        }
+        exe_path_w.resize(exe_path_w.size() * 2);
+    }
+    const std::string exe_path_utf8 = (exe_path_len > 0 && exe_path_len < exe_path_w.size())
+        ? wide_to_utf8(exe_path_w.c_str())
+        : std::string("<unknown>");
 
     const auto base = reinterpret_cast<uint64_t>(main_mod);
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(main_mod);
@@ -3085,7 +3104,9 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
         }
     }
 
-    if (detected_build == NM_BUILD_UNKNOWN && exe_path_len > 0 && sha256_hex_file_wide(exe_path_w, exe_sha256)) {
+    if (detected_build == NM_BUILD_UNKNOWN &&
+        exe_path_len > 0 && exe_path_len < exe_path_w.size() &&
+        sha256_hex_file_wide(exe_path_w.c_str(), exe_sha256)) {
         detected_build = identify_build_by_sha256(exe_sha256);
         if (detected_build != NM_BUILD_UNKNOWN) {
             match_source = "exact-sha256";
@@ -3243,8 +3264,8 @@ DWORD WINAPI DeferredInitThread(LPVOID) {
     }
 
     // Compute disk SHA-256 off the startup critical path after all hooks are armed.
-    if (exe_sha256.empty() && exe_path_len > 0) {
-        if (sha256_hex_file_wide(exe_path_w, exe_sha256) && !exe_sha256.empty()) {
+    if (exe_sha256.empty() && exe_path_len > 0 && exe_path_len < exe_path_w.size()) {
+        if (sha256_hex_file_wide(exe_path_w.c_str(), exe_sha256) && !exe_sha256.empty()) {
             {
                 auto& s = state();
                 std::lock_guard<std::mutex> lock(s.init_mutex);
@@ -3282,8 +3303,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         logger_mark_attach_time();
         DisableThreadLibraryCalls(hinst);
-        const DWORD len = GetModuleFileNameW(hinst, g_dll_dir_w, MAX_PATH);
-        if (len > 0 && len < MAX_PATH) {
+        const DWORD len = GetModuleFileNameW(hinst, g_dll_dir_w, static_cast<DWORD>(std::size(g_dll_dir_w)));
+        if (len > 0 && len < std::size(g_dll_dir_w)) {
             for (DWORD i = len; i > 0; --i) {
                 if (g_dll_dir_w[i - 1] == L'\\' || g_dll_dir_w[i - 1] == L'/') {
                     g_dll_dir_w[i - 1] = L'\0';

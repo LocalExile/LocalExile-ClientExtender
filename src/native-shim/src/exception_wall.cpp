@@ -227,7 +227,7 @@ struct GuardCleanupSlot {
     bool           active = false;
 };
 
-constexpr size_t kMaxGuardCleanups = 64u;
+constexpr size_t kMaxGuardCleanups = 256u;
 thread_local GuardCleanupSlot tls_guard_cleanups[kMaxGuardCleanups]{};
 thread_local size_t           tls_guard_cleanup_depth = 0u;
 
@@ -849,6 +849,11 @@ uint64_t get_foreign_cxx_passthrough_count() noexcept {
 
 size_t push_guard_cleanup(GuardCleanupFn fn, uintptr_t arg0, uint64_t arg1) noexcept {
     if (!fn || tls_guard_cleanup_depth >= kMaxGuardCleanups) {
+        if (fn) {
+            static constexpr char kErr[] =
+                "[EXCEPTION-WALL] ERROR: Guard cleanup stack exhausted (max 256); cleanup NOT registered!\n";
+            logger_try_write_raw_noalloc(kErr, sizeof(kErr) - 1);
+        }
         return kInvalidGuardCleanupToken;
     }
     const size_t idx = tls_guard_cleanup_depth++;

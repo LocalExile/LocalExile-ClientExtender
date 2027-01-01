@@ -10169,7 +10169,7 @@ int test_overlay_dir_batch_registration_and_lifo() {
     CHECK(ov.unregister_file_overlay_dir(tokens[0]) == NM_OK);
     CHECK(!ov.resolve_file_overlay_owned(area_path, resolved));
     ov.clear();
-    constexpr size_t limit = 16u << 20;
+    constexpr size_t limit = 64u << 20;
     fs::resize_file(dir_a / area_path, limit + 1);
     CHECK(ov.register_startup_file_overlay_dirs({dir_a.string()}, &tokens) == NM_OK);
     CHECK(ov.has_file_overlay(area_path, &sz) != NM_OK);
@@ -11170,14 +11170,14 @@ static int test_passive_tree_class_reconcile() {
         nativemods::pop_guard_cleanup(ta);
         nativemods::pop_guard_cleanup(tb);
 
-        size_t tokens[64] = {};
-        for (size_t i = 0; i < 64u; ++i) {
+        size_t tokens[256] = {};
+        for (size_t i = 0; i < 256u; ++i) {
             tokens[i] = nativemods::push_guard_cleanup(noop_cb, 0u, i);
             CHECK(tokens[i] != nativemods::kInvalidGuardCleanupToken);
         }
-        CHECK(nativemods::push_guard_cleanup(noop_cb, 0u, 64u) ==
+        CHECK(nativemods::push_guard_cleanup(noop_cb, 0u, 256u) ==
               nativemods::kInvalidGuardCleanupToken);
-        for (size_t i = 64u; i > 0u; --i) {
+        for (size_t i = 256u; i > 0u; --i) {
             nativemods::pop_guard_cleanup(tokens[i - 1u]);
         }
     }
@@ -12110,11 +12110,11 @@ int test_atlas_cluster_jewels() {
         CHECK(std::erase(allocated, 50000) == 1 && allocated.size() == 2);
 
         void* edge[]{&a, &b};
-        void* edges[65]{};
-        std::fill_n(edges, 65, static_cast<void*>(edge));
+        void* edges[257]{};
+        std::fill_n(edges, 257, static_cast<void*>(edge));
         auto visit = [&](void* node) { return node == &b; };
-        CHECK(atlas_visit_edges(edges, edges + 64, 1, visit));
-        CHECK(!atlas_visit_edges(edges, edges + 65, 1, visit));
+        CHECK(atlas_visit_edges(edges, edges + 256, 1, visit));
+        CHECK(!atlas_visit_edges(edges, edges + 257, 1, visit));
         edges[1] = nullptr;
         CHECK(!atlas_visit_edges(edges, edges + 2, 1, visit));
 
@@ -14784,8 +14784,8 @@ int test_play_ogg_3d_failure_semantics() {
 int test_event_track_cap_synthetic() {
     CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
 
-    int32_t handles[70] = {};
-    for (int i = 0; i < 70; ++i) {
+    int32_t handles[262] = {};
+    for (int i = 0; i < 262; ++i) {
         char name[64] = {};
         std::snprintf(name, sizeof(name), "event:/Mods/CapTest/Sound%d", i);
         CHECK(nm_audio_play_event(name, 0.5f, &handles[i]) == NM_OK);
@@ -14793,7 +14793,7 @@ int test_event_track_cap_synthetic() {
     }
 
     int32_t active_count = 0;
-    for (int i = 0; i < 70; ++i) {
+    for (int i = 0; i < 262; ++i) {
         int32_t playing = 0;
         CHECK(nm_audio_is_playing(handles[i], &playing) == NM_OK);
         if (i < 6) {
@@ -14803,7 +14803,7 @@ int test_event_track_cap_synthetic() {
             ++active_count;
         }
     }
-    CHECK(active_count == 64);
+    CHECK(active_count == 256);
 
     CHECK(nm_shutdown() == NM_OK);
 
@@ -14916,10 +14916,11 @@ int test_abi_0110_live_effects_bones_and_shader_diag() {
     CHECK(p5.track_preloaded_effect_handle_for_tests(0x9000u));
     CHECK(!p5.track_preloaded_effect_handle_for_tests(0x9000u)); // duplicate rejected
     CHECK(p5.preloaded_effect_handle_count_for_tests() == 1u);
-    for (uint64_t i = 1u; i < 300u; ++i) {
+    for (uint64_t i = 1u; i < 2100u; ++i) {
         (void)p5.track_preloaded_effect_handle_for_tests(0x9000u + i * 0x10u);
     }
-    CHECK(p5.preloaded_effect_handle_count_for_tests() == 256u); // capped at 256
+    CHECK(p5.preloaded_effect_handle_count_for_tests() == 2048u); // capped at 2048
+    CHECK(!p5.track_preloaded_effect_handle_for_tests(0xCAFEBABEu));
     p5.clear_effect_handles();
     CHECK(p5.preloaded_effect_handle_count_for_tests() == 0u);
 
@@ -16603,6 +16604,101 @@ int main(int argc, char** argv) {
     if (test_abi_0120_files_hot_reload_all() != 0) return 1;
     if (test_extreme_trace() != 0) return 1;
     if (test_pr_a2_native_hardening() != 0) return 1;
+    {
+        // Batch 3: pools, buffers & ceilings
+        // 1. Oversized log line (>2048 chars, ends with '\n') + logger_read_since too_small
+        uint64_t seq_before = 0;
+        (void)nativemods::logger_read_since(0, nullptr, 0, &seq_before);
+        std::string huge_msg(3000u, 'Z');
+        huge_msg += "TAIL_MARKER";
+        nativemods::logger_logf("INFO", "%s", huge_msg.c_str());
+        char tiny[64]{};
+        uint64_t seq_after = 0;
+        bool too_small = false;
+        const size_t needed = nativemods::logger_read_since(seq_before, tiny, sizeof(tiny), &seq_after, &too_small);
+        CHECK(too_small);
+        CHECK(needed > 3000u);
+        CHECK(seq_after == seq_before);
+        std::string full_log(needed, '\0');
+        const size_t got = nativemods::logger_read_since(
+            seq_before, full_log.data(), full_log.size(), &seq_after, &too_small);
+        CHECK(!too_small);
+        CHECK(got == needed);
+        CHECK(!full_log.empty() && full_log.back() == '\n');
+        CHECK(full_log.find("TAIL_MARKER\n") != std::string::npos);
+
+        // 2. nm_overlay_read_logs propagates NM_ERR_BUFFER_TOO_SMALL on tiny buffer
+        CHECK(nm_initialize_for_build(NM_BUILD_SYNTHETIC, 0x10000000ull, 0x10000u, nullptr) == NM_OK);
+        uint32_t out_len = 0;
+        uint64_t next_seq = 0;
+        CHECK(nm_overlay_read_logs(seq_before, tiny, sizeof(tiny), &out_len, &next_seq) == NM_ERR_BUFFER_TOO_SMALL);
+        CHECK(out_len >= needed);
+        const uint32_t full_cap = static_cast<uint32_t>(full_log.size());
+        CHECK(nm_overlay_read_logs(seq_before, full_log.data(), full_cap, &out_len, &next_seq) == NM_OK);
+        CHECK(out_len == needed);
+
+        // 2b. >256 KiB log message is capped with "... [truncated]" so OverlayReadLogs never deadlocks
+        uint64_t cap_seq_before = 0;
+        (void)nativemods::logger_read_since(0, nullptr, 0, &cap_seq_before);
+        std::string gigantic_msg(300u * 1024u, 'Q');
+        nativemods::logger_logf("INFO", "%s", gigantic_msg.c_str());
+        size_t cap_needed = nativemods::logger_read_since(cap_seq_before, tiny, sizeof(tiny), &seq_after, &too_small);
+        CHECK(too_small);
+        CHECK(cap_needed > 200u * 1024u && cap_needed < 260u * 1024u);
+        std::string cap_buf(cap_needed, '\0');
+        uint32_t cap_out = 0;
+        CHECK(nm_overlay_read_logs(cap_seq_before, cap_buf.data(), static_cast<uint32_t>(cap_buf.size()),
+                                   &cap_out, &next_seq) == NM_OK);
+        CHECK(cap_buf.find("... [truncated]\n") != std::string::npos);
+
+        // 3. >64 CustomUiKindSlot registrations succeed (deque-backed)
+        nm_custom_ui_control_callbacks_t ui_cbs{};
+        ui_cbs.struct_size = sizeof(ui_cbs);
+        std::vector<uint64_t> ui_handles;
+        for (int i = 0; i < 80; ++i) {
+            std::string kname = "Batch3Kind_" + std::to_string(i);
+            uint64_t uh = 0;
+            CHECK(nm_ui_register_custom_control_kind(kname.c_str(), &ui_cbs, nullptr, &uh) == NM_OK);
+            CHECK(uh != 0);
+            ui_handles.push_back(uh);
+        }
+        for (uint64_t uh : ui_handles) {
+            CHECK(nm_ui_unregister_custom_control_kind(uh) == NM_OK);
+        }
+
+        // 4. 128 Atlas widget registrations succeed and 129th returns NM_ERR_QUEUE_FULL
+        nm_atlas_widget_desc_t wd{};
+        wd.struct_size = sizeof(wd);
+        wd.kind = NM_ATLAS_WIDGET_COUNTER;
+        std::vector<uint32_t> wids;
+        for (int i = 0; i < 128; ++i) {
+            uint32_t wid = 0;
+            CHECK(nm_atlas_widget_register(&wd, &wid) == NM_OK);
+            CHECK(wid != 0);
+            wids.push_back(wid);
+        }
+        uint32_t overflow_wid = 0;
+        CHECK(nm_atlas_widget_register(&wd, &overflow_wid) == NM_ERR_QUEUE_FULL);
+        for (uint32_t wid : wids) {
+            CHECK(nm_atlas_widget_unregister(wid) == NM_OK);
+        }
+        CHECK(nm_shutdown() == NM_OK);
+
+        // 5. Atlas cluster jewel multi-marker stat stack retains all active IDs
+        nativemods::atlas_cluster_reset_registrations();
+        CHECK(nativemods::atlas_cluster_set_marker_stat_id(101u));
+        CHECK(nativemods::atlas_cluster_set_marker_stat_id(202u));
+        std::vector<uint32_t> markers;
+        CHECK(nativemods::atlas_cluster_copy_marker_stat_ids(markers) == 2u);
+        CHECK(std::find(markers.begin(), markers.end(), 101u) != markers.end());
+        CHECK(std::find(markers.begin(), markers.end(), 202u) != markers.end());
+        nativemods::atlas_cluster_reset_registrations();
+
+        // 6. parse_map_key_tier raised ceiling (99 -> 999)
+        CHECK(nativemods::Phase1Services::parse_map_key_tier("Metadata/Items/Maps/MapKeyTier150") == 150);
+        CHECK(nativemods::Phase1Services::parse_map_key_tier("Metadata/Items/Maps/MapKeyTier1000") == -1);
+        ++g_tests_passed;
+    }
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;
