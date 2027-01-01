@@ -194,14 +194,15 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
     }
 
     /// <summary>The number of 8-byte items in a std::vector; 0 when its pointers cannot be right.</summary>
-    private int ReadVector(nint vector, out nint begin)
+    internal int ReadVector(nint vector, out nint begin)
     {
-        if (!TryRead(vector, out begin) || begin == 0 || !TryRead(vector + nint.Size, out nint end))
+        if (!TryRead(vector, out begin) || begin == 0 || !TryRead(vector + nint.Size, out nint end) ||
+            (ulong)end < (ulong)begin)
         {
             return 0;
         }
 
-        ulong size = (ulong)end - (ulong)begin; // an end before the begin wraps to a size over the limit
+        ulong size = (ulong)end - (ulong)begin;
         return size <= MaxItems * 8 && size % 8 == 0 ? (int)(size / 8) : 0;
     }
 

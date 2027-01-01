@@ -142,6 +142,19 @@ public sealed class CrucibleForgeServiceTests : IDisposable
         Assert.Empty(_calls);
     }
 
+    [Theory]
+    [InlineData(-2048, 0, 0)] // the size wraps past zero to 256 items
+    [InlineData(-8, 8, 0)]
+    [InlineData(-2048, -2040, 1)]
+    public void AVectorThatEndsBeforeItBeginsIsEmpty(long begin, long end, int items)
+    {
+        nint vector = Memory(16);
+        Marshal.WriteInt64(vector, begin);
+        Marshal.WriteInt64(vector + 8, end);
+
+        Assert.Equal(items, _service.ReadVector(vector, out _));
+    }
+
     [Fact]
     public void AFailedCallTurnsTheServiceOff()
     {
