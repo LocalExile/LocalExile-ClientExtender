@@ -109,6 +109,7 @@ set(SHIM_SOURCES
     src/virtual_focus.cpp
     src/xinput_throttle.cpp
     src/fast_label_layout.cpp
+    src/allflame_tooltip_patch.cpp
     src/live_audio.cpp
     src/live_engine_hooks.cpp
     src/phase1_services.cpp
@@ -195,6 +196,7 @@ if(BUILD_TESTING)
             src/virtual_focus.cpp
             src/xinput_throttle.cpp
             src/fast_label_layout.cpp
+            src/allflame_tooltip_patch.cpp
             src/live_audio.cpp
             src/live_engine_hooks.cpp
             src/phase1_services.cpp

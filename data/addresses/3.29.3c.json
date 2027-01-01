@@ -3631,6 +3631,19 @@
       "source": "League category RE (Ghidra, Game.exe 3.29.3d); reads of world +0xd0"
     },
     {
+      "name": "patch.allflame_tooltip_signed_arg",
+      "category": "patch",
+      "kind": "code",
+      "rva": "0x0",
+      "va": "0x0",
+      "expectedBytes": "48c744243002000000488d051fea2101",
+      "status": "unverified",
+      "callingConvention": "none",
+      "signature": "mov qword ptr [rsp+0x30], 2 inside Allflame Ember tooltip fmt wrapper 0x142420f40",
+      "notes": "Mid-function patch site, not a function entry. Unverified on 3.29.3c; skipped at runtime until a 3.29.3c binary is inspected.",
+      "source": "Allflame Ember tooltip crash RE (PathOfExileSteam.exe 3.29.3d build 328228)"
+    },
+    {
       "name": "ui.input_panel_capture_key",
       "category": "ui",
       "kind": "code",

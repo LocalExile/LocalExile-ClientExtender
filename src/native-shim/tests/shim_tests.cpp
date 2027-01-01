@@ -3,6 +3,7 @@
 #include "overlay_vulkan.hpp"
 #include "overlay_runtime.hpp"
 #include "address_table.hpp"
+#include "allflame_tooltip_patch.hpp"
 #include "action_services.hpp"
 #include "atlas_cluster_jewels.hpp"
 #include "atlas_widgets_patch.hpp"
@@ -366,7 +367,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 637u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -535,7 +536,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 637u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -593,7 +594,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 637u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -602,7 +603,7 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 636u);
+        CHECK(tbl != nullptr && cnt == 637u);
         uint32_t unverified_code = 0;
         for (uint32_t i = 0; i < cnt; ++i) {
             CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
@@ -611,7 +612,8 @@ int test_address_table_3293d_and_3293c() {
                 CHECK(tbl[i].expected_bytes_hex == nullptr);
             }
         }
-        CHECK(unverified_code == 79u);  // 20 skill, 11 league, 34 Atlas, 10 live FX/diag, 4 label layout
+        // 20 skill, 11 league, 34 Atlas, 10 live FX/diag, 4 label layout, 1 Allflame tooltip
+        CHECK(unverified_code == 80u);
     }
     CHECK(nm_shutdown() == NM_OK);
 
@@ -6052,7 +6054,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 637u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -6157,7 +6159,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 637u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -17411,6 +17413,134 @@ int main(int argc, char** argv) {
         ++g_tests_passed;
     }
     if (test_fast_label_layout() != 0) return 1;
+
+    // Allflame Ember tooltip crash fix tests: pinned address table entries, exact byte match
+    // (0x02 -> 0x01 only), mismatch fail-closed, unverified 3.29.3c skip, and env-var opt-out.
+    {
+        using namespace nativemods::allflame_tooltip_patch;
+        constexpr const char* kExpectedHex = "48c744243002000000488d051fea2101";
+
+        // 1. Address table pinning (3.29.3d verified at 0x2420f69; 3.29.3c unverified at 0).
+        const nativemods::EmbeddedSymbol* sym3d =
+            nativemods::find_symbol(NM_BUILD_3_29_3D_328228, kSymbolName);
+        CHECK(sym3d != nullptr);
+        CHECK(sym3d->rva == 0x2420f69ull);
+        CHECK(sym3d->status == NM_SYM_STATUS_STATIC_VERIFIED);
+        CHECK(sym3d->expected_bytes_hex != nullptr);
+        CHECK(std::strcmp(sym3d->expected_bytes_hex, kExpectedHex) == 0);
+
+        const nativemods::EmbeddedSymbol* sym3c =
+            nativemods::find_symbol(NM_BUILD_3_29_3C_327984, kSymbolName);
+        CHECK(sym3c != nullptr);
+        CHECK(sym3c->rva == 0ull);
+        CHECK(sym3c->status == NM_SYM_STATUS_UNVERIFIED);
+
+        const nativemods::EmbeddedSymbol* sym3c_hf =
+            nativemods::find_symbol(NM_BUILD_3_29_3C_328126, kSymbolName);
+        CHECK(sym3c_hf != nullptr);
+        CHECK(sym3c_hf->rva == 0ull);
+        CHECK(sym3c_hf->status == NM_SYM_STATUS_UNVERIFIED);
+
+        // 2. Exact bytes match -> only byte +5 changes from 0x02 to 0x01.
+        uint8_t buf[16] = {
+            0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
+            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x01
+        };
+        const uint8_t expected_after[16] = {
+            0x48, 0xc7, 0x44, 0x24, 0x30, 0x01, 0x00, 0x00,
+            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x01
+        };
+        const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf));
+        CHECK(apply_patch_at(addr, kExpectedHex));
+        CHECK(std::memcmp(buf, expected_after, sizeof(buf)) == 0);
+
+        // 3. Already-patched / mismatched bytes fail closed without modifying memory.
+        CHECK(!apply_patch_at(addr, kExpectedHex));
+        CHECK(std::memcmp(buf, expected_after, sizeof(buf)) == 0);
+
+        uint8_t wrong_buf[16] = {
+            0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
+            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x99
+        };
+        uint8_t wrong_orig[16];
+        std::memcpy(wrong_orig, wrong_buf, sizeof(wrong_buf));
+        CHECK(!apply_patch_at(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(wrong_buf)), kExpectedHex));
+        CHECK(std::memcmp(wrong_buf, wrong_orig, sizeof(wrong_buf)) == 0);
+
+        // 4. Invalid args, overflow, & unverified/unknown builds skip cleanly.
+        CHECK(!apply_patch_at(0ull, kExpectedHex));
+        CHECK(!apply_patch_at(UINT64_MAX - 2ull, kExpectedHex));
+        CHECK(!apply_patch_at(addr, nullptr));
+        CHECK(!apply_patch_at(addr, "48c744243001000000"));
+        CHECK(!install(NM_BUILD_UNKNOWN, addr));
+        CHECK(!install(NM_BUILD_3_29_3C_327984, addr));
+        CHECK(!install(NM_BUILD_3_29_3C_328126, addr));
+        CHECK(!install(NM_BUILD_3_29_3D_328228, UINT64_MAX - 0x100ull));
+
+        // 5. Env-var opt-out (LECE_DISABLE_ALLFLAME_TOOLTIP_FIX).
+        constexpr const char* kEnv = "LECE_DISABLE_ALLFLAME_TOOLTIP_FIX";
+        std::string saved;
+        bool had_saved = false;
+#if defined(_WIN32)
+        char prev_buf[256] = {};
+        const DWORD prev_n = GetEnvironmentVariableA(kEnv, prev_buf, sizeof(prev_buf));
+        if (prev_n > 0u && prev_n < sizeof(prev_buf)) {
+            saved.assign(prev_buf, prev_n);
+            had_saved = true;
+        }
+        auto set_env = [&](const char* v) { SetEnvironmentVariableA(kEnv, v); };
+#else
+        if (const char* prev = std::getenv(kEnv)) {
+            saved = prev;
+            had_saved = true;
+        }
+        auto set_env = [&](const char* v) {
+            if (v) setenv(kEnv, v, 1);
+            else unsetenv(kEnv);
+        };
+#endif
+        set_env(nullptr);
+        CHECK(!disabled_by_env());
+        set_env("0");
+        CHECK(!disabled_by_env());
+        set_env("false");
+        CHECK(!disabled_by_env());
+        set_env("1");
+        CHECK(disabled_by_env());
+        CHECK(!install(NM_BUILD_3_29_3D_328228, addr));
+        set_env(" true ");
+        CHECK(disabled_by_env());
+        set_env("on");
+        CHECK(disabled_by_env());
+        set_env("yes");
+        CHECK(disabled_by_env());
+        const std::string padded_long = std::string(80u, ' ') + "true" + std::string(8u, ' ');
+        set_env(padded_long.c_str());
+        CHECK(disabled_by_env());
+        set_env(had_saved ? saved.c_str() : nullptr);
+
+        // 6. Full install -> double install -> uninstall (0x01 -> 0x02) -> double uninstall lifecycle.
+        const uint8_t orig_bytes[16] = {
+            0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
+            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x01
+        };
+        uint8_t lifecycle_buf[16];
+        std::memcpy(lifecycle_buf, orig_bytes, sizeof(orig_bytes));
+        const uint64_t lifecycle_addr =
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(lifecycle_buf));
+        CHECK(install_at_for_tests(lifecycle_addr, kExpectedHex));
+        CHECK(std::memcmp(lifecycle_buf, expected_after, sizeof(lifecycle_buf)) == 0);
+        // Second install is idempotent while patch is active.
+        CHECK(install_at_for_tests(lifecycle_addr, kExpectedHex));
+        CHECK(std::memcmp(lifecycle_buf, expected_after, sizeof(lifecycle_buf)) == 0);
+        // Uninstall restores byte +5 from 0x01 back to 0x02.
+        CHECK(uninstall());
+        CHECK(std::memcmp(lifecycle_buf, orig_bytes, sizeof(lifecycle_buf)) == 0);
+        // Second uninstall is a clean idempotent no-op.
+        CHECK(uninstall());
+        CHECK(std::memcmp(lifecycle_buf, orig_bytes, sizeof(lifecycle_buf)) == 0);
+        ++g_tests_passed;
+    }
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;
