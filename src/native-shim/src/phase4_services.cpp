@@ -75,7 +75,6 @@ constexpr uint32_t kListBoxItemStride      = 0x18u;
 // --- Shared global state (atomic fast-paths + mutex-protected registries) ---
 std::atomic<nm_build_id_t>  g_p4_build_id{NM_BUILD_UNKNOWN};
 std::atomic<uint64_t>       g_p4_image_base{0};
-std::atomic<GameAllocator*> g_p4_allocator{nullptr};
 
 std::mutex                    g_p4_cb_mutex;
 nm_tooltip_augment_callback_t g_tooltip_cb = nullptr;
@@ -2067,12 +2066,12 @@ void NM_CALL hook_stash_get_affinity_targets_post(nm_hook_context_t* ctx, void* 
         return;
     }
 
-    GameAllocator* alloc = g_p4_allocator.load(std::memory_order_acquire);
     struct PatchVecCtx {
+        nm_build_id_t                     bid;
+        uint64_t                          base;
         MsvcVectorRaw*                    vec;
         const nm_affinity_route_result_t* res;
-        GameAllocator*                    alloc;
-    } pctx{out_vec, &res, alloc};
+    } pctx{bid, base, out_vec, &res};
 
     auto pfn = [](void* raw) -> int64_t {
         auto* c = static_cast<PatchVecCtx*>(raw);
@@ -2099,14 +2098,37 @@ void NM_CALL hook_stash_get_affinity_targets_post(nm_hook_context_t* ctx, void* 
                 ? static_cast<size_t>(c->vec->cap - c->vec->begin)
                 : 0u;
         if (needed_bytes > current_cap_bytes) {
-            if (!c->alloc) return -2;
-            void* new_buf = nullptr;
+            // Game.exe's std::vector<AffinityTarget> allocates via operator new (0x2c8cb50 -> mi_malloc)
+            // and frees via operator delete (0x2c8cac0 -> mi_free) with NO 16-byte GameAllocator header.
+            // Using GameAllocator::alloc/free shifts pointers by +16/-16 and corrupts mimalloc freelists.
+            constexpr size_t kMsvcBigAllocThreshold = 0x1000u;
             const size_t alloc_bytes = std::max<size_t>(needed_bytes, 16u);
-            if (c->alloc->alloc(alloc_bytes, 16u, NM_DEFAULT_ALLOC_TAG, &new_buf) != NM_OK || !new_buf) {
-                return -3;
-            }
+            if (alloc_bytes >= kMsvcBigAllocThreshold) return -2;
+
+            const uint64_t fn_alloc = sym_addr_p4(c->bid, c->base, "allocator.alloc");
+            const uint64_t fn_free  = sym_addr_p4(c->bid, c->base, "allocator.free");
+            if (fn_alloc == 0 || (c->vec->begin && fn_free == 0)) return -3;
+
+            void* old_raw = nullptr;
             if (c->vec->begin) {
-                (void)c->alloc->free(c->vec->begin, 16u);
+                old_raw = c->vec->begin;
+                if (current_cap_bytes >= kMsvcBigAllocThreshold) {
+                    if (!ptr_readable_p4(c->vec->begin - sizeof(void*), sizeof(void*))) return -4;
+                    void* base_ptr = *reinterpret_cast<void* const*>(c->vec->begin - sizeof(void*));
+                    const uintptr_t diff =
+                        reinterpret_cast<uintptr_t>(c->vec->begin) - reinterpret_cast<uintptr_t>(base_ptr);
+                    if (!base_ptr || diff < sizeof(void*) || diff > 0x27u) return -4;
+                    old_raw = base_ptr;
+                }
+            }
+
+            auto raw_alloc = reinterpret_cast<GameAllocator::RawAllocFn>(static_cast<uintptr_t>(fn_alloc));
+            void* new_buf = raw_alloc(static_cast<uint64_t>(alloc_bytes), 16u);
+            if (!new_buf) return -5;
+
+            if (old_raw) {
+                auto raw_free = reinterpret_cast<GameAllocator::RawFreeFn>(static_cast<uintptr_t>(fn_free));
+                raw_free(old_raw);
             }
             c->vec->begin = static_cast<uint8_t*>(new_buf);
             c->vec->cap = c->vec->begin + alloc_bytes;
@@ -2481,7 +2503,6 @@ void Phase4Services::install_live_hooks(
     allocator_ = &allocator;
     g_p4_build_id.store(build_id, std::memory_order_release);
     g_p4_image_base.store(image_base, std::memory_order_release);
-    g_p4_allocator.store(&allocator, std::memory_order_release);
 
 #if defined(_WIN32)
     if (build_id == NM_BUILD_SYNTHETIC || build_id == NM_BUILD_UNKNOWN || image_base == 0) {
@@ -2606,7 +2627,6 @@ bool Phase4Services::reset(HookEngine* hooks) {
     allocator_ = nullptr;
     g_p4_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
     g_p4_image_base.store(0, std::memory_order_release);
-    g_p4_allocator.store(nullptr, std::memory_order_release);
     return true;
 }
 
