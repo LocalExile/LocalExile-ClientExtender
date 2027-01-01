@@ -202,6 +202,7 @@ public sealed class ActionServicesTests
         *count = 0;
         *dropped = 0;
         if (capacity == 0) { s_mockStops++; return NmStatus.Ok; }
+        if (s_mockEventsLeft == uint.MaxValue) { *count = capacity + 1; return NmStatus.Ok; }
         for (; *count < capacity && s_mockEventsLeft > 0; s_mockEventsLeft--)
             events[(*count)++] = new NmActionEvent
             {
@@ -240,6 +241,13 @@ public sealed class ActionServicesTests
                 PlayerActionOutcome.HandedOver, 100, 0x2909, 0x4321, 0x8003, 5, 3, 0x2A01, 55, -4, 6), events[0]);
             bridge.StopActionEvents();
             Assert.Equal(1, s_mockStops);
+
+            s_mockEventsLeft = 1025;
+            Assert.Equal(1024, bridge.PollActionEvents().Count);
+            Assert.Single(bridge.PollActionEvents());
+            s_mockEventsLeft = uint.MaxValue;
+            Assert.Empty(bridge.PollActionEvents());
+            s_mockEventsLeft = 0;
         }
     }
 

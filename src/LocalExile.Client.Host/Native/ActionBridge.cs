@@ -210,29 +210,31 @@ public sealed unsafe partial class NativeShimBridge : IActionRegistry, IActionPr
     }
 
     // nm_player_poll_action_events is a plain export (no ABI table slot), so an older shim simply lacks it.
-    private static readonly delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus> s_pollActionEvents =
-        NativeLibrary.TryLoad("LocalExile.ClientHost.dll", out nint module) &&
-        NativeLibrary.TryGetExport(module, "nm_player_poll_action_events", out nint export)
-            ? (delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus>)export
-            : null;
+    private static readonly delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus>
+        s_pollActionEvents = (delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus>)
+            ResolveClientHostExport("nm_player_poll_action_events");
 
     // Internal test seam, like TooltipInvalidateHoveredOverride.
-    internal delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus> PollActionEventsOverride { get; set; }
+    internal delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus>
+        PollActionEventsOverride { get; set; }
 
     private delegate* unmanaged[Cdecl]<NmActionEvent*, uint, uint*, ulong*, NmStatus> PollActionEventsExport =>
         PollActionEventsOverride is not null ? PollActionEventsOverride : s_pollActionEvents;
 
     // Bits 12..17 of the action hook mask are the six lifecycle hooks.
     private const uint ActionEventHooks = 0x3Fu << 12;
-    private readonly NmActionEvent[] _actionEvents = new NmActionEvent[64];
+    private const int ActionPageSize = 64;
+    private const int ActionRingSize = 1024;
 
     public bool ActionEventsAvailable
     {
         get
         {
-            if (PollActionEventsExport is null || Volatile.Read(ref _disposed) || _table->ActionGetDiagnostics is null) return false;
+            if (PollActionEventsExport is null || Volatile.Read(ref _disposed)
+                || _table->ActionGetDiagnostics is null) return false;
             NmActionDiagnostics value;
-            return _table->ActionGetDiagnostics(&value) == NmStatus.Ok && (value.HookedMask & ActionEventHooks) == ActionEventHooks;
+            return _table->ActionGetDiagnostics(&value) == NmStatus.Ok
+                && (value.HookedMask & ActionEventHooks) == ActionEventHooks;
         }
     }
 
@@ -241,20 +243,26 @@ public sealed unsafe partial class NativeShimBridge : IActionRegistry, IActionPr
         var poll = PollActionEventsExport;
         if (poll is null || Volatile.Read(ref _disposed)) return [];
         List<PlayerActionEvent>? events = null;
-        uint count;
-        do
+        NmActionEvent* buffer = stackalloc NmActionEvent[ActionPageSize];
+        // Drain at most one ring per frame, even if a producer keeps refilling it.
+        for (int page = 0; page < ActionRingSize / ActionPageSize; ++page)
         {
+            uint count;
             ulong dropped;
-            fixed (NmActionEvent* buffer = _actionEvents)
-                if (poll(buffer, (uint)_actionEvents.Length, &count, &dropped) != NmStatus.Ok) break;
+            if (poll(buffer, ActionPageSize, &count, &dropped) != NmStatus.Ok || count > ActionPageSize) break;
+            if (count == 0) break;
             DateTime now = DateTime.UtcNow;
-            foreach (ref readonly NmActionEvent e in _actionEvents.AsSpan(0, (int)count))
-                (events ??= []).Add(new PlayerActionEvent((long)e.Order, now.AddMicroseconds(-(double)e.AgeUs), e.Instance,
+            for (int i = 0; i < count; ++i)
+            {
+                ref readonly NmActionEvent e = ref buffer[i];
+                (events ??= []).Add(new PlayerActionEvent(
+                    (long)e.Order, now.AddMicroseconds(-(double)e.AgeUs), e.Instance,
                     (PlayerActionEventKind)e.Kind, (PlayerActionSlot)e.Slot, (PlayerActionOutcome)e.Outcome, e.EntityId,
                     e.SkillId, e.ActionTypeId, e.Sequence, e.Flags, e.Stage, e.NextSkillId, e.TargetEntityId,
                     e.TargetGridX, e.TargetGridY));
+            }
+            if (count < ActionPageSize) break;
         }
-        while (count == _actionEvents.Length);
         return events ?? (IReadOnlyList<PlayerActionEvent>)[];
     }
 
