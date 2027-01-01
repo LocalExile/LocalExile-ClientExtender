@@ -86,7 +86,7 @@ Actual example from `examples/DualMod.HarvestGarden/mod.json`:
 | `customOpcodes` | `IReadOnlyList<CustomOpcodeDeclaration>` | `{ id: ushort, name: string, direction: OpcodeDirection }` (`ClientToServer`, `ServerToClient`, `Bidirectional`). ID `0` is rejected (`NC012`); cross-mod duplicates trigger `CNF003`. |
 | `gealBuiltins` | `IReadOnlyList<string>` | Custom GEAL built-in names (`CNF004` on cross-mod collision). |
 | `customControls` | `IReadOnlyList<string>` | Custom `.ui` control type names (`CNF005` on cross-mod collision; whitelisted during `.ui` linting). |
-| `contentRegistries` | `IReadOnlyList<ContentRegistryDeclaration>` | `{ table, entryId, mode = "append" }`. Accepts **88 appendable tables**. [Offline node tables](../guides/content-and-assets.md#node-tables) fail with `NC028` (`DAT033` in a DAT patch, except for [Atlas ascendancy nodes](../guides/content-and-assets.md#atlas-ascendancy-nodes-passiveskills)); closed tables (`ItemClasses` and `Stats` — fixed `23,362` / `0x5b42` rows) fail with `NC016`; non-`"append"` fails with `NC019`. |
+| `contentRegistries` | `IReadOnlyList<ContentRegistryDeclaration>` | `{ table, entryId, mode = "append" }`. Accepts **92 appendable tables**. [Offline node tables](../guides/content-and-assets.md#node-tables) fail with `NC028` (`DAT033` in a DAT patch, except for [Atlas ascendancy nodes](../guides/content-and-assets.md#atlas-ascendancy-nodes-passiveskills)); closed tables (`ItemClasses` and `Stats` — fixed `23,362` / `0x5b42` rows) fail with `NC016`; non-`"append"` fails with `NC019`. |
 | `serverHalf` | `ServerHalfMetadata?` | `{ id, minVersion, supportsGracefulFallback, channelName }`. |
 | `integrity` | `PackageIntegrity?` | `{ packageSha256, files: Dictionary<string, string> }` verified on package validation (`INT001`–`INT005`). |
 
@@ -116,7 +116,7 @@ Prevents known 3.29.3d crashes and infinite layout loops discovered in [`07-spik
 | `UI006` | Rejects unknown control types (accepts the 47 verified 3.29.3d controls plus `nativeClient.customControls`). |
 | `UI007` | Rejects unbalanced `begin` / `end` blocks. |
 | `UI008` | **Rejects `Picture` with `margin` directly inside a `StackLayout`** (known 100% CPU hang; use a spacer `Frame`). |
-| `UI010` / `UI013` | Rejects invalid property assignments and unknown properties on stock controls using the exact case-sensitive (`Ordinal`) 79-keyword 3.29.3d scanner table (`sub_14187F110`, `PR #18`; rejects invalid `checked`/`max_length`/`multiline`/`tooltip`/`border_colour`). |
+| `UI010` / `UI013` | Rejects invalid property assignments and unknown properties on stock controls using the exact case-sensitive (`Ordinal`) 79-keyword 3.29.3d scanner table (`sub_14187F114`, `PR #18`; rejects invalid `checked`/`max_length`/`multiline`/`tooltip`/`border_colour`). |
 | `UI016` | **Rejects duplicate sibling control IDs** (throws uncaught MSVC `0xE06D7363` parser exception and closes the client). |
 | `UI017` | Warns if a `mods/` image path referenced by `source`/`image` is missing from the mod payload. |
 | `UI018` / `UI020`–`UI025` / `ENC002`–`ENC003` | Rejects quoted control IDs (`id = "foo";`), invalid `$const` references/definitions, invalid `rgba(...)` color calls (use `argb(a, r, g, b)`), and wrong UTF-16LE BOM/CRLF byte encodings (`LintBytes`); `UI025` warns on unknown custom `Fonts.*` references when `knownFontIds` is supplied. |

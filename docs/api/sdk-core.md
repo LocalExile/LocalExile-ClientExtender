@@ -237,6 +237,7 @@ public interface IGameServices
 | `IAtlasAscendancyService AtlasAscendancy { get; }` | Native Atlas ascendancy wheels in the Atlas passive tree (unreleased, requires matching SDK, host and shim; 3.29.3d). |
 | `IAtlasExtensionService AtlasExtensions { get; }` | Atlas cluster jewel extension registration service. |
 | `ILeagueCategoryService LeagueCategory { get; }` | League category overrides for single parts of the client (SDK 1.9.0+). |
+| `ICrucibleForgeService CrucibleForge { get; }` | The Crucible Forge popup of the 3.21 league (unreleased). |
 | `IPacketObserverService PacketObserver { get; }` | Read-only stock S→C / C→S packet and ruleset observer service (SDK 1.6.0+). |
 
 **Events:**
