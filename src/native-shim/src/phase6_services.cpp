@@ -4003,7 +4003,8 @@ uintptr_t Phase6Services::local_player_actor() const {
         const auto* self = static_cast<const Phase6Services*>(raw);
         void* world = resolve_live_pointers_p6(self->build_id_, self->image_base_).client_world;
         void* entity = resolve_entity_p6(self->build_id_, self->image_base_, world, 0u);
-        return reinterpret_cast<int64_t>(get_comp_p6(self->build_id_, self->image_base_, "components.get_actor", entity));
+        return reinterpret_cast<int64_t>(
+            get_comp_p6(self->build_id_, self->image_base_, "components.get_actor", entity));
     };
     if (invoke_guarded(fn, const_cast<Phase6Services*>(this), &actor, nullptr) != NM_OK) return 0;
     return static_cast<uintptr_t>(actor);

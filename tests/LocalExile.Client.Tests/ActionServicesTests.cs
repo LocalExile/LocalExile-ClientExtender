@@ -133,7 +133,8 @@ public sealed class ActionServicesTests
         using var host = new ClientHostRuntime(bridge);
         var started = new PlayerActionEvent(1, DateTime.UtcNow, 7, PlayerActionEventKind.Started, PlayerActionSlot.Main,
             PlayerActionOutcome.None, 100, 0x2A01, 0x1234, 0x8001);
-        var ended = started with { Order = 2, Kind = PlayerActionEventKind.Ended, Outcome = PlayerActionOutcome.Finished };
+        var ended = started with
+            { Order = 2, Kind = PlayerActionEventKind.Ended, Outcome = PlayerActionOutcome.Finished };
         Assert.True(started.IsServerSequence);
         Assert.False((started with { Sequence = 0x7FFF }).IsServerSequence);
 
@@ -219,7 +220,8 @@ public sealed class ActionServicesTests
     private static int s_mockStops;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static unsafe NmStatus MockPollActionEvents(NmActionEvent* events, uint capacity, uint* count, ulong* dropped)
+    private static unsafe NmStatus MockPollActionEvents(
+        NmActionEvent* events, uint capacity, uint* count, ulong* dropped)
     {
         *count = 0;
         *dropped = 0;
@@ -228,8 +230,9 @@ public sealed class ActionServicesTests
         for (; *count < capacity && s_mockEventsLeft > 0; s_mockEventsLeft--)
             events[(*count)++] = new NmActionEvent
             {
-                Order = ++s_mockEventOrder, AgeUs = 2_000_000, EntityId = 100, Instance = 9, Kind = 2, Slot = 1, Outcome = 4,
-                Stage = 3, SkillId = 0x2909, Sequence = 0x8003, Flags = 5, ActionTypeId = 0x4321, NextSkillId = 0x2A01,
+                Order = ++s_mockEventOrder, AgeUs = 2_000_000, EntityId = 100, Instance = 9,
+                Kind = 2, Slot = 1, Outcome = 4, Stage = 3, SkillId = 0x2909, Sequence = 0x8003,
+                Flags = 5, ActionTypeId = 0x4321, NextSkillId = 0x2A01,
                 TargetEntityId = 55, TargetGridX = -4, TargetGridY = 6,
             };
         return NmStatus.Ok;
@@ -259,7 +262,8 @@ public sealed class ActionServicesTests
             var events = bridge.PollActionEvents();
             Assert.Equal(Enumerable.Range(1, 150).Select(i => (long)i), events.Select(e => e.Order));
             Assert.InRange(events[0].TimestampUtc, before.AddSeconds(-2.1), DateTime.UtcNow.AddSeconds(-1.9));
-            Assert.Equal(new PlayerActionEvent(1, events[0].TimestampUtc, 9, PlayerActionEventKind.Ended, PlayerActionSlot.Movement,
+            Assert.Equal(new PlayerActionEvent(
+                1, events[0].TimestampUtc, 9, PlayerActionEventKind.Ended, PlayerActionSlot.Movement,
                 PlayerActionOutcome.HandedOver, 100, 0x2909, 0x4321, 0x8003, 5, 3, 0x2A01, 55, -4, 6), events[0]);
             bridge.StopActionEvents();
             Assert.Equal(1, s_mockStops);

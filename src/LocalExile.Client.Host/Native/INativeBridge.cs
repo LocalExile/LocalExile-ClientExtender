@@ -1073,7 +1073,7 @@ public interface INativeBridge : IDisposable
     /// <summary>Whether the shim exports action events and installed all of their hooks on this client build.</summary>
     bool ActionEventsAvailable => false;
 
-    /// <summary>Drains the local player's action events (<c>nm_player_poll_action_events</c>). Polling turns recording on.</summary>
+    /// <summary>Drains local player action events and enables recording on the game thread.</summary>
     IReadOnlyList<PlayerActionEvent> PollActionEvents() => [];
 
     /// <summary>Turns recording of action events off and clears the buffer.</summary>

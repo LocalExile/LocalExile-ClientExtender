@@ -262,9 +262,9 @@ public sealed unsafe partial class NativeShimBridge : IActionRegistry, IActionPr
                     ref readonly NmActionEvent e = ref buffer[i];
                     (events ??= []).Add(new PlayerActionEvent(
                         (long)e.Order, now.AddMicroseconds(-(double)e.AgeUs), e.Instance,
-                        (PlayerActionEventKind)e.Kind, (PlayerActionSlot)e.Slot, (PlayerActionOutcome)e.Outcome, e.EntityId,
-                        e.SkillId, e.ActionTypeId, e.Sequence, e.Flags, e.Stage, e.NextSkillId, e.TargetEntityId,
-                        e.TargetGridX, e.TargetGridY));
+                        (PlayerActionEventKind)e.Kind, (PlayerActionSlot)e.Slot, (PlayerActionOutcome)e.Outcome,
+                        e.EntityId, e.SkillId, e.ActionTypeId, e.Sequence, e.Flags, e.Stage, e.NextSkillId,
+                        e.TargetEntityId, e.TargetGridX, e.TargetGridY));
                 }
                 if (count < ActionPageSize) break;
             }

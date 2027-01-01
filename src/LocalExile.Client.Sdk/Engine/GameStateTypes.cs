@@ -270,7 +270,7 @@ public enum PlayerActionOutcome : byte
     /// <summary>Ended early with no other action waiting.</summary>
     Stopped = 3,
 
-    /// <summary>The approach is over. The same <see cref="PlayerActionEvent.Instance"/> starts in the main slot.</summary>
+    /// <summary>The same <see cref="PlayerActionEvent.Instance"/> starts in the main slot after approach.</summary>
     HandedOver = 4,
 
     /// <summary>Movement ended. The client gives no reason.</summary>
@@ -286,7 +286,7 @@ public enum PlayerActionOutcome : byte
     NotExecuted = 8,
 }
 
-/// <summary>One start, end or rejection of a local player action, taken from the client's own action functions.</summary>
+/// <summary>A local player action starting, ending or being rejected by the client.</summary>
 /// <param name="Order">Counts up by one per event while recording. A gap means that events were lost.</param>
 /// <param name="TimestampUtc">When it happened, by the local clock. Events arrive on the following frame.</param>
 /// <param name="Instance">Shared by the start and end of one action.</param>
@@ -296,7 +296,7 @@ public enum PlayerActionOutcome : byte
 /// <param name="EntityId">Local player entity id.</param>
 /// <param name="SkillId">Skill id, see <see cref="ActorSkillInfo.SkillId"/>.</param>
 /// <param name="ActionTypeId">Action type hash, see <see cref="ActorSkillInfo.ActionTypeId"/>.</param>
-/// <param name="Sequence">Action sequence number shared with the server. It wraps, so compare it together with the skill id.</param>
+/// <param name="Sequence">Sequence shared with the server. It wraps, so compare it with the skill id.</param>
 /// <param name="Flags">Raw action flags.</param>
 /// <param name="Stage">Raw action stage.</param>
 /// <param name="NextSkillId">Skill that was waiting when the action ended, or 0.</param>
@@ -356,13 +356,13 @@ public interface IPlayerService
     event Action<PlayerLevelUpEventArgs>? LevelUp;
 
     /// <summary>
-    /// Whether <see cref="ActionChanged"/> can report events on this client. Only build 3.29.3d has the needed addresses.
+    /// Whether <see cref="ActionChanged"/> is supported on this client (currently 3.29.3d only).
     /// </summary>
     bool ActionEventsAvailable => false;
 
     /// <summary>
-    /// Raised on the game thread for every start, end and rejection of a local player action, once per frame in the order
-    /// they happened. The client records only while something is subscribed.
+    /// Raised on the game thread for each start, end and rejection of a local player action, in order.
+    /// Recording follows the subscription list at the next frame.
     /// </summary>
     event Action<PlayerActionEvent>? ActionChanged { add { } remove { } }
 }

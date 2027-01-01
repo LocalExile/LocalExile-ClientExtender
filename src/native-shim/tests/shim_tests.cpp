@@ -8590,7 +8590,9 @@ int test_action_events() {
         else return false;
         return true;
     });
-    auto hook = [&]<class F>(const char* name, F) { return reinterpret_cast<F>(sites.at(std::string("skills.action_") + name)); };
+    auto hook = [&]<class F>(const char* name, F) {
+        return reinterpret_cast<F>(sites.at(std::string("skills.action_") + name));
+    };
     auto admit = hook("admit", fake_admit);
     auto assign = hook("assign_slot", fake_assign);
     auto start = hook("start_current", fake_start);
@@ -8682,7 +8684,8 @@ int test_action_events() {
         end(self, 1);
     }
     CHECK(poll() == NM_OK && count == 1024 && dropped == 176);
-    CHECK(events[1023].order - events[0].order == 1023 && is(1023, NM_ACTION_EVENT_ENDED, 0, NM_ACTION_OUTCOME_FINISHED, 41));
+    CHECK(events[1023].order - events[0].order == 1023 &&
+          is(1023, NM_ACTION_EVENT_ENDED, 0, NM_ACTION_OUTCOME_FINISHED, 41));
     run(action(a, 42, 11));
     CHECK(poll(0) == NM_OK && count == 0);
     end(self, 1);

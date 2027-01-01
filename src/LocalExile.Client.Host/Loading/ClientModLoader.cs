@@ -4378,7 +4378,8 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedPlayerService(PlayerService inner, ClientModLoader loader, LoadedClientMod mod) : IPlayerService, IDisposable
+    private sealed class TrackedPlayerService(PlayerService inner, ClientModLoader loader, LoadedClientMod mod)
+        : IPlayerService, IDisposable
     {
         private readonly string modId = mod.Manifest.Id;
         private enum PlayerEvtKind : byte { Died, Respawned, LevelUp, ActionChanged }
@@ -4459,7 +4460,8 @@ internal sealed class ScopedGameServices : IGameServices
             remove
             {
                 if (value is null) return;
-                if (RemoveSub(PlayerEvtKind.ActionChanged, value) is Action<PlayerActionEvent> w) inner.ActionChanged -= w;
+                if (RemoveSub(PlayerEvtKind.ActionChanged, value) is Action<PlayerActionEvent> w)
+                    inner.ActionChanged -= w;
             }
         }
 
@@ -4499,7 +4501,9 @@ internal sealed class ScopedGameServices : IGameServices
                     case PlayerEvtKind.Died: inner.PlayerDied -= (Action<PlayerDiedEventArgs>)s.Wrapped; break;
                     case PlayerEvtKind.Respawned: inner.PlayerRespawned -= (Action<PlayerRespawnedEventArgs>)s.Wrapped; break;
                     case PlayerEvtKind.LevelUp: inner.LevelUp -= (Action<PlayerLevelUpEventArgs>)s.Wrapped; break;
-                    case PlayerEvtKind.ActionChanged: inner.ActionChanged -= (Action<PlayerActionEvent>)s.Wrapped; break;
+                    case PlayerEvtKind.ActionChanged:
+                        inner.ActionChanged -= (Action<PlayerActionEvent>)s.Wrapped;
+                        break;
                 }
             }
         }
