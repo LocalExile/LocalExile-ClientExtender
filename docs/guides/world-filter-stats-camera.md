@@ -251,6 +251,11 @@ context.Game.Camera.SetZoomOverride(1.35f);
 // stacked per-mod camera overrides, screen->world raycast (standard Z + infinite reversed-Z), and UI coord helpers:
 CameraStateEx camEx = context.Game.Camera.GetStateEx();
 context.Game.Camera.SetOverrides(new CameraOverrides(ZRotationRadians: 0.25f, DisableShake: true));
+
+// Unreleased: for a camera further back than the game allows. Keeps area fog as thick as in the game's own view,
+// whatever other mods override:
+context.Game.Camera.SetOverrides(new CameraOverrides { KeepStockFog = true });
+
 if (context.Game.Camera.TryScreenToWorld(mouseX, mouseY, out WorldPosition3D hit, out int gx, out int gy))
 {
     context.Logger.Debug($"Ray hit ({hit.X:0.0}, {hit.Y:0.0}) cell ({gx},{gy})");

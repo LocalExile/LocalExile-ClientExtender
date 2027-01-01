@@ -897,6 +897,7 @@ public enum NmCameraOverrideMask : uint
     ZRotation = 1u << 0,
     Offset = 1u << 1,
     DisableShake = 1u << 2,
+    StockFog = 1u << 3,
 }
 
 /// <summary>Matches <c>nm_inventory_info_t</c> (24 bytes, zero hidden padding; ABI 0.9.0).</summary>

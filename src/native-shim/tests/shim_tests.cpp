@@ -365,7 +365,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 622u);
+    CHECK(host.symbol_count == 623u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -534,7 +534,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 622u);
+    CHECK(host.symbol_count == 623u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -592,7 +592,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 622u);
+    CHECK(host.symbol_count == 623u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -601,7 +601,7 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 622u);
+        CHECK(tbl != nullptr && cnt == 623u);
         uint32_t unverified_code = 0;
         for (uint32_t i = 0; i < cnt; ++i) {
             CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
@@ -6051,12 +6051,12 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 622u);
+    CHECK(host.symbol_count == 623u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
     CHECK(offs != nullptr);
-    CHECK(off_count == 565u);
+    CHECK(off_count == 569u);
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.tab_container.tab_entry_stride")->offset == 0x90u);
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.tab_container.tab_entry_bg_color")->offset == 0x20u);
     CHECK(nativemods::find_offset(NM_BUILD_3_29_3D_328228, "ui.tab_container.tab_entry_fg_color")->offset == 0x24u);
@@ -6156,7 +6156,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 622u);
+    CHECK(host.symbol_count == 623u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -6669,8 +6669,8 @@ int test_abi_070_area_transition_alloc_life_and_quest_flags() {
     // 2. Verify all 21 new offsets exist with identical values in both 3.29.3d and 3.29.3c
     {
         uint32_t off_count_3d = 0u, off_count_3c = 0u;
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 565u);
-        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 565u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count_3d) != nullptr && off_count_3d == 569u);
+        CHECK(nativemods::get_offset_table(NM_BUILD_3_29_3C_327984, off_count_3c) != nullptr && off_count_3c == 569u);
         struct ExpectedOff {
             const char* name;
             size_t      offset;
@@ -7850,6 +7850,21 @@ int test_abi_090_stage1_services() {
         CHECK(std::fabs(active.z_rotation - 0.785f) < 1e-5f);
         CHECK(active.disable_shake == 1u);
 
+        // Stock-view fog is a bit of its own and needs no value
+        nm_camera_override_t fog{};
+        fog.struct_size = sizeof(fog);
+        fog.mask = NM_CAM_OVERRIDE_STOCK_FOG;
+        CHECK(nm_camera_set_overrides(&fog) == NM_OK);
+        CHECK(Phase6Services::get_active_camera_override(active));
+        CHECK(active.mask == NM_CAM_OVERRIDE_STOCK_FOG);
+
+        // The camera stands at Z -1500, 500 above the game's own camera (Z grows downwards)
+        CHECK(Phase6Services::stock_view_fog_height(0.0f, 1.0f, -1500.0f, 500.0f) == 500.0f);        // starts at the camera
+        CHECK(Phase6Services::stock_view_fog_height(300.0f, 1.0f, -1500.0f, 500.0f) == 800.0f);      // starts below it
+        CHECK(Phase6Services::stock_view_fog_height(-2000.0f, 1.0f, -1500.0f, 500.0f) == 500.0f);    // starts far above it
+        CHECK(Phase6Services::stock_view_fog_height(-5000.0f, 0.0f, -1500.0f, 500.0f) == -1000.0f);  // world Z above both cameras
+        CHECK(Phase6Services::stock_view_fog_height(-200.0f, 0.0f, -1500.0f, 500.0f) == -200.0f);    // world Z near the ground
+
         // Non-finite float rejected
         nm_camera_override_t bad = ov;
         bad.z_rotation = std::nanf("");
@@ -7913,6 +7928,7 @@ int test_abi_090_stage1_services() {
             "world.entity_mgr_remove",
             "stats.notify_listeners",
             "world.camera_ctrl_update",
+            "world.apply_environment",
         };
         for (const char* name : p6_hooks) {
             nm_symbol_info_t sym{};

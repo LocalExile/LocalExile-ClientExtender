@@ -4021,6 +4021,19 @@
       "source": "Phase 2 RE #63/#65"
     },
     {
+      "name": "world.apply_environment",
+      "category": "world",
+      "kind": "code",
+      "rva": "0x100cee0",
+      "va": "0x14100cee0",
+      "expectedBytes": "48895c240848896c2410488974241857",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void ApplyEnvironment(void* unused, EnvironmentSettings* env, void* lights, float scale, float, float, void*)",
+      "notes": "Hands an environment's values to the renderer each frame (hookable).",
+      "source": "Camera fog RE"
+    },
+    {
       "name": "world.camera_ctrl_mouse_wheel",
       "category": "world",
       "kind": "code",
@@ -10362,6 +10375,42 @@
       "status": "code_shared_3_29_3c",
       "notes": "FollowCamera Z rotation (yaw). (Struct layout shared with 3.29.3d code.)",
       "source": "Phase 2 RE #63/#65"
+    },
+    {
+      "name": "world.environment.fog_linear_height",
+      "struct": "EnvironmentSettings",
+      "offset": "0xf0",
+      "type": "float",
+      "status": "static_verified",
+      "notes": "Linear fog layer start (Z grows downwards).",
+      "source": "Camera fog RE"
+    },
+    {
+      "name": "world.environment.fog_linear_from_camera",
+      "struct": "EnvironmentSettings",
+      "offset": "0x100",
+      "type": "float",
+      "status": "static_verified",
+      "notes": "Above 0: fog_linear_height counts from the camera; otherwise it is a world Z.",
+      "source": "Camera fog RE"
+    },
+    {
+      "name": "world.environment.fog_exp_height",
+      "struct": "EnvironmentSettings",
+      "offset": "0x108",
+      "type": "float",
+      "status": "static_verified",
+      "notes": "Exponential fog layer start (Z grows downwards).",
+      "source": "Camera fog RE"
+    },
+    {
+      "name": "world.environment.fog_exp_from_camera",
+      "struct": "EnvironmentSettings",
+      "offset": "0x118",
+      "type": "float",
+      "status": "static_verified",
+      "notes": "Above 0: fog_exp_height counts from the camera; otherwise it is a world Z.",
+      "source": "Camera fog RE"
     },
     {
       "name": "frame.ingame_state.world",

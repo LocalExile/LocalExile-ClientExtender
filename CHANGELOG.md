@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Area fog for a camera further back (`CameraOverrides.KeepStockFog`):** a mod that lets the camera stand further back than the game allows can keep an area's fog as thick as in the game's own view. Without it, the fog thickens with the distance until nothing else is visible. It is available on every supported client build, combines with the overrides of other mods, and does nothing in the game's own zoom range. It adds a bit to `nm_camera_override_mask_t`; the C ABI layout is unchanged.
 - **Overlay control-plane SSE stream, in-memory file overrides, and C ABI 0.12.0 hot-reload (`OverlayControlServer`, `OverlayEventStream`, `FileOverlayService`, native shim):**
   - Added `GET /events/stream` (`text/event-stream`) backed by bounded `OverlayEventStream` (`256`-event replay ring, `?topics=` filtering, `?after=` / `Last-Event-ID` replay, dedicated `4`-connection SSE gate, `15 s` `: ping` keepalives, and `10 s` per-write timeout) streaming `shader_error` diagnostics from `Log::WriteMessage`, `reload_done`, and `memory_file` events.
   - Added `POST /overlay/memory-file` and `DELETE /overlay/memory-file` for highest-precedence in-memory virtual file overrides (`8 MiB` per-file / `64 MiB` total budget, strict pre/post-normalization virtual path validation, optional immediate `nm_files_invalidate`).

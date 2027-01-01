@@ -22,6 +22,7 @@ class HookEngine;
 //     - Enriched WorldEntity / WorldLabel / Entity Lifecycle hooks (entity_mgr_insert / entity_mgr_remove)
 //     - Expanded Screens panel handles (including EscapeMenu + ChatBox) & Local Chat Append (#14)
 //     - Extended Camera state & rotation/offset/shake override hook (world.camera_ctrl_update)
+//     - Stock-view area fog while the camera stands further back (world.apply_environment)
 //     - Extended Item Filter (list installed, select, parse & evaluate, custom_sounds)
 //     - Live Stats change callback hook (stats.notify_listeners)
 //     - GEAL stock builtins enumeration (geal.builtin_name_list / geal.builtin_factory_table)
@@ -224,6 +225,9 @@ public:
     static nm_ui_control_kind_t classify_vtable_rva(nm_build_id_t build_id, uint64_t vtable_rva) noexcept;
     static std::string          strip_rgb_markup(const std::string& text_utf8);
     static bool                 get_active_camera_override(nm_camera_override_t& out) noexcept;
+    // Where a fog layer starts once it is kept no higher than the game's own camera, which stands `extra` below this one.
+    // Z grows downwards. `height` counts from the camera when `from_camera` > 0, otherwise it is a world Z.
+    static float                stock_view_fog_height(float height, float from_camera, float camera_z, float extra) noexcept;
     static nm_status_t          parse_stash_tab_info_buffer(
         const uint8_t*       vec_begin,
         const uint8_t*       vec_end,

@@ -392,7 +392,7 @@ public interface ICameraService
 | `bool TryVirtualUiToClientPixels(float uiX, float uiY, out float clientX, out float clientY)` | Converts Path of Exile 1600-high virtual UI coordinates into client window pixels (SDK 1.6.0+). |
 | `bool TryClientPixelsToSwapchain(float clientX, float clientY, out float swapX, out float swapY)` | Converts client window pixels into graphics swapchain/backbuffer pixels (accounting for DPI/render scale) (SDK 1.6.0+). |
 | `CameraStateEx GetStateEx()` | Reads extended camera state (rotation, offset, focus world, near/far planes, and separate view/projection/unshaken matrices) (SDK 1.6.0+). |
-| `void SetOverrides(CameraOverrides? overrides)` | Applies or clears persistent per-mod camera overrides (Z rotation, world offset, shake suppression) (SDK 1.6.0+). Passing `null` clears this mod's overrides. Automatically cleared when the owning mod unloads. |
+| `void SetOverrides(CameraOverrides? overrides)` | Applies or clears persistent per-mod camera overrides (Z rotation, world offset, shake suppression, area fog) (SDK 1.6.0+). Passing `null` clears this mod's overrides. Automatically cleared when the owning mod unloads. |
 | `bool TryScreenToWorld(float screenX, float screenY, out WorldPosition3D worldPosition, out int gridX, out int gridY)` | Raycasts a 2D screen pixel coordinate into 3D world and grid coordinates using the active camera's inverse view-projection matrix (SDK 1.6.0+). |
 
 ---
@@ -448,6 +448,12 @@ public sealed record CameraOverrides(float? ZRotationRadians = null, float? Offs
 | `float? OffsetY = null` | — |
 | `float? OffsetZ = null` | — |
 | `bool? DisableShake = null` | — |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool KeepStockFog { get; init; }` | Keeps an area's fog as thick as in the game's own view while the camera stands further back than the game allows. Without it, a camera further back looks through more of the fog, until nothing else is visible. |
 
 ---
 

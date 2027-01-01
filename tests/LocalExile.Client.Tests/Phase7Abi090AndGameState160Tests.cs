@@ -547,6 +547,28 @@ public sealed class Phase7Abi090AndGameState160Tests
     }
 
     [Fact]
+    public void KeepStockFogCombinesWithTheOverridesOfOtherMods()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var camera = new CameraService(bridge);
+        var fog = new CameraOverrides { KeepStockFog = true };
+
+        camera.SetOverridesForOwner("zoom", fog);
+        Assert.Equal(fog, bridge.LastCameraOverrides);
+
+        // A later override keeps the fog, and a later fog keeps the override.
+        camera.SetOverridesForOwner("tilt", new CameraOverrides(ZRotationRadians: 0.5f));
+        Assert.Equal(new CameraOverrides(ZRotationRadians: 0.5f) { KeepStockFog = true }, bridge.LastCameraOverrides);
+        camera.SetOverridesForOwner("zoom", fog);
+        Assert.Equal(new CameraOverrides(ZRotationRadians: 0.5f) { KeepStockFog = true }, bridge.LastCameraOverrides);
+
+        camera.ClearOverridesForOwner("zoom");
+        Assert.Equal(new CameraOverrides(ZRotationRadians: 0.5f), bridge.LastCameraOverrides);
+        camera.ClearOverridesForOwner("tilt");
+        Assert.Null(bridge.LastCameraOverrides);
+    }
+
+    [Fact]
     public void GameStateServicesExposeInventoryBuffsPlayerTerrainPassivesStatsBuiltinsAndPacketObserver()
     {
         using var bridge = new SimulatedNativeBridge();
