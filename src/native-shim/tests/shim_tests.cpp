@@ -7268,7 +7268,44 @@ int test_abi_080_overlay_runtime() {
     return 0;
 }
 
+namespace {
+// A call of the game's that reads an environment's two fog heights, then does `after`.
+struct FogCall {
+    float height[2] = {300.0f, -5000.0f};
+    float from_camera[2] = {1.0f, 0.0f};
+    const nativemods::FogLayer layers[2] = {{&height[0], &from_camera[0]}, {&height[1], &from_camera[1]}};
+    float seen[2] = {};
+    void (*after)(void*) = nullptr;
+
+    static void run(void* raw) {
+        auto* c = static_cast<FogCall*>(raw);
+        std::memcpy(c->seen, c->height, sizeof(c->seen));
+        if (c->after) c->after(c);
+    }
+};
+
+#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
+void raise_msvc_throw(void*) {
+    const ULONG_PTR args[4] = {0x19930520, 0, 0, reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr))};
+    RaiseException(NM_MSVC_CXX_EXCEPTION_CODE, 0, 4, args);
+}
+
+extern "C" long CALLBACK nm_test_catch_all(EXCEPTION_POINTERS*, void*) { return EXCEPTION_EXECUTE_HANDLER; }
+
+// Catches the way the game's own handlers do, by unwinding the frames in between.
+NM_TEST_NOINLINE bool game_catches(void (*fn)(void*), void* ctx) {
+    volatile bool caught = true;
+    __try1(nm_test_catch_all)
+    fn(ctx);
+    caught = false;
+    __except1
+    return caught;
+}
+#endif
+} // namespace
+
 int test_abi_090_stage1_services() {
+    using nativemods::FogLayer;
     using nativemods::HookEngine;
     using nativemods::LiveAudioManager;
     using nativemods::Phase4Services;
@@ -7882,26 +7919,59 @@ int test_abi_090_stage1_services() {
         CHECK(Phase6Services::stock_view_fog_height(300.0f, 0.0f, kMax, kMax) == 300.0f);
         CHECK(Phase6Services::stock_view_fog_height(kMax, 1.0f, -1500.0f, kMax) == kMax);
 
-        // The environment gets its own height back, also when the call in between throws
-        float height = 300.0f;
-        const float from_camera = 1.0f;
+        // Both heights change for the length of the call, and go back however it ends
+        FogCall fog_call;
+        const FogLayer(&layers)[2] = fog_call.layers;
+        const auto run = [&](void (*after)(void*), float extra = 500.0f) {
+            fog_call.after = after;
+            fog_call.seen[0] = fog_call.seen[1] = 0.0f;
+            Phase6Services::call_with_stock_view_fog(layers, -1500.0f, extra, &FogCall::run, &fog_call);
+        };
+        const auto saw = [&](float linear, float exponential) {
+            return fog_call.seen[0] == linear && fog_call.seen[1] == exponential && fog_call.height[0] == 300.0f &&
+                   fog_call.height[1] == -5000.0f;
+        };
+        run(nullptr);
+        CHECK(saw(800.0f, -1000.0f));
+        run(nullptr, kInf);
+        CHECK(saw(300.0f, -5000.0f));
         bool threw = false;
         try {
-            const nativemods::StockViewFogHeight scope(&height, &from_camera, -1500.0f, 500.0f);
-            CHECK(height == 800.0f);
-            throw 1;
+            run([](void*) { throw 1; });
         } catch (int) {
             threw = true;
         }
-        CHECK(threw && height == 300.0f);
-        { const nativemods::StockViewFogHeight scope(nullptr, &from_camera, -1500.0f, 500.0f); }
+        CHECK(threw && saw(800.0f, -1000.0f));
+        // A height the game sets during the call is the game's to keep
+        run([](void* raw) { static_cast<FogCall*>(raw)->height[0] = 42.0f; });
+        CHECK(fog_call.height[0] == 42.0f && fog_call.height[1] == -5000.0f);
+        fog_call.height[0] = 300.0f;
+#if defined(_WIN32) && !defined(_MSC_VER) && defined(__x86_64__)
+        // The game's own exceptions run no destructors here. The next host start fails if host work is left over.
+        CHECK(game_catches([](void* raw) { (*static_cast<decltype(run)*>(raw))(&raise_msvc_throw); },
+                           const_cast<void*>(static_cast<const void*>(&run))));
+        CHECK(saw(800.0f, -1000.0f));
+#endif
 #if defined(_WIN32)
-        // Read-only memory is left alone: a write would fault
-        static const float read_only = 300.0f;
-        {
-            const nativemods::StockViewFogHeight scope(
-                const_cast<float*>(&read_only), &from_camera, -1500.0f, 500.0f);
-        }
+        // Memory that turns read-only after it was checked: the write faults, and the game's call still runs
+        auto* page = static_cast<float*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        CHECK(page != nullptr);
+        page[0] = 300.0f;
+        const FogLayer stale[2] = {{page, &fog_call.from_camera[0]}, layers[1]};
+        const auto run_stale = [&](void (*after)(void*)) {
+            fog_call.after = after;
+            fog_call.seen[1] = 0.0f;
+            Phase6Services::call_with_stock_view_fog(stale, -1500.0f, 500.0f, &FogCall::run, &fog_call);
+            return page[0];
+        };
+        static DWORD old_protect = 0;
+        static float* protect = page;
+        const auto make_read_only = [](void*) { VirtualProtect(protect, 0x1000, PAGE_READONLY, &old_protect); };
+        CHECK(run_stale(nullptr) == 300.0f);
+        CHECK(run_stale(make_read_only) == 800.0f); // protected during the call: cannot go back
+        CHECK(run_stale(nullptr) == 800.0f);        // protected before the change
+        CHECK(fog_call.seen[1] == -1000.0f && fog_call.height[1] == -5000.0f);
+        CHECK(VirtualFree(page, 0, MEM_RELEASE) != 0);
 #endif
 
         // Non-finite float rejected

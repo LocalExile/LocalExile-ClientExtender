@@ -12,6 +12,12 @@ namespace nativemods {
 class GameAllocator;
 class HookEngine;
 
+// One of an environment's fog layers: its height, and the flag that makes it count from the camera.
+struct FogLayer {
+    float*       height;
+    const float* from_camera;
+};
+
 // Phase 6 (ABI 0.9.0, LECE 1.6.0) native services:
 //   Stage 1:
 //     - UI Control Completeness (ScrollBar range, ScrollableFrame bounds, TabContainer clear,
@@ -232,6 +238,10 @@ public:
     // Returns `height` when `extra` is not above 0 or the result would not be finite.
     static float                stock_view_fog_height(
         float height, float from_camera, float camera_z, float extra) noexcept;
+    // Runs call(ctx) with the layers at their stock-view heights. The environment is the area's own and stays from
+    // frame to frame, so the heights go back even when an exception of the game's leaves the call.
+    static void                 call_with_stock_view_fog(
+        const FogLayer (&layers)[2], float camera_z, float extra, void (*call)(void*), void* ctx);
     static nm_status_t          parse_stash_tab_info_buffer(
         const uint8_t*       vec_begin,
         const uint8_t*       vec_end,
@@ -302,21 +312,6 @@ private:
     uint64_t                      image_base_ = 0;
     GameAllocator*                allocator_ = nullptr;
     std::vector<nm_hook_handle_t> installed_handles_;
-};
-
-// Keeps one of an environment's fog heights at its stock-view value while in scope. The environment is the area's own
-// and stays from frame to frame, so the height goes back even when the call in between unwinds.
-class StockViewFogHeight {
-public:
-    StockViewFogHeight(float* height, const float* from_camera, float camera_z, float extra) noexcept;
-    ~StockViewFogHeight();
-
-    StockViewFogHeight(const StockViewFogHeight&) = delete;
-    StockViewFogHeight& operator=(const StockViewFogHeight&) = delete;
-
-private:
-    float* height_ = nullptr;
-    float  own_ = 0.0f;
 };
 
 } // namespace nativemods
