@@ -1821,7 +1821,8 @@ public static partial class DatPatchMerger
             if (!registry.TryGetTable(companionName, out Dat64TableSchema? companionSchema) ||
                 companionSchema is null ||
                 !companionSchema.TryResolveColumn("BaseItemTypesKey", out Dat64ColumnSchema? fkCol) ||
-                fkCol is null)
+                fkCol is not { IsArray: false, Type: Dat64ColumnType.ForeignRow } ||
+                fkCol.Offset + 8 > companionSchema.RowStride)
             {
                 continue;
             }
@@ -1844,10 +1845,12 @@ public static partial class DatPatchMerger
                 }
             }
 
-            foreach ((string key, ContentRowMapEntry entry) in baseState.RowMapEntries)
+            foreach ((string key, ContentRowMapEntry entry) in baseState.RowMapEntries.OrderBy(static kv => kv.Value.RowIndex))
             {
-                if (entry.StockId is not { } stockId ||
-                    !baseState.StockRowByPrimaryId.TryGetValue(stockId, out int tmplRow))
+                if (entry.RowIndex < baseState.StockTable.RowCount ||
+                    entry.StockId is not { } stockId ||
+                    !baseState.StockRowByPrimaryId.TryGetValue(stockId, out int tmplRow) ||
+                    tmplRow < 0)
                 {
                     continue;
                 }
