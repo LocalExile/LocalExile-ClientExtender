@@ -129,11 +129,11 @@ public sealed class DatPatchMergerTests
         {
             using (FileStream file = File.OpenWrite(path))
             {
-                file.SetLength(16 * 1024 * 1024 + 1);
+                file.SetLength(64 * 1024 * 1024 + 1);
             }
 
             var error = Assert.Throws<InvalidDataException>(() => DatPatchDocument.LoadStandaloneMergeInput(path));
-            Assert.Contains("16 MiB", error.Message);
+            Assert.Contains("64 MiB", error.Message);
         }
         finally
         {

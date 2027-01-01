@@ -111,6 +111,16 @@ public sealed class ClientBridgeHost : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(options), "MaxReassembledEnvelopeBytes must be positive.");
         }
+
+        if (_options.MaxPendingTransfers <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxPendingTransfers must be positive.");
+        }
+
+        if (_options.TransferTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "TransferTimeout must be positive.");
+        }
     }
 
     /// <summary>Binds a server-loaded <see cref="ContentRowMap"/> and enforces its digest on future handshakes.</summary>
@@ -841,6 +851,9 @@ public sealed class ClientBridgeHost : IDisposable
             chunkSession.SetActiveTransport(NetTransportKind.HostRuleset);
             if (!chunkSession.ChunkReassembler.TryFeedChunk(inner, out byte[]? reassembled))
             {
+                ReportHandlerError(
+                    $"ChunkReassembler({connectionId})",
+                    new InvalidDataException("Dropped malformed or overflowed ruleset NMCK chunk frame."));
                 return GatewayBridgeBus.ResultNone;
             }
 
@@ -894,6 +907,9 @@ public sealed class ClientBridgeHost : IDisposable
             chunkSession.SetActiveTransport(NetTransportKind.ChatFallback);
             if (!chunkSession.ChunkReassembler.TryFeedChunk(chunkFrame, out byte[]? reassembled))
             {
+                ReportHandlerError(
+                    $"ChunkReassembler({connectionId})",
+                    new InvalidDataException("Dropped malformed or overflowed chat NMCK chunk frame."));
                 return GatewayBridgeBus.ResultNone;
             }
 
@@ -1831,7 +1847,10 @@ internal sealed class ClientSession : IClientSession
         _host = host;
         ConnectionId = connectionId;
         ActiveTransport = defaultTransport;
-        ChunkReassembler = new ServerBridgeChunkReassembler(host.Options.MaxReassembledEnvelopeBytes);
+        ChunkReassembler = new ServerBridgeChunkReassembler(
+            host.Options.MaxReassembledEnvelopeBytes,
+            host.Options.MaxPendingTransfers,
+            host.Options.TransferTimeout);
         _ui = new ClientUiSession(this, host);
         _phase1 = new ClientPhase1Session(this, host);
         _phase2 = new ClientPhase2Session(this, host);

@@ -28,7 +28,7 @@
 | [`WaypointCatalogIndex`](#waypointcatalogindex) | `record` | `LocalExile.Client.Waypoint` | Version-1 repository catalog index matching `LocalExile-Mods/mods.json`. |
 | [`ValidationReport`](#validationreport) | `record` | `LocalExile.Client.Waypoint` | Result of validating a dual-side mod manifest and/or package directory. |
 | [`CrossModConflict`](#crossmodconflict) | `record` | `LocalExile.Client.Waypoint` | A conflict detected between two installed or candidate dual-side mods. |
-| [`PackageValidationOptions`](#packagevalidationoptions) | `record` | `LocalExile.Client.Waypoint` | Configurable package safety and strictness limits for `DualModPackageValidator`. Defaults match Waypoint's safe stock limits (64 MB / 512 files / 256 KB manifest). |
+| [`PackageValidationOptions`](#packagevalidationoptions) | `record` | `LocalExile.Client.Waypoint` | Configurable package safety and strictness limits for `DualModPackageValidator`. Defaults match Waypoint's safe stock limits (512 MB / 10,000 files / 1 MB manifest). |
 | [`DualModPackageValidator`](#dualmodpackagevalidator) | `class` | `LocalExile.Client.Waypoint` | Validates dual-side mod manifests, payloads, `.ui` layouts, namespace rules, SDK SemVer compatibility, SHA-256 digests, and cross-mod collisions. |
 | [`LeceCacheBridge`](#lececachebridge) | `class` | `LocalExile.Client.Waypoint` | Stable JSON bridge owned by LECE for building, checking, cleaning, and validating `Client/Mods/.merged-cache/`. Invoked directly by `nativemods rebuild-cache`, by LECE's own `ClientHostRuntime` startup check, and by launchers such as Waypoint via an isolated `AssemblyLoadContext` so launchers never vendor DAT merger code. |
 | [`LeceCacheBridge.BridgeRequest`](#lececachebridgebridgerequest) | `record` | `LocalExile.Client.Waypoint` | — |
@@ -304,9 +304,9 @@ public sealed partial record DualModManifest
 
 | Member | Summary |
 |---|---|
-| `public const int MaxManifestBytes = 128 * 1024` | — |
-| `public const long MaxPackageBytes = 64L * 1024 * 1024` | — |
-| `public const int MaxPackageFiles = 2000` | — |
+| `public const int MaxManifestBytes = 1024 * 1024` | — |
+| `public const long MaxPackageBytes = 512L * 1024 * 1024` | — |
+| `public const int MaxPackageFiles = 10_000` | — |
 
 **Properties:**
 
@@ -337,8 +337,10 @@ public sealed partial record DualModManifest
 | `public static bool IsCanonicalCatalogId(string? value)` | Matches LocalExile-Mods catalog rule (lower-case folder/id). |
 | `public static bool IsValidSha256(string? value)` | — |
 | `public static bool IsSafeAssemblyFileName(string? fileName)` | — |
-| `public static DualModManifest Parse(string json, string? fallbackFolderId = null)` | — |
-| `public static DualModManifest LoadFromFile(string path)` | — |
+| `public static DualModManifest Parse(string json, string? fallbackFolderId = null)` | Parses a `mod.json` string enforcing `MaxManifestBytes`. |
+| `public static DualModManifest Parse(string json, string? fallbackFolderId, int maxManifestBytes)` | Parses a `mod.json` string enforcing `maxManifestBytes`. |
+| `public static DualModManifest LoadFromFile(string path)` | Loads a `mod.json` file enforcing `MaxManifestBytes`. |
+| `public static DualModManifest LoadFromFile(string path, int maxManifestBytes)` | Loads a `mod.json` file enforcing `maxManifestBytes`. |
 | `public string ToJson()` | — |
 
 ---
@@ -479,7 +481,7 @@ public sealed record CrossModConflict(string Code, string Kind, string Resource,
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Waypoint` · **Source:** `LocalExile.Client.Waypoint/DualModPackageValidator.cs`
 
-Configurable package safety and strictness limits for `DualModPackageValidator`. Defaults match Waypoint's safe stock limits (64 MB / 512 files / 256 KB manifest).
+Configurable package safety and strictness limits for `DualModPackageValidator`. Defaults match Waypoint's safe stock limits (512 MB / 10,000 files / 1 MB manifest).
 
 ```csharp
 public sealed record PackageValidationOptions(long MaxPackageBytes = DualModManifest.MaxPackageBytes, int MaxPackageFiles = DualModManifest.MaxPackageFiles, int MaxManifestBytes = DualModManifest.MaxManifestBytes, bool RequireStrictUiEncoding = false)
@@ -498,7 +500,7 @@ public sealed record PackageValidationOptions(long MaxPackageBytes = DualModMani
 
 | Property | Summary |
 |---|---|
-| `public static PackageValidationOptions Default { get; }` | Default Waypoint package validation limits (64 MB, 512 files, 256 KB manifest). |
+| `public static PackageValidationOptions Default { get; }` | Default Waypoint package validation limits (512 MB, 10,000 files, 1 MB manifest). |
 | `public IReadOnlySet<string>? ValidAnimationKeys { get; init; }` | Optional set of valid `Animation.dat` action keys (case-sensitive, e.g. loaded via `AnimationDatReader.TryLoadValidActionKeys(string)`). When non-null, every `.act` file in the mod payload has its action keys checked against this set (`ACT001`). |
 
 ---

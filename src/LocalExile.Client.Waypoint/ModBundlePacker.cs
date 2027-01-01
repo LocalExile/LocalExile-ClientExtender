@@ -120,6 +120,61 @@ public static class ModBundlePacker
         return Utf16LeNoBom.GetBytes(crlf);
     }
 
+    private static byte[] ReadFileBounded(string fullPath, string virtualPath, long maxBytes)
+    {
+        using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (fs.CanSeek && fs.Length > maxBytes)
+            throw new InvalidDataException(
+                $"Bundle entry '{virtualPath}' ({fs.Length} bytes) exceeds max entry size ({maxBytes} bytes).");
+
+        using var ms = new MemoryStream();
+        byte[] chunk = new byte[8192];
+        long totalRead = 0;
+        while (true)
+        {
+            int toRead = (int)Math.Min(chunk.Length, maxBytes - totalRead + 1);
+            int read = fs.Read(chunk, 0, toRead);
+            if (read == 0)
+                break;
+            totalRead += read;
+            if (totalRead > maxBytes)
+                throw new InvalidDataException(
+                    $"Bundle entry '{virtualPath}' exceeds max entry size ({maxBytes} bytes).");
+            ms.Write(chunk, 0, read);
+        }
+
+        return ms.ToArray();
+    }
+
+    private static long ComputeClientTextByteLength(string text, bool includeBom)
+    {
+        int start = 0;
+        while (start < text.Length && text[start] == '\uFEFF')
+            start++;
+
+        long bytes = includeBom ? 2L : 0L;
+        for (int i = start; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (ch == '\r')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\n')
+                    i++;
+                bytes += 4L;
+            }
+            else if (ch == '\n')
+            {
+                bytes += 4L;
+            }
+            else
+            {
+                bytes += 2L;
+            }
+        }
+
+        return bytes;
+    }
+
     /// <summary>Encodes text according to <paramref name="virtualPath"/> (UTF-16LE BOM, UTF-16LE no-BOM, or UTF-8).</summary>
     public static byte[] EncodeClientText(string text, string virtualPath)
     {
@@ -184,7 +239,12 @@ public static class ModBundlePacker
         Directory.CreateDirectory(outputDir);
 
         // Deterministic ordering by lower-case ordinal virtual path
-        var sourceFiles = Directory.EnumerateFiles(sourceClientDir, "*", SearchOption.AllDirectories)
+        var enumOpts = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+        var sourceFiles = Directory.EnumerateFiles(sourceClientDir, "*", enumOpts)
             .Select(fullPath => (
                 FullPath: fullPath,
                 VirtualPath: DualModPackageValidator.NormalizeVirtualPath(Path.GetRelativePath(sourceClientDir, fullPath)).ToLowerInvariant()))
@@ -197,27 +257,48 @@ public static class ModBundlePacker
                 throw new InvalidDataException($"Unsafe virtual path '{vpath}'.");
         }
 
-        // Build bundle bytes in memory (bounded by Waypoint's 64 MB mod limit) for deterministic content hash naming
+        // Build bundle bytes in memory (bounded by MaxBundleUncompressedBytes) for deterministic content hash naming
         using var bundleStream = new MemoryStream();
         WriteHeader(bundleStream, sourceFiles.Count);
 
+        long totalUncompressed = 0;
         var entries = new List<BundleFileEntry>(sourceFiles.Count);
         foreach (var (fullPath, virtualPath) in sourceFiles)
         {
+            var info = new FileInfo(fullPath);
+            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"Refusing to pack symlink/reparse point '{virtualPath}'.");
+
+            byte[] rawBytes = ReadFileBounded(fullPath, virtualPath, MaxEntryUncompressedBytes);
             byte[] payloadBytes;
             string encoding;
             if (encodeTextAsUtf16Le && IsClientTextExtension(virtualPath))
             {
-                string text = DualModPackageValidator.ReadTextAutoEncoding(fullPath);
+                string text = DualModPackageValidator.DecodeTextAutoEncoding(rawBytes);
                 bool noBom = IsClientTextNoBomExtension(virtualPath);
+                long expectedBytes = ComputeClientTextByteLength(text, includeBom: !noBom);
+                if (expectedBytes > MaxEntryUncompressedBytes)
+                    throw new InvalidDataException(
+                        $"Bundle entry '{virtualPath}' ({expectedBytes} bytes after UTF-16LE CRLF encoding) " +
+                        $"exceeds max entry size ({MaxEntryUncompressedBytes} bytes).");
                 payloadBytes = noBom ? EncodeClientTextNoBom(text) : EncodeClientText(text);
                 encoding = noBom ? "utf-16le-nobom-crlf" : "utf-16le-bom-crlf";
             }
             else
             {
-                payloadBytes = File.ReadAllBytes(fullPath);
+                payloadBytes = rawBytes;
                 encoding = "binary";
             }
+
+            if (payloadBytes.Length > MaxEntryUncompressedBytes)
+                throw new InvalidDataException(
+                    $"Bundle entry '{virtualPath}' ({payloadBytes.Length} bytes) exceeds max entry size " +
+                    $"({MaxEntryUncompressedBytes} bytes).");
+            totalUncompressed = checked(totalUncompressed + payloadBytes.Length);
+            if (totalUncompressed > MaxBundleUncompressedBytes)
+                throw new InvalidDataException(
+                    $"Total uncompressed bundle size ({totalUncompressed} bytes) exceeds limit " +
+                    $"({MaxBundleUncompressedBytes} bytes).");
 
             string payloadSha = Convert.ToHexStringLower(SHA256.HashData(payloadBytes));
             long entryOffset = bundleStream.Position;

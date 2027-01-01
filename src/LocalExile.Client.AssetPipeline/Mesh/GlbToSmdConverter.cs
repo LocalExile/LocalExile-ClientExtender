@@ -487,11 +487,11 @@ public static class GlbToSmdConverter
 
     private static byte MapJoint(ushort gltfJoint, IReadOnlyList<int> jointMap, int boneCount)
     {
-        // A joint index outside the skin is invalid glTF; it falls to bone 0 like any other out-of-range bone.
         int mapped = gltfJoint < jointMap.Count ? jointMap[gltfJoint] : -1;
         if ((uint)mapped >= (uint)boneCount)
         {
-            return 0;
+            throw new InvalidDataException(
+                $"Invalid glTF skin joint index {gltfJoint} (mapped bone {mapped}, skeleton bone count {boneCount}).");
         }
 
         return (byte)mapped;

@@ -415,22 +415,51 @@ public static partial class DdsTextureConverter
 
     private static int ComputeExpectedPayloadBytes(int width, int height, int mips, uint dxgiFormat)
     {
-        int total = 0;
-        for (int i = 0; i < mips; i++)
+        if (width <= 0 || height <= 0 || mips <= 0)
         {
-            int mw = Math.Max(1, width >> i);
-            int mh = Math.Max(1, height >> i);
-            int levelBytes = dxgiFormat switch
-            {
-                28u or 29u => mw * mh * 4,
-                71u or 72u or 80u or 81u => ((mw + 3) / 4) * ((mh + 3) / 4) * 8,
-                74u or 75u or 77u or 78u or 83u or 84u or 98u or 99u => ((mw + 3) / 4) * ((mh + 3) / 4) * 16,
-                _ => throw new InvalidDataException($"Unsupported DXGI format {dxgiFormat}."),
-            };
-            total += levelBytes;
+            throw new InvalidDataException(
+                $"Invalid DDS dimensions/mips ({width}x{height}, {mips} mips); all must be positive.");
         }
 
-        return total;
+        int maxValidMips = 1;
+        int dim = Math.Max(width, height);
+        while (dim > 1)
+        {
+            dim >>= 1;
+            maxValidMips++;
+        }
+
+        if (mips > maxValidMips)
+        {
+            throw new InvalidDataException(
+                $"DDS mip count {mips} exceeds maximum {maxValidMips} for {width}x{height}.");
+        }
+
+        try
+        {
+            long total = 0;
+            for (int i = 0; i < mips; i++)
+            {
+                long mw = Math.Max(1, width >> i);
+                long mh = Math.Max(1, height >> i);
+                long levelBytes = dxgiFormat switch
+                {
+                    28u or 29u => checked(mw * mh * 4L),
+                    71u or 72u or 80u or 81u => checked(((mw + 3L) / 4L) * ((mh + 3L) / 4L) * 8L),
+                    74u or 75u or 77u or 78u or 83u or 84u or 98u or 99u =>
+                        checked(((mw + 3L) / 4L) * ((mh + 3L) / 4L) * 16L),
+                    _ => throw new InvalidDataException($"Unsupported DXGI format {dxgiFormat}."),
+                };
+                total = checked(total + levelBytes);
+            }
+
+            return checked((int)total);
+        }
+        catch (OverflowException ex)
+        {
+            throw new InvalidDataException(
+                $"DDS payload size overflows 32-bit length for {width}x{height} ({mips} mips).", ex);
+        }
     }
 
     private static byte[] CompressBc1(RgbaImage image)

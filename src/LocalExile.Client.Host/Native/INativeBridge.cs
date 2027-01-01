@@ -548,6 +548,9 @@ public interface INativeBridge : IDisposable
     /// <summary>Writes a display-only local client stat.</summary>
     void WriteLocalStat(string statKey, int value);
 
+    /// <summary>Removes a display-only local client stat override if present.</summary>
+    void RemoveLocalStat(string statKey) { }
+
     /// <summary>Returns tracked world objects in the current area.</summary>
     IReadOnlyCollection<WorldObjectInfo> GetWorldObjects();
 
@@ -621,6 +624,12 @@ public interface INativeBridge : IDisposable
 
     /// <summary>Sets a display-only local numeric stat on an entity (<c>entityId == 0</c> targets the local player).</summary>
     void SetLocalEntityStat(uint entityId, int statId, int value) { }
+
+    /// <summary>
+    /// Removes a display-only local entity stat override if supported by the bridge.
+    /// Returns <c>false</c> when the bridge only supports overwriting via <see cref="SetLocalEntityStat"/>.
+    /// </summary>
+    bool TryRemoveLocalEntityStat(uint entityId, int statId) => false;
 
     /// <summary>Enumerates all numeric stats on an entity (<c>entityId == 0</c> targets the local player), including high-ID (<c>&gt;= 0x10000</c>) stats.</summary>
     IReadOnlyDictionary<int, int> GetAllEntityStats(uint entityId) => new Dictionary<int, int>();
@@ -1261,8 +1270,11 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
     {
         public readonly NativeShimBridge Bridge = bridge;
         public readonly CallbackKind Kind = kind;
-        public Action? Handler;
+        public readonly List<Action> Handlers = [];
+        public volatile Action[] Snapshot = [];
         public bool NativeSubscribed;
+        public bool NativeSubscribing;
+        public bool CleanedUp;
         public ulong ActiveToken;
     }
 
@@ -4264,52 +4276,175 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         delegate* unmanaged[Cdecl]<void*, delegate* unmanaged[Cdecl]<void*, void*, void>, void*, ulong*, NmStatus> subscribeFn)
     {
         ArgumentNullException.ThrowIfNull(callback);
-        if (subscribeFn is null || control == nint.Zero)
+        if (Volatile.Read(ref _disposed) || subscribeFn is null || control == nint.Zero)
         {
             return NoopDisposable.Instance;
         }
 
-        UiEventSlot slot = _uiEventSlots.GetOrAdd((kind, control), k => new UiEventSlot(this, k.Kind));
-        lock (slot)
+        UiEventSlot slot;
+        bool needNativeSubscribe = false;
+        while (true)
         {
-            Volatile.Write(ref slot.Handler, callback);
-            if (!slot.NativeSubscribed)
+            slot = _uiEventSlots.GetOrAdd((kind, control), k => new UiEventSlot(this, k.Kind));
+            lock (slot)
             {
-                GCHandle handle = GCHandle.Alloc(slot);
-                ulong token = 0;
-                NmStatus st = subscribeFn((void*)control, &OnNativeUiEvent, (void*)GCHandle.ToIntPtr(handle), &token);
-                if (st != NmStatus.Ok)
+                if (Volatile.Read(ref _disposed))
                 {
-                    handle.Free();
-                    Interlocked.CompareExchange(ref slot.Handler, null, callback);
+                    slot.CleanedUp = true;
+                    slot.Handlers.Clear();
+                    slot.Snapshot = [];
+                    _uiEventSlots.TryRemove(KeyValuePair.Create((kind, control), slot));
+                    Monitor.PulseAll(slot);
                     return NoopDisposable.Instance;
                 }
 
-                slot.NativeSubscribed = true;
-                slot.ActiveToken = token;
-                _pinnedCallbacks[(kind, token)] = handle;
+                while (slot.NativeSubscribing && !slot.CleanedUp && !Volatile.Read(ref _disposed))
+                {
+                    Monitor.Wait(slot);
+                }
+
+                if (Volatile.Read(ref _disposed))
+                {
+                    slot.CleanedUp = true;
+                    slot.Handlers.Clear();
+                    slot.Snapshot = [];
+                    _uiEventSlots.TryRemove(KeyValuePair.Create((kind, control), slot));
+                    Monitor.PulseAll(slot);
+                    return NoopDisposable.Instance;
+                }
+
+                if (slot.CleanedUp)
+                {
+                    continue;
+                }
+
+                slot.Handlers.Add(callback);
+                slot.Snapshot = [.. slot.Handlers];
+                if (!slot.NativeSubscribed)
+                {
+                    slot.NativeSubscribing = true;
+                    needNativeSubscribe = true;
+                }
+            }
+
+            break;
+        }
+
+        if (needNativeSubscribe)
+        {
+            if (Volatile.Read(ref _disposed))
+            {
+                lock (slot)
+                {
+                    slot.NativeSubscribing = false;
+                    slot.CleanedUp = true;
+                    slot.Handlers.Remove(callback);
+                    slot.Snapshot = slot.Handlers.Count > 0 ? [.. slot.Handlers] : [];
+                    _uiEventSlots.TryRemove(KeyValuePair.Create((kind, control), slot));
+                    Monitor.PulseAll(slot);
+                }
+
+                return NoopDisposable.Instance;
+            }
+
+            GCHandle handle = GCHandle.Alloc(slot);
+            ulong token = 0;
+            NmStatus st = NmStatus.ErrNotInitialized;
+            bool completed = false;
+            bool cleanupOrphan = false;
+            try
+            {
+                st = subscribeFn((void*)control, &OnNativeUiEvent, (void*)GCHandle.ToIntPtr(handle), &token);
+                completed = true;
+            }
+            finally
+            {
+                lock (slot)
+                {
+                    slot.NativeSubscribing = false;
+                    if (!completed || st != NmStatus.Ok)
+                    {
+                        slot.Handlers.Remove(callback);
+                        slot.Snapshot = slot.Handlers.Count > 0 ? [.. slot.Handlers] : [];
+                        if (slot.Handlers.Count == 0)
+                        {
+                            slot.CleanedUp = true;
+                            _uiEventSlots.TryRemove(KeyValuePair.Create((kind, control), slot));
+                        }
+                    }
+                    else if (slot.CleanedUp || slot.Handlers.Count == 0 || Volatile.Read(ref _disposed))
+                    {
+                        cleanupOrphan = true;
+                        slot.CleanedUp = true;
+                        slot.Handlers.Clear();
+                        slot.Snapshot = [];
+                        _uiEventSlots.TryRemove(KeyValuePair.Create((kind, control), slot));
+                    }
+                    else
+                    {
+                        slot.NativeSubscribed = true;
+                        slot.ActiveToken = token;
+                        _pinnedCallbacks[(kind, token)] = handle;
+                    }
+
+                    Monitor.PulseAll(slot);
+                }
+
+                if (!completed)
+                {
+                    handle.Free();
+                }
+            }
+
+            if (st != NmStatus.Ok)
+            {
+                handle.Free();
+                return NoopDisposable.Instance;
+            }
+
+            if (cleanupOrphan)
+            {
+                if (_table->UiUnsubscribe is not null)
+                {
+                    _table->UiUnsubscribe(token);
+                }
+
+                handle.Free();
+                return NoopDisposable.Instance;
             }
         }
 
+        int unsubscribed = 0;
         return new ActionDisposable(() =>
         {
+            if (Interlocked.Exchange(ref unsubscribed, 1) != 0)
+            {
+                return;
+            }
+
+            ulong tokenToUnsubscribe = 0;
             lock (slot)
             {
-                Interlocked.CompareExchange(ref slot.Handler, null, callback);
-                if (Volatile.Read(ref slot.Handler) is null && slot.ActiveToken != 0)
+                slot.Handlers.Remove(callback);
+                slot.Snapshot = slot.Handlers.Count > 0 ? [.. slot.Handlers] : [];
+                if (slot.Handlers.Count == 0 && slot.ActiveToken != 0)
                 {
-                    ulong token = slot.ActiveToken;
+                    tokenToUnsubscribe = slot.ActiveToken;
                     slot.ActiveToken = 0;
                     slot.NativeSubscribed = false;
-                    if (_table->UiUnsubscribe is not null)
-                    {
-                        _table->UiUnsubscribe(token);
-                    }
+                }
+            }
 
-                    if (_pinnedCallbacks.TryRemove((kind, token), out GCHandle h) && h.IsAllocated)
-                    {
-                        h.Free();
-                    }
+            if (tokenToUnsubscribe != 0)
+            {
+                if (_table->UiUnsubscribe is not null)
+                {
+                    _table->UiUnsubscribe(tokenToUnsubscribe);
+                }
+
+                if (_pinnedCallbacks.TryRemove((kind, tokenToUnsubscribe), out GCHandle h) && h.IsAllocated)
+                {
+                    h.Free();
                 }
             }
         });
@@ -4317,27 +4452,42 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
     private void CleanupUiSlotsForControl(nint control)
     {
-        foreach (CallbackKind kind in new[] { CallbackKind.UiClick, CallbackKind.TextBoxChanged, CallbackKind.TextBoxSubmitted, CallbackKind.CheckBoxChanged })
+        foreach (CallbackKind kind in new[]
+        {
+            CallbackKind.UiClick,
+            CallbackKind.TextBoxChanged,
+            CallbackKind.TextBoxSubmitted,
+            CallbackKind.CheckBoxChanged,
+        })
         {
             if (_uiEventSlots.TryRemove((kind, control), out UiEventSlot? slot))
             {
+                ulong tokenToUnsubscribe = 0;
                 lock (slot)
                 {
-                    Volatile.Write(ref slot.Handler, null);
+                    slot.CleanedUp = true;
+                    slot.Handlers.Clear();
+                    slot.Snapshot = [];
                     if (slot.ActiveToken != 0)
                     {
-                        ulong token = slot.ActiveToken;
+                        tokenToUnsubscribe = slot.ActiveToken;
                         slot.ActiveToken = 0;
                         slot.NativeSubscribed = false;
-                        if (_table->UiUnsubscribe is not null)
-                        {
-                            _table->UiUnsubscribe(token);
-                        }
+                    }
 
-                        if (_pinnedCallbacks.TryRemove((kind, token), out GCHandle h) && h.IsAllocated)
-                        {
-                            h.Free();
-                        }
+                    Monitor.PulseAll(slot);
+                }
+
+                if (tokenToUnsubscribe != 0)
+                {
+                    if (_table->UiUnsubscribe is not null)
+                    {
+                        _table->UiUnsubscribe(tokenToUnsubscribe);
+                    }
+
+                    if (_pinnedCallbacks.TryRemove((kind, tokenToUnsubscribe), out GCHandle h) && h.IsAllocated)
+                    {
+                        h.Free();
                     }
                 }
             }
@@ -4412,6 +4562,9 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
     /// <inheritdoc/>
     public void WriteLocalStat(string statKey, int value) => _localStats[statKey] = value;
+
+    /// <inheritdoc/>
+    public void RemoveLocalStat(string statKey) => _localStats.TryRemove(statKey, out _);
 
     /// <inheritdoc/>
     public IReadOnlyCollection<WorldObjectInfo> GetWorldObjects() => _clientObjects.Values.ToArray();
@@ -6306,6 +6459,15 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         {
             byte[] prefixUtf8 = Encoding.UTF8.GetBytes(query.MetadataPrefix);
             int copyLen = Math.Min(prefixUtf8.Length, 127);
+            // Trim cleanly on a UTF-8 codepoint boundary so multi-byte sequences are never sliced mid-rune.
+            if (copyLen < prefixUtf8.Length)
+            {
+                while (copyLen > 0 && (prefixUtf8[copyLen] & 0xC0) == 0x80)
+                {
+                    copyLen--;
+                }
+            }
+
             for (int i = 0; i < copyLen; i++)
             {
                 q.MetadataPrefix[i] = prefixUtf8[i];
@@ -6544,9 +6706,16 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
 
         foreach (UiEventSlot slot in _uiEventSlots.Values)
         {
-            Volatile.Write(ref slot.Handler, null);
-            slot.ActiveToken = 0;
-            slot.NativeSubscribed = false;
+            lock (slot)
+            {
+                slot.CleanedUp = true;
+                slot.Handlers.Clear();
+                slot.Snapshot = [];
+                slot.ActiveToken = 0;
+                slot.NativeSubscribed = false;
+                slot.NativeSubscribing = false;
+                Monitor.PulseAll(slot);
+            }
         }
 
         _uiEventSlots.Clear();
@@ -6670,8 +6839,22 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
             GCHandle handle = GCHandle.FromIntPtr((nint)userData);
             if (handle.Target is UiEventSlot slot)
             {
-                using var _ = slot.Bridge.EnterNativeGameThreadScope(captureGameThreadId: true);
-                Volatile.Read(ref slot.Handler)?.Invoke();
+                Action[] snapshot = slot.Snapshot;
+                if (snapshot.Length > 0)
+                {
+                    using var _ = slot.Bridge.EnterNativeGameThreadScope(captureGameThreadId: true);
+                    foreach (Action handler in snapshot)
+                    {
+                        try
+                        {
+                            handler();
+                        }
+                        catch
+                        {
+                            // Isolate failing subscribers so other handlers still run.
+                        }
+                    }
+                }
             }
         }
         catch
@@ -7244,13 +7427,19 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
                 callbacks = [.. bridge._areaLifecycleCallbacks];
             }
 
+            using var _ = bridge.EnterNativeGameThreadScope(captureGameThreadId: true);
+            var kind = (NmAreaEventKind)eventKind;
+            if (kind == NmAreaEventKind.Left)
+            {
+                bridge._clientObjects.Clear();
+                bridge._nativeClientObjectHandles.Clear();
+            }
+
             if (callbacks.Length == 0)
             {
                 return;
             }
 
-            using var _ = bridge.EnterNativeGameThreadScope(captureGameThreadId: true);
-            var kind = (NmAreaEventKind)eventKind;
             if (kind == NmAreaEventKind.Entered && areaInfo is not null)
             {
                 AreaInfo managedArea = MapAreaInfo(in *areaInfo);

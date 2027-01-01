@@ -1044,6 +1044,12 @@ internal sealed class UiRichTextWidget : UiWidgetBase, IUiRichTextWidget
     /// <inheritdoc/>
     public event Action<UiRichTextPointerEventArgs>? RunHoverLeft;
 
+    protected override void DisposeCore()
+    {
+        ClearEntries();
+        _runs.Clear();
+    }
+
     private void ClearEntries()
     {
         foreach (RunEntry entry in _entries)

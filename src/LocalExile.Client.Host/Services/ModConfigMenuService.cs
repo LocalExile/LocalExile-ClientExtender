@@ -1271,6 +1271,8 @@ public sealed class LoaderMcmHostAdapter : IMcmHostAdapter, IDisposable
     /// <inheritdoc/>
     public event Action? ModsChanged;
 
+    internal bool IsModReloading(string modId) => _loader.IsModReloading(modId);
+
     /// <inheritdoc/>
     public IReadOnlyList<McmModEntry> GetMods()
     {
@@ -2655,11 +2657,22 @@ public sealed class ModConfigMenuService : IDisposable
 
     private void HandleModsChanged()
     {
+        var activeModIds = new HashSet<string>(
+            _hostAdapter.GetMods().Select(static m => m.Id), StringComparer.OrdinalIgnoreCase);
+        var loaderAdapter = _hostAdapter as LoaderMcmHostAdapter;
         lock (_gate)
         {
-            // Keep dirty drafts intact; drop clean cached schemas so reloaded mods refresh immediately.
-            string[] cleanKeys = [.. _drafts.Where(static kv => !kv.Value.IsDirty).Select(static kv => kv.Key)];
-            foreach (string key in cleanKeys)
+            // Drop clean cached schemas AND drafts belonging to permanently unloaded mods
+            // (preserve dirty drafts during an active hot-reload cycle).
+            string[] evictKeys =
+            [
+                .. _drafts
+                    .Where(kv => !kv.Value.IsDirty
+                        || (!activeModIds.Contains(kv.Key)
+                            && !(loaderAdapter?.IsModReloading(kv.Key) ?? false)))
+                    .Select(static kv => kv.Key),
+            ];
+            foreach (string key in evictKeys)
             {
                 _drafts.Remove(key);
             }
@@ -3444,7 +3457,7 @@ public sealed class ModConfigMenuService : IDisposable
             case McmSettingKind.String:
             {
                 string val = McmSettingsSchemaParser.NodeToScalarString(current);
-                int maxLen = Math.Clamp(field.MaxLength ?? 512, 32, 4096);
+                int maxLen = Math.Clamp(field.MaxLength ?? 512, 32, 16384);
                 ui.SetNextItemWidth(300f);
                 OverlayInputTextResult res = ui.InputText($"{labelWithUnit}##v", ref val, maxLength: maxLen);
                 DrawFieldTooltip(ui, field);
@@ -3460,7 +3473,7 @@ public sealed class ModConfigMenuService : IDisposable
             {
                 string raw = GetOrCreateTextBuffer(state, field.Key, current?.ToJsonString() ?? "[]");
                 ui.SetNextItemWidth(320f);
-                OverlayInputTextResult res = ui.InputText($"{labelWithUnit}##v", ref raw, maxLength: 2048);
+                OverlayInputTextResult res = ui.InputText($"{labelWithUnit}##v", ref raw, maxLength: 16384);
                 DrawFieldTooltip(ui, field);
                 if (res.Changed)
                 {

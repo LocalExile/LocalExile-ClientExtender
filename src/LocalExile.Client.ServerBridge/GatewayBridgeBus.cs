@@ -296,7 +296,7 @@ public static class GatewayBridgeBus
                 return false;
             }
         }
-        else if (!ServerBridgeChunkCodec.TryDecodeChunkFrame(inner, out _))
+        else if (!ServerBridgeChunkCodec.TryDecodeChunkFrame(inner, out _, maxReassembledBytes: int.MaxValue))
         {
             return false;
         }
@@ -391,7 +391,7 @@ public static class GatewayBridgeBus
         if (!MessageCodec.TryDecodeClientChatEnvelope(commandLine, out ModEnvelope? envelope) || envelope is null)
         {
             if (!ServerBridgeChunkCodec.TryDecodeClientChatChunk(commandLine, out byte[] chunkFrame) ||
-                !ServerBridgeChunkCodec.TryDecodeChunkFrame(chunkFrame, out _))
+                !ServerBridgeChunkCodec.TryDecodeChunkFrame(chunkFrame, out _, maxReassembledBytes: int.MaxValue))
             {
                 return false;
             }

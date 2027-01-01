@@ -132,9 +132,9 @@ public sealed class TextPatchAppendToListTests
 
             string oversizedPath = Path.Combine(dir, "oversized.textpatch.json");
             using (FileStream stream = File.Create(oversizedPath))
-                stream.SetLength((16 * 1024 * 1024) + 1);
+                stream.SetLength((64 * 1024 * 1024) + 1);
             var oversized = Assert.Throws<InvalidDataException>(() => TextAssetPatchDocument.LoadFromFile(oversizedPath));
-            Assert.Contains("16 MiB", oversized.Message);
+            Assert.Contains("64 MiB", oversized.Message);
         }
         finally
         {
