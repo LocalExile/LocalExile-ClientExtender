@@ -13,8 +13,8 @@ LECE's overlay subsystem vendors **Dear ImGui `1.92.9b`** (with the embedded sca
 - **Binary `LOV1` Command Stream:** Client mods write immediate-mode UI commands on the game thread through `IOverlayDraw` into a validated `LOV1` binary buffer (capped at `4 MiB` per frame), which the native `OverlayRuntime` double-buffers and replays on the GPU `Present` thread. All `1.6.0` overlay features run over `LOV1` with zero C ABI slot breakage.
 - **Fault & Scope Isolation:** Every registered renderer and Mod-Tab Hub callback runs inside a guarded checkpoint. If a mod throws an exception, overflows the `4 MiB` frame buffer, or leaves unbalanced `Begin*`/`End*` scopes, `OverlayService` rolls back only that mod's commands and unwinds native scopes cleanly in LIFO order.
 - **Supported Graphics Backends:**
-  - **DirectX 12 (`OverlayBackend.Dx12`):** Hooks `IDXGISwapChain3::Present` / `CreateSwapChainForHwnd` with Agility SDK private `D3D12Core.dll` command-queue discovery, strong COM queue references, confirmed fence waits, `1024`-slot SRV descriptor heap (`512` dynamic textures in `1.6.0`), and HDR-aware backbuffer screenshot readback.
-  - **Vulkan (`OverlayBackend.Vulkan`):** Uses PE export-table redirection on `vkQueuePresentKHR` with per-device dispatch, per-swapchain-image present semaphores, `1024`-slot descriptor pool (`512` dynamic textures in `1.6.0`), screenshot semaphore chaining, and deferred buffer teardown on timeout.
+  - **DirectX 12 (`OverlayBackend.Dx12`):** Hooks `IDXGISwapChain3::Present` / `CreateSwapChainForHwnd` with Agility SDK private `D3D12Core.dll` command-queue discovery, strong COM queue references, confirmed fence waits, `4096`-slot SRV descriptor heap (`2048` shared dynamic textures), and HDR-aware backbuffer screenshot readback.
+  - **Vulkan (`OverlayBackend.Vulkan`):** Uses PE export-table redirection on `vkQueuePresentKHR` with per-device dispatch, per-swapchain-image present semaphores, `4096`-slot descriptor pool (`2048` shared dynamic textures), screenshot semaphore chaining, and deferred buffer teardown on timeout.
   - **DirectX 11 / Headless:** Not hooked (`context.Game.Overlay.IsAvailable == false`). Always check `IsAvailable` and fall back to native `.ui` (`IUiService`) or chat when supporting DX11 players or headless tests.
 
 | Use Case | Recommended UI Surface |
@@ -165,9 +165,15 @@ context.TrackDisposable(overlay.RegisterRenderer(
 - Switch fonts per scope with **`PushFont(handle, fontSizePixels)`** / **`PopFont()`** or scale the current window with **`SetWindowFontScale(scale)`**. Release fonts with **`DestroyFont(handle)`** (also auto-released on collectible ALC unload).
 - `WM_CHAR` / `WM_UNICHAR` input natively decodes UTF-16 surrogate pairs for full non-BMP Unicode, emoji, and CJK Extension input.
 
-### Pure-C# Game `.dds` & PNG Texture Loader (`512` Texture Budget)
+### Pure-C# Game `.dds` & PNG Texture Loader (`2048` Shared Texture Budget)
 
-LECE `1.6.0` raises the global dynamic GPU texture cap from `128` to **`512`** (`4096×4096` max per texture) and adds pure-C# decoders so mods can render stock PoE icons (`Art/2DArt/BuffIcons/*.dds`, `Art/2DItems/*.dds`) and custom PNGs with zero external image libraries:
+The overlay holds up to **`2048` dynamic GPU textures** (`4096×4096` max per texture) and **`256` custom fonts** **shared across all loaded mods** (with `4096`-slot DX12 SRV heap / Vulkan descriptor pool):
+
+- **Synchronous admission:** `CreateOrUpdateTexture` counts live and queued uploads (accounting for queued destroys). If no slot is available for a new texture, it returns `default` (`IsValid == false`) and logs one warning per saturation listing how many textures each mod holds (`Texture limit reached (2048). Held by: ...`). Updating an existing texture still succeeds at the limit.
+- **GPU failures & device resets:** If a Present-thread allocation/upload fails, the shim logs a warning, removes the failed handle from `TryGetTextureSize`, and frees its budget slot. When a graphics device reset or swapchain teardown clears GPU textures, the `TexturesInvalidated` event fires so mods can re-upload.
+- **Budget inspection:** Call `overlay.GetTextureBudget()` (`OverlayTextureBudget(Used, UsedByThisMod, Limit)`) or `overlay.GetFontBudget()` (`OverlayFontBudget(Used, UsedByThisMod, Limit)`) before bulk-loading assets.
+- **Pack small images into atlases:** Many small icons should be packed into a few atlas pages and drawn via the UV arguments of `Image` / `CanvasImage` rather than uploading one texture per icon.
+- **Pure-C# decoders:** Load stock PoE icons (`Art/2DArt/BuffIcons/*.dds`, `Art/2DItems/*.dds`) and custom PNGs with zero external image libraries (`LoadGameTexture` is refcounted per mod and released automatically on unload):
 
 ```csharp
 // Loads & caches stock or overlaid game .dds/.png (supports RGBA8, BGRA8, BGRX8, BC1, BC2, BC3, BC4, BC5, all 8 BC7 modes, & PNG):

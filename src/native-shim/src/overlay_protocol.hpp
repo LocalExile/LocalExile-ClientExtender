@@ -9,10 +9,10 @@ inline constexpr uint32_t kCmdMagic = 0x31564F4Cu;
 inline constexpr uint32_t kMaxCmdBytes = 4u * 1024u * 1024u; // 4 MiB safety cap
 inline constexpr uint32_t kMaxEventBytes = 512u * 1024u;     // 512 KiB ring cap
 inline constexpr uint32_t kMaxTextureDim = 4096u;
-inline constexpr uint32_t kMaxTextureCount = 512u;
+inline constexpr uint32_t kMaxTextureCount = 2048u;
 inline constexpr uint32_t kMaxFontBytes = 64u * 1024u * 1024u; // 64 MiB max single font (e.g. CJK OTF/TTF)
 inline constexpr uint32_t kMaxFontChunkBytes = 2u * 1024u * 1024u;
-inline constexpr uint32_t kMaxRegisteredFonts = 64u;
+inline constexpr uint32_t kMaxRegisteredFonts = 256u;
 inline constexpr uint32_t kMaxDndPayloadBytes = 4096u;
 
 // Opcodes encoded by managed OverlayWriter and replayed on the GPU Present thread.
@@ -247,7 +247,13 @@ enum class EvtKind : uint8_t {
     ListClipperRange   = 0x19, // i32 start, i32 end, f32 item_height
     DragDropPayload    = 0x1A, // flags: bit0=delivery, bit1=preview; u8 payload[len]
     PlotMouseState     = 0x1B, // u8 hovered, f64 mx, f64 my
+    // flags low 7 bits: 1=LimitReached, 2=AllocFailed, 3=UploadFailed; bit 7 (0x80)=retained_live; widget_id=texture_id
+    TextureFailed      = 0x1C,
+    TexturesInvalidated = 0x1D, // widget_id=0, flags=0 (device reset / swapchain teardown cleared GPU textures)
+    FontFailed         = 0x1E, // flags: 1=LimitReached, 2=InvalidFont, 3=ReadFailed; widget_id=font_id
 };
+
+inline constexpr uint8_t kTexFailedRetainedLiveFlag = 0x80u;
 
 enum class ShortcutId : uint16_t {
     CommandPalette = 1, // Ctrl+P
