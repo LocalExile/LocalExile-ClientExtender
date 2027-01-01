@@ -26,7 +26,10 @@ struct FastLabelEntry {
     float    offset_x = 0.0f;
     float    offset_y = 0.0f;
     uint32_t last_seen_gen = 0;
+    float    last_written_x = 0.0f;
+    float    last_written_y = 0.0f;
     bool     placed = false;
+    bool     has_last_written = false;
 };
 
 // Pure, host-testable O(N) spatial-hash label layout solver replacing PoE 3.29's
@@ -37,9 +40,9 @@ public:
     static constexpr float    kCellH = 32.0f;
     static constexpr float    kGridMinX = -512.0f;
     static constexpr float    kGridMinY = -512.0f;
-    static constexpr int      kGridCols = 40;
-    static constexpr int      kGridRows = 96;
-    static constexpr size_t   kGridCells = static_cast<size_t>(kGridCols * kGridRows);
+    static constexpr size_t   kHashBuckets = 8192u;
+    static constexpr size_t   kHashMask = kHashBuckets - 1u;
+    static constexpr int64_t  kMaxLabelGridCells = 256;
     static constexpr int      kMaxRings = 32;
     static constexpr uint32_t kInvalidIdx = 0xFFFFFFFFu;
     static constexpr float    kMaxCoord = 1.0e9f;
@@ -55,6 +58,7 @@ public:
         float    width,
         float    height);
 
+    void mark_written_back(uint32_t entity_id, float x, float y) noexcept;
     void remove(uint32_t entity_id);
     void solve();
     void clear();
@@ -82,16 +86,18 @@ private:
     };
 
     struct AnchorHint {
-        uint32_t stamp = 0;
         uint16_t ring = 1;
         uint16_t slot = 0;
         float    min_w = 0.0f;
         float    min_h = 0.0f;
+        bool     valid = false;
     };
 
-    static int  to_cell_x(float x) noexcept;
-    static int  to_cell_y(float y) noexcept;
-    static void ring_candidate(int ring, int slot, int& out_ix, int& out_iy) noexcept;
+    static int32_t  to_cell_x(float x) noexcept;
+    static int32_t  to_cell_y(float y) noexcept;
+    static uint64_t pack_cell_key(int32_t cx, int32_t cy) noexcept;
+    static size_t   hash_cell(int32_t cx, int32_t cy) noexcept;
+    static void     ring_candidate(int ring, int slot, int& out_ix, int& out_iy) noexcept;
 
     bool overlaps_grid(float x, float y, float w, float h) const noexcept;
     void insert_grid(uint32_t label_idx);
@@ -100,11 +106,12 @@ private:
     std::vector<FastLabelEntry>              labels_;
     std::unordered_map<uint32_t, uint32_t>   id_to_index_;
     std::vector<uint32_t>                    to_place_;
+    std::vector<uint32_t>                    placed_indices_;
+    std::vector<uint32_t>                    oversized_labels_;
     std::vector<GridNode>                    grid_nodes_;
-    std::array<uint32_t, kGridCells>         cell_head_;
-    std::array<AnchorHint, kGridCells>       anchor_hints_;
+    std::array<uint32_t, kHashBuckets>       cell_head_;
+    std::unordered_map<uint64_t, AnchorHint> anchor_hints_;
     uint32_t                                 gen_ = 1;
-    uint32_t                                 hint_stamp_ = 1;
     double                                   max_placed_y_ = 0.0;
 };
 
@@ -114,18 +121,33 @@ public:
     FastLabelLayoutSolver& get_or_create(void* manager);
     FastLabelLayoutSolver* find(void* manager);
     bool                   has_seen(void* manager) const;
+    bool                   is_vanilla_drained(void* manager) const;
+    void                   mark_vanilla_drained(void* manager);
     void                   erase(void* manager);
     void                   clear_all();
     size_t                 manager_count() const noexcept { return managers_.size(); }
 
 private:
-    std::unordered_map<void*, std::unique_ptr<FastLabelLayoutSolver>> managers_;
+    struct ManagerSlot {
+        std::unique_ptr<FastLabelLayoutSolver> solver;
+        bool                                   vanilla_drained = false;
+    };
+
+    std::unordered_map<void*, ManagerSlot> managers_;
 };
 
 namespace fast_label_layout {
 
 // Returns true when LECE_DISABLE_FAST_LABEL_LAYOUT is set to a truthy value (1/true/on/yes).
 bool disabled_by_env() noexcept;
+
+// Writes unlocked pos_x/pos_y to UI::Control (+0x150/+0x154) before firing OnPositionChanged once.
+bool write_back_control_pos(
+    void*  control,
+    float  placed_x,
+    float  placed_y,
+    float* out_final_x = nullptr,
+    float* out_final_y = nullptr) noexcept;
 
 // Installs all 4 LabelLayoutManager hooks atomically via HookBatch<4> (skipped if disabled by env
 // or if any symbol is unverified/unavailable for the active build).

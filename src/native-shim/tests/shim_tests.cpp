@@ -16857,6 +16857,191 @@ static int test_fast_label_layout() {
         CHECK(pan_ms < 5.0);
     }
 
+    // 10. Per-manager vanilla_drained tracking is independent of has_seen and resets on erase.
+    {
+        FastLabelLayoutRegistry reg;
+        void* mgr = reinterpret_cast<void*>(0x10000900u);
+        CHECK(!reg.has_seen(mgr));
+        CHECK(!reg.is_vanilla_drained(mgr));
+        (void)reg.get_or_create(mgr);
+        CHECK(reg.has_seen(mgr));
+        CHECK(!reg.is_vanilla_drained(mgr));
+        reg.mark_vanilla_drained(mgr);
+        CHECK(reg.is_vanilla_drained(mgr));
+        reg.erase(mgr);
+        CHECK(!reg.has_seen(mgr));
+        CHECK(!reg.is_vanilla_drained(mgr));
+    }
+
+    // 11. Feedback-drift regression: repeated add_or_update with previously written placed_x/y produces 0 drift.
+    {
+        FastLabelLayoutSolver solver;
+        void* c1 = reinterpret_cast<void*>(0x8101);
+        void* c2 = reinterpret_cast<void*>(0x8102);
+        solver.add_or_update(1u, c1, 500.0f, 500.0f, 160.0f, 24.0f);
+        solver.add_or_update(2u, c2, 500.0f, 500.0f, 160.0f, 24.0f);
+        solver.solve();
+        CHECK(count_overlaps(solver.labels()) == 0u);
+
+        float init_x1 = 0.0f, init_y1 = 0.0f, init_x2 = 0.0f, init_y2 = 0.0f;
+        for (const FastLabelEntry& e : solver.labels()) {
+            solver.mark_written_back(e.entity_id, e.placed_x, e.placed_y);
+            if (e.entity_id == 1u) { init_x1 = e.placed_x; init_y1 = e.placed_y; }
+            if (e.entity_id == 2u) { init_x2 = e.placed_x; init_y2 = e.placed_y; }
+        }
+        CHECK(init_x2 != 500.0f || init_y2 != 500.0f);
+
+        // Simulate 50 frames where caller passes back the written placed_x/y without resetting +0x150/+0x154.
+        for (int frame = 0; frame < 50; ++frame) {
+            solver.add_or_update(1u, c1, init_x1, init_y1, 160.0f, 24.0f);
+            solver.add_or_update(2u, c2, init_x2, init_y2, 160.0f, 24.0f);
+            solver.solve();
+            for (const FastLabelEntry& e : solver.labels()) {
+                solver.mark_written_back(e.entity_id, e.placed_x, e.placed_y);
+                if (e.entity_id == 1u) {
+                    CHECK(e.placed_x == init_x1 && e.placed_y == init_y1);
+                    CHECK(e.anchor_x == 500.0f && e.anchor_y == 500.0f);
+                }
+                if (e.entity_id == 2u) {
+                    CHECK(e.placed_x == init_x2 && e.placed_y == init_y2);
+                    CHECK(e.anchor_x == 500.0f && e.anchor_y == 500.0f);
+                }
+            }
+        }
+
+        // Subsequent genuine anchor shift moves both labels cleanly by (+20, +15).
+        solver.add_or_update(1u, c1, 520.0f, 515.0f, 160.0f, 24.0f);
+        solver.add_or_update(2u, c2, 520.0f, 515.0f, 160.0f, 24.0f);
+        solver.solve();
+        for (const FastLabelEntry& e : solver.labels()) {
+            if (e.entity_id == 1u) {
+                CHECK(std::fabs(e.placed_x - (init_x1 + 20.0f)) < 1.0e-3f);
+                CHECK(std::fabs(e.placed_y - (init_y1 + 15.0f)) < 1.0e-3f);
+            }
+            if (e.entity_id == 2u) {
+                CHECK(std::fabs(e.placed_x - (init_x2 + 20.0f)) < 1.0e-3f);
+                CHECK(std::fabs(e.placed_y - (init_y2 + 15.0f)) < 1.0e-3f);
+            }
+        }
+    }
+
+    // 12. Off-grid labels (x > 4480, y > 2528) & ring-32 fallback spills do not poison anchor_hints or degrade.
+    {
+        FastLabelLayoutSolver solver;
+        // Large blocker forces labels at (6000, 4000) to exhaust all 32 rings and hit fallback spill.
+        solver.add_or_update(1u, reinterpret_cast<void*>(0x8201), -20000.0f, -20000.0f, 50000.0f, 50000.0f);
+        for (uint32_t i = 2u; i <= 251u; ++i) {
+            solver.add_or_update(
+                i,
+                reinterpret_cast<void*>(static_cast<uintptr_t>(0x8200u + i)),
+                6000.0f,
+                4000.0f,
+                160.0f,
+                22.0f);
+        }
+        // Unrelated off-grid labels at distinct cells must not share clamped edge buckets or anchor_hints.
+        solver.add_or_update(500u, reinterpret_cast<void*>(0x8500), 32000.0f, 3500.0f, 160.0f, 22.0f);
+        solver.add_or_update(501u, reinterpret_cast<void*>(0x8501), 32000.0f, 3500.0f, 160.0f, 22.0f);
+        solver.add_or_update(502u, reinterpret_cast<void*>(0x8502), 34000.0f, 4500.0f, 160.0f, 22.0f);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        solver.solve();
+        const auto t1 = std::chrono::steady_clock::now();
+        const double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        CHECK(count_overlaps(solver.labels()) == 0u);
+        CHECK(elapsed_ms < 25.0);
+
+        const FastLabelEntry* e500 = nullptr;
+        const FastLabelEntry* e501 = nullptr;
+        const FastLabelEntry* e502 = nullptr;
+        for (const FastLabelEntry& e : solver.labels()) {
+            if (e.entity_id == 500u) e500 = &e;
+            if (e.entity_id == 501u) e501 = &e;
+            if (e.entity_id == 502u) e502 = &e;
+        }
+        CHECK(e500 != nullptr && e501 != nullptr && e502 != nullptr);
+        CHECK(e500->placed_x == 32000.0f && e500->placed_y == 3500.0f);
+        // e501 collides only with e500 -> lands in ring 1, NOT poisoned into ring-32 fallback.
+        CHECK(std::fabs(e501->placed_x - 32000.0f) < 1.0f);
+        CHECK(std::fabs(e501->placed_y - 3500.0f) < 30.0f);
+        CHECK(e502->placed_x == 34000.0f && e502->placed_y == 4500.0f);
+    }
+
+    // 13. write_back_control_pos updates both unlocked floats before firing OnPositionChanged once.
+    {
+        struct FakeCtrl {
+            void*   vtable;
+            uint8_t pad[0x150 - sizeof(void*)];
+            float   pos_x;       // +0x150
+            float   pos_y;       // +0x154
+            uint8_t x_locked;    // +0x158
+            uint8_t pad2[7];
+            uint8_t y_locked;    // +0x160
+            uint8_t pad3[7];
+            int     cb_count;
+            float   cb_seen_x;
+            float   cb_seen_y;
+        };
+        static_assert(offsetof(FakeCtrl, pos_x) == 0x150u);
+        static_assert(offsetof(FakeCtrl, pos_y) == 0x154u);
+        static_assert(offsetof(FakeCtrl, x_locked) == 0x158u);
+        static_assert(offsetof(FakeCtrl, y_locked) == 0x160u);
+
+        struct CbHelper {
+            static void NM_CALL on_pos_changed(void* raw) {
+                auto* fc = static_cast<FakeCtrl*>(raw);
+                ++fc->cb_count;
+                fc->cb_seen_x = fc->pos_x;
+                fc->cb_seen_y = fc->pos_y;
+            }
+        };
+        void* vtable[86] = {};
+        vtable[85] = reinterpret_cast<void*>(&CbHelper::on_pos_changed);
+
+        FakeCtrl ctrl{};
+        ctrl.vtable = vtable;
+        ctrl.pos_x = 10.0f;
+        ctrl.pos_y = 20.0f;
+        float fx = 0.0f, fy = 0.0f;
+        CHECK(nativemods::fast_label_layout::write_back_control_pos(&ctrl, 123.5f, 456.25f, &fx, &fy));
+        CHECK(ctrl.cb_count == 1);
+        CHECK(ctrl.cb_seen_x == 123.5f && ctrl.cb_seen_y == 456.25f);
+        CHECK(fx == 123.5f && fy == 456.25f);
+
+        // No-op write-back must not fire OnPositionChanged again.
+        CHECK(nativemods::fast_label_layout::write_back_control_pos(&ctrl, 123.5f, 456.25f, &fx, &fy));
+        CHECK(ctrl.cb_count == 1);
+
+        // Locked X preserves pos_x and updates only pos_y with a single callback.
+        ctrl.x_locked = 1u;
+        CHECK(nativemods::fast_label_layout::write_back_control_pos(&ctrl, 999.0f, 700.0f, &fx, &fy));
+        CHECK(ctrl.cb_count == 2);
+        CHECK(ctrl.pos_x == 123.5f && ctrl.pos_y == 700.0f);
+        CHECK(ctrl.cb_seen_x == 123.5f && ctrl.cb_seen_y == 700.0f);
+        CHECK(fx == 123.5f && fy == 700.0f);
+    }
+
+    // 14. Failed same-frame add_or_update (null control or invalid anchor) removes prior entry.
+    {
+        FastLabelLayoutSolver solver;
+        void* stale_ctrl = reinterpret_cast<void*>(0x8601);
+        void* live_ctrl = reinterpret_cast<void*>(0x8602);
+        solver.add_or_update(1u, stale_ctrl, 400.0f, 300.0f, 180.0f, 24.0f);
+        solver.add_or_update(2u, live_ctrl, 400.0f, 300.0f, 180.0f, 24.0f);
+        // Same-frame update for entity 1 fails with nullptr control -> removes entity 1.
+        solver.add_or_update(1u, nullptr, 400.0f, 300.0f, 180.0f, 24.0f);
+        solver.solve();
+        CHECK(solver.count() == 1u);
+        CHECK(solver.labels()[0].entity_id == 2u);
+        CHECK(solver.labels()[0].control == live_ctrl);
+        CHECK(solver.labels()[0].placed_x == 400.0f && solver.labels()[0].placed_y == 300.0f);
+
+        // Same-frame update with non-finite anchor also removes prior entry.
+        solver.add_or_update(2u, live_ctrl, std::numeric_limits<float>::quiet_NaN(), 300.0f, 180.0f, 24.0f);
+        solver.solve();
+        CHECK(solver.count() == 0u);
+    }
+
     ++g_tests_passed;
     return 0;
 }

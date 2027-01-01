@@ -31,23 +31,46 @@ namespace nativemods {
 
 FastLabelLayoutSolver::FastLabelLayoutSolver() {
     cell_head_.fill(kInvalidIdx);
-    anchor_hints_.fill(AnchorHint{});
     grid_nodes_.reserve(2048);
     to_place_.reserve(512);
+    placed_indices_.reserve(512);
 }
 
-int FastLabelLayoutSolver::to_cell_x(float x) noexcept {
-    const float f = (x - kGridMinX) * (1.0f / kCellW);
-    if (!(f >= 0.0f)) return 0;
-    if (f >= static_cast<float>(kGridCols - 1)) return kGridCols - 1;
-    return static_cast<int>(f);
+int32_t FastLabelLayoutSolver::to_cell_x(float x) noexcept {
+    const double f = std::floor(
+        (static_cast<double>(x) - static_cast<double>(kGridMinX)) * (1.0 / static_cast<double>(kCellW)));
+    if (!(f >= static_cast<double>(std::numeric_limits<int32_t>::min()))) {
+        return std::numeric_limits<int32_t>::min();
+    }
+    if (f >= static_cast<double>(std::numeric_limits<int32_t>::max())) {
+        return std::numeric_limits<int32_t>::max();
+    }
+    return static_cast<int32_t>(f);
 }
 
-int FastLabelLayoutSolver::to_cell_y(float y) noexcept {
-    const float f = (y - kGridMinY) * (1.0f / kCellH);
-    if (!(f >= 0.0f)) return 0;
-    if (f >= static_cast<float>(kGridRows - 1)) return kGridRows - 1;
-    return static_cast<int>(f);
+int32_t FastLabelLayoutSolver::to_cell_y(float y) noexcept {
+    const double f = std::floor(
+        (static_cast<double>(y) - static_cast<double>(kGridMinY)) * (1.0 / static_cast<double>(kCellH)));
+    if (!(f >= static_cast<double>(std::numeric_limits<int32_t>::min()))) {
+        return std::numeric_limits<int32_t>::min();
+    }
+    if (f >= static_cast<double>(std::numeric_limits<int32_t>::max())) {
+        return std::numeric_limits<int32_t>::max();
+    }
+    return static_cast<int32_t>(f);
+}
+
+uint64_t FastLabelLayoutSolver::pack_cell_key(int32_t cx, int32_t cy) noexcept {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32u) |
+           static_cast<uint64_t>(static_cast<uint32_t>(cy));
+}
+
+size_t FastLabelLayoutSolver::hash_cell(int32_t cx, int32_t cy) noexcept {
+    uint64_t k = pack_cell_key(cx, cy);
+    k ^= k >> 33u;
+    k *= 0xff51afd7ed558ccduLL;
+    k ^= k >> 33u;
+    return static_cast<size_t>(k) & kHashMask;
 }
 
 void FastLabelLayoutSolver::ring_candidate(int ring, int slot, int& out_ix, int& out_iy) noexcept {
@@ -99,8 +122,9 @@ void FastLabelLayoutSolver::add_or_update(
     float    anchor_y,
     float    width,
     float    height) {
-    if (!std::isfinite(anchor_x) || !std::isfinite(anchor_y) ||
+    if (!control || !std::isfinite(anchor_x) || !std::isfinite(anchor_y) ||
         std::abs(anchor_x) > kMaxCoord || std::abs(anchor_y) > kMaxCoord) {
+        remove(entity_id);
         return;
     }
     const float safe_w = (std::isfinite(width) && width > 0.0f) ? std::min(width, kMaxDim) : 0.0f;
@@ -109,10 +133,22 @@ void FastLabelLayoutSolver::add_or_update(
     auto it = id_to_index_.find(entity_id);
     if (it != id_to_index_.end()) {
         FastLabelEntry& e = labels_[it->second];
+        const bool same_control = (e.control == control);
+        const bool feedback_pos = same_control && e.has_last_written &&
+            anchor_x == e.last_written_x && anchor_y == e.last_written_y;
         e.control = control;
         e.width = safe_w;
         e.height = safe_h;
         e.last_seen_gen = gen_;
+        if (feedback_pos) {
+            // Caller did not reset +0x150/+0x154 back to the projected world anchor; keep prior anchor.
+            if (!e.placed) {
+                e.placed_x = e.anchor_x;
+                e.placed_y = e.anchor_y;
+            }
+            return;
+        }
+        e.has_last_written = false;
         if (e.placed) {
             const float next_x = anchor_x + e.offset_x;
             const float next_y = anchor_y + e.offset_y;
@@ -149,6 +185,7 @@ void FastLabelLayoutSolver::add_or_update(
     entry.offset_y = 0.0f;
     entry.last_seen_gen = gen_;
     entry.placed = false;
+    entry.has_last_written = false;
     labels_.push_back(entry);
     try {
         id_to_index_.emplace(entity_id, idx);
@@ -156,6 +193,15 @@ void FastLabelLayoutSolver::add_or_update(
         labels_.pop_back();
         throw;
     }
+}
+
+void FastLabelLayoutSolver::mark_written_back(uint32_t entity_id, float x, float y) noexcept {
+    auto it = id_to_index_.find(entity_id);
+    if (it == id_to_index_.end()) return;
+    FastLabelEntry& e = labels_[it->second];
+    e.last_written_x = x;
+    e.last_written_y = y;
+    e.has_last_written = true;
 }
 
 void FastLabelLayoutSolver::remove(uint32_t entity_id) {
@@ -177,7 +223,10 @@ void FastLabelLayoutSolver::clear() {
     labels_.clear();
     id_to_index_.clear();
     to_place_.clear();
+    placed_indices_.clear();
+    oversized_labels_.clear();
     grid_nodes_.clear();
+    anchor_hints_.clear();
 }
 
 void FastLabelLayoutSolver::prune_stale() {
@@ -199,14 +248,32 @@ void FastLabelLayoutSolver::prune_stale() {
 
 bool FastLabelLayoutSolver::overlaps_grid(float x, float y, float w, float h) const noexcept {
     if (w <= 0.0f || h <= 0.0f) return false;
-    const int cx0 = to_cell_x(x);
-    const int cx1 = to_cell_x(x + w);
-    const int cy0 = to_cell_y(y);
-    const int cy1 = to_cell_y(y + h);
-    for (int cy = cy0; cy <= cy1; ++cy) {
-        const size_t row_base = static_cast<size_t>(cy) * static_cast<size_t>(kGridCols);
-        for (int cx = cx0; cx <= cx1; ++cx) {
-            uint32_t node = cell_head_[row_base + static_cast<size_t>(cx)];
+    for (const uint32_t oidx : oversized_labels_) {
+        const FastLabelEntry& other = labels_[oidx];
+        if (aabb_overlaps(x, y, w, h, other.placed_x, other.placed_y, other.width, other.height)) {
+            return true;
+        }
+    }
+    const int32_t cx0 = to_cell_x(x);
+    const int32_t cx1 = to_cell_x(x + w);
+    const int32_t cy0 = to_cell_y(y);
+    const int32_t cy1 = to_cell_y(y + h);
+    const int64_t span_x = static_cast<int64_t>(cx1) - static_cast<int64_t>(cx0) + 1;
+    const int64_t span_y = static_cast<int64_t>(cy1) - static_cast<int64_t>(cy0) + 1;
+    if (span_x <= 0 || span_y <= 0 ||
+        span_x > kMaxLabelGridCells || span_y > kMaxLabelGridCells ||
+        span_x * span_y > kMaxLabelGridCells) {
+        for (const uint32_t pidx : placed_indices_) {
+            const FastLabelEntry& other = labels_[pidx];
+            if (aabb_overlaps(x, y, w, h, other.placed_x, other.placed_y, other.width, other.height)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    for (int32_t cy = cy0; cy <= cy1; ++cy) {
+        for (int32_t cx = cx0; cx <= cx1; ++cx) {
+            uint32_t node = cell_head_[hash_cell(cx, cy)];
             while (node != kInvalidIdx) {
                 const GridNode& gn = grid_nodes_[node];
                 const FastLabelEntry& other = labels_[gn.label_idx];
@@ -227,17 +294,25 @@ void FastLabelLayoutSolver::insert_grid(uint32_t label_idx) {
     if (std::isfinite(bottom) && bottom > max_placed_y_) {
         max_placed_y_ = bottom;
     }
-    const int cx0 = to_cell_x(e.placed_x);
-    const int cx1 = to_cell_x(e.placed_x + e.width);
-    const int cy0 = to_cell_y(e.placed_y);
-    const int cy1 = to_cell_y(e.placed_y + e.height);
-    for (int cy = cy0; cy <= cy1; ++cy) {
-        const size_t row_base = static_cast<size_t>(cy) * static_cast<size_t>(kGridCols);
-        for (int cx = cx0; cx <= cx1; ++cx) {
-            const size_t cell = row_base + static_cast<size_t>(cx);
+    placed_indices_.push_back(label_idx);
+    const int32_t cx0 = to_cell_x(e.placed_x);
+    const int32_t cx1 = to_cell_x(e.placed_x + e.width);
+    const int32_t cy0 = to_cell_y(e.placed_y);
+    const int32_t cy1 = to_cell_y(e.placed_y + e.height);
+    const int64_t span_x = static_cast<int64_t>(cx1) - static_cast<int64_t>(cx0) + 1;
+    const int64_t span_y = static_cast<int64_t>(cy1) - static_cast<int64_t>(cy0) + 1;
+    if (span_x <= 0 || span_y <= 0 ||
+        span_x > kMaxLabelGridCells || span_y > kMaxLabelGridCells ||
+        span_x * span_y > kMaxLabelGridCells) {
+        oversized_labels_.push_back(label_idx);
+        return;
+    }
+    for (int32_t cy = cy0; cy <= cy1; ++cy) {
+        for (int32_t cx = cx0; cx <= cx1; ++cx) {
+            const size_t bucket = hash_cell(cx, cy);
             const uint32_t node_idx = static_cast<uint32_t>(grid_nodes_.size());
-            grid_nodes_.push_back(GridNode{label_idx, cell_head_[cell]});
-            cell_head_[cell] = node_idx;
+            grid_nodes_.push_back(GridNode{label_idx, cell_head_[bucket]});
+            cell_head_[bucket] = node_idx;
         }
     }
 }
@@ -252,11 +327,10 @@ void FastLabelLayoutSolver::solve() {
     cell_head_.fill(kInvalidIdx);
     grid_nodes_.clear();
     to_place_.clear();
+    placed_indices_.clear();
+    oversized_labels_.clear();
+    anchor_hints_.clear();
     max_placed_y_ = -std::numeric_limits<double>::infinity();
-    if (++hint_stamp_ == 0u) {
-        hint_stamp_ = 1u;
-        anchor_hints_.fill(AnchorHint{});
-    }
 
     const uint32_t n = static_cast<uint32_t>(labels_.size());
     // Step 1: Keep already-placed labels at their anchor-shifted positions if non-overlapping.
@@ -301,13 +375,11 @@ void FastLabelLayoutSolver::solve() {
         const float step_x = std::max(std::max(eff_w * 0.5f, 64.0f) + 0.25f, eff_w * 0.5001f);
         const float step_y = std::max(std::max(eff_h, 18.0f) + 0.25f, eff_h * 1.0001f);
 
-        const size_t anchor_cell =
-            static_cast<size_t>(to_cell_y(ay)) * static_cast<size_t>(kGridCols) +
-            static_cast<size_t>(to_cell_x(ax));
-        AnchorHint& hint = anchor_hints_[anchor_cell];
+        const uint64_t anchor_key = pack_cell_key(to_cell_x(ax), to_cell_y(ay));
+        AnchorHint& hint = anchor_hints_[anchor_key];
         int start_ring = 1;
         int start_slot = 0;
-        if (hint.stamp == hint_stamp_ && w >= hint.min_w && h >= hint.min_h) {
+        if (hint.valid && w >= hint.min_w && h >= hint.min_h) {
             start_ring = static_cast<int>(hint.ring);
             start_slot = static_cast<int>(hint.slot);
         }
@@ -342,7 +414,7 @@ void FastLabelLayoutSolver::solve() {
         }
 
         if (found) {
-            hint.stamp = hint_stamp_;
+            hint.valid = true;
             hint.min_w = w;
             hint.min_h = h;
             hint.ring = static_cast<uint16_t>(found_ring);
@@ -363,7 +435,7 @@ void FastLabelLayoutSolver::solve() {
             }
             best_x = ax;
             best_y = fy;
-            hint.stamp = hint_stamp_;
+            hint.valid = true;
             hint.ring = static_cast<uint16_t>(kMaxRings + 1);
             hint.slot = 0;
             hint.min_w = w;
@@ -393,21 +465,39 @@ void FastLabelLayoutSolver::solve() {
 FastLabelLayoutSolver& FastLabelLayoutRegistry::get_or_create(void* manager) {
     auto it = managers_.find(manager);
     if (it != managers_.end()) {
-        return *it->second;
+        return *it->second.solver;
     }
-    auto solver = std::make_unique<FastLabelLayoutSolver>();
-    FastLabelLayoutSolver& ref = *solver;
-    managers_.emplace(manager, std::move(solver));
+    ManagerSlot slot{};
+    slot.solver = std::make_unique<FastLabelLayoutSolver>();
+    FastLabelLayoutSolver& ref = *slot.solver;
+    managers_.emplace(manager, std::move(slot));
     return ref;
 }
 
 FastLabelLayoutSolver* FastLabelLayoutRegistry::find(void* manager) {
     auto it = managers_.find(manager);
-    return it == managers_.end() ? nullptr : it->second.get();
+    return it == managers_.end() ? nullptr : it->second.solver.get();
 }
 
 bool FastLabelLayoutRegistry::has_seen(void* manager) const {
     return managers_.find(manager) != managers_.end();
+}
+
+bool FastLabelLayoutRegistry::is_vanilla_drained(void* manager) const {
+    auto it = managers_.find(manager);
+    return it != managers_.end() && it->second.vanilla_drained;
+}
+
+void FastLabelLayoutRegistry::mark_vanilla_drained(void* manager) {
+    auto it = managers_.find(manager);
+    if (it != managers_.end()) {
+        it->second.vanilla_drained = true;
+        return;
+    }
+    ManagerSlot slot{};
+    slot.solver = std::make_unique<FastLabelLayoutSolver>();
+    slot.vanilla_drained = true;
+    managers_.emplace(manager, std::move(slot));
 }
 
 void FastLabelLayoutRegistry::erase(void* manager) {
@@ -450,7 +540,26 @@ bool env_truthy(const char* value) noexcept {
     return eq_ci("1") || eq_ci("true") || eq_ci("on") || eq_ci("yes");
 }
 
+// Verified UI::Control layout fields & vtable slots (PoE 3.29.3d):
+//   +0x150: float pos_x
+//   +0x154: float pos_y
+//   +0x158: uint8_t pos_x_locked
+//   +0x160: uint8_t pos_y_locked
+//   vtable[14] (+0x70): float GetWidth(Control*)
+//   vtable[15] (+0x78): float GetHeight(Control*)
+//   vtable[85] (+0x2a8): void OnPositionChanged(Control*)
+constexpr size_t kCtrlMinReadable = 0x168u;
+constexpr size_t kCtrlPosXOff = 0x150u;
+constexpr size_t kCtrlPosYOff = 0x154u;
+constexpr size_t kCtrlPosXLockedOff = 0x158u;
+constexpr size_t kCtrlPosYLockedOff = 0x160u;
+constexpr size_t kCtrlVtOnPosChangedSlot = 85u;
+constexpr size_t kCtrlVtMinEntries = 86u;
+
 #if defined(_WIN32)
+
+constexpr size_t kCtrlVtGetWidthSlot = 14u;
+constexpr size_t kCtrlVtGetHeightSlot = 15u;
 
 using AddOrUpdateFn = void(NM_CALL*)(void* self, uint32_t entity_id, void* control);
 using UpdateFn      = void(NM_CALL*)(void* self);
@@ -478,65 +587,6 @@ struct ActiveGuard {
 constexpr size_t kMgrSize = 0x50u;
 constexpr size_t kMgrClustersBeginOff = 0x08u;
 constexpr size_t kMgrClustersEndOff = 0x10u;
-
-// Verified UI::Control layout fields & vtable slots (PoE 3.29.3d):
-//   +0x150: float pos_x
-//   +0x154: float pos_y
-//   +0x158: uint8_t pos_x_locked
-//   +0x160: uint8_t pos_y_locked
-//   vtable[14] (+0x70): float GetWidth(Control*)
-//   vtable[15] (+0x78): float GetHeight(Control*)
-//   vtable[85] (+0x2a8): void OnPositionChanged(Control*)
-constexpr size_t kCtrlMinReadable = 0x168u;
-constexpr size_t kCtrlPosXOff = 0x150u;
-constexpr size_t kCtrlPosYOff = 0x154u;
-constexpr size_t kCtrlPosXLockedOff = 0x158u;
-constexpr size_t kCtrlPosYLockedOff = 0x160u;
-constexpr size_t kCtrlVtGetWidthSlot = 14u;
-constexpr size_t kCtrlVtGetHeightSlot = 15u;
-constexpr size_t kCtrlVtOnPosChangedSlot = 85u;
-constexpr size_t kCtrlVtMinEntries = 86u;
-
-// Drains any pre-existing vanilla clusters on first encounter (mid-session attach) using
-// PoE's own allocator via orig_update with is_clean = 1. Strictly POD inside invoke_guarded.
-void drain_vanilla_clusters_if_needed(void* self) noexcept {
-    if (!self) return;
-    struct CheckCtx {
-        void* self;
-        bool  has_clusters;
-    } ctx{self, false};
-    auto check_fn = [](void* raw) -> int64_t {
-        auto* c = static_cast<CheckCtx*>(raw);
-        if (!ptr_readable_cached(c->self, kMgrSize)) return -1;
-        const auto* base = static_cast<const uint8_t*>(c->self);
-        void* begin = nullptr;
-        void* end = nullptr;
-        std::memcpy(&begin, base + kMgrClustersBeginOff, sizeof(begin));
-        std::memcpy(&end, base + kMgrClustersEndOff, sizeof(end));
-        c->has_clusters = (begin != end);
-        return 0;
-    };
-    int64_t rc = 0;
-    nm_exception_info_t ex{};
-    if (invoke_guarded(check_fn, &ctx, &rc, &ex) != NM_OK || rc != 0 || !ctx.has_clusters) {
-        return;
-    }
-
-    auto orig_upd = g_orig_update.load();
-    if (!orig_upd) return;
-    struct DrainCtx {
-        void*    self;
-        UpdateFn orig_upd;
-    } dctx{self, orig_upd};
-    auto drain_fn = [](void* raw) -> int64_t {
-        auto* d = static_cast<DrainCtx*>(raw);
-        if (!ptr_writable(d->self, kMgrSize)) return -1;
-        *static_cast<uint8_t*>(d->self) = 1u;
-        d->orig_upd(d->self);
-        return 0;
-    };
-    (void)invoke_guarded(drain_fn, &dctx, &rc, &ex);
-}
 
 bool read_mgr_is_clean(void* self, uint8_t& out_clean) noexcept {
     out_clean = 0u;
@@ -573,6 +623,62 @@ void write_mgr_is_clean(void* self, uint8_t value) noexcept {
     int64_t rc = 0;
     nm_exception_info_t ex{};
     (void)invoke_guarded(fn, &ctx, &rc, &ex);
+}
+
+// Drains any pre-existing vanilla clusters on first encounter (mid-session attach) using
+// PoE's own allocator via orig_update with is_clean = 1. Strictly POD inside invoke_guarded.
+// Returns true only when clusters_begin == clusters_end or orig_update succeeded.
+bool drain_vanilla_clusters_if_needed(void* self) noexcept {
+    if (!self) return false;
+    struct CheckCtx {
+        void* self;
+        bool  has_clusters;
+    } ctx{self, false};
+    auto check_fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<CheckCtx*>(raw);
+        if (!ptr_readable_cached(c->self, kMgrSize)) return -1;
+        const auto* base = static_cast<const uint8_t*>(c->self);
+        void* begin = nullptr;
+        void* end = nullptr;
+        std::memcpy(&begin, base + kMgrClustersBeginOff, sizeof(begin));
+        std::memcpy(&end, base + kMgrClustersEndOff, sizeof(end));
+        c->has_clusters = (begin != end);
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    if (invoke_guarded(check_fn, &ctx, &rc, &ex) != NM_OK || rc != 0) {
+        return false;
+    }
+    if (!ctx.has_clusters) {
+        return true;
+    }
+
+    auto orig_upd = g_orig_update.load();
+    if (!orig_upd) return false;
+    struct DrainCtx {
+        void*    self;
+        UpdateFn orig_upd;
+        uint8_t  prev_clean;
+        bool     saved_clean;
+    } dctx{self, orig_upd, 0u, false};
+    auto drain_fn = [](void* raw) -> int64_t {
+        auto* d = static_cast<DrainCtx*>(raw);
+        if (!ptr_writable(d->self, kMgrSize)) return -1;
+        d->prev_clean = *static_cast<uint8_t*>(d->self);
+        d->saved_clean = true;
+        *static_cast<uint8_t*>(d->self) = 1u;
+        d->orig_upd(d->self);
+        return 0;
+    };
+    const nm_status_t st = invoke_guarded(drain_fn, &dctx, &rc, &ex);
+    if (st == NM_OK && rc == 0) {
+        return true;
+    }
+    if (dctx.saved_clean) {
+        write_mgr_is_clean(self, dctx.prev_clean);
+    }
+    return false;
 }
 
 bool read_control_metrics(
@@ -615,41 +721,6 @@ bool read_control_metrics(
     return true;
 }
 
-void write_back_control_pos(void* control, float placed_x, float placed_y) noexcept {
-    if (!control || !std::isfinite(placed_x) || !std::isfinite(placed_y)) return;
-    struct WriteCtx {
-        void* ctrl;
-        float px;
-        float py;
-    } ctx{control, placed_x, placed_y};
-    auto fn = [](void* raw) -> int64_t {
-        auto* c = static_cast<WriteCtx*>(raw);
-        if (!ptr_check_cached(c->ctrl, kCtrlMinReadable, true)) return -1;
-        void* const* vt = *reinterpret_cast<void* const* const*>(c->ctrl);
-        if (!vt || !ptr_readable_cached(vt, kCtrlVtMinEntries * sizeof(void*))) return -2;
-        using OnPosChangedFn = void(NM_CALL*)(void*);
-        auto on_pos_changed = reinterpret_cast<OnPosChangedFn>(vt[kCtrlVtOnPosChangedSlot]);
-        if (!on_pos_changed) return -3;
-        auto* base = static_cast<uint8_t*>(c->ctrl);
-        auto* cur_x = reinterpret_cast<float*>(base + kCtrlPosXOff);
-        auto* cur_y = reinterpret_cast<float*>(base + kCtrlPosYOff);
-        const uint8_t x_locked = base[kCtrlPosXLockedOff];
-        const uint8_t y_locked = base[kCtrlPosYLockedOff];
-        if (x_locked == 0u && *cur_x != c->px) {
-            *cur_x = c->px;
-            on_pos_changed(c->ctrl);
-        }
-        if (y_locked == 0u && *cur_y != c->py) {
-            *cur_y = c->py;
-            on_pos_changed(c->ctrl);
-        }
-        return 0;
-    };
-    int64_t rc = 0;
-    nm_exception_info_t ex{};
-    (void)invoke_guarded(fn, &ctx, &rc, &ex);
-}
-
 void reset_state() noexcept {
     // Keep g_orig_* intact: UntilUnload hooks must remain callable by draining/late detours.
     try {
@@ -668,22 +739,30 @@ void NM_CALL detour_add_or_update(void* self, uint32_t entity_id, void* control)
             float ay = 0.0f;
             float w = 0.0f;
             float h = 0.0f;
-            if (!read_control_metrics(control, ax, ay, w, h)) {
+            if (!control || !read_control_metrics(control, ax, ay, w, h)) {
+                try {
+                    std::lock_guard<std::mutex> lock(g_registry_mutex);
+                    if (FastLabelLayoutSolver* solver = g_registry.find(self)) {
+                        solver->remove(entity_id);
+                    }
+                } catch (...) {
+                }
                 return;
             }
 
             try {
-                bool first_seen = false;
+                bool needs_drain = false;
                 {
                     std::lock_guard<std::mutex> lock(g_registry_mutex);
-                    first_seen = !g_registry.has_seen(self);
+                    needs_drain = !g_registry.is_vanilla_drained(self);
                 }
-                if (first_seen) {
-                    drain_vanilla_clusters_if_needed(self);
-                }
+                const bool drained = needs_drain && drain_vanilla_clusters_if_needed(self);
                 write_mgr_is_clean(self, 0u);
 
                 std::lock_guard<std::mutex> lock(g_registry_mutex);
+                if (drained) {
+                    g_registry.mark_vanilla_drained(self);
+                }
                 g_registry.get_or_create(self).add_or_update(entity_id, control, ax, ay, w, h);
             } catch (...) {
             }
@@ -705,13 +784,14 @@ void NM_CALL detour_update(void* self) {
             }
 
             try {
-                bool first_seen = false;
+                bool needs_drain = false;
                 {
                     std::lock_guard<std::mutex> lock(g_registry_mutex);
-                    first_seen = !g_registry.has_seen(self);
+                    needs_drain = !g_registry.is_vanilla_drained(self);
                 }
-                if (first_seen) {
-                    drain_vanilla_clusters_if_needed(self);
+                if (needs_drain && drain_vanilla_clusters_if_needed(self)) {
+                    std::lock_guard<std::mutex> lock(g_registry_mutex);
+                    g_registry.mark_vanilla_drained(self);
                 }
 
                 if (is_clean != 0u) {
@@ -723,9 +803,13 @@ void NM_CALL detour_update(void* self) {
                 }
 
                 struct WriteTarget {
-                    void* control;
-                    float x;
-                    float y;
+                    uint32_t entity_id;
+                    void*    control;
+                    float    x;
+                    float    y;
+                    float    written_x;
+                    float    written_y;
+                    bool     wrote;
                 };
                 static thread_local std::vector<WriteTarget> t_writes;
                 std::vector<WriteTarget> writes;
@@ -739,7 +823,8 @@ void NM_CALL detour_update(void* self) {
                     writes.reserve(placed.size());
                     for (const FastLabelEntry& e : placed) {
                         if (e.control) {
-                            writes.push_back(WriteTarget{e.control, e.placed_x, e.placed_y});
+                            writes.push_back(WriteTarget{
+                                e.entity_id, e.control, e.placed_x, e.placed_y, 0.0f, 0.0f, false});
                         }
                     }
                 }
@@ -748,8 +833,19 @@ void NM_CALL detour_update(void* self) {
                 write_mgr_is_clean(self, 1u);
 
                 // Write-back outside g_registry_mutex on a local buffer so re-entrant Update is safe.
-                for (const WriteTarget& wt : writes) {
-                    write_back_control_pos(wt.control, wt.x, wt.y);
+                for (WriteTarget& wt : writes) {
+                    wt.wrote = write_back_control_pos(
+                        wt.control, wt.x, wt.y, &wt.written_x, &wt.written_y);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(g_registry_mutex);
+                    if (FastLabelLayoutSolver* solver = g_registry.find(self)) {
+                        for (const WriteTarget& wt : writes) {
+                            if (wt.wrote) {
+                                solver->mark_written_back(wt.entity_id, wt.written_x, wt.written_y);
+                            }
+                        }
+                    }
                 }
                 writes.clear();
                 if (writes.capacity() > t_writes.capacity()) {
@@ -814,6 +910,56 @@ bool disabled_by_env() noexcept {
 #else
     return env_truthy(std::getenv("LECE_DISABLE_FAST_LABEL_LAYOUT"));
 #endif
+}
+
+bool write_back_control_pos(
+    void*  control,
+    float  placed_x,
+    float  placed_y,
+    float* out_final_x,
+    float* out_final_y) noexcept {
+    if (!control || !std::isfinite(placed_x) || !std::isfinite(placed_y)) return false;
+    struct WriteCtx {
+        void* ctrl;
+        float px;
+        float py;
+        float final_x;
+        float final_y;
+    } ctx{control, placed_x, placed_y, 0.0f, 0.0f};
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<WriteCtx*>(raw);
+        if (!ptr_check_cached(c->ctrl, kCtrlMinReadable, true)) return -1;
+        void* const* vt = *reinterpret_cast<void* const* const*>(c->ctrl);
+        if (!vt || !ptr_readable_cached(vt, kCtrlVtMinEntries * sizeof(void*))) return -2;
+        using OnPosChangedFn = void(NM_CALL*)(void*);
+        auto on_pos_changed = reinterpret_cast<OnPosChangedFn>(vt[kCtrlVtOnPosChangedSlot]);
+        if (!on_pos_changed) return -3;
+        auto* base = static_cast<uint8_t*>(c->ctrl);
+        auto* cur_x = reinterpret_cast<float*>(base + kCtrlPosXOff);
+        auto* cur_y = reinterpret_cast<float*>(base + kCtrlPosYOff);
+        const uint8_t x_locked = base[kCtrlPosXLockedOff];
+        const uint8_t y_locked = base[kCtrlPosYLockedOff];
+        const bool update_x = (x_locked == 0u && *cur_x != c->px);
+        const bool update_y = (y_locked == 0u && *cur_y != c->py);
+        if (update_x) {
+            *cur_x = c->px;
+        }
+        if (update_y) {
+            *cur_y = c->py;
+        }
+        c->final_x = *cur_x;
+        c->final_y = *cur_y;
+        if (update_x || update_y) {
+            on_pos_changed(c->ctrl);
+        }
+        return 0;
+    };
+    int64_t rc = 0;
+    nm_exception_info_t ex{};
+    if (invoke_guarded(fn, &ctx, &rc, &ex) != NM_OK || rc != 0) return false;
+    if (out_final_x) *out_final_x = ctx.final_x;
+    if (out_final_y) *out_final_y = ctx.final_y;
+    return true;
 }
 
 bool install(nm_build_id_t build_id, uint64_t image_base, HookEngine& hooks) {
