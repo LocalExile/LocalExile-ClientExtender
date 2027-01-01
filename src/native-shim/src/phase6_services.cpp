@@ -883,7 +883,8 @@ void NM_CALL hook_camera_ctrl_update_post(nm_hook_context_t* ctx, void* /*ud*/) 
 constexpr float kStockCameraHeight = 981.75f;
 
 // Seven arguments with floats among them, which the chain dispatcher does not forward: a typed detour.
-using ApplyEnvironmentFn = void(NM_CALL*)(void* a0, uint8_t* env, void* lights, float scale, float a4, float a5, void* a6);
+using ApplyEnvironmentFn =
+    void(NM_CALL*)(void* a0, uint8_t* env, void* lights, float scale, float a4, float a5, void* a6);
 HookOriginal<ApplyEnvironmentFn> g_orig_apply_environment;
 
 // Hands an environment's values to the renderer, each frame. Area fog is a layer: it is thicker the longer the line of
@@ -932,18 +933,13 @@ void NM_CALL detour_apply_environment(void* a0, uint8_t* env, void* lights, floa
     const auto field = [&](const char* name, size_t fallback) {
         return reinterpret_cast<float*>(env + off_or_p6(cctx.bid, name, fallback));
     };
-    float* const linear = field("world.environment.fog_linear_height", 0xF0u);
-    float* const exponential = field("world.environment.fog_exp_height", 0x108u);
-    const float own_linear = *linear;
-    const float own_exponential = *exponential;
-    *linear = Phase6Services::stock_view_fog_height(
-        own_linear, *field("world.environment.fog_linear_from_camera", 0x100u), cctx.eye_z, cctx.extra);
-    *exponential = Phase6Services::stock_view_fog_height(
-        own_exponential, *field("world.environment.fog_exp_from_camera", 0x118u), cctx.eye_z, cctx.extra);
+    const StockViewFogHeight linear(
+        field("world.environment.fog_linear_height", 0xF0u),
+        field("world.environment.fog_linear_from_camera", 0x100u), cctx.eye_z, cctx.extra);
+    const StockViewFogHeight exponential(
+        field("world.environment.fog_exp_height", 0x108u),
+        field("world.environment.fog_exp_from_camera", 0x118u), cctx.eye_z, cctx.extra);
     orig(a0, env, lights, scale, a4, a5, a6);
-    // The values are the area's own and stay from frame to frame.
-    *linear = own_linear;
-    *exponential = own_exponential;
 }
 
 void* lookup_component_by_name_p6(nm_build_id_t bid, uint64_t base, void* entity, const char* comp_name) {
@@ -1323,7 +1319,8 @@ void Phase6Services::install_live_hooks(
             logger_logf("INFO", "[PHASE6] Armed inline hook 'world.apply_environment' (handle=%llu)",
                         static_cast<unsigned long long>(h));
         } else {
-            logger_logf("WARN", "[PHASE6] Failed to arm inline hook 'world.apply_environment' (status=%d)", static_cast<int>(st));
+            logger_logf("WARN", "[PHASE6] Failed to arm inline hook 'world.apply_environment' (status=%d)",
+                        static_cast<int>(st));
         }
     }
 #else
@@ -3242,7 +3239,23 @@ bool Phase6Services::get_active_camera_override(nm_camera_override_t& out) noexc
 }
 
 float Phase6Services::stock_view_fog_height(float height, float from_camera, float camera_z, float extra) noexcept {
-    return from_camera > 0.0f ? std::max(height, 0.0f) + extra : std::max(height, camera_z + extra);
+    if (!(extra > 0.0f)) return height;
+    const float kept = from_camera > 0.0f ? std::max(height, 0.0f) + extra : std::max(height, camera_z + extra);
+    return std::isfinite(kept) ? kept : height;
+}
+
+StockViewFogHeight::StockViewFogHeight(
+    float* height, const float* from_camera, float camera_z, float extra) noexcept {
+    if (!ptr_check_cached(height, sizeof(*height), true) || !ptr_readable_cached(from_camera, sizeof(*from_camera))) {
+        return;
+    }
+    height_ = height;
+    own_ = *height;
+    *height = Phase6Services::stock_view_fog_height(own_, *from_camera, camera_z, extra);
+}
+
+StockViewFogHeight::~StockViewFogHeight() {
+    if (height_) *height_ = own_;
 }
 
 nm_status_t Phase6Services::parse_stash_tab_info_buffer(

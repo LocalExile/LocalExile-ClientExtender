@@ -7859,11 +7859,49 @@ int test_abi_090_stage1_services() {
         CHECK(active.mask == NM_CAM_OVERRIDE_STOCK_FOG);
 
         // The camera stands at Z -1500, 500 above the game's own camera (Z grows downwards)
-        CHECK(Phase6Services::stock_view_fog_height(0.0f, 1.0f, -1500.0f, 500.0f) == 500.0f);        // starts at the camera
-        CHECK(Phase6Services::stock_view_fog_height(300.0f, 1.0f, -1500.0f, 500.0f) == 800.0f);      // starts below it
-        CHECK(Phase6Services::stock_view_fog_height(-2000.0f, 1.0f, -1500.0f, 500.0f) == 500.0f);    // starts far above it
-        CHECK(Phase6Services::stock_view_fog_height(-5000.0f, 0.0f, -1500.0f, 500.0f) == -1000.0f);  // world Z above both cameras
-        CHECK(Phase6Services::stock_view_fog_height(-200.0f, 0.0f, -1500.0f, 500.0f) == -200.0f);    // world Z near the ground
+        const auto kept = [](float height, float from_camera) {
+            return Phase6Services::stock_view_fog_height(height, from_camera, -1500.0f, 500.0f);
+        };
+        CHECK(kept(0.0f, 1.0f) == 500.0f);       // starts at the camera
+        CHECK(kept(300.0f, 1.0f) == 800.0f);     // starts below it
+        CHECK(kept(-2000.0f, 1.0f) == 500.0f);   // starts far above it
+        CHECK(kept(-5000.0f, 0.0f) == -1000.0f); // world Z above both cameras
+        CHECK(kept(-200.0f, 0.0f) == -200.0f);   // world Z near the ground
+
+        // A camera within the game's own range, or one without a usable position, leaves the height alone
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        constexpr float kMax = std::numeric_limits<float>::max();
+        for (const float from_camera : {0.0f, 1.0f}) {
+            for (const float extra : {0.0f, -500.0f, kInf, -kInf, std::nanf("")}) {
+                CHECK(Phase6Services::stock_view_fog_height(300.0f, from_camera, -1500.0f, extra) == 300.0f);
+            }
+        }
+        CHECK(Phase6Services::stock_view_fog_height(300.0f, 0.0f, kInf, 500.0f) == 300.0f);
+        CHECK(Phase6Services::stock_view_fog_height(300.0f, 0.0f, std::nanf(""), 500.0f) == 300.0f);
+        CHECK(Phase6Services::stock_view_fog_height(300.0f, 0.0f, kMax, kMax) == 300.0f);
+        CHECK(Phase6Services::stock_view_fog_height(kMax, 1.0f, -1500.0f, kMax) == kMax);
+
+        // The environment gets its own height back, also when the call in between throws
+        float height = 300.0f;
+        const float from_camera = 1.0f;
+        bool threw = false;
+        try {
+            const nativemods::StockViewFogHeight scope(&height, &from_camera, -1500.0f, 500.0f);
+            CHECK(height == 800.0f);
+            throw 1;
+        } catch (int) {
+            threw = true;
+        }
+        CHECK(threw && height == 300.0f);
+        { const nativemods::StockViewFogHeight scope(nullptr, &from_camera, -1500.0f, 500.0f); }
+#if defined(_WIN32)
+        // Read-only memory is left alone: a write would fault
+        static const float read_only = 300.0f;
+        {
+            const nativemods::StockViewFogHeight scope(
+                const_cast<float*>(&read_only), &from_camera, -1500.0f, 500.0f);
+        }
+#endif
 
         // Non-finite float rejected
         nm_camera_override_t bad = ov;

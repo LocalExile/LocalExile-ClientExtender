@@ -110,7 +110,7 @@ public sealed class CameraService : ICameraService, IDisposable
             }
 
             _cameraOverridesStack.RemoveAll(e => string.Equals(e.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase));
-            if (overrides is not null && (overrides.KeepStockFog || MovesCamera(overrides)))
+            if (overrides is not null && IsFinite(overrides) && (overrides.KeepStockFog || MovesCamera(overrides)))
             {
                 _cameraOverridesStack.Add((ownerId, overrides));
             }
@@ -121,10 +121,18 @@ public sealed class CameraService : ICameraService, IDisposable
         _bridge.SetCameraOverrides(toApply);
     }
 
-    private static bool MovesCamera(CameraOverrides o) =>
-        o.ZRotationRadians.HasValue || o.OffsetX.HasValue || o.OffsetY.HasValue || o.OffsetZ.HasValue || o.DisableShake.HasValue;
+    // The shim refuses an override with a value that is not finite, and the other owners' share of it too.
+    private static bool IsFinite(CameraOverrides o) =>
+        float.IsFinite(o.ZRotationRadians ?? 0f) &&
+        float.IsFinite(o.OffsetX ?? 0f) && float.IsFinite(o.OffsetY ?? 0f) && float.IsFinite(o.OffsetZ ?? 0f);
 
-    /// <summary>The newest override that moves the camera, with the fog kept when any owner asks for it. Call under the gate.</summary>
+    private static bool MovesCamera(CameraOverrides o) =>
+        o.ZRotationRadians.HasValue || o.OffsetX.HasValue || o.OffsetY.HasValue || o.OffsetZ.HasValue ||
+        o.DisableShake.HasValue;
+
+    /// <summary>
+    /// The newest override that moves the camera, with the fog kept when any owner asks for it. Call under the gate.
+    /// </summary>
     private CameraOverrides? EffectiveOverrides()
     {
         CameraOverrides? top = _cameraOverridesStack.FindLast(static e => MovesCamera(e.Overrides)).Overrides;

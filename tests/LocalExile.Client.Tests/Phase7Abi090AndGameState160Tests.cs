@@ -562,6 +562,18 @@ public sealed class Phase7Abi090AndGameState160Tests
         camera.SetOverridesForOwner("zoom", fog);
         Assert.Equal(new CameraOverrides(ZRotationRadians: 0.5f) { KeepStockFog = true }, bridge.LastCameraOverrides);
 
+        // The shim would refuse the whole override for one value that is not finite.
+        CameraOverrides? before = bridge.LastCameraOverrides;
+        foreach (CameraOverrides broken in new CameraOverrides[]
+        {
+            new(ZRotationRadians: float.NaN), new(OffsetX: float.NaN),
+            new(OffsetY: float.PositiveInfinity), new(OffsetZ: float.NegativeInfinity),
+        })
+        {
+            camera.SetOverridesForOwner("broken", broken);
+            Assert.Equal(before, bridge.LastCameraOverrides);
+        }
+
         camera.ClearOverridesForOwner("zoom");
         Assert.Equal(new CameraOverrides(ZRotationRadians: 0.5f), bridge.LastCameraOverrides);
         camera.ClearOverridesForOwner("tilt");

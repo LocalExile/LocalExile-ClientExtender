@@ -227,9 +227,11 @@ public:
     static nm_ui_control_kind_t classify_vtable_rva(nm_build_id_t build_id, uint64_t vtable_rva) noexcept;
     static std::string          strip_rgb_markup(const std::string& text_utf8);
     static bool                 get_active_camera_override(nm_camera_override_t& out) noexcept;
-    // Where a fog layer starts once it is kept no higher than the game's own camera, which stands `extra` below this one.
-    // Z grows downwards. `height` counts from the camera when `from_camera` > 0, otherwise it is a world Z.
-    static float                stock_view_fog_height(float height, float from_camera, float camera_z, float extra) noexcept;
+    // Where a fog layer starts once it is kept no higher than the game's own camera, which stands `extra` below this
+    // one. Z grows downwards. `height` counts from the camera when `from_camera` > 0, otherwise it is a world Z.
+    // Returns `height` when `extra` is not above 0 or the result would not be finite.
+    static float                stock_view_fog_height(
+        float height, float from_camera, float camera_z, float extra) noexcept;
     static nm_status_t          parse_stash_tab_info_buffer(
         const uint8_t*       vec_begin,
         const uint8_t*       vec_end,
@@ -300,6 +302,21 @@ private:
     uint64_t                      image_base_ = 0;
     GameAllocator*                allocator_ = nullptr;
     std::vector<nm_hook_handle_t> installed_handles_;
+};
+
+// Keeps one of an environment's fog heights at its stock-view value while in scope. The environment is the area's own
+// and stays from frame to frame, so the height goes back even when the call in between unwinds.
+class StockViewFogHeight {
+public:
+    StockViewFogHeight(float* height, const float* from_camera, float camera_z, float extra) noexcept;
+    ~StockViewFogHeight();
+
+    StockViewFogHeight(const StockViewFogHeight&) = delete;
+    StockViewFogHeight& operator=(const StockViewFogHeight&) = delete;
+
+private:
+    float* height_ = nullptr;
+    float  own_ = 0.0f;
 };
 
 } // namespace nativemods
