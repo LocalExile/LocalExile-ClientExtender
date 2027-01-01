@@ -2691,6 +2691,17 @@ NM_API nm_status_t NM_CALL nm_world_get_actor_state(
     return state().phase6.world_get_actor_state(entity_id, out_state);
 }
 
+NM_API nm_status_t NM_CALL nm_player_poll_action_events(
+    nm_action_event_t* out_events,
+    uint32_t           capacity,
+    uint32_t*          out_count,
+    uint64_t*          out_dropped) {
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
+    const uintptr_t actor = capacity && actions::can_capture() ? state().phase6.local_player_actor() : 0;
+    return actions::poll_events(actor, out_events, capacity, out_count, out_dropped);
+}
+
 NM_API nm_status_t NM_CALL nm_world_list_actor_skills(
     uint32_t          entity_id,
     nm_actor_skill_t* out_buf,

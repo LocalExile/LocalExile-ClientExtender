@@ -154,6 +154,8 @@ public:
     nm_status_t world_get_player_identity(uint32_t entity_id, nm_player_identity_t* out_identity) const;
     nm_status_t world_set_player_lifecycle_callback(nm_player_lifecycle_callback_t cb, void* user_data);
     nm_status_t world_get_actor_state(uint32_t entity_id, nm_actor_state_t* out_state) const;
+    // Actor component of the local player, or 0 outside an area.
+    uintptr_t local_player_actor() const;
     nm_status_t world_list_actor_skills(
         uint32_t          entity_id,
         nm_actor_skill_t* out_buf,

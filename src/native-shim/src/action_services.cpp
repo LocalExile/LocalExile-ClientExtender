@@ -10,6 +10,7 @@
 #define NM_ACTION_CALLER __builtin_return_address(0)
 #endif
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -19,11 +20,13 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 
 static_assert(sizeof(nm_projectile_policy_t) == 16);
 static_assert(sizeof(nm_animation_override_t) == 80);
 static_assert(sizeof(nm_action_diagnostics_t) == 56);
 static_assert(offsetof(nm_action_diagnostics_t, lifecycle_invocations) == 24);
+static_assert(sizeof(nm_action_event_t) == 48 && offsetof(nm_action_event_t, target_entity_id) == 36);
 static_assert(offsetof(nm_abi_table_t, action_register_alias) == 8u + 224u * 8u);
 static_assert(offsetof(nm_abi_table_t, action_unregister) == 8u + 225u * 8u);
 static_assert(offsetof(nm_abi_table_t, action_query_hash) == 8u + 226u * 8u);
@@ -465,7 +468,200 @@ Row* detour_proj_art(Row* out, Word b, Word c, Word d, Word e, uint32_t variant,
     return proj_art.load()(out, b, c, d, e, current_variant < 0 ? variant : static_cast<uint32_t>(current_variant),
                            g, warn, i);
 }
+
+// Local player action events. The six lifecycle functions run for every actor, so the detours compare one
+// pointer and return unless a host is polling. Layout: actor +0x1b0 main, +0x1b8 movement, +0x1c0 pending,
+// +0x218 flags, +0x238 teardown nesting; action +0xe8 actor, +0xf0 skill, +0x126 end latch.
+constexpr uint32_t kCaptureMask = 0x3fu << 12;
+constexpr size_t kMain = 0x1b0, kMovement = 0x1b8, kPending = 0x1c0;
+std::mutex capture_gate; // Leaf lock: nothing is called while it is held.
+std::atomic<Word> captured_actor{0};
+struct {
+    std::array<std::pair<nm_action_event_t, std::chrono::steady_clock::time_point>, 1024> ring;
+    uint64_t written, read, dropped;
+    uint32_t instances;
+    Word running[2]; // Started action per slot, with the instance its end will report.
+    uint32_t instance[2];
+    Word ended[2]; // Teardown can re-enter after the other slot changes.
+} capture{};
+
+HookOriginal<uint64_t (*)(Word, Word*, const int32_t*)> admit;
+HookOriginal<void (*)(Word, Word*)> assign_slot;
+HookOriginal<void (*)(Word)> start_current, notify_end;
+HookOriginal<void (*)(Word, uint8_t)> end_current, end_movement;
+
+bool capturing(Word actor) {
+    return actor && captured_actor.load(std::memory_order_acquire) == actor;
+}
+
+struct ActorSlots {
+    Word main, movement, pending;
+    int32_t nesting;
+    uint8_t flags;
+};
+
+// Watching must never fault the game's own call. Everything a detour decides on is read at once, so an
+// unreadable actor records nothing instead of looking like an idle one.
+bool look(Word actor, ActorSlots& s) {
+    return capturing(actor) && guarded([&] {
+        s = {read<Word>(actor, kMain), read<Word>(actor, kMovement), read<Word>(actor, kPending),
+             read<int32_t>(actor, 0x238), read<uint8_t>(actor, 0x218)};
+    });
+}
+
+void push_locked(nm_action_event_t event, std::chrono::steady_clock::time_point now) {
+    event.order = ++capture.written;
+    if (capture.written - capture.read > capture.ring.size()) {
+        ++capture.read;
+        ++capture.dropped;
+    }
+    capture.ring[(event.order - 1) % capture.ring.size()] = {event, now};
+}
+
+void record(Word actor, Word action, nm_action_event_kind_t kind, nm_action_slot_t slot, nm_action_outcome_t outcome) {
+    const auto now = std::chrono::steady_clock::now();
+    nm_action_event_t event{};
+    if (!action || !guarded([&] {
+            event.entity_id = read<uint32_t>(read<Word>(actor, 0x8), 0x88);
+            event.skill_id = read<uint16_t>(read<Word>(action, 0xf0), 0x40);
+            event.sequence = read<uint16_t>(action, 0x11a);
+            event.stage = read<uint8_t>(action, 0x120);
+            event.flags = read<uint16_t>(action, 0x122);
+            event.action_type_id = read<uint16_t>(action, 0x118);
+            event.target_entity_id = read<uint32_t>(read<Word>(action, 0x128), 0x88);
+            event.target_grid_x = read<int32_t>(action, 0x130);
+            event.target_grid_y = read<int32_t>(action, 0x134);
+            if (kind == NM_ACTION_EVENT_ENDED)
+                event.next_skill_id = read<uint16_t>(read<Word>(read<Word>(actor, kPending), 0xf0), 0x40);
+        }))
+        return;
+    event.kind = static_cast<uint8_t>(kind);
+    event.slot = static_cast<uint8_t>(slot);
+    event.outcome = static_cast<uint8_t>(outcome);
+
+    std::lock_guard lock(capture_gate);
+    if (!capturing(actor)) return;
+    auto& running = capture.running[slot];
+    if (kind == NM_ACTION_EVENT_STARTED) {
+        event.instance = 0;
+        if (slot == NM_ACTION_SLOT_MAIN && capture.running[NM_ACTION_SLOT_MOVEMENT] == action) {
+            event.instance = capture.instance[NM_ACTION_SLOT_MOVEMENT];
+            auto approach = event;
+            approach.kind = NM_ACTION_EVENT_ENDED;
+            approach.slot = NM_ACTION_SLOT_MOVEMENT;
+            approach.outcome = NM_ACTION_OUTCOME_HANDED_OVER;
+            push_locked(approach, now);
+            capture.running[NM_ACTION_SLOT_MOVEMENT] = 0;
+            capture.ended[NM_ACTION_SLOT_MOVEMENT] = action;
+        }
+        if (!event.instance) event.instance = ++capture.instances;
+        running = action;
+        capture.instance[slot] = event.instance;
+        capture.ended[slot] = 0;
+    } else if (kind == NM_ACTION_EVENT_ENDED && running == action) {
+        event.instance = capture.instance[slot];
+        running = 0;
+        capture.ended[slot] = action;
+    } else {
+        if (kind == NM_ACTION_EVENT_ENDED && capture.ended[slot] == action) return;
+        event.instance = ++capture.instances; // Rejected, or already running when recording started.
+        if (kind == NM_ACTION_EVENT_ENDED) capture.ended[slot] = action;
+    }
+    push_locked(event, now);
+}
+
+uint64_t detour_admit(Word actor, Word* candidate, const int32_t* grid) {
+    DetourGuard in_flight;
+    const auto result = admit.load()(actor, candidate, grid);
+    // Admission takes ownership; a candidate still held by the caller was refused.
+    Word refused = 0;
+    if (candidate && capturing(actor) && guarded([&] { refused = *candidate; }))
+        record(actor, refused, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NOT_ADMITTED);
+    return result;
+}
+void detour_assign_slot(Word actor, Word* slot) {
+    DetourGuard in_flight;
+    ActorSlots s;
+    if (reinterpret_cast<Word>(slot) == actor + kMovement && look(actor, s) && !s.movement)
+        record(actor, s.pending, NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MOVEMENT, NM_ACTION_OUTCOME_NONE);
+    assign_slot.load()(actor, slot);
+}
+void detour_start_current(Word actor) {
+    DetourGuard in_flight;
+    ActorSlots s;
+    if (look(actor, s)) record(actor, s.main, NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NONE);
+    start_current.load()(actor);
+}
+void detour_end_current(Word actor, uint8_t finished) {
+    DetourGuard in_flight;
+    ActorSlots s;
+    // While nested the game only marks the action and comes back later.
+    if (look(actor, s) && !s.nesting) {
+        const bool ran = s.flags & 2;
+        record(actor, s.main, ran ? NM_ACTION_EVENT_ENDED : NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN,
+               !ran        ? NM_ACTION_OUTCOME_NOT_EXECUTED
+               : finished  ? NM_ACTION_OUTCOME_FINISHED
+               : s.pending ? NM_ACTION_OUTCOME_REPLACED
+                           : NM_ACTION_OUTCOME_STOPPED);
+    }
+    end_current.load()(actor, finished);
+}
+void detour_end_movement(Word actor, uint8_t stop_walking) {
+    DetourGuard in_flight;
+    ActorSlots s;
+    if (look(actor, s))
+        record(actor, s.movement, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MOVEMENT,
+               s.pending ? NM_ACTION_OUTCOME_REPLACED : NM_ACTION_OUTCOME_ENDED);
+    end_movement.load()(actor, stop_walking);
+}
+void detour_notify_end(Word action) {
+    DetourGuard in_flight;
+    Word actor = 0;
+    uint8_t ended = 0;
+    ActorSlots s;
+    if (captured_actor.load(std::memory_order_acquire) && guarded([&] {
+            actor = read<Word>(action, 0xe8);
+            ended = read<uint8_t>(action, 0x126);
+        }) && !ended && look(actor, s) && s.pending == action)
+        record(actor, action, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_DISCARDED);
+    notify_end.load()(action);
+}
+
+void stop_capture() {
+    std::lock_guard lock(capture_gate);
+    captured_actor.store(0, std::memory_order_release);
+    capture = {};
+}
 } // namespace
+
+bool can_capture() {
+    std::lock_guard lock(gate);
+    return (diag.hooked_mask & kCaptureMask) == kCaptureMask;
+}
+
+nm_status_t poll_events(Word actor, nm_action_event_t* out, uint32_t capacity, uint32_t* count, uint64_t* dropped) {
+    if (!count || !dropped || (capacity && !out)) return NM_ERR_INVALID_ARG;
+    *count = 0;
+    *dropped = 0;
+    if (!capacity) stop_capture();
+    if (!can_capture()) return NM_ERR_SYMBOL_UNVERIFIED;
+    if (!capacity) return NM_OK;
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(capture_gate);
+    for (; *count < capacity && capture.read < capture.written; ++capture.read) {
+        const auto& [event, at] = capture.ring[capture.read % capture.ring.size()];
+        out[*count] = event;
+        const auto age = std::chrono::duration_cast<std::chrono::microseconds>(now - at).count();
+        out[(*count)++].age_us = static_cast<uint32_t>(std::clamp<int64_t>(age, 0, UINT32_MAX));
+    }
+    *dropped = capture.dropped;
+    if (captured_actor.load(std::memory_order_acquire) != actor) {
+        capture.running[0] = capture.running[1] = 0;
+        capture.ended[0] = capture.ended[1] = 0;
+        captured_actor.store(teardown_pending.load(std::memory_order_acquire) ? 0 : actor, std::memory_order_release);
+    }
+    return NM_OK;
+}
 
 void bind_sites(const FactoryMap* map, Word timing_site, const BindSite& bind) {
     {
@@ -494,6 +690,12 @@ void bind_sites(const FactoryMap* map, Word timing_site, const BindSite& bind) {
         arm(10, "skills.action_animation_duration", detour_duration, duration);
         arm(11, "skills.action_animation_rate", detour_rate, rate);
     }
+    arm(12, "skills.action_admit", detour_admit, admit);
+    arm(13, "skills.action_assign_slot", detour_assign_slot, assign_slot);
+    arm(14, "skills.action_start_current", detour_start_current, start_current);
+    arm(15, "skills.action_end_current", detour_end_current, end_current);
+    arm(16, "skills.action_end_movement", detour_end_movement, end_movement);
+    arm(17, "skills.action_notify_end", detour_notify_end, notify_end);
 }
 
 #if defined(_WIN32)
@@ -526,6 +728,7 @@ bool in_detour() noexcept {
 }
 
 static void clear_registrations() {
+    stop_capture();
     std::lock_guard lock(gate);
     aliases.clear();
     adapters.clear();

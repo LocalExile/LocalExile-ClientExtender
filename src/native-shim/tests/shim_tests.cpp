@@ -365,7 +365,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 625u);
+    CHECK(host.symbol_count == 631u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -534,7 +534,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 625u);
+    CHECK(host.symbol_count == 631u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -592,7 +592,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 625u);
+    CHECK(host.symbol_count == 631u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -601,7 +601,7 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 625u);
+        CHECK(tbl != nullptr && cnt == 631u);
         uint32_t unverified_code = 0;
         for (uint32_t i = 0; i < cnt; ++i) {
             CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
@@ -610,7 +610,7 @@ int test_address_table_3293d_and_3293c() {
                 CHECK(tbl[i].expected_bytes_hex == nullptr);
             }
         }
-        CHECK(unverified_code == 69u);  // 14 skill, 11 league, 34 Atlas ascendancy, 10 live FX/diag
+        CHECK(unverified_code == 75u);  // 20 skill, 11 league, 34 Atlas ascendancy, 10 live FX/diag
     }
     CHECK(nm_shutdown() == NM_OK);
 
@@ -6051,7 +6051,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 625u);
+    CHECK(host.symbol_count == 631u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -6156,7 +6156,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 625u);
+    CHECK(host.symbol_count == 631u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -8528,6 +8528,173 @@ NM_NOINLINE float probe_caller(nativemods::actions::Word) {
     return 1.0f;
 }
 
+// Drives the real lifecycle detours with fake game functions that only move the slot pointers.
+int test_action_events() {
+    using namespace nativemods::actions;
+    struct Object { alignas(8) uint8_t bytes[0x300]{}; };
+    static Object actor, entity, target;
+    static bool refuse;
+    actor = {}, entity = {}, target = {};
+    refuse = false;
+    auto put = [](Object& o, size_t at, auto value) { std::memcpy(o.bytes + at, &value, sizeof(value)); };
+    auto ptr = [](Object& o) { return reinterpret_cast<Word>(&o); };
+    static auto slot = [](size_t at) -> Word& { return *reinterpret_cast<Word*>(actor.bytes + at); };
+    put(actor, 0x8, ptr(entity));
+    put(entity, 0x88, uint32_t{77});
+    put(target, 0x88, uint32_t{88});
+    auto action = [&](Object& o, uint16_t id, uint16_t sequence) {
+        o = {};
+        put(o, 0xe8, ptr(actor));
+        put(o, 0xf0, ptr(o) + 0x200); // The skill record; it only holds the id.
+        put(o, 0x240, id);
+        put(o, 0x118, uint16_t{1045});
+        put(o, 0x11a, sequence);
+        put(o, 0x128, ptr(target));
+        put(o, 0x130, int32_t{5});
+        return ptr(o);
+    };
+
+    auto fake_admit = +[](Word, Word* candidate, const int32_t*) -> uint64_t {
+        if (refuse) return 0;
+        slot(0x1c0) = std::exchange(*candidate, 0);
+        return 1;
+    };
+    auto fake_assign = +[](Word, Word* to) { *to = std::exchange(slot(0x1c0), 0); };
+    auto fake_start = +[](Word) { actor.bytes[0x218] |= 2; };
+    auto fake_end = +[](Word, uint8_t) {
+        if (actor.bytes[0x238]) return;
+        slot(0x1b0) = 0;
+        actor.bytes[0x218] &= ~2;
+    };
+    auto fake_end_movement = +[](Word, uint8_t) { slot(0x1b8) = 0; };
+    auto fake_notify = +[](Word act) { reinterpret_cast<uint8_t*>(act)[0x126] = 1; };
+
+    std::map<std::string, void*> sites;
+    reset();
+    nm_action_event_t events[1100];
+    uint32_t count = 0;
+    uint64_t dropped = 0;
+    auto poll = [&](uint32_t capacity = 1100) {
+        return poll_events(ptr(actor), events, capacity, &count, &dropped);
+    };
+    CHECK(poll() == NM_ERR_SYMBOL_UNVERIFIED && count == 0);
+    bind_sites(nullptr, 0, [&](const char* name, void* detour, void** original) {
+        const std::string site = name;
+        sites[site] = detour;
+        if (site == "skills.action_admit") *original = reinterpret_cast<void*>(fake_admit);
+        else if (site == "skills.action_assign_slot") *original = reinterpret_cast<void*>(fake_assign);
+        else if (site == "skills.action_start_current") *original = reinterpret_cast<void*>(fake_start);
+        else if (site == "skills.action_end_current") *original = reinterpret_cast<void*>(fake_end);
+        else if (site == "skills.action_end_movement") *original = reinterpret_cast<void*>(fake_end_movement);
+        else if (site == "skills.action_notify_end") *original = reinterpret_cast<void*>(fake_notify);
+        else return false;
+        return true;
+    });
+    auto hook = [&]<class F>(const char* name, F) {
+        return reinterpret_cast<F>(sites.at(std::string("skills.action_") + name));
+    };
+    auto admit = hook("admit", fake_admit);
+    auto assign = hook("assign_slot", fake_assign);
+    auto start = hook("start_current", fake_start);
+    auto end = hook("end_current", fake_end);
+    auto end_movement = hook("end_movement", fake_end_movement);
+    auto notify = hook("notify_end", fake_notify);
+    const Word self = ptr(actor);
+    auto queue = [&](Word act) { return admit(self, &act, nullptr); };
+    auto run = [&](Word act) {
+        queue(act);
+        assign(self, &slot(0x1b0));
+        start(self);
+    };
+    auto is = [&](size_t i, int kind, int where, int outcome, uint16_t id) {
+        return i < count && events[i].kind == kind && events[i].slot == where && events[i].outcome == outcome &&
+               events[i].skill_id == id;
+    };
+    static Object a, b;
+
+    // Nothing is recorded before the first poll.
+    run(action(a, 10, 1));
+    end(self, 1);
+    CHECK(poll() == NM_OK && count == 0);
+
+    // A finished action, then the same object reused at once with the next sequence.
+    run(action(a, 10, 2));
+    end(self, 1);
+    run(action(a, 10, 0x8003));
+    end(self, 0);
+    CHECK(poll() == NM_OK && count == 4 && dropped == 0);
+    CHECK(is(0, NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NONE, 10));
+    CHECK(is(1, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_FINISHED, 10));
+    CHECK(is(3, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_STOPPED, 10));
+    CHECK(events[0].order == 1 && events[3].order == 4 && events[0].instance == events[1].instance &&
+          events[2].instance == events[3].instance && events[1].instance != events[2].instance);
+    CHECK(events[0].entity_id == 77 && events[0].sequence == 2 && events[2].sequence == 0x8003 &&
+          events[0].action_type_id == 1045 && events[0].target_entity_id == 88 && events[0].target_grid_x == 5);
+
+    // Walk to a target, hand over to the skill, get replaced by a queued skill. Nested ends wait.
+    queue(action(a, 20, 4));
+    assign(self, &slot(0x1b8));
+    slot(0x1b0) = std::exchange(slot(0x1b8), 0);
+    start(self);
+    queue(action(b, 21, 5));
+    actor.bytes[0x238] = 1;
+    end(self, 0);
+    actor.bytes[0x238] = 0;
+    end(self, 0);
+    CHECK(poll() == NM_OK && count == 4);
+    CHECK(is(0, NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MOVEMENT, NM_ACTION_OUTCOME_NONE, 20));
+    CHECK(is(1, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MOVEMENT, NM_ACTION_OUTCOME_HANDED_OVER, 20));
+    CHECK(is(2, NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NONE, 20));
+    CHECK(is(3, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_REPLACED, 20));
+    CHECK(events[0].instance == events[3].instance && events[3].next_skill_id == 21);
+
+    // The three ways an action never runs: dropped from the queue, failed its start checks, refused.
+    notify(slot(0x1c0));
+    slot(0x1c0) = 0;
+    queue(action(a, 30, 6));
+    assign(self, &slot(0x1b0));
+    end(self, 0);
+    refuse = true;
+    CHECK(admit(self, nullptr, nullptr) == 0);
+    queue(action(a, 31, 7));
+    refuse = false;
+    // Plain walking has no reason; its teardown may call itself again before the slot is empty.
+    queue(action(b, 32, 8));
+    assign(self, &slot(0x1b8));
+    end_movement(self, 0);
+    run(action(a, 33, 9)); // The main slot changes before movement teardown re-enters.
+    end(self, 1);
+    slot(0x1b8) = ptr(b);
+    end_movement(self, 0);
+    CHECK(poll() == NM_OK && count == 7);
+    CHECK(is(0, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_DISCARDED, 21));
+    CHECK(is(1, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NOT_EXECUTED, 30));
+    CHECK(is(2, NM_ACTION_EVENT_REJECTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NOT_ADMITTED, 31));
+    CHECK(is(4, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MOVEMENT, NM_ACTION_OUTCOME_ENDED, 32));
+    CHECK(is(5, NM_ACTION_EVENT_STARTED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_NONE, 33));
+    CHECK(is(6, NM_ACTION_EVENT_ENDED, NM_ACTION_SLOT_MAIN, NM_ACTION_OUTCOME_FINISHED, 33));
+
+    // Other actors are ignored, overflow drops the oldest, and capacity 0 stops recording.
+    CHECK(poll_events(self + 8, events, 1, &count, &dropped) == NM_OK && count == 0);
+    run(action(a, 40, 9));
+    end(self, 1);
+    CHECK(poll() == NM_OK && count == 0);
+    for (int i = 0; i < 600; ++i) {
+        run(action(a, 41, 10));
+        end(self, 1);
+    }
+    CHECK(poll() == NM_OK && count == 1024 && dropped == 176);
+    CHECK(events[1023].order - events[0].order == 1023 &&
+          is(1023, NM_ACTION_EVENT_ENDED, 0, NM_ACTION_OUTCOME_FINISHED, 41));
+    run(action(a, 42, 11));
+    CHECK(poll(0) == NM_OK && count == 0);
+    end(self, 1);
+    CHECK(poll() == NM_OK && count == 0 && dropped == 0);
+    CHECK(poll_events(self, nullptr, 1, &count, &dropped) == NM_ERR_INVALID_ARG);
+    reset();
+    return 0;
+}
+
 int test_action_detours() {
     using namespace nativemods::actions;
     reset();
@@ -8758,7 +8925,7 @@ int test_action_detours() {
     CHECK(nm_action_unregister(sub535) == NM_OK && nm_action_unregister(a540) == NM_OK);
 
     nm_action_diagnostics_t d{};
-    CHECK(nm_action_get_diagnostics(&d) == NM_OK && d.hooked_mask == 0xfff && phases == 31);
+    CHECK(nm_action_get_diagnostics(&d) == NM_OK && d.hooked_mask == 0x3ffff && phases == 31);
     CHECK(d.overridden_projectile_selects == 4 && d.suppressed_primary_emissions == 1);
 
     // Verify playback() scaling when NM_ACTION_CALLER matches timing_calls + 18 / + 6.
@@ -16419,6 +16586,7 @@ int main(int argc, char** argv) {
     if (test_files_oodle_decompress() != 0) return 1;
     if (test_action_services() != 0) return 1;
     if (test_action_detours() != 0) return 1;
+    if (test_action_events() != 0) return 1;
     if (test_tooltip_rebuild_identity_and_invalidation() != 0) return 1;
     if (test_ui_mount_guard() != 0) return 1;
     if (test_overlay_dir_batch_registration_and_lifo() != 0) return 1;

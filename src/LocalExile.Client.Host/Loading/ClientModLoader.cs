@@ -2899,7 +2899,7 @@ internal sealed class ScopedGameServices : IGameServices
         var buffs = new TrackedBuffsService(runtime.Buffs, loader, mod.Manifest.Id);
         track(buffs);
         Buffs = buffs;
-        var player = new TrackedPlayerService(runtime.Player, loader, mod.Manifest.Id);
+        var player = new TrackedPlayerService(runtime.Player, loader, mod);
         track(player);
         Player = player;
         PacketObserver = new TrackedPacketObserverService(runtime.PacketObserver, loader, mod.Manifest.Id, track);
@@ -4404,9 +4404,11 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedPlayerService(PlayerService inner, ClientModLoader loader, string modId) : IPlayerService, IDisposable
+    private sealed class TrackedPlayerService(PlayerService inner, ClientModLoader loader, LoadedClientMod mod)
+        : IPlayerService, IDisposable
     {
-        private enum PlayerEvtKind : byte { Died, Respawned, LevelUp }
+        private readonly string modId = mod.Manifest.Id;
+        private enum PlayerEvtKind : byte { Died, Respawned, LevelUp, ActionChanged }
         private readonly List<(PlayerEvtKind Kind, Delegate Original, Delegate Wrapped)> _subs = [];
         private readonly Lock _gate = new();
         private bool _disposed;
@@ -4465,6 +4467,30 @@ internal sealed class ScopedGameServices : IGameServices
             }
         }
 
+        public bool ActionEventsAvailable => inner.ActionEventsAvailable;
+
+        public event Action<PlayerActionEvent>? ActionChanged
+        {
+            add
+            {
+                if (value is null) return;
+                // Bound to this load of the mod, and attached under the lock so that an unload always finds it.
+                Action<PlayerActionEvent> wrapped = args => loader.ExecuteWidgetCallback(mod, () => value(args));
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    _subs.Add((PlayerEvtKind.ActionChanged, value, wrapped));
+                    inner.ActionChanged += wrapped;
+                }
+            }
+            remove
+            {
+                if (value is null) return;
+                if (RemoveSub(PlayerEvtKind.ActionChanged, value) is Action<PlayerActionEvent> w)
+                    inner.ActionChanged -= w;
+            }
+        }
+
         private Delegate? RemoveSub(PlayerEvtKind kind, Delegate original)
         {
             lock (_gate)
@@ -4501,6 +4527,9 @@ internal sealed class ScopedGameServices : IGameServices
                     case PlayerEvtKind.Died: inner.PlayerDied -= (Action<PlayerDiedEventArgs>)s.Wrapped; break;
                     case PlayerEvtKind.Respawned: inner.PlayerRespawned -= (Action<PlayerRespawnedEventArgs>)s.Wrapped; break;
                     case PlayerEvtKind.LevelUp: inner.LevelUp -= (Action<PlayerLevelUpEventArgs>)s.Wrapped; break;
+                    case PlayerEvtKind.ActionChanged:
+                        inner.ActionChanged -= (Action<PlayerActionEvent>)s.Wrapped;
+                        break;
                 }
             }
         }

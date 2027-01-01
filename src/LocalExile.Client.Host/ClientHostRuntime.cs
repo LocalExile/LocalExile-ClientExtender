@@ -1155,6 +1155,8 @@ public sealed class ClientHostRuntime : IDisposable
         if (IsDisposed) return;
         Audio.TickSpatialChannels();
         if (IsDisposed) return;
+        Player.TickActionEvents();
+        if (IsDisposed) return;
         Lifecycle.RaiseFrame(deltaSeconds);
         Loader.TickAllMods(deltaSeconds);
         AtlasAscendancy.Tick();
