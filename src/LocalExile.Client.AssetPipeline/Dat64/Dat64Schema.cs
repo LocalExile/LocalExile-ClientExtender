@@ -708,8 +708,11 @@ public sealed class Dat64SchemaRegistry
     /// Builds exact 3.29.3d stride-verified schemas for supplementary appendable tables:
     /// <c>ItemVisualEffect</c> (131 B, 336 stock rows), <c>DivinationCardStashTabLayout</c> (18 B, 470 stock rows),
     /// <c>HarvestCraftOptions</c> (112 B, 74 stock rows), <c>UniqueStashTypes</c> (53 B, 23 stock rows),
-    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>ArmourTypes</c> (60 B, 481 stock rows), <c>Flasks</c> (92 B, 51 stock rows),
-    /// <c>WeaponTypes</c> (40 B, 366 stock rows), <c>ShieldTypes</c> (20 B, 98 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), <c>NPCTextAudio</c> (127 B, 27,828 stock rows), <c>Topologies</c> (48 B, 2,655 stock rows), <c>Ascendancy</c> (141 B, 21 stock rows), and <c>PassiveSkillTreeUIArtAscendancy</c> (112 B, 15 stock rows).
+    /// <c>DropEffects</c> (16 B, 11 stock rows), <c>ArmourTypes</c> (60 B, 481 stock rows),
+    /// <c>Flasks</c> (92 B, 51 stock rows), <c>WeaponTypes</c> (40 B, 366 stock rows),
+    /// <c>ShieldTypes</c> (20 B, 98 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B),
+    /// <c>NPCTextAudio</c> (127 B, 27,828 stock rows), <c>Topologies</c> (48 B, 2,655 stock rows),
+    /// <c>Ascendancy</c> (141 B, 21 stock rows), and <c>PassiveSkillTreeUIArtAscendancy</c> (112 B, 15 stock rows).
     /// </summary>
     private static IReadOnlyList<Dat64TableSchema> BuildSupplementaryVerified329Schemas()
     {
@@ -843,7 +846,8 @@ public sealed class Dat64SchemaRegistry
                 ("RangeMax", Dat64ColumnType.I32, false, false, false, null),
                 (null, Dat64ColumnType.I32, false, false, false, null)),
 
-            // 20 B, 98 stock rows. Companion table required by Game.exe for shield BaseItemTypes rows (alongside ArmourTypes).
+            // 20 B, 98 stock rows. Companion table required by Game.exe for shield BaseItemTypes rows
+            // (alongside ArmourTypes).
             Build("ShieldTypes", 1,
                 ("BaseItemTypesKey", Dat64ColumnType.ForeignRow, false, true, false, "BaseItemTypes"),
                 ("Block", Dat64ColumnType.I32, false, false, false, null)),
