@@ -7,10 +7,10 @@ using LocalExile.Client.Sdk.Raw;
 namespace LocalExile.Client.Host.Services;
 
 /// <summary>
-/// The server conversation of the Crucible Forge popup, which the 3.29 client lost. The popup's pages and passive tree are
-/// listeners of the area's CrucibleRules object (ruleset 0x89) and still handle the calls that object no longer makes, so
-/// the service makes them. The object is looked up for every call and never kept. The popup's three click handlers are
-/// hooked only while a mod is subscribed.
+/// The server conversation of the Crucible Forge popup, which the 3.29 client lost. The popup's pages and passive tree
+/// are listeners of the area's CrucibleRules object (ruleset 0x89) and still handle the calls that object no longer
+/// makes, so the service makes them. The object is looked up for every call and never kept. The popup's three click
+/// handlers are hooked only while a mod is subscribed.
 /// </summary>
 public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
 {
@@ -24,7 +24,7 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
     private const uint CrucibleRules = 0x89;
     private const int HandleListeners = 0x18 + 0x08; // CrucibleRules: std::vector<Listener**>
     private const int DirectListeners = 0x18 + 0xa0; // CrucibleRules: std::vector<Listener*>
-    private const int MaxPointers = 256;
+    private const int MaxItems = 256;
 
     // Virtual functions of a listener: (this, rules, argument). An item is (inventory id << 32 | item id).
     private const int OnItemSelected = 1;
@@ -37,7 +37,7 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
     private const int SlotItemId = 0x66c;
     private const int PageBackButton = 0x2e8;
     private const int TreeInteractive = 0x2b5;
-    private const int TreeColumns = 0x6c0;          // std::vector of 8-byte column states; byte 4: has an allocated node
+    private const int TreeColumns = 0x6c0;          // std::vector of 8-byte column states; byte 4: a node is allocated
     private const int TreeRevealed = 0x780;
     private const int TreeColumnCount = 5;
     private const int NodeColumn = 0x2b0;
@@ -66,22 +66,31 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
 
     public IDisposable Subscribe(Action<uint, uint> itemPicked, Action<int, int> nodePicked)
     {
-        IDisposable nothing = NullCrucibleForgeService.Instance.Subscribe(itemPicked, nodePicked); // checks the arguments
-        lock (_sync)
+        // Checks the arguments.
+        IDisposable nothing = NullCrucibleForgeService.Instance.Subscribe(itemPicked, nodePicked);
+        bool hookLeft = false;
+        try
         {
-            if (!IsAvailable)
+            lock (_sync)
             {
-                return nothing;
-            }
+                if (!IsAvailable)
+                {
+                    return nothing;
+                }
 
-            if (_hooks.Count == 0)
-            {
-                InstallHooks();
-            }
+                if (_hooks.Count == 0)
+                {
+                    InstallHooks(ref hookLeft);
+                }
 
-            Subscription subscription = new(this, itemPicked, nodePicked);
-            _subscriptions = [.. _subscriptions, subscription];
-            return subscription;
+                Subscription subscription = new(this, itemPicked, nodePicked);
+                _subscriptions = [.. _subscriptions, subscription];
+                return subscription;
+            }
+        }
+        finally
+        {
+            LogHookLeft(hookLeft);
         }
     }
 
@@ -93,12 +102,8 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
 
     public void Dispose()
     {
-        lock (_sync)
-        {
-            _disposed = true;
-            _subscriptions = [];
-            RemoveHooks();
-        }
+        _disposed = true;
+        End(static _ => true);
     }
 
     private static ulong Pack(uint inventoryId, uint itemId) => (ulong)inventoryId << 32 | itemId;
@@ -123,12 +128,17 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
             nint rules = FindRules();
             foreach (nint listener in Listeners(rules))
             {
-                // A listener called before may have removed this one.
-                if (Listeners(rules).Contains(listener) && TryRead(listener, out nint vtable) &&
+                // A listener called before may have removed this one, or ended the ruleset.
+                if (FindRules() == rules && Listeners(rules).Contains(listener) &&
+                    TryRead(listener, out nint vtable) &&
                     TryRead(vtable + slot * nint.Size, out nint method) && method != 0)
                 {
                     _bridge.InvokeNativeEx(method,
-                        [NativeCallArgument.FromInt(listener), NativeCallArgument.FromInt(rules), NativeCallArgument.FromUInt64(argument)]);
+                    [
+                        NativeCallArgument.FromInt(listener),
+                        NativeCallArgument.FromInt(rules),
+                        NativeCallArgument.FromUInt64(argument),
+                    ]);
                 }
             }
         }
@@ -165,23 +175,34 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
         return listeners;
     }
 
-    /// <summary>The pointers of a std::vector; the client nulls an entry it removes while it walks the vector itself.</summary>
+    /// <summary>
+    /// The pointers of a std::vector. The client nulls an entry it removes while it walks the vector itself.
+    /// </summary>
     private List<nint> ReadPointers(nint vector)
     {
         List<nint> pointers = [];
-        if (TryRead(vector, out nint begin) && TryRead(vector + nint.Size, out nint end) && begin != 0 && end > begin &&
-            end - begin <= MaxPointers * nint.Size && (end - begin) % nint.Size == 0)
+        int count = ReadVector(vector, out nint begin);
+        for (int i = 0; i < count; i++)
         {
-            for (nint at = begin; at < end; at += nint.Size)
+            if (TryRead(begin + i * nint.Size, out nint pointer) && pointer != 0)
             {
-                if (TryRead(at, out nint pointer) && pointer != 0)
-                {
-                    pointers.Add(pointer);
-                }
+                pointers.Add(pointer);
             }
         }
 
         return pointers;
+    }
+
+    /// <summary>The number of 8-byte items in a std::vector; 0 when its pointers cannot be right.</summary>
+    private int ReadVector(nint vector, out nint begin)
+    {
+        if (!TryRead(vector, out begin) || begin == 0 || !TryRead(vector + nint.Size, out nint end))
+        {
+            return 0;
+        }
+
+        ulong size = (ulong)end - (ulong)begin; // an end before the begin wraps to a size over the limit
+        return size <= MaxItems * 8 && size % 8 == 0 ? (int)(size / 8) : 0;
     }
 
     private bool TryRead<T>(nint address, out T value) where T : unmanaged
@@ -190,7 +211,7 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
         return _bridge.TryReadMemory(address, MemoryMarshal.AsBytes(new Span<T>(ref value)));
     }
 
-    // ---- clicks --------------------------------------------------------------------------------------------------------
+    // ---- clicks ------------------------------------------------------------------------------------------------
 
     private void OnWeaponClicked(HookContext call)
     {
@@ -222,8 +243,7 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
             !TryRead(node + NodeState, out byte state) || state is not (2 or 3 or 5) ||
             !TryRead(node + NodeColumn, out int column) || column is < 0 or >= TreeColumnCount ||
             !TryRead(node + NodeRow, out int row) || row < 0 || row > column ||
-            !TryRead(tree + TreeColumns, out nint columns) || !TryRead(tree + TreeColumns + nint.Size, out nint columnsEnd) ||
-            columns == 0 || column >= (columnsEnd - columns) / 8 ||
+            column >= ReadVector(tree + TreeColumns, out nint columns) ||
             !TryRead(columns + column * 8 + 4, out byte allocated) || allocated != 0)
         {
             return;
@@ -244,7 +264,7 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
         }
     }
 
-    private void InstallHooks()
+    private void InstallHooks(ref bool hookLeft)
     {
         try
         {
@@ -254,37 +274,55 @@ public sealed class CrucibleForgeService : ICrucibleForgeService, IDisposable
         }
         catch
         {
-            RemoveHooks();
+            hookLeft = RemoveHooks();
             throw;
         }
     }
 
-    private void RemoveHooks()
+    /// <summary>Returns whether a hook is left. The caller logs that after it leaves the lock.</summary>
+    private bool RemoveHooks()
     {
         _hooks.RemoveAll(_bridge.RemoveHook);
-        if (_hooks.Count > 0)
+        if (_hooks.Count == 0)
         {
-            _failed = true; // hooking again would report every click twice
-            _log("ERROR", "crucible", "The Crucible Forge popup is off until the client restarts: a click hook was not removed.");
+            return false;
+        }
+
+        _failed = true; // hooking again would report every click twice
+        return true;
+    }
+
+    private void LogHookLeft(bool hookLeft)
+    {
+        if (hookLeft)
+        {
+            _log("ERROR", "crucible",
+                "The Crucible Forge popup is off until the client restarts: a click hook was not removed.");
         }
     }
 
-    private void End(Subscription subscription)
+    /// <summary>Ends subscriptions, and the hooks with the last one. Does nothing when they ended before.</summary>
+    private void End(Predicate<Subscription> ends)
     {
+        bool hookLeft = false;
         lock (_sync)
         {
-            _subscriptions = [.. _subscriptions.Where(other => other != subscription)];
-            if (_subscriptions.Length == 0)
+            Subscription[] left = Array.FindAll(_subscriptions, subscription => !ends(subscription));
+            if (left.Length < _subscriptions.Length)
             {
-                RemoveHooks();
+                _subscriptions = left;
+                hookLeft = left.Length == 0 && RemoveHooks();
             }
         }
+
+        LogHookLeft(hookLeft);
     }
 
-    private sealed class Subscription(CrucibleForgeService service, Action<uint, uint> itemPicked, Action<int, int> nodePicked) : IDisposable
+    private sealed class Subscription(
+        CrucibleForgeService service, Action<uint, uint> itemPicked, Action<int, int> nodePicked) : IDisposable
     {
         public Action<uint, uint> ItemPicked { get; } = itemPicked;
         public Action<int, int> NodePicked { get; } = nodePicked;
-        public void Dispose() => service.End(this);
+        public void Dispose() => service.End(other => other == this);
     }
 }

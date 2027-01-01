@@ -226,9 +226,9 @@ if (context.Game.LeagueCategory is { IsAvailable: true } categories)
 
 ### 4.2 Crucible Forge Popup (`IGameServices.CrucibleForge`)
 
-**Unreleased.** The 3.29 client still has the popup of the 3.21 league's Crucible Forge: the page with the equipped weapons, the
-page with the passive tree, and the channelling. It no longer sends the player's picks to the server or reads the server's
-answers. This service carries both between the popup and a mod, whose server half decides everything.
+**Unreleased.** The 3.29 client still has the popup of the 3.21 league's Crucible Forge: the page with the equipped
+weapons, the page with the passive tree, and the channelling. It no longer sends the player's picks to the server or
+reads the server's answers. This service carries both between the popup and a mod, whose server half decides everything.
 
 | Member | Meaning |
 |---|---|
@@ -238,9 +238,9 @@ answers. This service carries both between the popup and a mod, whose server hal
 | `ShowCompleted(inventoryId, itemId)` | A revealed tree or a new passive skill: shows the button beside the unspent passive points that opens the item's tree. The client shows it only for an inventory that holds no other item, such as a weapon slot. |
 
 The popup belongs to the area's Crucible ruleset (0x89). The server adds the ruleset and opens and closes the popup; the
-`Show` calls do nothing in an area without it. An allocated passive skill is not reported: the client has a working Orb of
-Scouring dialog for those. `IsAvailable` is `false` on a client build without the verified addresses, and after a call into the
-popup failed, until the client restarts.
+`Show` calls do nothing in an area without it. An allocated passive skill is not reported: the client has a working Orb
+of Scouring dialog for those. `IsAvailable` is `false` on a client build without the verified addresses. It also turns
+`false` until the client restarts when a call into the popup fails or a click hook cannot be removed.
 
 ```csharp
 if (context.Game.CrucibleForge is { IsAvailable: true } forge)

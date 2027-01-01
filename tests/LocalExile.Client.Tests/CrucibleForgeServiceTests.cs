@@ -4,6 +4,7 @@ using LocalExile.Client.Host.Loading;
 using LocalExile.Client.Host.Native;
 using LocalExile.Client.Host.Services;
 using LocalExile.Client.Sdk;
+using LocalExile.Client.Sdk.Addresses;
 using LocalExile.Client.Sdk.Raw;
 using Xunit;
 
@@ -20,9 +21,13 @@ public sealed class CrucibleForgeServiceTests : IDisposable
 
     public CrucibleForgeServiceTests()
     {
-        JsonAddressLibrary library = JsonAddressLibrary.LoadFromFile(AddressFile("3.29.3d.json"), unchecked((nint)0x140000000));
-        _bridge = new SimulatedNativeBridge(symbols: library.Entries);
-        _service = new CrucibleForgeService(_bridge, new GameThreadScheduler(_bridge), (_, _, message) => _log.Add(message));
+        _bridge = new SimulatedNativeBridge(symbols: Symbols("3.29.3d.json"));
+        _service = new CrucibleForgeService(_bridge, new GameThreadScheduler(_bridge), (_, _, message) =>
+        {
+            _log.Add(message);
+            // A log sink may wait for another thread that uses the service, so the service holds no lock here.
+            Assert.True(Task.Run(() => Subscribe().Dispose()).Wait(TimeSpan.FromSeconds(10)));
+        });
 
         nint instance = Memory(0xd000);
         _rules = Ruleset(0x89);
@@ -42,7 +47,7 @@ public sealed class CrucibleForgeServiceTests : IDisposable
     [InlineData("3.29.3c-328126.json")]
     public void EverySupportedBuildHasTheService(string file)
     {
-        using var bridge = new SimulatedNativeBridge(symbols: JsonAddressLibrary.LoadFromFile(AddressFile(file), unchecked((nint)0x140000000)).Entries);
+        using var bridge = new SimulatedNativeBridge(symbols: Symbols(file));
         using var service = new CrucibleForgeService(bridge, new GameThreadScheduler(bridge), (_, _, _) => { });
         Assert.True(service.IsAvailable);
     }
@@ -108,12 +113,31 @@ public sealed class CrucibleForgeServiceTests : IDisposable
     }
 
     [Fact]
-    public void AVectorThatHoldsNoWholePointersIsNotRead()
+    public void AListenerIsNotCalledAfterAnEarlierOneEndsTheRuleset()
     {
-        WriteVector(_rules + 0xb8, Listener("page"), Listener("past the end"));
-        Marshal.WriteIntPtr(_rules + 0xc0, Marshal.ReadIntPtr(_rules + 0xb8) + 9);
+        WriteVector(_rules + 0xb8, Listener("first", () => Marshal.WriteInt32(_rules + 8, 0x2b)), Listener("second"));
 
         _service.ShowItem(1, 2);
+
+        Assert.Equal(["first 1 100000002"], _calls);
+    }
+
+    [Fact]
+    public void AVectorWithImpossiblePointersIsNotRead()
+    {
+        WriteVector(_rules + 0xb8, Listener("page"), Listener("past the end"));
+        nint begin = Marshal.ReadIntPtr(_rules + 0xb8);
+
+        foreach ((nint from, nint to) in new[]
+        {
+            (begin, begin + 9), (begin, begin - 8), (begin, begin + 257 * 8),
+            (begin, nint.MinValue), (nint.MinValue, 0x100),
+        })
+        {
+            Marshal.WriteIntPtr(_rules + 0xb8, from);
+            Marshal.WriteIntPtr(_rules + 0xc0, to);
+            _service.ShowItem(1, 2);
+        }
 
         Assert.Empty(_calls);
     }
@@ -157,7 +181,9 @@ public sealed class CrucibleForgeServiceTests : IDisposable
         }
 
         subscription.Dispose();
+        subscription.Dispose();
         Subscribe();
+        _service.Dispose();
 
         Assert.False(_service.IsAvailable);
         Assert.Equal(0, _bridge.ActiveHookCount);
@@ -212,7 +238,9 @@ public sealed class CrucibleForgeServiceTests : IDisposable
     [InlineData(2, -1, 0, false)]
     [InlineData(2, 3, 1, false, 0)]
     [InlineData(2, 3, 1, false, 1, 0)]
-    public void OnlyAChoosableNodeIsReported(byte state, int column, int row, bool reported, byte interactive = 1, byte revealed = 1)
+    [InlineData(2, 3, 1, false, 1, 1, long.MinValue)] // no such end of the columns
+    public void OnlyAChoosableNodeIsReported(
+        byte state, int column, int row, bool reported, byte interactive = 1, byte revealed = 1, long columnsEnd = 0)
     {
         Subscribe();
         nint tree = Memory(0x800);
@@ -220,7 +248,7 @@ public sealed class CrucibleForgeServiceTests : IDisposable
         nint columns = Memory(5 * 8);
         Marshal.WriteByte(columns + 1 * 8 + 4, 1);
         Marshal.WriteIntPtr(tree + 0x6c0, columns);
-        Marshal.WriteIntPtr(tree + 0x6c8, columns + 5 * 8);
+        Marshal.WriteIntPtr(tree + 0x6c8, columnsEnd == 0 ? columns + 5 * 8 : (nint)columnsEnd);
         Marshal.WriteByte(tree + 0x2b5, interactive);
         Marshal.WriteByte(tree + 0x780, revealed);
         Marshal.WriteByte(node + 0x2ec, state);
@@ -238,7 +266,8 @@ public sealed class CrucibleForgeServiceTests : IDisposable
         using var host = new ClientHostRuntime(_bridge);
         host.Start();
         int before = _bridge.ActiveHookCount;
-        LoadedClientMod mod = host.Loader.LoadInProcessMod(new ClientModManifest("forgemod", "Forge mod", "1.0.0"), new ForgeMod(_picks));
+        LoadedClientMod mod = host.Loader.LoadInProcessMod(
+            new ClientModManifest("forgemod", "Forge mod", "1.0.0"), new ForgeMod(_picks));
         Assert.Equal(before + 3, _bridge.ActiveHookCount);
 
         ClickWeapon(1, 2); // the first handler throws, which the host keeps from the game
@@ -248,12 +277,57 @@ public sealed class CrucibleForgeServiceTests : IDisposable
         Assert.Equal(before, _bridge.ActiveHookCount);
     }
 
+    [Fact]
+    public async Task OnlyLiveSubscriptionsOfALoadedModAreTracked()
+    {
+        using var host = new ClientHostRuntime(_bridge);
+        host.Start();
+        LoadedClientMod mod = host.Loader.LoadInProcessMod(
+            new ClientModManifest("forgemod", "Forge mod", "1.0.0"), new ForgeMod(_picks));
+        var inner = new CountingForgeService(_service);
+        var scoped = new ScopedGameServices.TrackedCrucibleForgeService(inner, host.Loader, mod);
+        int before = mod.TrackedDisposables.Count;
+
+        IDisposable handle = scoped.Subscribe((_, _) => { }, (_, _) => { });
+        Assert.Equal(before + 1, mod.TrackedDisposables.Count);
+        handle.Dispose();
+        handle.Dispose();
+        Assert.Equal(before, mod.TrackedDisposables.Count);
+
+        _service.Dispose();
+        scoped.Subscribe((_, _) => { }, (_, _) => { }); // the service is off
+        Assert.Equal(before, mod.TrackedDisposables.Count);
+        Assert.Equal(2, inner.Subscriptions);
+
+        await host.Loader.UnloadModAsync(mod.Manifest.Id);
+        scoped.Subscribe((_, _) => { }, (_, _) => { }); // a late call of the unloaded mod
+        Assert.Equal(2, inner.Subscriptions);
+        Assert.Empty(mod.TrackedDisposables);
+    }
+
+    private sealed class CountingForgeService(ICrucibleForgeService inner) : ICrucibleForgeService
+    {
+        public int Subscriptions { get; private set; }
+        public bool IsAvailable => inner.IsAvailable;
+
+        public IDisposable Subscribe(Action<uint, uint> itemPicked, Action<int, int> nodePicked)
+        {
+            Subscriptions++;
+            return inner.Subscribe(itemPicked, nodePicked);
+        }
+
+        public void ShowItem(uint inventoryId, uint itemId) { }
+        public void ShowExperience(int experience) { }
+        public void ShowCompleted(uint inventoryId, uint itemId) { }
+    }
+
     private sealed class ForgeMod(List<string> picks) : IClientMod
     {
         public void Load(IClientContext context)
         {
             context.Game.CrucibleForge.Subscribe((_, _) => throw new InvalidOperationException("mod"), (_, _) => { });
-            context.Game.CrucibleForge.Subscribe((inventoryId, itemId) => picks.Add($"item {inventoryId} {itemId}"), (_, _) => { });
+            context.Game.CrucibleForge.Subscribe(
+                (inventoryId, itemId) => picks.Add($"item {inventoryId} {itemId}"), (_, _) => { });
         }
     }
 
@@ -334,6 +408,9 @@ public sealed class CrucibleForgeServiceTests : IDisposable
     }
 
     private nint Memory(int size) => _bridge.AllocateSimulatedMemory(size);
+
+    private static IReadOnlyList<AddressEntry> Symbols(string file) =>
+        [.. JsonAddressLibrary.LoadFromFile(AddressFile(file), unchecked((nint)0x140000000)).Entries];
 
     private static string AddressFile(string name)
     {
