@@ -722,8 +722,10 @@ void LiveAudioManager::reset_game_studio_capture_for_tests() noexcept {
 #endif
 }
 
-void LiveAudioManager::evict_excess_event_tracks_locked(int32_t protected_handle) {
-    constexpr size_t kMaxEventTracks = 64;
+void LiveAudioManager::evict_excess_event_tracks_locked(
+    int32_t protected_handle,
+    std::vector<int32_t>* out_evicted) {
+    constexpr size_t kMaxEventTracks = 256;
     size_t event_count = 0;
     int32_t oldest_victim = 0;
     for (const auto& kv : tracks_) {
@@ -736,6 +738,12 @@ void LiveAudioManager::evict_excess_event_tracks_locked(int32_t protected_handle
     }
     while (event_count > kMaxEventTracks && oldest_victim != 0) {
         tracks_.erase(oldest_victim);
+        if (out_evicted) {
+            try {
+                out_evicted->push_back(oldest_victim);
+            } catch (...) {
+            }
+        }
         --event_count;
         oldest_victim = 0;
         if (event_count > kMaxEventTracks) {
@@ -905,7 +913,7 @@ LiveAudioManager::FmodReadyState LiveAudioManager::ensure_fmod_ready_locked() {
     bool nosound = false;
     const uint32_t init_flags = LiveAudioManager::fmod_init_flags();
     rc = LiveAudioManager::init_fmod_system_with_fallback(
-        sys, 64, g_fmod.System_Init, g_fmod.System_SetOutput, &nosound);
+        sys, 512, g_fmod.System_Init, g_fmod.System_SetOutput, &nosound);
 
     if (rc != 0) {
         const int32_t rel_rc = g_fmod.System_Release(sys);
@@ -2055,6 +2063,7 @@ nm_status_t LiveAudioManager::play_event(
     uint64_t base = 0;
     nm_build_id_t build = NM_BUILD_UNKNOWN;
     uint64_t epoch_snap = 0;
+    std::vector<int32_t> evicted_now;
 #if defined(_WIN32)
     std::wstring pre_wide_name;
 #endif
@@ -2097,7 +2106,7 @@ nm_status_t LiveAudioManager::play_event(
             const bool committed_now = tr.committed;
             tracks_.emplace(handle, std::move(tr));
             if (committed_now) {
-                evict_excess_event_tracks_locked(handle);
+                evict_excess_event_tracks_locked(handle, &evicted_now);
             }
         } catch (...) {
             return NM_ERR_ALLOC_FAILED;
@@ -2107,6 +2116,12 @@ nm_status_t LiveAudioManager::play_event(
             ++active_event_submits_;
         }
 #endif
+    }
+    for (int32_t victim : evicted_now) {
+        static std::atomic<uint32_t> s_evict_warns_init{0};
+        if (s_evict_warns_init.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+            logf_nothrow("WARN", "[AUDIO] Event track pool exceeded 256; evicting handle %d.", victim);
+        }
     }
     (void)base;
     (void)build;
@@ -2207,20 +2222,29 @@ nm_status_t LiveAudioManager::play_event(
             logf_nothrow(st == NM_OK ? "INFO" : "WARN", "[AUDIO] Submitted engine audio event '%s' (vol=%.2f, handle=%d, st=%d, rc=%lld)",
                          fmod_event_utf8, clamped_vol, handle, static_cast<int>(st), static_cast<long long>(rc));
         }
-        std::lock_guard<std::mutex> lock(mutex_);
-        // Submit is irreversible. Closing admission cannot turn a completed
-        // request into a retryable failure. Reset waits for SubmitGuard.
-        if (!submitted && (!accepting_ || lifecycle_epoch_ != epoch_snap ||
-            (expected_host_epoch != 0 && expected_host_epoch != host_epoch_))) {
-            tracks_.erase(handle);
-            return NM_ERR_NOT_INITIALIZED;
+        std::vector<int32_t> evicted_after_submit;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // Submit is irreversible. Closing admission cannot turn a completed
+            // request into a retryable failure. Reset waits for SubmitGuard.
+            if (!submitted && (!accepting_ || lifecycle_epoch_ != epoch_snap ||
+                (expected_host_epoch != 0 && expected_host_epoch != host_epoch_))) {
+                tracks_.erase(handle);
+                return NM_ERR_NOT_INITIALIZED;
+            }
+            if (auto cit = tracks_.find(handle); cit != tracks_.end()) {
+                cit->second.committed = true;
+            }
+            // Enforce the 256-event cap atomically with commit under the same lock so out-of-order
+            // completion of an older submission can never permanently exceed the cap.
+            evict_excess_event_tracks_locked(handle, &evicted_after_submit);
         }
-        if (auto cit = tracks_.find(handle); cit != tracks_.end()) {
-            cit->second.committed = true;
+        for (int32_t victim : evicted_after_submit) {
+            static std::atomic<uint32_t> s_evict_warns{0};
+            if (s_evict_warns.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+                logf_nothrow("WARN", "[AUDIO] Event track pool exceeded 256; evicting handle %d.", victim);
+            }
         }
-        // Enforce the 64-event cap atomically with commit under the same lock so out-of-order
-        // completion of an older submission can never permanently exceed the cap.
-        evict_excess_event_tracks_locked(handle);
     }
 #endif
 

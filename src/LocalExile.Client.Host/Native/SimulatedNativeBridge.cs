@@ -3243,6 +3243,15 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
+    public void RemoveLocalStat(string statKey)
+    {
+        lock (_gate)
+        {
+            _stats.Remove(statKey);
+        }
+    }
+
+    /// <inheritdoc/>
     public IReadOnlyCollection<WorldObjectInfo> GetWorldObjects()
     {
         lock (_gate)
@@ -3938,6 +3947,25 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             }
 
             map[statId] = value;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool TryRemoveLocalEntityStat(uint entityId, int statId)
+    {
+        lock (_gate)
+        {
+            uint resolvedId = ResolveSimulatedStatEntityIdLocked(entityId);
+            if (_simulatedEntityStats.TryGetValue(resolvedId, out Dictionary<int, int>? map))
+            {
+                map.Remove(statId);
+                if (map.Count == 0)
+                {
+                    _simulatedEntityStats.Remove(resolvedId);
+                }
+            }
+
+            return true;
         }
     }
 
@@ -5293,6 +5321,8 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     private byte[] _simLastOverlayFrame = [];
     private readonly List<byte> _simOverlayEvents = [];
     private readonly Dictionary<uint, (uint Width, uint Height, byte[] Rgba)> _simOverlayTextures = [];
+    private int _simMaxTextureCount = 2048;
+    private int _simMaxFontCount = 256;
     private readonly List<(ulong Seq, string Line)> _simNativeLogs = [];
     private ulong _simShotSeq;
     private (uint W, uint H, byte[] Rgba)? _simNextShot;
@@ -5367,7 +5397,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     /// <inheritdoc/>
     public bool OverlaySubmitFrame(ReadOnlySpan<byte> commandBytes, ulong frameSequence)
     {
-        if (commandBytes.Length > 4 * 1024 * 1024)
+        if (commandBytes.Length > 16 * 1024 * 1024)
         {
             return false;
         }
@@ -5396,10 +5426,51 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     }
 
     /// <inheritdoc/>
+    public int OverlayMaxTextureCount { get { lock (_gate) return _simMaxTextureCount; } }
+
+    /// <inheritdoc/>
+    public int OverlayMaxFontCount { get { lock (_gate) return _simMaxFontCount; } }
+
+    /// <summary>Overrides the simulated overlay dynamic texture limit (used by tests).</summary>
+    public void SetSimulatedOverlayTextureLimit(int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        lock (_gate) { _simMaxTextureCount = limit; }
+    }
+
+    /// <summary>Overrides the simulated overlay custom font limit (used by tests).</summary>
+    public void SetSimulatedOverlayFontLimit(int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        lock (_gate) { _simMaxFontCount = limit; }
+    }
+
+    /// <summary>Queues a structured <c>LOV1</c> inbound overlay event record for tests.</summary>
+    public void InjectSimulatedOverlayEvent(byte kind, byte flags, uint widgetId, ReadOnlySpan<byte> payload = default)
+    {
+        byte[] rec = new byte[8 + payload.Length];
+        rec[0] = kind;
+        rec[1] = flags;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(rec.AsSpan(2, 2), (ushort)payload.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(rec.AsSpan(4, 4), widgetId);
+        payload.CopyTo(rec.AsSpan(8));
+        lock (_gate) { _simOverlayEvents.AddRange(rec); }
+    }
+
+    internal Action<uint>? OnSimulatedOverlayUpload { get; set; }
+    internal int SimulatedOverlayDestroyCalls { get; private set; }
+
+    /// <inheritdoc/>
     public bool OverlayUploadTexture(uint textureId, uint width, uint height, ReadOnlySpan<byte> rgba32)
     {
+        OnSimulatedOverlayUpload?.Invoke(textureId);
         lock (_gate)
         {
+            if (!_simOverlayTextures.ContainsKey(textureId) && _simOverlayTextures.Count >= _simMaxTextureCount)
+            {
+                return false;
+            }
+
             _simOverlayTextures[textureId] = (width, height, rgba32.ToArray());
             _simOverlayState = _simOverlayState with { TextureCount = (uint)_simOverlayTextures.Count };
             return true;
@@ -5411,6 +5482,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
     {
         lock (_gate)
         {
+            SimulatedOverlayDestroyCalls++;
             _simOverlayTextures.Remove(textureId);
             _simOverlayState = _simOverlayState with { TextureCount = (uint)_simOverlayTextures.Count };
         }

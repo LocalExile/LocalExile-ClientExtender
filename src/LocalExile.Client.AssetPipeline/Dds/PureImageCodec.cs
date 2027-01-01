@@ -718,7 +718,7 @@ public static class PureImageCodec
     #region BMP Decoder
 
     private const int MaxImageDimension = 16384;
-    private const long MaxDecodedPixels = 64L * 1024 * 1024;
+    private const long MaxDecodedPixels = 256L * 1024 * 1024;
 
     /// <summary>
     /// Decodes a Windows BMP file (8-bit paletted, 16-bit, 24-bit BGR, 32-bit BGRA / BI_BITFIELDS; top-down or bottom-up).

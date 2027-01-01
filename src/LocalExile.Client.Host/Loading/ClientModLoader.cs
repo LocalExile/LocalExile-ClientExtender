@@ -234,6 +234,62 @@ public sealed record ModLoadDiagnostic(
 /// <param name="GcPasses">Number of GC collection cycles performed to verify unload.</param>
 public sealed record ModUnloadResult(string ModId, bool WasLoaded, bool UnloadedCleanly, int GcPasses);
 
+internal sealed class TrackedDisposableSet : IReadOnlyCollection<IDisposable>
+{
+    private readonly LinkedList<IDisposable> _list = new();
+    private readonly Dictionary<IDisposable, LinkedListNode<IDisposable>> _nodes =
+        new(ReferenceEqualityComparer.Instance);
+
+    public int Count => _nodes.Count;
+
+    public void Add(IDisposable item)
+    {
+        if (!_nodes.ContainsKey(item))
+        {
+            _nodes[item] = _list.AddLast(item);
+        }
+    }
+
+    public bool Remove(IDisposable item)
+    {
+        if (_nodes.Remove(item, out LinkedListNode<IDisposable>? node))
+        {
+            _list.Remove(node);
+            return true;
+        }
+
+        return false;
+    }
+
+    public void Clear()
+    {
+        _nodes.Clear();
+        _list.Clear();
+    }
+
+    public IDisposable[] DrainReverse()
+    {
+        if (_nodes.Count == 0)
+        {
+            return [];
+        }
+
+        var snapshot = new IDisposable[_nodes.Count];
+        int i = 0;
+        for (LinkedListNode<IDisposable>? node = _list.Last; node is not null; node = node.Previous)
+        {
+            snapshot[i++] = node.Value;
+        }
+
+        _nodes.Clear();
+        _list.Clear();
+        return snapshot;
+    }
+
+    public IEnumerator<IDisposable> GetEnumerator() => _list.GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _list.GetEnumerator();
+}
+
 /// <summary>Runtime state for a loaded client mod.</summary>
 public sealed class LoadedClientMod
 {
@@ -286,7 +342,7 @@ public sealed class LoadedClientMod
     internal volatile bool IsUnloading;
     internal List<int> WidgetCallbackThreads { get; } = [];
     internal ScopedActions Actions { get; set; } = null!;
-    internal List<IDisposable> TrackedDisposables { get; } = [];
+    internal TrackedDisposableSet TrackedDisposables { get; } = new();
     internal List<Action<float>> FrameCallbacks { get; } = [];
 
     internal LoadedClientMod(
@@ -343,6 +399,9 @@ public sealed class ClientModLoader : IDisposable
     private readonly string _shadowRoot;
     private readonly int _maxFaultsBeforeDisable;
     private readonly Dictionary<string, LoadedClientMod> _mods = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _loadingModIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _reloadingModIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _pendingReloads = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _generations = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ModReloadStateBag> _reloadStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<FileSystemWatcher> _watchers = [];
@@ -807,6 +866,7 @@ public sealed class ClientModLoader : IDisposable
         ModReloadStateBag reloadState;
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_mods.ContainsKey(manifest.Id))
             {
                 throw new InvalidOperationException($"Client mod '{manifest.Id}' is already loaded. Use ReloadModAsync to reload it.");
@@ -917,10 +977,53 @@ public sealed class ClientModLoader : IDisposable
                 loaded.Instance = instance;
 
                 var context = new ScopedClientContext(_runtime, this, loaded);
+                lock (_gate)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    _loadingModIds.Add(manifest.Id);
+                }
+
                 instance.Load(context);
+                bool disposedDuringLoad;
+                lock (_gate)
+                {
+                    _loadingModIds.Remove(manifest.Id);
+                    disposedDuringLoad = _disposed;
+                    if (!disposedDuringLoad)
+                    {
+                        _mods[manifest.Id] = loaded;
+                    }
+                    else
+                    {
+                        _reloadStates.Remove(manifest.Id);
+                    }
+                }
+
+                if (disposedDuringLoad)
+                {
+                    try { instance.Unload(); }
+                    catch { }
+
+                    if (instance is IDisposable disposableInstance)
+                    {
+                        try { disposableInstance.Dispose(); }
+                        catch { }
+                    }
+
+                    ObjectDisposedException.ThrowIf(disposedDuringLoad, this);
+                }
             }
             catch
             {
+                lock (_gate)
+                {
+                    _loadingModIds.Remove(manifest.Id);
+                    if (_disposed)
+                    {
+                        _reloadStates.Remove(manifest.Id);
+                    }
+                }
+
                 DisposeTracked(loaded);
                 loaded.Instance = null;
                 loaded.LoadContext = null;
@@ -929,10 +1032,27 @@ public sealed class ClientModLoader : IDisposable
                 throw;
             }
         }
-
-        lock (_gate)
+        else
         {
-            _mods[manifest.Id] = loaded;
+            bool disposedDuringLoad;
+            lock (_gate)
+            {
+                disposedDuringLoad = _disposed;
+                if (!disposedDuringLoad)
+                {
+                    _mods[manifest.Id] = loaded;
+                }
+                else
+                {
+                    _reloadStates.Remove(manifest.Id);
+                }
+            }
+
+            if (disposedDuringLoad)
+            {
+                DisposeTracked(loaded);
+                ObjectDisposedException.ThrowIf(disposedDuringLoad, this);
+            }
         }
 
         ModLoaded?.Invoke(loaded);
@@ -1500,6 +1620,7 @@ public sealed class ClientModLoader : IDisposable
         ModReloadStateBag reloadState;
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_mods.ContainsKey(manifest.Id))
             {
                 throw new InvalidOperationException($"Client mod '{manifest.Id}' is already loaded.");
@@ -1536,18 +1657,56 @@ public sealed class ClientModLoader : IDisposable
         {
             RegisterDeclaredActions(loaded);
             var context = new ScopedClientContext(_runtime, this, loaded);
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _loadingModIds.Add(manifest.Id);
+            }
+
             instance.Load(context);
+            bool disposedDuringLoad;
+            lock (_gate)
+            {
+                _loadingModIds.Remove(manifest.Id);
+                disposedDuringLoad = _disposed;
+                if (!disposedDuringLoad)
+                {
+                    _mods[manifest.Id] = loaded;
+                }
+                else
+                {
+                    _reloadStates.Remove(manifest.Id);
+                }
+            }
+
+            if (disposedDuringLoad)
+            {
+                try { instance.Unload(); }
+                catch { }
+
+                if (instance is IDisposable disposableInstance)
+                {
+                    try { disposableInstance.Dispose(); }
+                    catch { }
+                }
+
+                ObjectDisposedException.ThrowIf(disposedDuringLoad, this);
+            }
         }
         catch
         {
+            lock (_gate)
+            {
+                _loadingModIds.Remove(manifest.Id);
+                if (_disposed)
+                {
+                    _reloadStates.Remove(manifest.Id);
+                }
+            }
+
             DisposeTracked(loaded);
             loaded.Instance = null;
             throw;
-        }
-
-        lock (_gate)
-        {
-            _mods[manifest.Id] = loaded;
         }
 
         ModLoaded?.Invoke(loaded);
@@ -1558,9 +1717,12 @@ public sealed class ClientModLoader : IDisposable
     /// Unloads a loaded client mod, disposes all tracked resources, unloads its collectible
     /// <see cref="AssemblyLoadContext"/>, and verifies collection using a <see cref="WeakReference"/>.
     /// </summary>
-    public Task<ModUnloadResult> UnloadModAsync(string modId, int maxGcPasses = 12)
+    public Task<ModUnloadResult> UnloadModAsync(string modId, int maxGcPasses = 12) =>
+        UnloadModCoreAsync(modId, maxGcPasses, preserveReloadState: false);
+
+    private Task<ModUnloadResult> UnloadModCoreAsync(string modId, int maxGcPasses, bool preserveReloadState)
     {
-        (bool found, WeakReference? alcRef, string? shadowDir) = DetachAndInitiateUnload(modId);
+        (bool found, WeakReference? alcRef, string? shadowDir) = DetachAndInitiateUnload(modId, preserveReloadState);
         if (!found)
         {
             return Task.FromResult(new ModUnloadResult(modId, WasLoaded: false, UnloadedCleanly: true, GcPasses: 0));
@@ -1601,7 +1763,8 @@ public sealed class ClientModLoader : IDisposable
 
     // NoInlining guarantees no local strong references to ALC or mod instance remain on the caller's stack frame!
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private (bool Found, WeakReference? AlcRef, string? ShadowDir) DetachAndInitiateUnload(string modId)
+    private (bool Found, WeakReference? AlcRef, string? ShadowDir) DetachAndInitiateUnload(
+        string modId, bool preserveReloadState = false)
     {
         LoadedClientMod? loaded;
         lock (_gate)
@@ -1609,6 +1772,10 @@ public sealed class ClientModLoader : IDisposable
             if (!_mods.Remove(modId, out loaded))
             {
                 return (false, null, null);
+            }
+            if (!preserveReloadState)
+            {
+                _reloadStates.Remove(modId);
             }
             loaded.IsUnloading = true;
         }
@@ -1803,39 +1970,97 @@ public sealed class ClientModLoader : IDisposable
         return result;
     }
 
+    internal bool IsModReloading(string modId)
+    {
+        lock (_gate)
+        {
+            return _reloadingModIds.Contains(modId);
+        }
+    }
+
     /// <summary>
     /// Unloads an existing client mod cleanly (cascading any dependent mods first), reloads it from its
     /// original directory/assembly path, and reloads cascaded dependents in topological order while
     /// preserving each mod's <see cref="IModReloadState"/> bag.
     /// </summary>
+    private void FinishReloadCascade(List<ReloadDescriptor>? cascade)
+    {
+        if (cascade is null)
+        {
+            return;
+        }
+
+        List<string>? toRetrigger = null;
+        lock (_gate)
+        {
+            foreach (ReloadDescriptor desc in cascade)
+            {
+                _reloadingModIds.Remove(desc.ModId);
+                if (_disposed)
+                {
+                    _reloadStates.Remove(desc.ModId);
+                    _pendingReloads.Remove(desc.ModId);
+                }
+                else if (_pendingReloads.Remove(desc.ModId))
+                {
+                    toRetrigger ??= [];
+                    toRetrigger.Add(desc.ModId);
+                }
+            }
+        }
+
+        if (toRetrigger is not null)
+        {
+            foreach (string pendingId in toRetrigger)
+            {
+                ScheduleDebouncedReload(pendingId, TimeSpan.FromMilliseconds(50));
+            }
+        }
+    }
+
     public async Task<(ModUnloadResult Unload, LoadedClientMod Reloaded)> ReloadModAsync(string modId)
     {
         List<ReloadDescriptor> cascade = CollectCascadeReloadOrder(modId);
-
-        // Unload dependents in reverse topological order before unloading target mod.
-        ModUnloadResult? targetUnload = null;
-        for (int i = cascade.Count - 1; i >= 0; i--)
+        lock (_gate)
         {
-            ReloadDescriptor desc = cascade[i];
-            ModUnloadResult res = await UnloadModAsync(desc.ModId).ConfigureAwait(false);
-            if (string.Equals(desc.ModId, modId, StringComparison.OrdinalIgnoreCase))
+            foreach (ReloadDescriptor desc in cascade)
             {
-                targetUnload = res;
+                _reloadingModIds.Add(desc.ModId);
             }
         }
 
-        // Reload target mod first, then dependents in topological order.
-        LoadedClientMod? targetReloaded = null;
-        foreach (ReloadDescriptor desc in cascade)
+        try
         {
-            LoadedClientMod reloaded = LoadMod(desc.Manifest, desc.ModDirectory, desc.AssemblyPath);
-            if (string.Equals(desc.ModId, modId, StringComparison.OrdinalIgnoreCase))
+            // Unload dependents in reverse topological order before unloading target mod.
+            ModUnloadResult? targetUnload = null;
+            for (int i = cascade.Count - 1; i >= 0; i--)
             {
-                targetReloaded = reloaded;
+                ReloadDescriptor desc = cascade[i];
+                ModUnloadResult res = await UnloadModCoreAsync(
+                    desc.ModId, maxGcPasses: 12, preserveReloadState: true).ConfigureAwait(false);
+                if (string.Equals(desc.ModId, modId, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetUnload = res;
+                }
             }
-        }
 
-        return (targetUnload!, targetReloaded!);
+            // Reload target mod first, then dependents in topological order.
+            LoadedClientMod? targetReloaded = null;
+            foreach (ReloadDescriptor desc in cascade)
+            {
+                LoadedClientMod reloaded = LoadMod(desc.Manifest, desc.ModDirectory, desc.AssemblyPath);
+                if (string.Equals(desc.ModId, modId, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetReloaded = reloaded;
+                }
+            }
+
+            return (targetUnload!, targetReloaded!);
+        }
+        finally
+        {
+            FinishReloadCascade(cascade);
+        }
     }
 
     /// <summary>
@@ -1843,88 +2068,145 @@ public sealed class ClientModLoader : IDisposable
     /// detaches on the game thread, runs non-blocking GC verification &amp; shadow cleanup on the thread pool
     /// (avoiding 12 blocking game-thread GC stalls), and reloads on the game thread.
     /// </summary>
+    private bool IsDisposed()
+    {
+        lock (_gate)
+        {
+            return _disposed;
+        }
+    }
+
     private async Task ReloadModOffThreadGcAsync(string modId, CancellationToken ct)
     {
         List<ReloadDescriptor>? cascade = null;
         List<(string ModId, WeakReference? AlcRef, string? ShadowDir)> detached = [];
 
-        await _runtime.Scheduler.RunOnGameThreadAsync(() =>
+        try
         {
-            if (GetMod(modId) is null)
+            await _runtime.Scheduler.RunOnGameThreadAsync(() =>
+            {
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    if (_reloadingModIds.Contains(modId))
+                    {
+                        _pendingReloads.Add(modId);
+                        return;
+                    }
+                }
+
+                if (GetMod(modId) is null)
+                {
+                    return;
+                }
+
+                cascade = CollectCascadeReloadOrder(modId);
+                lock (_gate)
+                {
+                    foreach (ReloadDescriptor desc in cascade)
+                    {
+                        _reloadingModIds.Add(desc.ModId);
+                    }
+                }
+
+                for (int i = cascade.Count - 1; i >= 0; i--)
+                {
+                    string id = cascade[i].ModId;
+                    (bool found, WeakReference? alcRef, string? shadowDir) =
+                        DetachAndInitiateUnload(id, preserveReloadState: true);
+                    if (found)
+                    {
+                        detached.Add((id, alcRef, shadowDir));
+                    }
+                }
+            }, ct).ConfigureAwait(false);
+
+            if (cascade is null || detached.Count == 0)
             {
                 return;
             }
 
-            cascade = CollectCascadeReloadOrder(modId);
-            for (int i = cascade.Count - 1; i >= 0; i--)
+            // Perform lightweight GC passes OFF the game thread so frames never stall.
+            // Once detached, never cancel on `ct` or the mod would be dropped permanently.
+            var unloadResults = new List<ModUnloadResult>(detached.Count);
+            foreach ((string id, WeakReference? alcRef, string? shadowDir) in detached)
             {
-                string id = cascade[i].ModId;
-                (bool found, WeakReference? alcRef, string? shadowDir) = DetachAndInitiateUnload(id);
-                if (found)
+                int passes = 0;
+                bool clean = alcRef is null;
+                while (alcRef is not null && alcRef.IsAlive && passes < 4 && !IsDisposed())
                 {
-                    detached.Add((id, alcRef, shadowDir));
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
+                    await Task.Delay(10, CancellationToken.None).ConfigureAwait(false);
+                    passes++;
                 }
-            }
-        }, ct).ConfigureAwait(false);
 
-        if (cascade is null || detached.Count == 0)
-        {
-            return;
-        }
-
-        // Perform lightweight GC passes OFF the game thread so frames never stall.
-        var unloadResults = new List<ModUnloadResult>(detached.Count);
-        foreach ((string id, WeakReference? alcRef, string? shadowDir) in detached)
-        {
-            int passes = 0;
-            bool clean = alcRef is null;
-            while (alcRef is not null && alcRef.IsAlive && passes < 4)
-            {
-                GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
-                await Task.Delay(10, ct).ConfigureAwait(false);
-                passes++;
-            }
-
-            if (alcRef is not null)
-            {
-                clean = !alcRef.IsAlive;
-            }
-
-            if (shadowDir is not null)
-            {
-                try
+                if (alcRef is not null)
                 {
-                    if (Directory.Exists(shadowDir))
+                    clean = !alcRef.IsAlive;
+                }
+
+                if (shadowDir is not null)
+                {
+                    try
                     {
-                        Directory.Delete(shadowDir, recursive: true);
+                        if (Directory.Exists(shadowDir))
+                        {
+                            Directory.Delete(shadowDir, recursive: true);
+                        }
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+
+                unloadResults.Add(new ModUnloadResult(id, WasLoaded: true, UnloadedCleanly: clean, GcPasses: passes));
+            }
+
+            if (IsDisposed())
+            {
+                return;
+            }
+
+            await _runtime.Scheduler.RunOnGameThreadAsync(() =>
+            {
+                if (IsDisposed())
+                {
+                    lock (_gate)
+                    {
+                        foreach ((string id, _, _) in detached)
+                        {
+                            _reloadStates.Remove(id);
+                        }
+                    }
+
+                    return;
+                }
+
+                foreach (ModUnloadResult res in unloadResults)
+                {
+                    ModUnloaded?.Invoke(res);
+                }
+
+                foreach (ReloadDescriptor desc in cascade)
+                {
+                    try
+                    {
+                        LoadMod(desc.Manifest, desc.ModDirectory, desc.AssemblyPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        _runtime.Log("ERROR", desc.ModId, $"Cascaded hot reload failed: {ex.Message}");
                     }
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-
-            unloadResults.Add(new ModUnloadResult(id, WasLoaded: true, UnloadedCleanly: clean, GcPasses: passes));
+            }, CancellationToken.None).ConfigureAwait(false);
         }
-
-        await _runtime.Scheduler.RunOnGameThreadAsync(() =>
+        finally
         {
-            foreach (ModUnloadResult res in unloadResults)
-            {
-                ModUnloaded?.Invoke(res);
-            }
-
-            foreach (ReloadDescriptor desc in cascade)
-            {
-                try
-                {
-                    LoadMod(desc.Manifest, desc.ModDirectory, desc.AssemblyPath);
-                }
-                catch (Exception ex)
-                {
-                    _runtime.Log("ERROR", desc.ModId, $"Cascaded hot reload failed: {ex.Message}");
-                }
-            }
-        }, ct).ConfigureAwait(false);
+            FinishReloadCascade(cascade);
+        }
     }
 
     /// <summary>
@@ -2034,14 +2316,23 @@ public sealed class ClientModLoader : IDisposable
         }
     }
 
+    internal void LogWarn(string source, string message) => _runtime.Log("WARN", source, message);
+
     /// <summary>
     /// Runs a mod callback inside the host's exception wall. Repeated failures automatically disable the faulty mod
     /// without crashing the host or interrupting healthy mods.
     /// </summary>
     public bool ExecuteFaultIsolated(string modId, Action callback)
     {
-        LoadedClientMod? mod = GetMod(modId);
-        if (mod is not null && mod.IsDisabled)
+        LoadedClientMod? mod;
+        bool isLoading;
+        lock (_gate)
+        {
+            _mods.TryGetValue(modId, out mod);
+            isLoading = _loadingModIds.Contains(modId);
+        }
+
+        if ((mod is not null && (mod.IsUnloading || mod.IsDisabled)) || (mod is null && !isLoading))
         {
             return false;
         }
@@ -2246,15 +2537,22 @@ public sealed class ClientModLoader : IDisposable
     {
         string key = $"{modId}|{virtualPath}";
         CancellationTokenSource cts;
+        CancellationToken token;
         lock (_gate)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             if (_assetReloadDebounces.TryGetValue(key, out CancellationTokenSource? prev))
             {
-                prev.Cancel();
-                prev.Dispose();
+                try { prev.Cancel(); }
+                catch (ObjectDisposedException) { }
             }
 
             cts = new CancellationTokenSource();
+            token = cts.Token;
             _assetReloadDebounces[key] = cts;
         }
 
@@ -2262,22 +2560,56 @@ public sealed class ClientModLoader : IDisposable
         {
             try
             {
-                await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+                await Task.Delay(delay, token).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    if (_disposed || !_mods.ContainsKey(modId))
+                    {
+                        return;
+                    }
+                }
+
                 await _runtime.Scheduler.RunOnGameThreadAsync(() =>
                 {
+                    lock (_gate)
+                    {
+                        if (_disposed || !_mods.ContainsKey(modId))
+                        {
+                            return;
+                        }
+                    }
+
                     HotReloadAssetOnGameThread(modId, virtualPath);
-                }, cts.Token).ConfigureAwait(false);
+                }, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 _runtime.Log("ERROR", modId, $"Asset hot reload failed for '{virtualPath}': {ex.Message}");
             }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (_assetReloadDebounces.TryGetValue(key, out CancellationTokenSource? cur) &&
+                        ReferenceEquals(cur, cts))
+                    {
+                        _assetReloadDebounces.Remove(key);
+                    }
+                }
+
+                cts.Dispose();
+            }
         });
     }
 
     internal void HotReloadAssetOnGameThread(string modId, string virtualPath)
     {
+        if (IsDisposed())
+        {
+            return;
+        }
+
         string normalized = ClientTextEncoding.NormalizeVirtualPath(virtualPath);
         _runtime.FileOverlayService.Invalidate(normalized);
 
@@ -2299,15 +2631,22 @@ public sealed class ClientModLoader : IDisposable
     private void ScheduleDebouncedReload(string modId, TimeSpan delay)
     {
         CancellationTokenSource cts;
+        CancellationToken token;
         lock (_gate)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             if (_reloadDebounces.TryGetValue(modId, out CancellationTokenSource? prev))
             {
-                prev.Cancel();
-                prev.Dispose();
+                try { prev.Cancel(); }
+                catch (ObjectDisposedException) { }
             }
 
             cts = new CancellationTokenSource();
+            token = cts.Token;
             _reloadDebounces[modId] = cts;
         }
 
@@ -2315,13 +2654,26 @@ public sealed class ClientModLoader : IDisposable
         {
             try
             {
-                await Task.Delay(delay, cts.Token).ConfigureAwait(false);
-                await ReloadModOffThreadGcAsync(modId, cts.Token).ConfigureAwait(false);
+                await Task.Delay(delay, token).ConfigureAwait(false);
+                await ReloadModOffThreadGcAsync(modId, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 _runtime.Log("ERROR", modId, $"Hot reload failed: {ex.Message}");
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (_reloadDebounces.TryGetValue(modId, out CancellationTokenSource? cur) &&
+                        ReferenceEquals(cur, cts))
+                    {
+                        _reloadDebounces.Remove(modId);
+                    }
+                }
+
+                cts.Dispose();
             }
         });
     }
@@ -2381,11 +2733,10 @@ public sealed class ClientModLoader : IDisposable
         lock (mod.SyncRoot)
         {
             mod.ResourcesDisposed = true;
-            snapshot = [.. mod.TrackedDisposables];
-            mod.TrackedDisposables.Clear();
+            snapshot = mod.TrackedDisposables.DrainReverse();
         }
 
-        for (int i = snapshot.Length - 1; i >= 0; i--)
+        for (int i = 0; i < snapshot.Length; i++)
         {
             try { snapshot[i].Dispose(); }
             catch { }
@@ -2395,40 +2746,45 @@ public sealed class ClientModLoader : IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
-        if (_disposed)
+        FileSystemWatcher[] watchers;
+        CancellationTokenSource[] reloadCts;
+        CancellationTokenSource[] assetReloadCts;
+        string[] ids;
+        lock (_gate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _pendingReloads.Clear();
+            watchers = [.. _watchers];
+            _watchers.Clear();
+            reloadCts = [.. _reloadDebounces.Values];
+            _reloadDebounces.Clear();
+            assetReloadCts = [.. _assetReloadDebounces.Values];
+            _assetReloadDebounces.Clear();
+            ids = [.. _mods.Keys];
         }
 
-        _disposed = true;
-        foreach (FileSystemWatcher w in _watchers)
+        foreach (FileSystemWatcher w in watchers)
         {
             w.EnableRaisingEvents = false;
             w.Dispose();
         }
 
-        _watchers.Clear();
-
-        foreach (CancellationTokenSource cts in _reloadDebounces.Values)
+        // Cancel only; each Task.Run finally block is the sole disposer of its CTS.
+        foreach (CancellationTokenSource cts in reloadCts)
         {
-            cts.Cancel();
-            cts.Dispose();
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
         }
 
-        _reloadDebounces.Clear();
-
-        foreach (CancellationTokenSource cts in _assetReloadDebounces.Values)
+        foreach (CancellationTokenSource cts in assetReloadCts)
         {
-            cts.Cancel();
-            cts.Dispose();
-        }
-
-        _assetReloadDebounces.Clear();
-
-        string[] ids;
-        lock (_gate)
-        {
-            ids = [.. _mods.Keys];
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
         }
 
         foreach (string id in ids)
@@ -2452,7 +2808,7 @@ internal sealed class ScopedClientContext : IClientContext
 {
     private readonly ClientHostRuntime _runtime;
     private readonly LoadedClientMod _mod;
-    private readonly ScopedRawMemory _scopedRaw;
+    private readonly IRawMemory _scopedRaw;
 
     public ScopedClientContext(ClientHostRuntime runtime, ClientModLoader loader, LoadedClientMod mod)
     {
@@ -2467,7 +2823,9 @@ internal sealed class ScopedClientContext : IClientContext
         TrackDisposable(trackedNet);
         Net = trackedNet;
         Game = new ScopedGameServices(runtime, loader, mod, Services, Events, TrackDisposable);
-        _scopedRaw = new ScopedRawMemory(runtime.RawMemory.ForMod(), TrackDisposable);
+        var scopedRaw = new ScopedRawMemory(runtime.RawMemory.ForMod(), TrackDisposable);
+        TrackDisposable(scopedRaw);
+        _scopedRaw = scopedRaw;
     }
 
     public ClientModManifest Manifest => _mod.Manifest;
@@ -2721,25 +3079,118 @@ internal sealed class TrackedNetChannel(INetChannel inner, ClientModLoader loade
     }
 }
 
-internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> track) : IRawMemory
+internal sealed class ScopedRawMemory : IRawMemory, IDisposable
 {
-    public nint GetAddress(string symbolName) => inner.GetAddress(symbolName);
-    public T Read<T>(nint address) where T : unmanaged => inner.Read<T>(address);
-    public bool TryRead<T>(nint address, out T value) where T : unmanaged => inner.TryRead(address, out value);
-    public void Write<T>(nint address, T value) where T : unmanaged => inner.Write(address, value);
-    public byte[] ReadBytes(nint address, int count) => inner.ReadBytes(address, count);
-    public void WriteBytes(nint address, ReadOnlySpan<byte> data) => inner.WriteBytes(address, data);
-    public nint Call(string symbolName, params nint[] args) => inner.Call(symbolName, args);
+    private readonly IRawMemory _inner;
+    private readonly Action<IDisposable> _track;
+    private readonly Dictionary<nint, nuint> _ownedAllocs = [];
+    private bool _disposed;
+
+    public ScopedRawMemory(IRawMemory inner, Action<IDisposable> track)
+    {
+        _inner = inner;
+        _track = track;
+    }
+
+    public void Dispose() => FreeRemainingAllocs();
+
+    public nint GetAddress(string symbolName) => _inner.GetAddress(symbolName);
+    public T Read<T>(nint address) where T : unmanaged => _inner.Read<T>(address);
+    public bool TryRead<T>(nint address, out T value) where T : unmanaged => _inner.TryRead(address, out value);
+    public void Write<T>(nint address, T value) where T : unmanaged => _inner.Write(address, value);
+    public byte[] ReadBytes(nint address, int count) => _inner.ReadBytes(address, count);
+    public void WriteBytes(nint address, ReadOnlySpan<byte> data) => _inner.WriteBytes(address, data);
+    public nint Call(string symbolName, params nint[] args) => _inner.Call(symbolName, args);
     public NativeCallResult CallEx(string symbolName, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false) =>
-        inner.CallEx(symbolName, args, returnIsFloat);
+        _inner.CallEx(symbolName, args, returnIsFloat);
     public NativeCallResult CallEx(nint targetAddress, ReadOnlySpan<NativeCallArgument> args, bool returnIsFloat = false) =>
-        inner.CallEx(targetAddress, args, returnIsFloat);
+        _inner.CallEx(targetAddress, args, returnIsFloat);
 
-    public nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500) =>
-        inner.GameAlloc(size, alignment, tag);
+    public nint GameAlloc(nuint size, nuint alignment = 16, ushort tag = 0x0500)
+    {
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(alignment), alignment, "Alignment must be a power of two in [1, 4096].");
+        }
 
-    public void GameFree(nint ptr, nuint alignment = 16) =>
-        inner.GameFree(ptr, alignment);
+        lock (_ownedAllocs)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+        }
+
+        nint ptr = _inner.GameAlloc(size, alignment, tag);
+        if (ptr != nint.Zero)
+        {
+            bool disposedAfterAlloc = false;
+            lock (_ownedAllocs)
+            {
+                if (_disposed)
+                {
+                    disposedAfterAlloc = true;
+                }
+                else
+                {
+                    _ownedAllocs[ptr] = alignment;
+                }
+            }
+
+            if (disposedAfterAlloc)
+            {
+                try { _inner.GameFree(ptr, alignment); }
+                catch { }
+                throw new ObjectDisposedException(nameof(ScopedRawMemory));
+            }
+        }
+
+        return ptr;
+    }
+
+    public void GameFree(nint ptr, nuint alignment = 16)
+    {
+        if (ptr == nint.Zero)
+        {
+            return;
+        }
+
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(alignment), alignment, "Alignment must be a power of two in [1, 4096].");
+        }
+
+        bool owned;
+        nuint recordedAlignment;
+        lock (_ownedAllocs)
+        {
+            owned = _ownedAllocs.Remove(ptr, out recordedAlignment);
+        }
+
+        if (!owned)
+        {
+            throw new InvalidOperationException(
+                $"Attempted to free memory address 0x{ptr:X} not allocated by this mod scope.");
+        }
+
+        _inner.GameFree(ptr, recordedAlignment);
+    }
+
+    private void FreeRemainingAllocs()
+    {
+        KeyValuePair<nint, nuint>[] remaining;
+        lock (_ownedAllocs)
+        {
+            _disposed = true;
+            remaining = [.. _ownedAllocs];
+            _ownedAllocs.Clear();
+        }
+
+        foreach (KeyValuePair<nint, nuint> kv in remaining)
+        {
+            try { _inner.GameFree(kv.Key, kv.Value); }
+            catch { }
+        }
+    }
 
     private readonly HashSet<HookOriginal> _trackedSlots = new(ReferenceEqualityComparer.Instance);
 
@@ -2755,13 +3206,13 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
             }
         }
 
-        track(original);
+        _track(original);
     }
 
     public IDisposable InstallHookAt(nint address, string? expectedBytesHex, nint detourTarget, out nint originalTrampoline)
     {
-        IDisposable sub = inner.InstallHookAt(address, expectedBytesHex, detourTarget, out originalTrampoline);
-        track(sub);
+        IDisposable sub = _inner.InstallHookAt(address, expectedBytesHex, detourTarget, out originalTrampoline);
+        _track(sub);
         return sub;
     }
 
@@ -2769,15 +3220,15 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
     {
         ArgumentNullException.ThrowIfNull(original);
         TrackSlot(original);
-        IDisposable sub = inner.InstallHookAt(address, expectedBytesHex, detourTarget, original);
-        track(sub);
+        IDisposable sub = _inner.InstallHookAt(address, expectedBytesHex, detourTarget, original);
+        _track(sub);
         return sub;
     }
 
     public IDisposable InstallHook(nint address, string expectedBytesHex, nint detourTarget, out nint originalTrampoline)
     {
-        IDisposable sub = inner.InstallHook(address, expectedBytesHex, detourTarget, out originalTrampoline);
-        track(sub);
+        IDisposable sub = _inner.InstallHook(address, expectedBytesHex, detourTarget, out originalTrampoline);
+        _track(sub);
         return sub;
     }
 
@@ -2785,29 +3236,30 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
     {
         ArgumentNullException.ThrowIfNull(original);
         TrackSlot(original);
-        IDisposable sub = inner.InstallHook(address, expectedBytesHex, detourTarget, original);
-        track(sub);
+        IDisposable sub = _inner.InstallHook(address, expectedBytesHex, detourTarget, original);
+        _track(sub);
         return sub;
     }
 
     public IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType = HookType.InlineDetour)
     {
-        IDisposable sub = inner.InstallHook(symbolName, detourTarget, out originalTrampoline, hookType);
-        track(sub);
+        IDisposable sub = _inner.InstallHook(symbolName, detourTarget, out originalTrampoline, hookType);
+        _track(sub);
         return sub;
     }
 
     public IDisposable InstallHook(string symbolName, nint detourTarget, out nint originalTrampoline, HookType hookType, uint vtableSlotIndex)
     {
-        IDisposable sub = inner.InstallHook(symbolName, detourTarget, out originalTrampoline, hookType, vtableSlotIndex);
-        track(sub);
+        IDisposable sub = _inner.InstallHook(
+            symbolName, detourTarget, out originalTrampoline, hookType, vtableSlotIndex);
+        _track(sub);
         return sub;
     }
 
     public IDisposable InstallVtableHook(nint vtableAddress, uint slotIndex, nint detourTarget, out nint originalSlot)
     {
-        IDisposable sub = inner.InstallVtableHook(vtableAddress, slotIndex, detourTarget, out originalSlot);
-        track(sub);
+        IDisposable sub = _inner.InstallVtableHook(vtableAddress, slotIndex, detourTarget, out originalSlot);
+        _track(sub);
         return sub;
     }
 
@@ -2818,8 +3270,8 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
     {
         ArgumentNullException.ThrowIfNull(original);
         TrackSlot(original);
-        IDisposable sub = inner.InstallHook(symbolName, detourTarget, original, hookType, vtableSlotIndex);
-        track(sub);
+        IDisposable sub = _inner.InstallHook(symbolName, detourTarget, original, hookType, vtableSlotIndex);
+        _track(sub);
         return sub;
     }
 
@@ -2827,35 +3279,38 @@ internal sealed class ScopedRawMemory(IRawMemory inner, Action<IDisposable> trac
     {
         ArgumentNullException.ThrowIfNull(original);
         TrackSlot(original);
-        IDisposable sub = inner.InstallVtableHook(vtableAddress, slotIndex, detourTarget, original);
-        track(sub);
+        IDisposable sub = _inner.InstallVtableHook(vtableAddress, slotIndex, detourTarget, original);
+        _track(sub);
         return sub;
     }
 
     public IDisposable InstallHookChain(string symbolName, HookPhase phase, Action<HookContext> callback, int priority = 0)
     {
-        IDisposable sub = inner.InstallHookChain(symbolName, phase, callback, priority);
-        track(sub);
+        IDisposable sub = _inner.InstallHookChain(symbolName, phase, callback, priority);
+        _track(sub);
         return sub;
     }
 
     public IDisposable InstallHookChain(nint address, string? expectedBytesHex, HookPhase phase, Action<HookContext> callback, int priority = 0)
     {
-        IDisposable sub = inner.InstallHookChain(address, expectedBytesHex, phase, callback, priority);
-        track(sub);
+        IDisposable sub = _inner.InstallHookChain(address, expectedBytesHex, phase, callback, priority);
+        _track(sub);
         return sub;
     }
 
     public IDisposable InstallVtableHookChain(nint vtableAddress, uint slotIndex, HookPhase phase, Action<HookContext> callback, int priority = 0)
     {
-        IDisposable sub = inner.InstallVtableHookChain(vtableAddress, slotIndex, phase, callback, priority);
-        track(sub);
+        IDisposable sub = _inner.InstallVtableHookChain(vtableAddress, slotIndex, phase, callback, priority);
+        _track(sub);
         return sub;
     }
 
-    public IReadOnlyList<nint> FindPattern(string pattern, int maxResults = 16) => inner.FindPattern(pattern, maxResults);
-    public nint DeclareSymbol(string name, ulong rva, string expectedBytesHex) => inner.DeclareSymbol(name, rva, expectedBytesHex);
-    public nint DeclareSymbolByPattern(string name, string pattern, int offset = 0) => inner.DeclareSymbolByPattern(name, pattern, offset);
+    public IReadOnlyList<nint> FindPattern(string pattern, int maxResults = 16) =>
+        _inner.FindPattern(pattern, maxResults);
+    public nint DeclareSymbol(string name, ulong rva, string expectedBytesHex) =>
+        _inner.DeclareSymbol(name, rva, expectedBytesHex);
+    public nint DeclareSymbolByPattern(string name, string pattern, int offset = 0) =>
+        _inner.DeclareSymbolByPattern(name, pattern, offset);
 }
 
 internal sealed class ScopedGameServices : IGameServices
@@ -2891,7 +3346,9 @@ internal sealed class ScopedGameServices : IGameServices
         var audio = new TrackedAudioService(runtime.Audio);
         track(audio);
         Audio = audio;
-        Stats = new TrackedStatsService(runtime.Stats, loader, mod.Manifest.Id, track);
+        var stats = new TrackedStatsService(runtime.Stats, loader, mod.Manifest.Id, track);
+        track(stats);
+        Stats = stats;
         var world = new TrackedWorldService(
             runtime.World, runtime.Lifecycle, loader, mod.Manifest.Id);
         track(world);
@@ -2948,6 +3405,12 @@ internal sealed class ScopedGameServices : IGameServices
         var overlay = new TrackedOverlayService(runtime.Overlay, loader, mod, track);
         track(overlay);
         Overlay = overlay;
+        var mods = new TrackedModRegistryService(runtime.Mods, loader, mod.Manifest.Id);
+        track(mods);
+        Mods = mods;
+        var datTables = new TrackedDatTableService(runtime.DatTables, mod.Manifest.Id);
+        track(datTables);
+        DatTables = datTables;
     }
 
     public IUiService Ui { get; }
@@ -2979,8 +3442,8 @@ internal sealed class ScopedGameServices : IGameServices
     public IOverlayService Overlay { get; }
     public IServiceRegistry Services { get; }
     public IModEventBus Events { get; }
-    public IModRegistryService Mods => _runtime.Mods;
-    public IDatTableService DatTables => _runtime.DatTables;
+    public IModRegistryService Mods { get; }
+    public IDatTableService DatTables { get; }
     public IInventoryService Inventory => _runtime.Inventory;
     public IBuffsService Buffs { get; }
     public IPlayerService Player { get; }
@@ -4017,8 +4480,26 @@ internal sealed class ScopedGameServices : IGameServices
         public IReadOnlyList<GealScriptDiagnostic> ValidateScript(string gealSource) => inner.ValidateScript(gealSource);
         public IReadOnlyCollection<string> GetRegisteredBuiltins() => inner.GetRegisteredBuiltins();
         public IReadOnlyList<string> GetStockBuiltins() => inner.GetStockBuiltins();
-        public IDisposable Register(string name, Func<uint, GealArguments, GealValue> callback) { IDisposable d = inner.Register(name, callback); track(d); return d; }
-        public IDisposable Register(string name, Action<uint, GealArguments> callback) { IDisposable d = inner.Register(name, callback); track(d); return d; }
+        public IDisposable Register(string name, Func<uint, GealArguments, GealValue> callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable d = inner.Register(name, (objId, args) =>
+            {
+                GealValue result = GealValue.Null;
+                loader.ExecuteFaultIsolated(modId, () => result = callback(objId, args));
+                return result;
+            });
+            track(d);
+            return d;
+        }
+        public IDisposable Register(string name, Action<uint, GealArguments> callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            IDisposable d = inner.Register(
+                name, (objId, args) => loader.ExecuteFaultIsolated(modId, () => callback(objId, args)));
+            track(d);
+            return d;
+        }
         public IDisposable RegisterChatInterceptor(Func<string, string, bool> interceptor)
         {
             ArgumentNullException.ThrowIfNull(interceptor);
@@ -4805,10 +5286,275 @@ internal sealed class ScopedGameServices : IGameServices
             loader.ExecuteFaultIsolated(modId, () => inner.OnTick(fixedDeltaSeconds));
     }
 
-    private sealed class TrackedStatsService(IStatsService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IStatsService
+    private sealed class TrackedModRegistryService(
+        IModRegistryService inner, ClientModLoader loader, string modId) : IModRegistryService, IDisposable
     {
+        private readonly List<(Action<ModInfo> Orig, Action<ModInfo> Wrapped)> _loaded = [];
+        private readonly List<(Action<string> Orig, Action<string> Wrapped)> _unloaded = [];
+        private readonly List<(Action<string, Exception, bool> Orig, Action<string, Exception, bool> Wrapped)>
+            _faulted = [];
+        private readonly Lock _gate = new();
+        private bool _disposed;
+
+        public IReadOnlyList<ModInfo> GetLoadedMods() => inner.GetLoadedMods();
+        public ModInfo? GetMod(string targetModId) => inner.GetMod(targetModId);
+        public bool IsModLoaded(string targetModId) => inner.IsModLoaded(targetModId);
+        public IModSettingsService? GetModSettings(string targetModId) => inner.GetModSettings(targetModId);
+        public Task<bool> ReloadModAsync(string targetModId) => inner.ReloadModAsync(targetModId);
+
+        public event Action<ModInfo>? ModLoaded
+        {
+            add
+            {
+                if (value is null) return;
+                Action<ModInfo> wrapped = info => loader.ExecuteFaultIsolated(modId, () => value(info));
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    _loaded.Add((value, wrapped));
+                }
+
+                inner.ModLoaded += wrapped;
+                bool detachNow = false;
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        _loaded.Remove((value, wrapped));
+                        detachNow = true;
+                    }
+                }
+
+                if (detachNow) inner.ModLoaded -= wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<ModInfo>? wrapped = null;
+                lock (_gate)
+                {
+                    for (int i = _loaded.Count - 1; i >= 0; i--)
+                    {
+                        if (_loaded[i].Orig.Equals(value)) { wrapped = _loaded[i].Wrapped; _loaded.RemoveAt(i); break; }
+                    }
+                }
+
+                if (wrapped is not null) inner.ModLoaded -= wrapped;
+            }
+        }
+
+        public event Action<string>? ModUnloaded
+        {
+            add
+            {
+                if (value is null) return;
+                Action<string> wrapped = id => loader.ExecuteFaultIsolated(modId, () => value(id));
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    _unloaded.Add((value, wrapped));
+                }
+
+                inner.ModUnloaded += wrapped;
+                bool detachNow = false;
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        _unloaded.Remove((value, wrapped));
+                        detachNow = true;
+                    }
+                }
+
+                if (detachNow) inner.ModUnloaded -= wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<string>? wrapped = null;
+                lock (_gate)
+                {
+                    for (int i = _unloaded.Count - 1; i >= 0; i--)
+                    {
+                        if (_unloaded[i].Orig.Equals(value))
+                        {
+                            wrapped = _unloaded[i].Wrapped;
+                            _unloaded.RemoveAt(i);
+                            break;
+                        }
+                    }
+                }
+
+                if (wrapped is not null) inner.ModUnloaded -= wrapped;
+            }
+        }
+
+        public event Action<string, Exception, bool>? ModFaulted
+        {
+            add
+            {
+                if (value is null) return;
+                Action<string, Exception, bool> wrapped = (id, ex, disabled) =>
+                    loader.ExecuteFaultIsolated(modId, () => value(id, ex, disabled));
+                lock (_gate)
+                {
+                    if (_disposed) return;
+                    _faulted.Add((value, wrapped));
+                }
+
+                inner.ModFaulted += wrapped;
+                bool detachNow = false;
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        _faulted.Remove((value, wrapped));
+                        detachNow = true;
+                    }
+                }
+
+                if (detachNow) inner.ModFaulted -= wrapped;
+            }
+            remove
+            {
+                if (value is null) return;
+                Action<string, Exception, bool>? wrapped = null;
+                lock (_gate)
+                {
+                    for (int i = _faulted.Count - 1; i >= 0; i--)
+                    {
+                        if (_faulted[i].Orig.Equals(value))
+                        {
+                            wrapped = _faulted[i].Wrapped;
+                            _faulted.RemoveAt(i);
+                            break;
+                        }
+                    }
+                }
+
+                if (wrapped is not null) inner.ModFaulted -= wrapped;
+            }
+        }
+
+        public void Dispose()
+        {
+            Action<ModInfo>[] lSnap;
+            Action<string>[] uSnap;
+            Action<string, Exception, bool>[] fSnap;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                lSnap = [.. _loaded.Select(static x => x.Wrapped)];
+                uSnap = [.. _unloaded.Select(static x => x.Wrapped)];
+                fSnap = [.. _faulted.Select(static x => x.Wrapped)];
+                _loaded.Clear();
+                _unloaded.Clear();
+                _faulted.Clear();
+            }
+
+            foreach (Action<ModInfo> w in lSnap) inner.ModLoaded -= w;
+            foreach (Action<string> w in uSnap) inner.ModUnloaded -= w;
+            foreach (Action<string, Exception, bool> w in fSnap) inner.ModFaulted -= w;
+        }
+    }
+
+    private sealed class TrackedDatTableService(IDatTableService inner, string modId) : IDatTableService, IDisposable
+    {
+        private string? _setLanguage;
+        private readonly Lock _gate = new();
+
+        public string ActiveLanguage => inner.ActiveLanguage;
+        public IReadOnlyCollection<string> KnownSchemaTables => inner.KnownSchemaTables;
+
+        public void SetLanguageOverride(string? language)
+        {
+            if (inner is DatTableService dts)
+            {
+                dts.SetLanguageOverrideForOwner(modId, language);
+                return;
+            }
+
+            string? normalized = string.IsNullOrWhiteSpace(language) ? null : language.Trim();
+            inner.SetLanguageOverride(language);
+            lock (_gate)
+            {
+                _setLanguage = normalized;
+            }
+        }
+
+        public IDatTable? GetTable(string tableName, string? language = null) => inner.GetTable(tableName, language);
+        public IDatRow? GetRow(string tableName, int rowIndex, string? language = null) =>
+            inner.GetRow(tableName, rowIndex, language);
+        public IDatRow? FindRowById(string tableName, string id, string? language = null) =>
+            inner.FindRowById(tableName, id, language);
+        public string? GetClientString(string id, string? language = null) => inner.GetClientString(id, language);
+        public DatTableSchemaInfo? GetSchema(string tableName) => inner.GetSchema(tableName);
+        public void InvalidateCache(string? tableName = null) => inner.InvalidateCache(tableName);
+
+        public void Dispose()
+        {
+            if (inner is DatTableService dts)
+            {
+                try { dts.ClearLanguageOverrideForOwner(modId); }
+                catch { }
+                return;
+            }
+
+            string? prevLanguage;
+            lock (_gate)
+            {
+                prevLanguage = _setLanguage;
+                _setLanguage = null;
+            }
+
+            if (prevLanguage is not null &&
+                string.Equals(inner.ActiveLanguage, prevLanguage, StringComparison.OrdinalIgnoreCase))
+            {
+                try { inner.SetLanguageOverride(null); }
+                catch { }
+            }
+        }
+    }
+
+    private sealed class TrackedStatsService(
+        IStatsService inner,
+        ClientModLoader loader,
+        string modId,
+        Action<IDisposable> track) : IStatsService, IDisposable
+    {
+        private readonly Dictionary<string, int> _namedPrev = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<(uint EntityId, int StatId), int> _numericPrev = [];
+        private readonly Lock _gate = new();
+
         public int GetStat(string statKey, int defaultValue = 0) => inner.GetStat(statKey, defaultValue);
-        public void SetLocalStat(string statKey, int value) => inner.SetLocalStat(statKey, value);
+        public void SetLocalStat(string statKey, int value)
+        {
+            if (inner is StatsService svc)
+            {
+                svc.SetLocalStatForOwner(modId, statKey, value);
+                return;
+            }
+
+            bool needPrior = false;
+            if (!string.IsNullOrWhiteSpace(statKey))
+            {
+                lock (_gate)
+                {
+                    needPrior = !_namedPrev.ContainsKey(statKey);
+                }
+            }
+
+            int prior = needPrior ? inner.GetStat(statKey) : 0;
+            inner.SetLocalStat(statKey, value);
+            if (needPrior)
+            {
+                lock (_gate)
+                {
+                    _namedPrev.TryAdd(statKey, prior);
+                }
+            }
+        }
 
         public IDisposable OnStatChanged(string statKey, Action<int> listener)
         {
@@ -4820,7 +5566,31 @@ internal sealed class ScopedGameServices : IGameServices
 
         public int ReadStat(uint entityId, int statId) => inner.ReadStat(entityId, statId);
         public bool TryReadStat(uint entityId, int statId, out int value) => inner.TryReadStat(entityId, statId, out value);
-        public void SetLocalStat(uint entityId, int statId, int value) => inner.SetLocalStat(entityId, statId, value);
+        public void SetLocalStat(uint entityId, int statId, int value)
+        {
+            if (inner is StatsService svc)
+            {
+                svc.SetLocalStatForOwner(modId, entityId, statId, value);
+                return;
+            }
+
+            var key = (entityId, statId);
+            bool needPrior;
+            lock (_gate)
+            {
+                needPrior = !_numericPrev.ContainsKey(key);
+            }
+
+            int prior = needPrior ? inner.ReadStat(entityId, statId) : 0;
+            inner.SetLocalStat(entityId, statId, value);
+            if (needPrior)
+            {
+                lock (_gate)
+                {
+                    _numericPrev.TryAdd(key, prior);
+                }
+            }
+        }
         public IReadOnlyDictionary<int, int> GetAllStats(uint entityId) => inner.GetAllStats(entityId);
         public int ReadLocalPlayerStat(int statId) => inner.ReadLocalPlayerStat(statId);
         public bool TryReadLocalPlayerStat(int statId, out int value) => inner.TryReadLocalPlayerStat(statId, out value);
@@ -4829,7 +5599,8 @@ internal sealed class ScopedGameServices : IGameServices
         public IDisposable OnStatChanged(uint entityId, int statId, Action<int> listener)
         {
             ArgumentNullException.ThrowIfNull(listener);
-            IDisposable d = inner.OnStatChanged(entityId, statId, val => loader.ExecuteFaultIsolated(modId, () => listener(val)));
+            IDisposable d = inner.OnStatChanged(
+                entityId, statId, val => loader.ExecuteFaultIsolated(modId, () => listener(val)));
             track(d);
             return d;
         }
@@ -4837,9 +5608,42 @@ internal sealed class ScopedGameServices : IGameServices
         public IDisposable OnAnyStatChanged(Action<uint, int, int> listener)
         {
             ArgumentNullException.ThrowIfNull(listener);
-            IDisposable d = inner.OnAnyStatChanged((e, s, v) => loader.ExecuteFaultIsolated(modId, () => listener(e, s, v)));
+            IDisposable d = inner.OnAnyStatChanged(
+                (e, s, v) => loader.ExecuteFaultIsolated(modId, () => listener(e, s, v)));
             track(d);
             return d;
+        }
+
+        public void Dispose()
+        {
+            if (inner is StatsService svc)
+            {
+                try { svc.ClearLocalStatsForOwner(modId); }
+                catch { }
+                return;
+            }
+
+            KeyValuePair<string, int>[] named;
+            KeyValuePair<(uint EntityId, int StatId), int>[] numeric;
+            lock (_gate)
+            {
+                named = [.. _namedPrev];
+                numeric = [.. _numericPrev];
+                _namedPrev.Clear();
+                _numericPrev.Clear();
+            }
+
+            foreach (KeyValuePair<string, int> kv in named)
+            {
+                try { inner.SetLocalStat(kv.Key, kv.Value); }
+                catch { }
+            }
+
+            foreach (KeyValuePair<(uint EntityId, int StatId), int> kv in numeric)
+            {
+                try { inner.SetLocalStat(kv.Key.EntityId, kv.Key.StatId, kv.Value); }
+                catch { }
+            }
         }
     }
 
@@ -5482,6 +6286,17 @@ internal sealed class ScopedGameServices : IGameServices
                 }
 
                 inner.ConflictDetected += wrapped;
+                bool detachNow = false;
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        _conflictSubs.Remove((value, wrapped));
+                        detachNow = true;
+                    }
+                }
+
+                if (detachNow) inner.ConflictDetected -= wrapped;
             }
             remove
             {
@@ -5628,6 +6443,17 @@ internal sealed class ScopedGameServices : IGameServices
                 }
 
                 inner.CharacterCreating += wrapped;
+                bool detachNow = false;
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        _creatingSubs.Remove((value, wrapped));
+                        detachNow = true;
+                    }
+                }
+
+                if (detachNow) inner.CharacterCreating -= wrapped;
             }
             remove
             {
@@ -5666,6 +6492,17 @@ internal sealed class ScopedGameServices : IGameServices
                 }
 
                 inner.CharacterCreated += wrapped;
+                bool detachNow = false;
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        _createdSubs.Remove((value, wrapped));
+                        detachNow = true;
+                    }
+                }
+
+                if (detachNow) inner.CharacterCreated -= wrapped;
             }
             remove
             {
@@ -5996,7 +6833,11 @@ internal sealed class ScopedGameServices : IGameServices
         }
     }
 
-    private sealed class TrackedOverlayService(OverlayService inner, ClientModLoader loader, LoadedClientMod mod, Action<IDisposable> track)
+    internal sealed class TrackedOverlayService(
+        OverlayService inner,
+        ClientModLoader loader,
+        LoadedClientMod mod,
+        Action<IDisposable> track)
         : IOverlayService, IDisposable
     {
         private readonly string _modId = mod.Manifest.Id;
@@ -6008,6 +6849,7 @@ internal sealed class ScopedGameServices : IGameServices
         private readonly List<(Action<OverlayShortcut> Orig, Action<OverlayShortcut> Wrapped)> _scHandlers = [];
         private readonly List<(Action<ushort> Orig, Action<ushort> Wrapped)> _ptHandlers = [];
         private readonly List<(Action<ushort> Orig, Action<ushort> Wrapped)> _capHandlers = [];
+        private readonly List<(Action Orig, Action Wrapped)> _texInvHandlers = [];
         private bool _disposed;
 
         public bool IsAvailable => inner.IsAvailable;
@@ -6020,21 +6862,23 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action<bool> w = v => loader.ExecuteFaultIsolated(_modId, () => value(v));
-                lock (_texGate) _visHandlers.Add((value, w));
-                inner.VisibilityChanged += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _visHandlers.Add((value, w));
+                    inner.VisibilityChanged += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action<bool>? w = null;
                 lock (_texGate)
                 {
                     int idx = _visHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _visHandlers[idx].Wrapped; _visHandlers.RemoveAt(idx); }
+                    if (idx >= 0) { inner.VisibilityChanged -= _visHandlers[idx].Wrapped; _visHandlers.RemoveAt(idx); }
                 }
-                if (w is not null) inner.VisibilityChanged -= w;
             }
         }
 
@@ -6042,21 +6886,27 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action w = () => loader.ExecuteFaultIsolated(_modId, value);
-                lock (_texGate) _snapHandlers.Add((value, w));
-                inner.SnapshotRequested += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _snapHandlers.Add((value, w));
+                    inner.SnapshotRequested += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action? w = null;
                 lock (_texGate)
                 {
                     int idx = _snapHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _snapHandlers[idx].Wrapped; _snapHandlers.RemoveAt(idx); }
+                    if (idx >= 0)
+                    {
+                        inner.SnapshotRequested -= _snapHandlers[idx].Wrapped;
+                        _snapHandlers.RemoveAt(idx);
+                    }
                 }
-                if (w is not null) inner.SnapshotRequested -= w;
             }
         }
 
@@ -6064,21 +6914,23 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action<OverlayShortcut> w = s => loader.ExecuteFaultIsolated(_modId, () => value(s));
-                lock (_texGate) _scHandlers.Add((value, w));
-                inner.ShortcutPressed += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _scHandlers.Add((value, w));
+                    inner.ShortcutPressed += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action<OverlayShortcut>? w = null;
                 lock (_texGate)
                 {
                     int idx = _scHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _scHandlers[idx].Wrapped; _scHandlers.RemoveAt(idx); }
+                    if (idx >= 0) { inner.ShortcutPressed -= _scHandlers[idx].Wrapped; _scHandlers.RemoveAt(idx); }
                 }
-                if (w is not null) inner.ShortcutPressed -= w;
             }
         }
 
@@ -6086,21 +6938,27 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action<ushort> w = vk => loader.ExecuteFaultIsolated(_modId, () => value(vk));
-                lock (_texGate) _ptHandlers.Add((value, w));
-                inner.PassthroughHotkeyPressed += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _ptHandlers.Add((value, w));
+                    inner.PassthroughHotkeyPressed += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action<ushort>? w = null;
                 lock (_texGate)
                 {
                     int idx = _ptHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _ptHandlers[idx].Wrapped; _ptHandlers.RemoveAt(idx); }
+                    if (idx >= 0)
+                    {
+                        inner.PassthroughHotkeyPressed -= _ptHandlers[idx].Wrapped;
+                        _ptHandlers.RemoveAt(idx);
+                    }
                 }
-                if (w is not null) inner.PassthroughHotkeyPressed -= w;
             }
         }
 
@@ -6108,21 +6966,51 @@ internal sealed class ScopedGameServices : IGameServices
         {
             add
             {
-                if (value is null || Volatile.Read(ref _disposed)) return;
+                if (value is null) return;
                 Action<ushort> w = vk => loader.ExecuteFaultIsolated(_modId, () => value(vk));
-                lock (_texGate) _capHandlers.Add((value, w));
-                inner.HotkeyCaptured += w;
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _capHandlers.Add((value, w));
+                    inner.HotkeyCaptured += w;
+                }
             }
             remove
             {
                 if (value is null) return;
-                Action<ushort>? w = null;
                 lock (_texGate)
                 {
                     int idx = _capHandlers.FindIndex(x => x.Orig == value);
-                    if (idx >= 0) { w = _capHandlers[idx].Wrapped; _capHandlers.RemoveAt(idx); }
+                    if (idx >= 0) { inner.HotkeyCaptured -= _capHandlers[idx].Wrapped; _capHandlers.RemoveAt(idx); }
                 }
-                if (w is not null) inner.HotkeyCaptured -= w;
+            }
+        }
+
+        public event Action? TexturesInvalidated
+        {
+            add
+            {
+                if (value is null) return;
+                Action w = () => loader.ExecuteFaultIsolated(_modId, value);
+                lock (_texGate)
+                {
+                    if (_disposed) return;
+                    _texInvHandlers.Add((value, w));
+                    inner.TexturesInvalidated += w;
+                }
+            }
+            remove
+            {
+                if (value is null) return;
+                lock (_texGate)
+                {
+                    int idx = _texInvHandlers.FindIndex(x => x.Orig == value);
+                    if (idx >= 0)
+                    {
+                        inner.TexturesInvalidated -= _texInvHandlers[idx].Wrapped;
+                        _texInvHandlers.RemoveAt(idx);
+                    }
+                }
             }
         }
 
@@ -6169,41 +7057,98 @@ internal sealed class ScopedGameServices : IGameServices
             return sub;
         }
 
-        public OverlayTextureHandle CreateOrUpdateTexture(uint width, uint height, ReadOnlySpan<byte> rgba32, OverlayTextureHandle existing = default)
+        public OverlayTextureBudget GetTextureBudget() => inner.GetTextureBudgetForOwner(_modId);
+        public OverlayFontBudget GetFontBudget() => inner.GetFontBudgetForOwner(_modId);
+
+        public OverlayTextureHandle CreateOrUpdateTexture(
+            uint width, uint height, ReadOnlySpan<byte> rgba32, OverlayTextureHandle existing = default)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayTextureHandle handle = inner.CreateOrUpdateTexture(width, height, rgba32, existing);
+            if (existing.IsValid)
+            {
+                bool owned;
+                lock (_texGate) owned = _ownedTextures.Contains(existing);
+                if (!owned)
+                {
+                    loader.LogWarn("overlay",
+                        $"Mod '{_modId}' attempted to update unowned overlay texture {existing.Id}; request refused.");
+                    return default;
+                }
+            }
+
+            OverlayTextureHandle handle = inner.CreateOrUpdateTextureForOwner(_modId, width, height, rgba32, existing);
             return TrackOwnedTexture(handle);
         }
 
-        public OverlayTextureHandle CreateTextureFromDds(ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default)
+        public OverlayTextureHandle CreateTextureFromDds(
+            ReadOnlySpan<byte> ddsBytes, OverlayTextureHandle existing = default)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayTextureHandle handle = inner.CreateTextureFromDds(ddsBytes, existing);
+            if (existing.IsValid)
+            {
+                bool owned;
+                lock (_texGate) owned = _ownedTextures.Contains(existing);
+                if (!owned)
+                {
+                    loader.LogWarn("overlay",
+                        $"Mod '{_modId}' attempted to update unowned overlay texture {existing.Id}; request refused.");
+                    return default;
+                }
+            }
+
+            OverlayTextureHandle handle = inner.CreateTextureFromDdsForOwner(_modId, ddsBytes, existing);
             return TrackOwnedTexture(handle);
         }
 
-        public OverlayTextureHandle CreateTextureFromPng(ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default)
+        public OverlayTextureHandle CreateTextureFromPng(
+            ReadOnlySpan<byte> pngBytes, OverlayTextureHandle existing = default)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayTextureHandle handle = inner.CreateTextureFromPng(pngBytes, existing);
+            if (existing.IsValid)
+            {
+                bool owned;
+                lock (_texGate) owned = _ownedTextures.Contains(existing);
+                if (!owned)
+                {
+                    loader.LogWarn("overlay",
+                        $"Mod '{_modId}' attempted to update unowned overlay texture {existing.Id}; request refused.");
+                    return default;
+                }
+            }
+
+            OverlayTextureHandle handle = inner.CreateTextureFromPngForOwner(_modId, pngBytes, existing);
             return TrackOwnedTexture(handle);
         }
 
-        public OverlayTextureHandle LoadGameTexture(string virtualPath) =>
-            Volatile.Read(ref _disposed) ? default : inner.LoadGameTexture(virtualPath);
+        public OverlayTextureHandle LoadGameTexture(string virtualPath)
+        {
+            if (Volatile.Read(ref _disposed)) return default;
+            OverlayTextureHandle handle = inner.LoadGameTextureForOwner(_modId, virtualPath);
+            if (!handle.IsValid) return default;
+            bool releaseNow;
+            lock (_texGate) releaseNow = _disposed;
+            if (releaseNow)
+            {
+                inner.ReleaseGameTexturesForOwner(_modId, virtualPath);
+                return default;
+            }
+
+            return handle;
+        }
 
         public bool TryGetTextureSize(OverlayTextureHandle handle, out uint width, out uint height) =>
             inner.TryGetTextureSize(handle, out width, out height);
 
         public void InvalidateGameTextureCache(string? virtualPath = null) =>
-            inner.InvalidateGameTextureCache(virtualPath);
+            inner.ReleaseGameTexturesForOwner(_modId, virtualPath);
 
         public void DestroyTexture(OverlayTextureHandle handle)
         {
             if (!handle.IsValid) return;
-            lock (_texGate) _ownedTextures.Remove(handle);
-            inner.DestroyTexture(handle);
+            bool owned;
+            lock (_texGate) owned = _ownedTextures.Remove(handle);
+            if (!owned) return;
+            inner.DestroyTextureForOwner(_modId, handle, enforceOwnership: true);
         }
 
         public OverlayFontHandle LoadFontFromBytes(
@@ -6215,7 +7160,8 @@ internal sealed class ScopedGameServices : IGameServices
             uint customRangeMax = 0)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayFontHandle handle = inner.LoadFontFromBytes(fontBytes, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
+            OverlayFontHandle handle = inner.LoadFontFromBytesForOwner(
+                _modId, fontBytes, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
             return TrackOwnedFont(handle);
         }
 
@@ -6228,15 +7174,18 @@ internal sealed class ScopedGameServices : IGameServices
             uint customRangeMax = 0)
         {
             if (Volatile.Read(ref _disposed)) return default;
-            OverlayFontHandle handle = inner.LoadFontFromFile(path, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
+            OverlayFontHandle handle = inner.LoadFontFromFileForOwner(
+                _modId, path, sizePixels, glyphRange, mergeIntoPrevious, customRangeMin, customRangeMax);
             return TrackOwnedFont(handle);
         }
 
         public void DestroyFont(OverlayFontHandle handle)
         {
             if (!handle.IsValid) return;
-            lock (_texGate) _ownedFonts.Remove(handle);
-            inner.DestroyFont(handle);
+            bool owned;
+            lock (_texGate) owned = _ownedFonts.Remove(handle);
+            if (!owned) return;
+            inner.DestroyFontForOwner(_modId, handle, enforceOwnership: true);
         }
 
         private OverlayTextureHandle TrackOwnedTexture(OverlayTextureHandle handle)
@@ -6257,7 +7206,7 @@ internal sealed class ScopedGameServices : IGameServices
 
             if (destroyNow)
             {
-                inner.DestroyTexture(handle);
+                inner.DestroyTextureForOwner(_modId, handle, enforceOwnership: true);
                 return default;
             }
 
@@ -6282,7 +7231,7 @@ internal sealed class ScopedGameServices : IGameServices
 
             if (destroyNow)
             {
-                inner.DestroyFont(handle);
+                inner.DestroyFontForOwner(_modId, handle, enforceOwnership: true);
                 return default;
             }
 
@@ -6334,29 +7283,40 @@ internal sealed class ScopedGameServices : IGameServices
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, true)) return;
             List<OverlayTextureHandle> texturesToDestroy;
             List<OverlayFontHandle> fontsToDestroy;
             lock (_texGate)
             {
+                if (_disposed) return;
+                _disposed = true;
                 foreach (var (_, w) in _visHandlers) inner.VisibilityChanged -= w;
                 foreach (var (_, w) in _snapHandlers) inner.SnapshotRequested -= w;
                 foreach (var (_, w) in _scHandlers) inner.ShortcutPressed -= w;
                 foreach (var (_, w) in _ptHandlers) inner.PassthroughHotkeyPressed -= w;
                 foreach (var (_, w) in _capHandlers) inner.HotkeyCaptured -= w;
+                foreach (var (_, w) in _texInvHandlers) inner.TexturesInvalidated -= w;
                 _visHandlers.Clear();
                 _snapHandlers.Clear();
                 _scHandlers.Clear();
                 _ptHandlers.Clear();
                 _capHandlers.Clear();
+                _texInvHandlers.Clear();
                 texturesToDestroy = [.. _ownedTextures];
                 _ownedTextures.Clear();
                 fontsToDestroy = [.. _ownedFonts];
                 _ownedFonts.Clear();
             }
 
-            foreach (OverlayTextureHandle h in texturesToDestroy) inner.DestroyTexture(h);
-            foreach (OverlayFontHandle f in fontsToDestroy) inner.DestroyFont(f);
+            foreach (OverlayTextureHandle h in texturesToDestroy)
+            {
+                inner.DestroyTextureForOwner(_modId, h, enforceOwnership: true);
+            }
+
+            foreach (OverlayFontHandle f in fontsToDestroy)
+            {
+                inner.DestroyFontForOwner(_modId, f, enforceOwnership: true);
+            }
+            inner.ReleaseGameTexturesForOwner(_modId, null);
         }
     }
 }

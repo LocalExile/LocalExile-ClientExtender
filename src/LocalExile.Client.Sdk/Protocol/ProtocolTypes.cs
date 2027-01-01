@@ -739,8 +739,8 @@ public static class MessageCodec
 /// </summary>
 public sealed class EnvelopeChunkReassembler
 {
-    /// <summary>Default aggregate byte budget across all in-flight incomplete transfers (32 MiB).</summary>
-    public const long DefaultMaxTotalBufferedBytes = 32L * 1024 * 1024;
+    /// <summary>Default aggregate byte budget across all in-flight incomplete transfers (64 MiB).</summary>
+    public const long DefaultMaxTotalBufferedBytes = 64L * 1024 * 1024;
 
     private sealed class TransferBuffer
     {
@@ -759,7 +759,7 @@ public sealed class EnvelopeChunkReassembler
     private long _totalBufferedBytes;
 
     /// <summary>Creates a new <see cref="EnvelopeChunkReassembler"/>.</summary>
-    public EnvelopeChunkReassembler(int maxConcurrentTransfers = 64, TimeSpan? staleTransferTimeout = null)
+    public EnvelopeChunkReassembler(int maxConcurrentTransfers = 128, TimeSpan? staleTransferTimeout = null)
         : this(maxConcurrentTransfers, staleTransferTimeout, DefaultMaxTotalBufferedBytes)
     {
     }

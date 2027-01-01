@@ -1358,6 +1358,18 @@ public readonly record struct OverlayFontHandle(uint Id)
     public static OverlayFontHandle Default => default;
 }
 
+/// <summary>Snapshot of the shared overlay dynamic GPU texture budget.</summary>
+/// <param name="Used">Live and queued overlay textures across all loaded mods and the host.</param>
+/// <param name="UsedByThisMod">Textures owned or held via <c>LoadGameTexture</c> by the calling mod.</param>
+/// <param name="Limit">Maximum number of dynamic textures the overlay backend can hold simultaneously.</param>
+public readonly record struct OverlayTextureBudget(int Used, int UsedByThisMod, int Limit);
+
+/// <summary>Snapshot of the shared overlay custom font atlas budget.</summary>
+/// <param name="Used">Registered and queued custom fonts across all loaded mods and the host.</param>
+/// <param name="UsedByThisMod">Custom fonts owned by the calling mod.</param>
+/// <param name="Limit">Maximum number of custom fonts the overlay runtime can hold simultaneously.</param>
+public readonly record struct OverlayFontBudget(int Used, int UsedByThisMod, int Limit);
+
 /// <summary>Two-dimensional floating-point vector in swapchain/layout pixels.</summary>
 public readonly record struct OverlayVec2(float X, float Y);
 
@@ -1794,7 +1806,7 @@ public interface IOverlayDraw
     /// <summary>Begins a drag-and-drop source attached to the preceding item. Always pair with <see cref="EndDragDropSource"/>.</summary>
     void BeginDragDropSource(OverlayDragDropFlags flags = OverlayDragDropFlags.None) { }
 
-    /// <summary>Attaches a typed binary payload (up to 4096 bytes) inside an active drag-and-drop source.</summary>
+    /// <summary>Attaches a typed binary payload (up to 65535 bytes) inside an active drag-and-drop source.</summary>
     void SetDragDropPayload(string type, ReadOnlySpan<byte> payload) { }
 
     /// <summary>Ends the current drag-and-drop source scope.</summary>
@@ -1815,7 +1827,7 @@ public interface IOverlayDraw
 
     /// <summary>
     /// Begins a virtualized list/table clipper returning the visible index range <c>[DisplayStart, DisplayEnd)</c>
-    /// so huge lists (100k+ rows) never exceed the 4 MiB frame cap. Always pair with <see cref="EndListClipper"/>.
+    /// so huge lists (100k+ rows) never exceed the 16 MiB frame cap. Always pair with <see cref="EndListClipper"/>.
     /// </summary>
     OverlayListClipperRange BeginListClipper(string id, int itemCount, float itemHeight = 0f) =>
         new(0, Math.Min(Math.Max(0, itemCount), 64), Math.Max(0, itemCount), itemHeight);
@@ -2423,6 +2435,25 @@ public interface IOverlayService
 
     /// <summary>Returns all currently registered loopback control action names.</summary>
     IReadOnlyList<string> GetRegisteredControlActions() => [];
+
+    /// <summary>
+    /// Returns live and queued overlay textures across all mods, this mod's share, and the backend limit.
+    /// </summary>
+    OverlayTextureBudget GetTextureBudget() => new(0, 0, 2048);
+
+    /// <summary>
+    /// Returns registered and queued custom overlay fonts across all mods, this mod's share, and the backend limit.
+    /// </summary>
+    OverlayFontBudget GetFontBudget() => new(0, 0, 256);
+
+    /// <summary>
+    /// Raised on the game thread when GPU device reset or swapchain teardown invalidates all dynamic overlay textures.
+    /// </summary>
+    event Action? TexturesInvalidated
+    {
+        add { }
+        remove { }
+    }
 }
 
 /// <summary>No-op default <see cref="IOverlayService"/> used only as an interface fallback for external test stubs.</summary>
@@ -2556,4 +2587,13 @@ public sealed class NullOverlayService : IOverlayService
 
     /// <inheritdoc/>
     public IReadOnlyList<string> GetRegisteredControlActions() => [];
+
+    /// <inheritdoc/>
+    public OverlayTextureBudget GetTextureBudget() => new(0, 0, 2048);
+
+    /// <inheritdoc/>
+    public OverlayFontBudget GetFontBudget() => new(0, 0, 256);
+
+    /// <inheritdoc/>
+    public event Action? TexturesInvalidated { add { } remove { } }
 }

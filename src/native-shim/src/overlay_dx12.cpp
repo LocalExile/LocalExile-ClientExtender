@@ -30,7 +30,7 @@ namespace nativemods::overlay {
 
 namespace {
 
-constexpr UINT kSrvHeapCapacity = 1024;
+constexpr UINT kSrvHeapCapacity = 4096;
 
 using PresentFn            = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using Present1Fn           = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
@@ -414,11 +414,16 @@ void teardown_device_locked(Teardown reason = Teardown::Reset) {
         wait_for_gpu_idle();
     }
     drain_pending_releases_locked(true);
+    const bool had_textures = !g_dx12.textures.empty();
     for (auto& kv : g_dx12.textures) {
         safe_release(kv.second.resource);
     }
     g_dx12.textures.clear();
-    OverlayRuntime::instance().set_texture_count(0);
+    if (had_textures) {
+        OverlayRuntime::instance().notify_textures_invalidated();
+    } else {
+        OverlayRuntime::instance().set_texture_count(0);
+    }
 
     if (g_dx12.imgui_dx12_inited) {
         ImGui_ImplDX12_Shutdown();
@@ -471,22 +476,37 @@ void process_pending_textures_locked() {
         return;
     }
 
+    // Pass 1: process all destroys first so freed SRV slots and capacity are available to uploads in the same batch.
+    for (const auto& op : ops) {
+        if (!op.destroy) continue;
+        auto it = g_dx12.textures.find(op.texture_id);
+        if (it != g_dx12.textures.end()) {
+            safe_release(it->second.resource);
+            g_dx12.srv_pool.free_index(it->second.srv_index);
+            g_dx12.textures.erase(it);
+        }
+    }
+
+    // Pass 2: process uploads.
     for (size_t oi = 0; oi < ops.size(); ++oi) {
         const auto& op = ops[oi];
+        if (op.destroy) continue;
         auto it = g_dx12.textures.find(op.texture_id);
-        if (op.destroy) {
-            if (it != g_dx12.textures.end()) {
-                safe_release(it->second.resource);
-                g_dx12.srv_pool.free_index(it->second.srv_index);
-                g_dx12.textures.erase(it);
-            }
+        const bool replacing = (it != g_dx12.textures.end());
+
+        if (op.rgba.size() < static_cast<size_t>(op.width) * static_cast<size_t>(op.height) * 4u) {
+            logger_logf("WARN", "[OVERLAY] DX12 texture %u (%ux%u) failed: RGBA buffer too small (%zu bytes)",
+                        op.texture_id, op.width, op.height, op.rgba.size());
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 3u, replacing);
+            continue;
+        }
+        if (!replacing && g_dx12.textures.size() >= kMaxTextureCount) {
+            logger_logf("WARN", "[OVERLAY] DX12 texture limit reached (%u). Texture %u (%ux%u) refused.",
+                        kMaxTextureCount, op.texture_id, op.width, op.height);
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 1u, false);
             continue;
         }
 
-        if (op.rgba.size() < static_cast<size_t>(op.width) * static_cast<size_t>(op.height) * 4u) continue;
-        if (it == g_dx12.textures.end() && g_dx12.textures.size() >= kMaxTextureCount) continue;
-
-        const bool replacing = (it != g_dx12.textures.end());
         UINT srv_idx = UINT_MAX;
         D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
         D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
@@ -496,6 +516,9 @@ void process_pending_textures_locked() {
             cpu = it->second.cpu;
             gpu = it->second.gpu;
         } else if (!g_dx12.srv_pool.alloc(srv_idx, cpu, gpu)) {
+            logger_logf("WARN", "[OVERLAY] DX12 texture %u (%ux%u) failed: SRV heap full (cap=%u)",
+                        op.texture_id, op.width, op.height, kSrvHeapCapacity);
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 2u, false);
             continue;
         }
 
@@ -512,10 +535,14 @@ void process_pending_textures_locked() {
         tex_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 
         ID3D12Resource* tex = nullptr;
-        if (FAILED(g_dx12.device->CreateCommittedResource(
+        HRESULT hr = g_dx12.device->CreateCommittedResource(
                 &default_heap, D3D12_HEAP_FLAG_NONE, &tex_desc,
-                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&tex)))) {
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&tex));
+        if (FAILED(hr)) {
             if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
+            logger_logf("WARN", "[OVERLAY] DX12 texture %u (%ux%u) failed: CreateCommittedResource(DEFAULT) hr=0x%08lX",
+                        op.texture_id, op.width, op.height, static_cast<unsigned long>(hr));
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 2u, replacing);
             continue;
         }
 
@@ -536,20 +563,28 @@ void process_pending_textures_locked() {
         up_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
         ID3D12Resource* upload_buf = nullptr;
-        if (FAILED(g_dx12.device->CreateCommittedResource(
+        hr = g_dx12.device->CreateCommittedResource(
                 &up_heap, D3D12_HEAP_FLAG_NONE, &up_desc,
-                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload_buf)))) {
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload_buf));
+        if (FAILED(hr)) {
             tex->Release();
             if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
+            logger_logf("WARN", "[OVERLAY] DX12 texture %u (%ux%u) failed: CreateCommittedResource(UPLOAD) hr=0x%08lX",
+                        op.texture_id, op.width, op.height, static_cast<unsigned long>(hr));
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 2u, replacing);
             continue;
         }
 
         void* mapped = nullptr;
         D3D12_RANGE zero_range{0, 0};
-        if (FAILED(upload_buf->Map(0, &zero_range, &mapped))) {
+        hr = upload_buf->Map(0, &zero_range, &mapped);
+        if (FAILED(hr)) {
             upload_buf->Release();
             tex->Release();
             if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
+            logger_logf("WARN", "[OVERLAY] DX12 texture %u (%ux%u) failed: upload buffer Map hr=0x%08lX",
+                        op.texture_id, op.width, op.height, static_cast<unsigned long>(hr));
+            OverlayRuntime::instance().notify_texture_failed(op.texture_id, 3u, replacing);
             continue;
         }
         auto* dst = static_cast<uint8_t*>(mapped);
@@ -564,7 +599,9 @@ void process_pending_textures_locked() {
             tex->Release();
             if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
             std::vector<PendingTextureOp> rem;
-            for (size_t r = oi; r < ops.size(); ++r) rem.push_back(std::move(ops[r]));
+            for (size_t r = oi; r < ops.size(); ++r) {
+                if (!ops[r].destroy) rem.push_back(std::move(ops[r]));
+            }
             OverlayRuntime::instance().requeue_pending_textures(std::move(rem));
             break;
         }
@@ -606,7 +643,9 @@ void process_pending_textures_locked() {
             g_dx12.pending_releases.push_back(PendingRelease{tex, up_fv});
             if (!replacing) g_dx12.srv_pool.free_index(srv_idx);
             std::vector<PendingTextureOp> rem;
-            for (size_t r = oi; r < ops.size(); ++r) rem.push_back(std::move(ops[r]));
+            for (size_t r = oi; r < ops.size(); ++r) {
+                if (!ops[r].destroy) rem.push_back(std::move(ops[r]));
+            }
             OverlayRuntime::instance().requeue_pending_textures(std::move(rem));
             break;
         }

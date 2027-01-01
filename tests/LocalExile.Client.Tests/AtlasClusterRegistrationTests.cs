@@ -82,8 +82,8 @@ public sealed class AtlasClusterRegistrationTests
 
             Assert.Equal(NmStatus.Ok, bridge.RegisterAtlasClusterAlsoGrant(1u, 20001u)); // upsert existing allowed
 
-            // Bounds cap: 64 empty-node rewrites.
-            for (int i = 0; i < 64; i++)
+            // Bounds cap: 256 empty-node rewrites.
+            for (int i = 0; i < 256; i++)
             {
                 Assert.Equal(NmStatus.Ok, bridge.RegisterAtlasClusterEmptyNodeRewrite($"p_{i}_", $"t_{i}"));
             }

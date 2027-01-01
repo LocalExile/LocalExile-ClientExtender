@@ -4,11 +4,14 @@
 #include "overlay_protocol.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct ImGuiContext;
@@ -138,6 +141,9 @@ public:
     void destroy_imgui_context();
     void set_backend_info(nm_overlay_backend_t backend, uint64_t hwnd, bool initialized, bool failed);
     void set_texture_count(uint32_t count);
+    void notify_texture_failed(uint32_t texture_id, uint8_t reason, bool had_live_texture);
+    void notify_textures_invalidated();
+    uint32_t tracked_texture_count() const;
 
     std::vector<PendingTextureOp> take_pending_textures();
     void requeue_pending_textures(std::vector<PendingTextureOp>&& ops);
@@ -191,6 +197,16 @@ public:
     uint32_t display_width() const noexcept { return display_width_.load(std::memory_order_relaxed); }
     uint32_t display_height() const noexcept { return display_height_.load(std::memory_order_relaxed); }
     void push_input_event(const InputEvent& ev);
+    size_t input_queue_size_for_tests() const {
+        std::lock_guard<std::mutex> lock(input_mutex_);
+        return input_queue_.size();
+    }
+    std::string& acquire_input_text_buffer_for_tests(uint32_t id) { return acquire_input_text_buffer(id); }
+    void set_active_input_widget_for_tests(uint32_t id) noexcept { active_input_widget_id_ = id; }
+    bool has_input_text_buffer_for_tests(uint32_t id) const {
+        return input_text_buffers_.find(id) != input_text_buffers_.end();
+    }
+    size_t input_text_buffer_count_for_tests() const noexcept { return input_text_buffers_.size(); }
 
 #if defined(_WIN32)
     void attach_window(void* hwnd);
@@ -274,20 +290,31 @@ private:
 
     mutable std::mutex    tex_mutex_;
     std::vector<PendingTextureOp> pending_textures_;
+    std::unordered_set<uint32_t>  tracked_texture_ids_;
 
     mutable std::mutex    config_mutex_;
     std::string           ini_path_;
     bool                  ini_path_dirty_ = false;
 
     mutable std::mutex    shot_mutex_;
-    uint64_t              next_shot_id_ = 1;
-    bool                  shot_pending_ = false;
-    ScreenshotRequest     pending_shot_{};
-    uint64_t              completed_shot_id_ = 0;
-    bool                  completed_shot_ok_ = false;
-    uint32_t              completed_shot_w_ = 0;
-    uint32_t              completed_shot_h_ = 0;
-    std::vector<uint8_t>  completed_shot_rgba_;
+    struct CompletedScreenshot {
+        uint64_t                              id = 0;
+        bool                                  ok = false;
+        uint32_t                              width = 0;
+        uint32_t                              height = 0;
+        std::vector<uint8_t>                  rgba;
+        std::chrono::steady_clock::time_point completed_at{};
+    };
+    static constexpr size_t kMaxPendingScreenshots = 8u;
+    static constexpr size_t kMaxCompletedScreenshots = 8u;
+    static constexpr size_t kMaxCompletedScreenshotBytes = 128u * 1024u * 1024u;
+    static constexpr size_t kMaxSingleScreenshotBytes = 256u * 1024u * 1024u;
+    void prune_expired_completed_shots_locked();
+    uint64_t                        next_shot_id_ = 1;
+    uint64_t                        in_flight_shot_id_ = 0;
+    size_t                          completed_shot_bytes_ = 0;
+    std::deque<ScreenshotRequest>   pending_shots_;
+    std::deque<CompletedScreenshot> completed_shots_;
 
     // Window-mode request marshaled onto game window thread via WM_APP+0x43
     mutable std::mutex    win_ctl_mutex_;
@@ -316,8 +343,16 @@ private:
     ImPlotContext*        implot_ctx_ = nullptr;
     float                 applied_scale_ = 0.0f;
     bool                  applied_opaque_bg_ = true;
+    static constexpr size_t kMaxInputTextBuffers = 512u;
+    struct InputTextBufferEntry {
+        std::string text;
+        uint64_t    last_use = 0;
+    };
+    std::string& acquire_input_text_buffer(uint32_t id);
+
     std::string           render_ini_path_;
-    std::unordered_map<uint32_t, std::string> input_text_buffers_;
+    std::unordered_map<uint32_t, InputTextBufferEntry> input_text_buffers_;
+    uint64_t                                           input_text_use_seq_ = 0;
     std::unordered_map<uint32_t, uint64_t>    canvas_sizes_;
     std::unordered_map<uint32_t, uint64_t>    layout_cache_;
     std::unordered_map<uint32_t, float>       clipper_heights_;

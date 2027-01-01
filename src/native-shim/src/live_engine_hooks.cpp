@@ -348,8 +348,8 @@ bool is_hookable_textbox_vtable(nm_build_id_t build_id, uint64_t image_base, uin
     return slot17 == image_base + sw->rva && slot18 == image_base + sh->rva;
 }
 
-std::string wview_to_utf8(const wchar_t* ptr, size_t len) {
-    if (!ptr || len == 0 || len > 4096) return {};
+std::string wview_to_utf8(const wchar_t* ptr, size_t len, size_t max_len = 65536) {
+    if (!ptr || len == 0 || len > max_len) return {};
     const int needed = WideCharToMultiByte(CP_UTF8, 0, ptr, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
     if (needed <= 0) return {};
     std::string out(static_cast<size_t>(needed), '\0');
@@ -369,7 +369,7 @@ std::wstring utf8_to_wide_hooks(const char* s) {
 std::string read_msvc_wstring_utf8(const void* addr) {
     if (!is_ptr_readable(addr, sizeof(MsvcWString))) return {};
     const auto* ws = static_cast<const MsvcWString*>(addr);
-    if (ws->size == 0 || ws->size > 8192) return {};
+    if (ws->size == 0 || ws->size > 65536) return {};
     const wchar_t* chars = (ws->cap >= 8) ? ws->ptr : ws->buf;
     if (!chars || !is_ptr_readable(chars, static_cast<size_t>(ws->size) * sizeof(wchar_t))) return {};
     return wview_to_utf8(chars, static_cast<size_t>(ws->size));
@@ -1698,10 +1698,18 @@ void LiveEngineHooks::register_startup_disk_overlays(
     OverlayAndChannels& overlay) {
 #if defined(_WIN32)
     auto get_env_str = [](const wchar_t* name) -> std::string {
-        wchar_t buf[2048] = {};
-        const DWORD n = GetEnvironmentVariableW(name, buf, 2048);
-        if (n == 0 || n >= 2048) return {};
-        return wview_to_utf8(buf, n);
+        DWORD cap = 2048;
+        while (cap <= 32768) {
+            std::wstring buf(cap, L'\0');
+            const DWORD n = GetEnvironmentVariableW(name, buf.data(), cap);
+            if (n == 0) return {};
+            if (n < cap) {
+                return wview_to_utf8(buf.data(), n);
+            }
+            if (n > 32768 || cap == 32768) return {};
+            cap = std::min<DWORD>(32768, std::max<DWORD>(cap * 2, n));
+        }
+        return {};
     };
 
     auto get_env_alias = [&](const wchar_t* primary, const wchar_t* fallback) -> std::string {
@@ -3246,9 +3254,13 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
 
         auto* start = *reinterpret_cast<uint8_t**>(list + 8);
         auto* p = start;
-        for (int n = 0; n < 64; ++n) {
+        bool found_null = false;
+        for (int n = 0; n < 256; ++n) {
             void* vt = *reinterpret_cast<void**>(p);
-            if (!vt) break;
+            if (!vt) {
+                found_null = true;
+                break;
+            }
             if (vt == static_cast<void*>(g_ui_event_vtable)) {
                 // A surviving control already has our entry from an earlier host.
                 ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
@@ -3257,6 +3269,7 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
             auto step_fn = reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1]);
             p += step_fn(p);
         }
+        if (!found_null) return -3;
 
         const uint64_t cap = (start == (list + 0x10))
                                  ? 0x68ull
@@ -3279,9 +3292,17 @@ nm_status_t LiveEngineHooks::ui_subscribe_click(
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
     if (st != NM_OK || rc != 0) {
-        std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        rec->cb = nullptr;
-        rec->user_data = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
+            rec->cb = nullptr;
+            rec->user_data = nullptr;
+        }
+        if (st == NM_OK && rc == -3) {
+            logger_logf("ERROR",
+                        "[UI] ui_subscribe_click event list exceeded 256 entries for control %p",
+                        button_control);
+            return NM_ERR_QUEUE_FULL;
+        }
         return NM_ERR_GAME_EXCEPTION;
     }
 
@@ -3913,9 +3934,13 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
 
         auto* start = *reinterpret_cast<uint8_t**>(list + 8);
         auto* p = start;
-        for (int n = 0; n < 64; ++n) {
+        bool found_null = false;
+        for (int n = 0; n < 256; ++n) {
             void* vt = *reinterpret_cast<void**>(p);
-            if (!vt) break;
+            if (!vt) {
+                found_null = true;
+                break;
+            }
             if (vt == static_cast<void*>(g_ui_event_vtable)) {
                 // A surviving control already has our entry from an earlier host.
                 ui_event_id(p).store(c->rec->event_id, std::memory_order_release);
@@ -3924,6 +3949,7 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
             auto step_fn = reinterpret_cast<StepFn>(reinterpret_cast<void**>(vt)[1]);
             p += step_fn(p);
         }
+        if (!found_null) return -3;
 
         const uint64_t cap = (start == (list + 0x10))
                                  ? 0x68ull
@@ -3946,9 +3972,17 @@ nm_status_t LiveEngineHooks::ui_checkbox_subscribe_changed(
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
     if (st != NM_OK || rc != 0) {
-        std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
-        rec->cb = nullptr;
-        rec->user_data = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_ui_handlers_mutex);
+            rec->cb = nullptr;
+            rec->user_data = nullptr;
+        }
+        if (st == NM_OK && rc == -3) {
+            logger_logf("ERROR",
+                        "[UI] ui_checkbox_subscribe_changed event list exceeded 256 entries for control %p",
+                        checkbox_control);
+            return NM_ERR_QUEUE_FULL;
+        }
         return NM_ERR_GAME_EXCEPTION;
     }
 
@@ -4002,7 +4036,7 @@ nm_status_t LiveEngineHooks::clipboard_get_text(char* out_utf8, size_t capacity,
         if (h) {
             const auto* w = static_cast<const wchar_t*>(GlobalLock(h));
             if (w) {
-                utf8 = wview_to_utf8(w, std::wcslen(w));
+                utf8 = wview_to_utf8(w, std::wcslen(w), 1048576);
                 GlobalUnlock(h);
             }
         }

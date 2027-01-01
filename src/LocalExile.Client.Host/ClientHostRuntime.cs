@@ -338,10 +338,13 @@ public sealed class ClientHostRuntime : IDisposable
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         _options = options ?? new ClientHostOptions();
 
-        Addresses = _options.AddressLibrary ?? JsonAddressLibrary.FromBridge(_bridge);
+        Addresses = _options.AddressLibrary is JsonAddressLibrary jsonAddr
+            ? jsonAddr.WithBridge(_bridge)
+            : _options.AddressLibrary ?? JsonAddressLibrary.FromBridge(_bridge);
         _gameThreadScheduler = new GameThreadScheduler(_bridge);
         Scheduler = _gameThreadScheduler;
         FileOverlayService = new FileOverlayService(_bridge);
+        FileOverlayService.AttachLog(Log);
         DatTables = new DatTableService(FileOverlayService);
         FileOverlayService.AssetInvalidated += DatTables.HandleAssetInvalidated;
         UiControls = new UiControlRegistry(_bridge);

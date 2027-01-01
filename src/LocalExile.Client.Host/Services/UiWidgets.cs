@@ -244,6 +244,15 @@ internal sealed class UiPanelWidget : UiWidgetBase, IUiPanelWidget
         RequireFinite(style.ShadowOffsetX, nameof(style.ShadowOffsetX));
         RequireFinite(style.ShadowOffsetY, nameof(style.ShadowOffsetY));
     }
+
+    protected override void DisposeCore()
+    {
+        if (Ui.Shapes is UiShapeService shapes)
+        {
+            if (_shadow is not null) shapes.ReleasePicture(_shadow);
+            if (_background is not null) shapes.ReleasePicture(_background);
+        }
+    }
 }
 
 /// <summary>Composite progress bar widget: rounded track picture plus gradient fill picture.</summary>
@@ -299,6 +308,13 @@ internal sealed class UiProgressBarWidget : UiWidgetBase, IUiProgressBarWidget
         UpdateVisuals(updateTrack: true, forceFill: true);
     }
 
+    protected override void DisposeCore()
+    {
+        var shapes = (UiShapeService)Ui.Shapes;
+        if (_fill is not null) shapes.ReleasePicture(_fill);
+        if (_track is not null) shapes.ReleasePicture(_track);
+    }
+
     private void SetValueCore(double value)
     {
         ThrowIfDisposed();
@@ -337,7 +353,8 @@ internal sealed class UiProgressBarWidget : UiWidgetBase, IUiProgressBarWidget
         _fill.Visible = true;
         if (forceFill || fillWidth != _lastFillWidth || innerHeight != _lastFillHeight)
         {
-            Ui.Shapes.ApplyShape(_fill, BuildFillShape(fillWidth, innerHeight), resize: true);
+            ((UiShapeService)Ui.Shapes).ApplyShape(
+                _fill, BuildFillShape(fillWidth, innerHeight), resize: true, ephemeral: true);
             _lastFillWidth = fillWidth;
             _lastFillHeight = innerHeight;
         }
@@ -489,6 +506,10 @@ internal sealed class UiSliderWidget : UiWidgetBase, IUiSliderWidget
         _dragging = false;
         _mouseSub?.Dispose();
         _mouseSub = null;
+        var shapes = (UiShapeService)Ui.Shapes;
+        if (_fill is not null) shapes.ReleasePicture(_fill);
+        if (_track is not null) shapes.ReleasePicture(_track);
+        if (_knob is not null) shapes.ReleasePicture(_knob);
     }
 
     private void SetValueCore(double raw)
@@ -548,7 +569,7 @@ internal sealed class UiSliderWidget : UiWidgetBase, IUiSliderWidget
         _fill.Visible = true;
         if (forceFill || fillWidth != _lastFillWidth)
         {
-            Ui.Shapes.ApplyShape(_fill, BuildFillShape(fillWidth), resize: true);
+            ((UiShapeService)Ui.Shapes).ApplyShape(_fill, BuildFillShape(fillWidth), resize: true, ephemeral: true);
             _lastFillWidth = fillWidth;
         }
 

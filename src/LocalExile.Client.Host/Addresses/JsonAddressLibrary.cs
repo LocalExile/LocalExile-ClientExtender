@@ -116,10 +116,24 @@ public sealed class JsonAddressLibrary : IAddressLibrary
     }
 
     /// <summary>Loads an address library from a JSON file conforming to <c>address-library.schema.json</c>.</summary>
-    public static JsonAddressLibrary LoadFromFile(string jsonPath, nint? runtimeImageBase = null, string? executableSha256 = null)
+    public static JsonAddressLibrary LoadFromFile(
+        string jsonPath,
+        nint? runtimeImageBase = null,
+        string? executableSha256 = null) =>
+        LoadFromFile(jsonPath, runtimeImageBase, executableSha256, bridge: null);
+
+    /// <summary>
+    /// Loads an address library from a JSON file conforming to <c>address-library.schema.json</c>,
+    /// binding <paramref name="bridge"/> for live symbol resolution when non-null.
+    /// </summary>
+    public static JsonAddressLibrary LoadFromFile(
+        string jsonPath,
+        nint? runtimeImageBase,
+        string? executableSha256,
+        INativeBridge? bridge)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(jsonPath);
-        return Parse(File.ReadAllText(jsonPath), runtimeImageBase, executableSha256);
+        return Parse(File.ReadAllText(jsonPath), runtimeImageBase, executableSha256, bridge);
     }
 
     /// <summary>
@@ -186,15 +200,33 @@ public sealed class JsonAddressLibrary : IAddressLibrary
     }
 
     /// <summary>Parses a JSON address library document conforming to <c>address-library.schema.json</c>.</summary>
-    public static JsonAddressLibrary Parse(string json, nint? runtimeImageBase = null, string? executableSha256 = null)
+    public static JsonAddressLibrary Parse(
+        string json,
+        nint? runtimeImageBase = null,
+        string? executableSha256 = null) =>
+        Parse(json, runtimeImageBase, executableSha256, bridge: null);
+
+    /// <summary>
+    /// Parses a JSON address library document conforming to <c>address-library.schema.json</c>,
+    /// binding <paramref name="bridge"/> for live symbol resolution when non-null.
+    /// </summary>
+    public static JsonAddressLibrary Parse(
+        string json,
+        nint? runtimeImageBase,
+        string? executableSha256,
+        INativeBridge? bridge)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
         using JsonDocument doc = JsonDocument.Parse(json, DocumentOptions);
-        return Parse(doc.RootElement, runtimeImageBase, executableSha256, ReadKnownBuilds(doc.RootElement));
+        return Parse(doc.RootElement, runtimeImageBase, executableSha256, ReadKnownBuilds(doc.RootElement), bridge);
     }
 
     private static JsonAddressLibrary Parse(
-        JsonElement root, nint? runtimeImageBase, string? executableSha256, List<KnownBuildRecord> builds)
+        JsonElement root,
+        nint? runtimeImageBase,
+        string? executableSha256,
+        List<KnownBuildRecord> builds,
+        INativeBridge? bridge = null)
     {
         if (root.TryGetProperty("schemaVersion", out JsonElement sv) && sv.ValueKind == JsonValueKind.Number && sv.GetInt32() != 1)
         {
@@ -282,7 +314,8 @@ public sealed class JsonAddressLibrary : IAddressLibrary
         }
 
         string? effectiveSha = executableSha256 ?? builds.FirstOrDefault()?.ExecutableSha256;
-        return new JsonAddressLibrary(buildId, gameVersion, effectiveBase, entries, effectiveSha, offsets, constants, builds);
+        return new JsonAddressLibrary(
+            buildId, gameVersion, effectiveBase, entries, effectiveSha, offsets, constants, builds, bridge);
     }
 
     private static List<KnownBuildRecord> ReadKnownBuilds(JsonElement root)
@@ -306,6 +339,13 @@ public sealed class JsonAddressLibrary : IAddressLibrary
 
         return builds;
     }
+
+    internal JsonAddressLibrary WithBridge(INativeBridge bridge) =>
+        _bridge is not null
+            ? this
+            : new JsonAddressLibrary(
+                Build, BuildVersion, ImageBase, _entries.Values, ExecutableSha256,
+                _offsets.Values, _constants, _builds, bridge);
 
     /// <summary>Returns <c>true</c> if any build record in this library matches <paramref name="sha256"/>.</summary>
     public bool MatchesExecutableSha256(string sha256)

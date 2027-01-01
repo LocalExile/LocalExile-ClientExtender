@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `195`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `197`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -144,6 +144,8 @@
 | [`OverlayConfig`](#overlayconfig) | `record` | `LocalExile.Client.Sdk.Engine` | Host-level configuration applied to the native overlay backend. |
 | [`OverlayTextureHandle`](#overlaytexturehandle) | `record struct` | `LocalExile.Client.Sdk.Engine` | Opaque handle to a dynamic RGBA32 overlay texture uploaded to the GPU backend. |
 | [`OverlayFontHandle`](#overlayfonthandle) | `record struct` | `LocalExile.Client.Sdk.Engine` | Opaque handle to a custom TTF/OTF font uploaded to the overlay font atlas. |
+| [`OverlayTextureBudget`](#overlaytexturebudget) | `record struct` | `LocalExile.Client.Sdk.Engine` | Snapshot of the shared overlay dynamic GPU texture budget. |
+| [`OverlayFontBudget`](#overlayfontbudget) | `record struct` | `LocalExile.Client.Sdk.Engine` | Snapshot of the shared overlay custom font atlas budget. |
 | [`OverlayVec2`](#overlayvec2) | `record struct` | `LocalExile.Client.Sdk.Engine` | Two-dimensional floating-point vector in swapchain/layout pixels. |
 | [`OverlayPlotPoint`](#overlayplotpoint) | `record struct` | `LocalExile.Client.Sdk.Engine` | Two-dimensional double-precision coordinate in ImPlot axis units. |
 | [`OverlaySelectableResult`](#overlayselectableresult) | `record struct` | `LocalExile.Client.Sdk.Engine` | Detailed click report returned by `SelectableEx`. |
@@ -3893,6 +3895,46 @@ public readonly record struct OverlayFontHandle(uint Id)
 
 ---
 
+### `OverlayTextureBudget`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Snapshot of the shared overlay dynamic GPU texture budget.
+
+```csharp
+public readonly record struct OverlayTextureBudget(int Used, int UsedByThisMod, int Limit)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Used` | Live and queued overlay textures across all loaded mods and the host. |
+| `int UsedByThisMod` | Textures owned or held via `LoadGameTexture` by the calling mod. |
+| `int Limit` | Maximum number of dynamic textures the overlay backend can hold simultaneously. |
+
+---
+
+### `OverlayFontBudget`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
+
+Snapshot of the shared overlay custom font atlas budget.
+
+```csharp
+public readonly record struct OverlayFontBudget(int Used, int UsedByThisMod, int Limit)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `int Used` | Registered and queued custom fonts across all loaded mods and the host. |
+| `int UsedByThisMod` | Custom fonts owned by the calling mod. |
+| `int Limit` | Maximum number of custom fonts the overlay runtime can hold simultaneously. |
+
+---
+
 ### `OverlayVec2`
 
 **Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/OverlayTypes.cs`
@@ -4267,12 +4309,12 @@ public interface IOverlayDraw
 | `void BeginPopupContextWindow(string? id = null, OverlayPopupFlags flags = OverlayPopupFlags.None)` | Begins a context popup triggered by clicking the current window. Always pair with `EndPopup`. |
 | `void BeginTooltip()` | Begins a standalone tooltip window. Always pair with `EndTooltip`. |
 | `void BeginDragDropSource(OverlayDragDropFlags flags = OverlayDragDropFlags.None)` | Begins a drag-and-drop source attached to the preceding item. Always pair with `EndDragDropSource`. |
-| `void SetDragDropPayload(string type, ReadOnlySpan<byte> payload)` | Attaches a typed binary payload (up to 4096 bytes) inside an active drag-and-drop source. |
+| `void SetDragDropPayload(string type, ReadOnlySpan<byte> payload)` | Attaches a typed binary payload (up to 65535 bytes) inside an active drag-and-drop source. |
 | `void EndDragDropSource()` | Ends the current drag-and-drop source scope. |
 | `void BeginDragDropTarget()` | Begins a drag-and-drop target attached to the preceding item. Always pair with `EndDragDropTarget`. |
 | `bool AcceptDragDropPayload(string type, out byte[]? payload, OverlayDragDropFlags flags = OverlayDragDropFlags.None)` | Accepts a delivered drag-and-drop payload matching `type` inside a drag-and-drop target. |
 | `void EndDragDropTarget()` | Ends the current drag-and-drop target scope. |
-| `OverlayListClipperRange BeginListClipper(string id, int itemCount, float itemHeight = 0f)` | Begins a virtualized list/table clipper returning the visible index range `[DisplayStart, DisplayEnd)` so huge lists (100k+ rows) never exceed the 4 MiB frame cap. Always pair with `EndListClipper`. |
+| `OverlayListClipperRange BeginListClipper(string id, int itemCount, float itemHeight = 0f)` | Begins a virtualized list/table clipper returning the visible index range `[DisplayStart, DisplayEnd)` so huge lists (100k+ rows) never exceed the 16 MiB frame cap. Always pair with `EndListClipper`. |
 | `void EndListClipper()` | Ends the current virtualized list clipper and emits trailing spacer height. |
 | `void DrawClippedList(string id, int itemCount, Action<int> drawItem, float itemHeight = 0f)` | Convenience helper that clips `itemCount` items and invokes `drawItem` only for visible indices. |
 | `void TableSetupColumn(string label, OverlayTableColumnFlags flags, float initWidthOrWeight, uint userId)` | Declares a table column with an explicit `userId` propagated into `OverlayTableColumnSortSpec`. |
@@ -4366,6 +4408,7 @@ public interface IOverlayService
 | `event Action<OverlayShortcut>? ShortcutPressed` | Raised on the game thread on built-in overlay shortcuts (`Ctrl+P`, `Ctrl+F`, `Ctrl+PgUp/PgDn`, `Escape`). |
 | `event Action<ushort>? PassthroughHotkeyPressed` | Raised on the game thread when a configured pass-through virtual key is pressed (e.g. checklist navigation). |
 | `event Action<ushort>? HotkeyCaptured` | Raised on the game thread when a physical key is captured during hotkey rebinding. |
+| `event Action? TexturesInvalidated` | Raised on the game thread when GPU device reset or swapchain teardown invalidates all dynamic overlay textures. |
 
 **Methods:**
 
@@ -4394,6 +4437,8 @@ public interface IOverlayService
 | `void InvalidateGameTextureCache(string? virtualPath = null)` | Invalidates one cached virtual game texture path (or the entire cache when `virtualPath` is `null`). |
 | `IDisposable RegisterControlAction(string modId, string name, Func<string?, string> handler)` | Registers a mod-namespaced control action (`{modId}/{name}`) so multiple mods never collide on action names. |
 | `IReadOnlyList<string> GetRegisteredControlActions()` | Returns all currently registered loopback control action names. |
+| `OverlayTextureBudget GetTextureBudget()` | Returns live and queued overlay textures across all mods, this mod's share, and the backend limit. |
+| `OverlayFontBudget GetFontBudget()` | Returns registered and queued custom overlay fonts across all mods, this mod's share, and the backend limit. |
 
 ---
 
@@ -4427,6 +4472,7 @@ public sealed class NullOverlayService: IOverlayService
 | `public event Action<OverlayShortcut>? ShortcutPressed` | — |
 | `public event Action<ushort>? PassthroughHotkeyPressed` | — |
 | `public event Action<ushort>? HotkeyCaptured` | — |
+| `public event Action? TexturesInvalidated` | — |
 
 **Methods:**
 
@@ -4455,6 +4501,8 @@ public sealed class NullOverlayService: IOverlayService
 | `public void InvalidateGameTextureCache(string? virtualPath = null)` | — |
 | `public IDisposable RegisterControlAction(string modId, string name, Func<string?, string> handler)` | — |
 | `public IReadOnlyList<string> GetRegisteredControlActions()` | — |
+| `public OverlayTextureBudget GetTextureBudget()` | — |
+| `public OverlayFontBudget GetFontBudget()` | — |
 
 ---
 
@@ -5522,13 +5570,13 @@ public sealed class EnvelopeChunkReassembler
 
 | Member | Summary |
 |---|---|
-| `public const long DefaultMaxTotalBufferedBytes = 32L * 1024 * 1024` | Default aggregate byte budget across all in-flight incomplete transfers (32 MiB). |
+| `public const long DefaultMaxTotalBufferedBytes = 64L * 1024 * 1024` | Default aggregate byte budget across all in-flight incomplete transfers (64 MiB). |
 
 **Constructors:**
 
 | Constructor | Summary |
 |---|---|
-| `public EnvelopeChunkReassembler(int maxConcurrentTransfers = 64, TimeSpan? staleTransferTimeout = null)` | Creates a new `EnvelopeChunkReassembler`. |
+| `public EnvelopeChunkReassembler(int maxConcurrentTransfers = 128, TimeSpan? staleTransferTimeout = null)` | Creates a new `EnvelopeChunkReassembler`. |
 | `public EnvelopeChunkReassembler(int maxConcurrentTransfers, TimeSpan? staleTransferTimeout, long maxTotalBufferedBytes)` | Creates a new `EnvelopeChunkReassembler` with an explicit aggregate byte budget. |
 
 **Properties:**

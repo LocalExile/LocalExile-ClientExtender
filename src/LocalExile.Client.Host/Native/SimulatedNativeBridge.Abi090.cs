@@ -1200,7 +1200,7 @@ public sealed partial class SimulatedNativeBridge
         float OffsetY);
 
     // Mirrors kMaxRegisteredAtlasWidgets in src/native-shim/src/atlas_widgets_patch.cpp.
-    private const int MaxSimulatedAtlasWidgets = 32;
+    private const int MaxSimulatedAtlasWidgets = 128;
 
     // Mirrors the native NmAtlasWidgetDesc fixed buffers (Title/Text 64 bytes, Tooltip/ActiveTooltip
     // 256 bytes, NUL-terminated): keep at most capacity-1 UTF-8 bytes without splitting a code point.

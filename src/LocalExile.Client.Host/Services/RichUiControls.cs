@@ -8,6 +8,17 @@ namespace LocalExile.Client.Host.Services;
 public sealed class UiPictureNode(string id, UiControlNode? parent) : UiControlNode(id, "Picture", parent), IPicture
 {
     private string? _texturePath;
+    private Action<IPicture>? _shapeReleaseCallback;
+
+    internal void SetShapeReleaseCallback(Action<IPicture>? callback) =>
+        Volatile.Write(ref _shapeReleaseCallback, callback);
+
+    /// <inheritdoc/>
+    protected override void OnBeforeDestroy()
+    {
+        Action<IPicture>? cb = Interlocked.Exchange(ref _shapeReleaseCallback, null);
+        cb?.Invoke(this);
+    }
 
     /// <inheritdoc/>
     public string? TexturePath => _texturePath ?? GetProperty("texture");

@@ -1107,7 +1107,7 @@ public static class LeceCacheBridge
                 var animations = DualModPackageValidator.LoadAnimations(animPayload, manifest, files);
 
                 // Keep first discovered folder on duplicate IDs to match ClientModLoader precedence.
-                discovered.TryAdd(manifest.Id, new DiscoveredClientMod(
+                if (!discovered.TryAdd(manifest.Id, new DiscoveredClientMod(
                     manifest.Id, modDir, manifest, manifest.Depends, datDocs,
                     manifest.NativeClient.ActionAliases ?? [],
                     spriteList,
@@ -1115,7 +1115,13 @@ public static class LeceCacheBridge
                     uiFontList,
                     animations,
                     shaderNodeList,
-                    files));
+                    files)))
+                {
+                    string dupMsg =
+                        $"Duplicate enabled mod id '{manifest.Id}' found at '{manifestPath}'; keeping earlier.";
+                    if (onModError is not null) onModError(manifestPath, dupMsg);
+                    else manifestWarnings?.Add(dupMsg);
+                }
             }
             catch (Exception ex) when (onModError is not null && ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
             {

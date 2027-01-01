@@ -251,7 +251,7 @@ public sealed class Phase3ContentAndRowMap100Tests
                 string cache = Path.Combine(root.FullName, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 var table = WriteWorldAreas(cache);
                 string path = Path.Combine(cache, "Data", "WorldAreas.datc64");
-                using (var file = File.OpenWrite(path)) file.SetLength(16 << 20);
+                using (var file = File.OpenWrite(path)) file.SetLength(64 << 20);
                 using var input = File.OpenRead(path);
                 table = table with { TableSha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(input)) };
                 var map = BindAreaTable(new ContentRowMap

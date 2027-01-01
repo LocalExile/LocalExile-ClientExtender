@@ -216,9 +216,9 @@ public sealed partial record DualModManifest
         return path;
     }
 
-    public const int MaxManifestBytes = 128 * 1024;
-    public const long MaxPackageBytes = 64L * 1024 * 1024;
-    public const int MaxPackageFiles = 2000;
+    public const int MaxManifestBytes = 1024 * 1024;
+    public const long MaxPackageBytes = 512L * 1024 * 1024;
+    public const int MaxPackageFiles = 10_000;
 
     [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant)]
     private static partial Regex ValidIdRegex();
@@ -297,10 +297,17 @@ public sealed partial record DualModManifest
         fileName.IndexOfAny(['/', '\\', ':']) < 0 &&
         fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
 
-    public static DualModManifest Parse(string json, string? fallbackFolderId = null)
+    /// <summary>Parses a <c>mod.json</c> string enforcing <see cref="MaxManifestBytes"/>.</summary>
+    public static DualModManifest Parse(string json, string? fallbackFolderId = null) =>
+        Parse(json, fallbackFolderId, MaxManifestBytes);
+
+    /// <summary>Parses a <c>mod.json</c> string enforcing <paramref name="maxManifestBytes"/>.</summary>
+    public static DualModManifest Parse(string json, string? fallbackFolderId, int maxManifestBytes)
     {
-        if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxManifestBytes)
-            throw new InvalidDataException($"mod.json exceeds the {MaxManifestBytes / 1024} KB Waypoint limit.");
+        if (maxManifestBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxManifestBytes), "maxManifestBytes must be positive.");
+        if (System.Text.Encoding.UTF8.GetByteCount(json) > maxManifestBytes)
+            throw new InvalidDataException($"mod.json exceeds the {maxManifestBytes / 1024} KB Waypoint limit.");
 
         var parsed = JsonSerializer.Deserialize<DualModManifest>(json, SerializerOptions)
             ?? throw new InvalidDataException("mod.json did not deserialize to a JSON object.");
@@ -311,16 +318,39 @@ public sealed partial record DualModManifest
         return parsed;
     }
 
-    public static DualModManifest LoadFromFile(string path)
-    {
-        var info = new FileInfo(path);
-        if (!info.Exists)
-            throw new FileNotFoundException("mod.json not found.", path);
-        if (info.Length > MaxManifestBytes)
-            throw new InvalidDataException($"mod.json exceeds the {MaxManifestBytes / 1024} KB Waypoint limit.");
+    /// <summary>Loads a <c>mod.json</c> file enforcing <see cref="MaxManifestBytes"/>.</summary>
+    public static DualModManifest LoadFromFile(string path) =>
+        LoadFromFile(path, MaxManifestBytes);
 
+    /// <summary>Loads a <c>mod.json</c> file enforcing <paramref name="maxManifestBytes"/>.</summary>
+    public static DualModManifest LoadFromFile(string path, int maxManifestBytes)
+    {
+        if (maxManifestBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxManifestBytes), "maxManifestBytes must be positive.");
+
+        using FileStream fs = File.OpenRead(path);
+        if (fs.CanSeek && fs.Length > maxManifestBytes)
+            throw new InvalidDataException($"mod.json exceeds the {maxManifestBytes / 1024} KB Waypoint limit.");
+
+        using var ms = new MemoryStream();
+        byte[] chunk = new byte[8192];
+        long totalRead = 0;
+        while (true)
+        {
+            int toRead = (int)Math.Min(chunk.Length, (long)maxManifestBytes - totalRead + 1);
+            int read = fs.Read(chunk, 0, toRead);
+            if (read == 0)
+                break;
+            totalRead += read;
+            if (totalRead > maxManifestBytes)
+                throw new InvalidDataException($"mod.json exceeds the {maxManifestBytes / 1024} KB Waypoint limit.");
+            ms.Write(chunk, 0, read);
+        }
+
+        ms.Position = 0;
+        using var reader = new StreamReader(ms, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         string? folderName = Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(path)));
-        return Parse(File.ReadAllText(path), folderName);
+        return Parse(reader.ReadToEnd(), folderName, maxManifestBytes);
     }
 
     public string ToJson() => JsonSerializer.Serialize(this, SerializerOptions);

@@ -14,7 +14,8 @@ public sealed class TooltipService : ITooltipService, IDisposable
     /// <summary>Virtual path of the NativeMods-owned custom tooltip overlay <c>.ui</c> layout.</summary>
     public const string OverlayVirtualPath = "Metadata/UI/Mods/NativeMods/CustomTooltipOverlay.ui";
 
-    private const int MaxOverlayLines = 24;
+    private const int MaxOverlayLines = 64;
+    private long _lastTruncateWarnTick;
     private const float OverlayWidth = 580f;
     private const float LabelWidth = OverlayWidth - 20f;
     private const float LineTop = 40f;
@@ -499,17 +500,26 @@ public sealed class TooltipService : ITooltipService, IDisposable
         }
 
         var flattened = new List<(string Text, string Color)>();
+        bool truncated = false;
         foreach (TooltipSection section in content.Sections)
         {
-            if (section.PrependSeparator && flattened.Count > 0 && flattened.Count < MaxOverlayLines)
+            if (section.PrependSeparator && flattened.Count > 0)
             {
-                flattened.Add(("----------------", "rgb(120, 110, 95)"));
+                if (flattened.Count < MaxOverlayLines)
+                {
+                    flattened.Add(("----------------", "rgb(120, 110, 95)"));
+                }
+                else
+                {
+                    truncated = true;
+                }
             }
 
             foreach (TooltipLine line in section.Lines)
             {
                 if (flattened.Count >= MaxOverlayLines)
                 {
+                    truncated = true;
                     break;
                 }
 
@@ -518,11 +528,23 @@ public sealed class TooltipService : ITooltipService, IDisposable
                 {
                     if (flattened.Count >= MaxOverlayLines)
                     {
+                        truncated = true;
                         break;
                     }
 
                     flattened.Add((wrapped, resolvedColor));
                 }
+            }
+        }
+
+        if (truncated && _log is not null)
+        {
+            long now = Environment.TickCount64;
+            long prev = Interlocked.Read(ref _lastTruncateWarnTick);
+            if (now - prev >= 5000 && Interlocked.CompareExchange(ref _lastTruncateWarnTick, now, prev) == prev)
+            {
+                _log("WARN", "tooltip",
+                    $"Custom tooltip '{content.Title}' exceeded {MaxOverlayLines} lines; remaining lines truncated.");
             }
         }
 
