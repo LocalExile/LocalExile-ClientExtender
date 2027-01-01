@@ -22,10 +22,12 @@ bool disabled_by_env() noexcept;
 
 // Fail-closed 1-byte patch at `target + kPatchByteOffset` (0x02 -> 0x01) after verifying
 // `expected_bytes_hex` verbatim at `target` (via HookEngine::patch_code on Win64).
+// Wine/Proton clients fail closed because HookEngine::patch_code returns NM_ERR_NOT_SUPPORTED_ON_PLATFORM.
 bool apply_patch_at(uint64_t target, const char* expected_bytes_hex) noexcept;
 
 // Installs the Allflame Ember tooltip fix for the active build when the symbol is verified,
 // bytes match, and LECE_DISABLE_ALLFLAME_TOOLTIP_FIX is not set.
+// Wine/Proton clients fail closed and skip this runtime patch.
 bool install(nm_build_id_t build_id, uint64_t image_base) noexcept;
 
 // Restores the original 0x02 byte if install() previously applied the patch in this process.

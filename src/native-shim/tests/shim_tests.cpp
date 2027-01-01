@@ -17418,7 +17418,21 @@ int main(int argc, char** argv) {
     // (0x02 -> 0x01 only), mismatch fail-closed, unverified 3.29.3c skip, and env-var opt-out.
     {
         using namespace nativemods::allflame_tooltip_patch;
+        using nativemods::HookEngine;
         constexpr const char* kExpectedHex = "48c744243002000000488d051fea2101";
+        constexpr size_t kPageSize = 4096u;
+        const uint8_t orig_bytes[16] = {
+            0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
+            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x01
+        };
+        const uint8_t expected_after[16] = {
+            0x48, 0xc7, 0x44, 0x24, 0x30, 0x01, 0x00, 0x00,
+            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x01
+        };
+        const uint8_t wrong_orig[16] = {
+            0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
+            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x99
+        };
 
         // 1. Address table pinning (3.29.3d verified at 0x2420f69; 3.29.3c unverified at 0).
         const nativemods::EmbeddedSymbol* sym3d =
@@ -17441,31 +17455,47 @@ int main(int argc, char** argv) {
         CHECK(sym3c_hf->rva == 0ull);
         CHECK(sym3c_hf->status == NM_SYM_STATUS_UNVERIFIED);
 
-        // 2. Exact bytes match -> only byte +5 changes from 0x02 to 0x01.
-        uint8_t buf[16] = {
-            0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
-            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x01
-        };
-        const uint8_t expected_after[16] = {
-            0x48, 0xc7, 0x44, 0x24, 0x30, 0x01, 0x00, 0x00,
-            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x01
-        };
+        // Allocate executable page instead of mutating live stack page protections on Win64.
+        auto* page = static_cast<uint8_t*>(HookEngine::alloc_exec_page(kPageSize));
+        CHECK(page != nullptr);
+        std::memset(page, 0xCC, kPageSize);
+        uint8_t* const buf = page;
+        uint8_t* const wrong_buf = page + 0x100;
+        uint8_t* const lifecycle_buf = page + 0x200;
+        std::memcpy(buf, orig_bytes, sizeof(orig_bytes));
+        std::memcpy(wrong_buf, wrong_orig, sizeof(wrong_orig));
+        std::memcpy(lifecycle_buf, orig_bytes, sizeof(orig_bytes));
         const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buf));
+        const uint64_t wrong_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(wrong_buf));
+        const uint64_t lifecycle_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(lifecycle_buf));
+
+#if defined(_WIN32)
+        DWORD old_protect = 0;
+        CHECK(VirtualProtect(page, kPageSize, PAGE_EXECUTE_READ, &old_protect));
+
+        // Fail closed under Wine/Proton without force_thread_freeze.
+        {
+            ScopedAssumeWine assume_wine;
+            CHECK(!apply_patch_at(addr, kExpectedHex));
+            CHECK(std::memcmp(buf, orig_bytes, sizeof(orig_bytes)) == 0);
+            CHECK(!install_at_for_tests(lifecycle_addr, kExpectedHex));
+            CHECK(std::memcmp(lifecycle_buf, orig_bytes, sizeof(orig_bytes)) == 0);
+        }
+
+        // Write/uninstall assertions require thread freeze emulation under Wine/Proton.
+        {
+            ScopedForceThreadFreeze force_freeze;
+#endif
+        // 2. Exact bytes match -> only byte +5 changes from 0x02 to 0x01.
         CHECK(apply_patch_at(addr, kExpectedHex));
-        CHECK(std::memcmp(buf, expected_after, sizeof(buf)) == 0);
+        CHECK(std::memcmp(buf, expected_after, sizeof(expected_after)) == 0);
 
         // 3. Already-patched / mismatched bytes fail closed without modifying memory.
         CHECK(!apply_patch_at(addr, kExpectedHex));
-        CHECK(std::memcmp(buf, expected_after, sizeof(buf)) == 0);
+        CHECK(std::memcmp(buf, expected_after, sizeof(expected_after)) == 0);
 
-        uint8_t wrong_buf[16] = {
-            0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
-            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x99
-        };
-        uint8_t wrong_orig[16];
-        std::memcpy(wrong_orig, wrong_buf, sizeof(wrong_buf));
-        CHECK(!apply_patch_at(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(wrong_buf)), kExpectedHex));
-        CHECK(std::memcmp(wrong_buf, wrong_orig, sizeof(wrong_buf)) == 0);
+        CHECK(!apply_patch_at(wrong_addr, kExpectedHex));
+        CHECK(std::memcmp(wrong_buf, wrong_orig, sizeof(wrong_orig)) == 0);
 
         // 4. Invalid args, overflow, & unverified/unknown builds skip cleanly.
         CHECK(!apply_patch_at(0ull, kExpectedHex));
@@ -17520,25 +17550,23 @@ int main(int argc, char** argv) {
         set_env(had_saved ? saved.c_str() : nullptr);
 
         // 6. Full install -> double install -> uninstall (0x01 -> 0x02) -> double uninstall lifecycle.
-        const uint8_t orig_bytes[16] = {
-            0x48, 0xc7, 0x44, 0x24, 0x30, 0x02, 0x00, 0x00,
-            0x00, 0x48, 0x8d, 0x05, 0x1f, 0xea, 0x21, 0x01
-        };
-        uint8_t lifecycle_buf[16];
-        std::memcpy(lifecycle_buf, orig_bytes, sizeof(orig_bytes));
-        const uint64_t lifecycle_addr =
-            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(lifecycle_buf));
         CHECK(install_at_for_tests(lifecycle_addr, kExpectedHex));
-        CHECK(std::memcmp(lifecycle_buf, expected_after, sizeof(lifecycle_buf)) == 0);
+        CHECK(std::memcmp(lifecycle_buf, expected_after, sizeof(expected_after)) == 0);
         // Second install is idempotent while patch is active.
         CHECK(install_at_for_tests(lifecycle_addr, kExpectedHex));
-        CHECK(std::memcmp(lifecycle_buf, expected_after, sizeof(lifecycle_buf)) == 0);
+        CHECK(std::memcmp(lifecycle_buf, expected_after, sizeof(expected_after)) == 0);
         // Uninstall restores byte +5 from 0x01 back to 0x02.
         CHECK(uninstall());
-        CHECK(std::memcmp(lifecycle_buf, orig_bytes, sizeof(lifecycle_buf)) == 0);
+        CHECK(std::memcmp(lifecycle_buf, orig_bytes, sizeof(orig_bytes)) == 0);
         // Second uninstall is a clean idempotent no-op.
         CHECK(uninstall());
-        CHECK(std::memcmp(lifecycle_buf, orig_bytes, sizeof(lifecycle_buf)) == 0);
+        CHECK(std::memcmp(lifecycle_buf, orig_bytes, sizeof(orig_bytes)) == 0);
+#if defined(_WIN32)
+        }
+        MEMORY_BASIC_INFORMATION mbi{};
+        CHECK(VirtualQuery(page, &mbi, sizeof(mbi)) != 0 && mbi.Protect == PAGE_EXECUTE_READ);
+#endif
+        HookEngine::free_exec_page(page, kPageSize);
         ++g_tests_passed;
     }
 

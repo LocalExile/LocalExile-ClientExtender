@@ -14,7 +14,9 @@
 #include <string_view>
 
 #if defined(_WIN32)
-#  define WIN32_LEAN_AND_MEAN
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
 #  include <windows.h>
 #endif
 
@@ -155,6 +157,8 @@ ApplyResult apply_patch_at_detail(
     patch.expected = out_orig;
     patch.bytes = out_patched;
     patch.length = out_len;
+    // Wine/Proton clients fail closed: HookEngine::patch_code returns NM_ERR_NOT_SUPPORTED_ON_PLATFORM,
+    // so the runtime patch is skipped cleanly with a warning log.
     const nm_status_t patch_status = HookEngine::patch_code(&patch, 1u);
     if (patch_status == NM_ERR_BYTE_MISMATCH) {
         return ApplyResult::BytesMismatch;
