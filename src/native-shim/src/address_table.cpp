@@ -24,7 +24,7 @@ constexpr std::array<BuildDescriptor, 3> kKnownBuilds = {{
     {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228, 0x6af26d5eu, 0x45d6fe8ull},
 }};
 
-constexpr std::array<EmbeddedSymbol, 623> kSymbols3293d = {{
+constexpr std::array<EmbeddedSymbol, 629> kSymbols3293d = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -147,6 +147,12 @@ constexpr std::array<EmbeddedSymbol, 623> kSymbols3293d = {{
     {"skills.action_proj_arrow_select",    "skills",       NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1ba6e70ull,  "48895c2410488974"},
     {"skills.action_burning_arrow_select", "skills",       NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1ac83c0ull,  "48895c2408488974"},
     {"skills.action_proj_emit_primary",    "skills",       NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1ba7c30ull,  "4055574156488dac"},
+    {"skills.action_admit",                "skills",       NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1e937b0ull,  "48895c241048896c"},
+    {"skills.action_assign_slot",          "skills",       NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1e95080ull,  "48895c2420574883"},
+    {"skills.action_start_current",        "skills",       NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1e9b500ull,  "488bc44889581048"},
+    {"skills.action_end_current",          "skills",       NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1e96020ull,  "48895c2410555657"},
+    {"skills.action_end_movement",         "skills",       NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1e96fe0ull,  "48895c2410555657"},
+    {"skills.action_notify_end",           "skills",       NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1942940ull,  "48895c2408574883"},
     {"items.class_enum_table",             "items",        NM_SYM_DATA,         NM_SYM_STATUS_STATIC_VERIFIED,  0x2fe0b80ull,  nullptr},
     {"patch.loose_files_ggpk_branch",      "patch",        NM_SYM_CODE,         NM_SYM_STATUS_DOC_VERIFIED,     0x00fc426ull,  "0f852b010000"},
     {"patch.loose_files_digest_branch",    "patch",        NM_SYM_CODE,         NM_SYM_STATUS_DOC_VERIFIED,     0x28f3221ull,  "32c0"},
@@ -650,7 +656,7 @@ constexpr std::array<EmbeddedSymbol, 623> kSymbols3293d = {{
     {"ui.dat_ref_state",                   "ui",           NM_SYM_DATA,         NM_SYM_STATUS_LIVE_VERIFIED,    0x3a6b028ull,  nullptr},
 }};
 
-constexpr std::array<EmbeddedSymbol, 623> kSymbols3293c327984 = {{
+constexpr std::array<EmbeddedSymbol, 629> kSymbols3293c327984 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -773,6 +779,12 @@ constexpr std::array<EmbeddedSymbol, 623> kSymbols3293c327984 = {{
     {"skills.action_proj_arrow_select",    "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2410488974"},
     {"skills.action_burning_arrow_select", "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2408488974"},
     {"skills.action_proj_emit_primary",    "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "4055574156488dac"},
+    {"skills.action_admit",                "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c241048896c"},
+    {"skills.action_assign_slot",          "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2420574883"},
+    {"skills.action_start_current",        "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "488bc44889581048"},
+    {"skills.action_end_current",          "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2410555657"},
+    {"skills.action_end_movement",         "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2410555657"},
+    {"skills.action_notify_end",           "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2408574883"},
     {"items.class_enum_table",             "items",        NM_SYM_DATA,         NM_SYM_STATUS_STATIC_VERIFIED,  0x2fdd010ull,  nullptr},
     {"patch.loose_files_ggpk_branch",      "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x00fc426ull,  "0f852b010000"},
     {"patch.loose_files_digest_branch",    "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x28f3221ull,  "32c0"},
@@ -1276,7 +1288,7 @@ constexpr std::array<EmbeddedSymbol, 623> kSymbols3293c327984 = {{
     {"ui.dat_ref_state",                   "ui",           NM_SYM_DATA,         NM_SYM_STATUS_UNVERIFIED,       0ull,          nullptr},
 }};
 
-constexpr std::array<EmbeddedSymbol, 623> kSymbols3293c328126 = {{
+constexpr std::array<EmbeddedSymbol, 629> kSymbols3293c328126 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -1399,6 +1411,12 @@ constexpr std::array<EmbeddedSymbol, 623> kSymbols3293c328126 = {{
     {"skills.action_proj_arrow_select",    "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2410488974"},
     {"skills.action_burning_arrow_select", "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2408488974"},
     {"skills.action_proj_emit_primary",    "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "4055574156488dac"},
+    {"skills.action_admit",                "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c241048896c"},
+    {"skills.action_assign_slot",          "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2420574883"},
+    {"skills.action_start_current",        "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "488bc44889581048"},
+    {"skills.action_end_current",          "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2410555657"},
+    {"skills.action_end_movement",         "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2410555657"},
+    {"skills.action_notify_end",           "skills",       NM_SYM_CODE,         NM_SYM_STATUS_UNVERIFIED,       0ull,          "48895c2408574883"},
     {"items.class_enum_table",             "items",        NM_SYM_DATA,         NM_SYM_STATUS_STATIC_VERIFIED,  0x2fe24b0ull,  nullptr},
     {"patch.loose_files_ggpk_branch",      "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x00fc426ull,  "0f852b010000"},
     {"patch.loose_files_digest_branch",    "patch",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x28f3221ull,  "32c0"},

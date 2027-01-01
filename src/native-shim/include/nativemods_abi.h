@@ -1413,6 +1413,52 @@ typedef struct nm_action_diagnostics_t {
     uint64_t overridden_animation_selects;
 } nm_action_diagnostics_t;
 
+typedef enum nm_action_event_kind_t {
+    NM_ACTION_EVENT_STARTED  = 1,
+    NM_ACTION_EVENT_ENDED    = 2,
+    NM_ACTION_EVENT_REJECTED = 3  /* The client created the action but never ran it. */
+} nm_action_event_kind_t;
+
+typedef enum nm_action_slot_t {
+    NM_ACTION_SLOT_MAIN     = 0, /* actor+0x1b0: skills and attacks. */
+    NM_ACTION_SLOT_MOVEMENT = 1  /* actor+0x1b8: walking, including the approach of a skill. */
+} nm_action_slot_t;
+
+typedef enum nm_action_outcome_t {
+    NM_ACTION_OUTCOME_NONE         = 0,
+    /* ENDED events. */
+    NM_ACTION_OUTCOME_FINISHED     = 1, /* The action's own finish path ran. Not proof of a server result. */
+    NM_ACTION_OUTCOME_REPLACED     = 2, /* Ended while next_skill_id was waiting to take over. */
+    NM_ACTION_OUTCOME_STOPPED      = 3, /* Ended early with nothing waiting. */
+    NM_ACTION_OUTCOME_HANDED_OVER  = 4, /* The approach is over; the same instance starts in the main slot. */
+    NM_ACTION_OUTCOME_ENDED        = 5, /* Movement ended; the client gives no reason. */
+    /* REJECTED events. */
+    NM_ACTION_OUTCOME_NOT_ADMITTED = 6, /* Refused when it was requested. */
+    NM_ACTION_OUTCOME_DISCARDED    = 7, /* Queued, then dropped before it got a slot. */
+    NM_ACTION_OUTCOME_NOT_EXECUTED = 8  /* Got the main slot but failed its start checks. */
+} nm_action_outcome_t;
+
+/* One lifecycle event of a local player action. */
+typedef struct nm_action_event_t {
+    uint64_t order;            /* +0x00: 1-based capture order; a gap means dropped events. */
+    uint32_t age_us;           /* +0x08: microseconds between the event and this poll. */
+    uint32_t entity_id;        /* +0x0c */
+    uint32_t instance;         /* +0x10: shared by the STARTED and ENDED events of one action. */
+    uint8_t  kind;             /* +0x14: nm_action_event_kind_t */
+    uint8_t  slot;             /* +0x15: nm_action_slot_t */
+    uint8_t  outcome;          /* +0x16: nm_action_outcome_t */
+    uint8_t  stage;            /* +0x17: action+0x120 */
+    uint16_t skill_id;         /* +0x18: action skill+0x40, as nm_actor_skill_t.skill_id */
+    uint16_t sequence;         /* +0x1a: action+0x11a, shared with the server; bit 15 = chosen by the server. */
+    uint16_t flags;            /* +0x1c: action+0x122 */
+    uint16_t action_type_id;   /* +0x1e: action+0x118, as nm_actor_skill_t.action_type_id */
+    uint16_t next_skill_id;    /* +0x20: skill waiting in the pending slot when the action ended, or 0. */
+    uint16_t reserved;         /* +0x22 */
+    uint32_t target_entity_id; /* +0x24 */
+    int32_t  target_grid_x;    /* +0x28 */
+    int32_t  target_grid_y;    /* +0x2c */
+} nm_action_event_t;
+
 /*
  * Versioned function-pointer table passed to the managed host entry point:
  *   int LocalExile.Client.Host.NativeEntryPoint.Initialize(IntPtr abiTablePtr)
@@ -2346,6 +2392,16 @@ NM_API nm_status_t NM_CALL nm_action_set_projectile_policy(const char* skill_or_
 NM_API nm_status_t NM_CALL nm_action_set_animation_override(const char* skill_or_action_id, const nm_animation_override_t* override_cfg, uint64_t* out_handle);
 NM_API nm_status_t NM_CALL nm_action_clear_override(uint64_t handle);
 NM_API nm_status_t NM_CALL nm_action_get_diagnostics(nm_action_diagnostics_t* out_diag);
+/* Drains the local player's action events. Polling turns recording on; call it once per frame. A call with
+ * capacity 0 turns it off, clears the buffer and reports whether the hooks are installed
+ * (NM_ERR_SYMBOL_UNVERIFIED if not). out_dropped counts events overwritten since recording started.
+ * Poll on the game thread. A capacity-zero stop only clears synchronized state and is safe during
+ * teardown on any thread. Both output counters are required. Hosts resolve this export by name. */
+NM_API nm_status_t NM_CALL nm_player_poll_action_events(
+    nm_action_event_t* out_events,
+    uint32_t           capacity,
+    uint32_t*          out_count,
+    uint64_t*          out_dropped);
 NM_API nm_status_t NM_CALL nm_test_dispatch_action_lifecycle(const char* action_id, uint32_t phase);
 NM_API nm_status_t NM_CALL nm_test_eval_projectile_policy(const char* id, uint32_t row_count, nm_projectile_policy_t* out_policy);
 NM_API nm_status_t NM_CALL nm_test_eval_animation_override(const char* id, nm_animation_override_t* out_selection);

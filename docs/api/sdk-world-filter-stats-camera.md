@@ -3,7 +3,7 @@
 
 # Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `68`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `72`
 >
 > Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`).
 
@@ -41,6 +41,10 @@
 | [`PlayerDiedEventArgs`](#playerdiedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when the local player dies (SDK 1.6.0+). |
 | [`PlayerRespawnedEventArgs`](#playerrespawnedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when the local player respawns (SDK 1.6.0+). |
 | [`PlayerLevelUpEventArgs`](#playerlevelupeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload raised when a player gains a level (SDK 1.6.0+). |
+| [`PlayerActionEventKind`](#playeractioneventkind) | `enum` | `LocalExile.Client.Sdk.Engine` | What happened to an action of the local player. |
+| [`PlayerActionSlot`](#playeractionslot) | `enum` | `LocalExile.Client.Sdk.Engine` | The place an action occupies on the actor. Both can be busy at once. |
+| [`PlayerActionOutcome`](#playeractionoutcome) | `enum` | `LocalExile.Client.Sdk.Engine` | Why an action ended or never ran, as far as the client itself decided it. |
+| [`PlayerActionEvent`](#playeractionevent) | `record` | `LocalExile.Client.Sdk.Engine` | A local player action starting, ending or being rejected by the client. |
 | [`IPlayerService`](#iplayerservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Inspects player identity, class/ascendancy, level/XP, death/respawn/level-up lifecycle events, and actor skills, cooldowns, Vaal souls, and deployed objects (SDK 1.6.0+). |
 | [`TerrainInfo`](#terraininfo) | `record` | `LocalExile.Client.Sdk.Engine` | Dimensions and buffer metrics of the active area's terrain walkability grid matching `nm_terrain_info_t` (SDK 1.6.0+). |
 | [`MinimapIconInfo`](#minimapiconinfo) | `record` | `LocalExile.Client.Sdk.Engine` | Live minimap icon metadata for a world entity matching `nm_minimap_icon_t` (SDK 1.6.0+). |
@@ -789,6 +793,110 @@ public sealed record PlayerLevelUpEventArgs(uint EntityId, int NewLevel, int Pre
 
 ---
 
+### `PlayerActionEventKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+What happened to an action of the local player.
+
+```csharp
+public enum PlayerActionEventKind: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Started = 1` | The action started running in its slot. |
+| `Ended = 2` | A started action left its slot. |
+| `Rejected = 3` | The client created the action but never ran it. |
+
+---
+
+### `PlayerActionSlot`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+The place an action occupies on the actor. Both can be busy at once.
+
+```csharp
+public enum PlayerActionSlot: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Main = 0` | Skills and attacks. |
+| `Movement = 1` | Walking, including the approach of a skill that needs to get closer. |
+
+---
+
+### `PlayerActionOutcome`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+Why an action ended or never ran, as far as the client itself decided it.
+
+```csharp
+public enum PlayerActionOutcome: byte
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | No outcome: the action started. |
+| `Finished = 1` | Ended through the action's own finish path. This says nothing about the server's result. |
+| `Replaced = 2` | Ended early while `NextSkillId` was waiting to take over. |
+| `Stopped = 3` | Ended early with no other action waiting. |
+| `HandedOver = 4` | The same `Instance` starts in the main slot after approach. |
+| `Ended = 5` | Movement ended. The client gives no reason. |
+| `NotAdmitted = 6` | Rejected when it was requested, for example because the current action cannot be interrupted. |
+| `Discarded = 7` | Rejected after waiting in the queue: another request took its place, or it was dropped. |
+| `NotExecuted = 8` | Rejected by its start checks, such as cost or cooldown. |
+
+---
+
+### `PlayerActionEvent`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
+
+A local player action starting, ending or being rejected by the client.
+
+```csharp
+public sealed record PlayerActionEvent(long Order, DateTime TimestampUtc, uint Instance, PlayerActionEventKind Kind, PlayerActionSlot Slot, PlayerActionOutcome Outcome, uint EntityId, ushort SkillId, ushort ActionTypeId, ushort Sequence, ushort Flags = 0, byte Stage = 0, ushort NextSkillId = 0, uint TargetEntityId = 0, int TargetGridX = 0, int TargetGridY = 0)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `long Order` | Counts up by one per event while recording. A gap means that events were lost. |
+| `DateTime TimestampUtc` | When it happened, by the local clock. Events arrive on the following frame. |
+| `uint Instance` | Shared by the start and end of one action. |
+| `PlayerActionEventKind Kind` | Start, end or rejection. |
+| `PlayerActionSlot Slot` | Slot the action used. |
+| `PlayerActionOutcome Outcome` | Reason for an end or rejection. |
+| `uint EntityId` | Local player entity id. |
+| `ushort SkillId` | Skill id, see `SkillId`. |
+| `ushort ActionTypeId` | Action type hash, see `ActionTypeId`. |
+| `ushort Sequence` | Sequence shared with the server. It wraps, so compare it with the skill id. |
+| `ushort Flags = 0` | Raw action flags. |
+| `byte Stage = 0` | Raw action stage. |
+| `ushort NextSkillId = 0` | Skill that was waiting when the action ended, or 0. |
+| `uint TargetEntityId = 0` | Target entity, or 0. |
+| `int TargetGridX = 0` | Target grid X. |
+| `int TargetGridY = 0` | Target grid Y. |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public bool IsServerSequence { get; }` | Whether the server chose the sequence, as it does for every action in Lockstep. |
+
+---
+
 ### `IPlayerService`
 
 **Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/GameStateTypes.cs`
@@ -799,6 +907,12 @@ Inspects player identity, class/ascendancy, level/XP, death/respawn/level-up lif
 public interface IPlayerService
 ```
 
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `bool ActionEventsAvailable { get; }` | Whether `ActionChanged` is supported on this client (currently 3.29.3d only). |
+
 **Events:**
 
 | Event | Summary |
@@ -806,6 +920,7 @@ public interface IPlayerService
 | `event Action<PlayerDiedEventArgs>? PlayerDied` | Raised on the game thread when the local player dies. |
 | `event Action<PlayerRespawnedEventArgs>? PlayerRespawned` | Raised on the game thread when the local player respawns. |
 | `event Action<PlayerLevelUpEventArgs>? LevelUp` | Raised on the game thread when the player gains a level. |
+| `event Action<PlayerActionEvent>? ActionChanged` | Raised on the game thread for each start, end and rejection of a local player action, in order. Recording follows the subscription list at the next frame. |
 
 **Methods:**
 

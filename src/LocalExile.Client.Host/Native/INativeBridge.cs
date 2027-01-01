@@ -1070,6 +1070,15 @@ public interface INativeBridge : IDisposable
     /// <summary>Reads live actor action/animation state (<c>world_get_actor_state</c>) (SDK 1.6.0+).</summary>
     ActorStateInfo? GetActorState(uint entityId = 0) => null;
 
+    /// <summary>Whether the shim exports action events and installed all of their hooks on this client build.</summary>
+    bool ActionEventsAvailable => false;
+
+    /// <summary>Drains local player action events and enables recording on the game thread.</summary>
+    IReadOnlyList<PlayerActionEvent> PollActionEvents() => [];
+
+    /// <summary>Turns recording of action events off and clears the buffer.</summary>
+    void StopActionEvents() { }
+
     /// <summary>Enumerates actor skills, cooldowns, and Vaal soul counts (<c>world_list_actor_skills</c>) (SDK 1.6.0+).</summary>
     IReadOnlyList<ActorSkillInfo> GetActorSkills(uint entityId = 0) => [];
 
@@ -6439,6 +6448,7 @@ public sealed unsafe partial class NativeShimBridge : INativeBridge
         }
 
         Volatile.Write(ref _disposed, true);
+        StopActionEvents();
         foreach (var lease in _actionHandles.Values)
         {
             try { lease.Dispose(); }

@@ -5,7 +5,7 @@
 
 Complete deterministic API reference generated directly from the C# public declarations
 and `///` XML documentation comments across all **4 public NativeMods assemblies**
-(`866` public types, `7342` public members/parameters, `25` namespaces).
+(`870` public types, `7375` public members/parameters, `25` namespaces).
 
 [← Documentation Home](../README.md) · [Capabilities & Limits](../guides/capabilities-and-limits.md) · [Getting Started](../guides/getting-started.md)
 
@@ -22,7 +22,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [Client SDK — Core & Address Library](sdk-core.md) | `LocalExile.Client.Sdk` | 12 | Core mod entry contracts (`IClientMod`, `IClientContext`, `IGameServices`, `SdkVersion`, `ClientModManifest`) and build-matched Address Library types (`IAddressLibrary`, `AddressEntry`, `ClientBuildId`). |
 | [Client SDK — UI, Stock Screens & Toasts](sdk-ui-screens.md) | `LocalExile.Client.Sdk` | 73 | Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`). |
 | [Client SDK — Input, Keybinds, Hover & Pre-Game](sdk-input-hover-pregame.md) | `LocalExile.Client.Sdk` | 21 | Suppressible keyboard/mouse hooks (`IInputService`, `IKeybindRegistry`, `KeyChord`), hovered and cursor item inspection (`IHoverService`), and pre-game character creation option injection (`IPreGameService`). |
-| [Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera](sdk-world-filter-stats-camera.md) | `LocalExile.Client.Sdk` | 68 | Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`). |
+| [Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera](sdk-world-filter-stats-camera.md) | `LocalExile.Client.Sdk` | 72 | Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`). |
 | [Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw](sdk-net-files-raw-extend.md) | `LocalExile.Client.Sdk` | 193 | Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`). |
 | [ServerBridge API Reference](server-bridge.md) | `LocalExile.Client.ServerBridge` | 136 | Gateway-side dual-mod host (`ClientBridgeHost`, `LocalExileGatewayHost`), Tier 1 `0.3.0`/`0.4.0`/`1.2.0` sessions (`IClientPhase1Session`, `IClientPhase2Session`, `IClientPhase4Session`), server-driven UI (`IClientUiSession`), atomic item transactions (`LocalExileGatewayTransactions`), custom Pet MTX & Currency registrars, and affix manipulation (`LocalExileItemAffixService`). |
 | [AssetPipeline API Reference](asset-pipeline.md) | `LocalExile.Client.AssetPipeline` | 314 | Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`). |
@@ -50,7 +50,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | `LocalExile.Client.Sdk` | `LocalExile.Client.Sdk` | 52 |
 | `LocalExile.Client.Sdk.Addresses` | `LocalExile.Client.Sdk` | 4 |
 | `LocalExile.Client.Sdk.Assets` | `LocalExile.Client.Sdk` | 1 |
-| `LocalExile.Client.Sdk.Engine` | `LocalExile.Client.Sdk` | 271 |
+| `LocalExile.Client.Sdk.Engine` | `LocalExile.Client.Sdk` | 275 |
 | `LocalExile.Client.Sdk.Extend` | `LocalExile.Client.Sdk` | 18 |
 | `LocalExile.Client.Sdk.Protocol` | `LocalExile.Client.Sdk` | 13 |
 | `LocalExile.Client.Sdk.Raw` | `LocalExile.Client.Sdk` | 8 |
@@ -689,6 +689,10 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`PetEmitterBlock`](asset-pipeline.md#petemitterblock) | `record` | `LocalExile.Client.AssetPipeline.Vfx` | [asset-pipeline.md](asset-pipeline.md) | Represents one emitter block inside a Path of Exile 3.29 `.pet` particle system file. |
 | [`PetMtxEquipChangedEvent`](server-bridge.md#petmtxequipchangedevent) | `record` | `LocalExile.Client.ServerBridge` | [server-bridge.md](server-bridge.md) | Event payload raised by `LocalExilePetMtxRegistrar` when a player equips or unequips a registered custom Pet MTX (for example directly via the in-game Cosmetics `K` panel). |
 | [`PetMtxPatchSpec`](asset-pipeline.md#petmtxpatchspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | Spec for appending a brand-new Pet MTX entry across the three 3.29.3d tables: `Data/MtxTypes.datc64`, `Data/MtxTypeGameSpecific.datc64`, and `Data/Pet.datc64`. |
+| [`PlayerActionEvent`](sdk-world-filter-stats-camera.md#playeractionevent) | `record` | `LocalExile.Client.Sdk.Engine` | [sdk-world-filter-stats-camera.md](sdk-world-filter-stats-camera.md) | A local player action starting, ending or being rejected by the client. |
+| [`PlayerActionEventKind`](sdk-world-filter-stats-camera.md#playeractioneventkind) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-world-filter-stats-camera.md](sdk-world-filter-stats-camera.md) | What happened to an action of the local player. |
+| [`PlayerActionOutcome`](sdk-world-filter-stats-camera.md#playeractionoutcome) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-world-filter-stats-camera.md](sdk-world-filter-stats-camera.md) | Why an action ended or never ran, as far as the client itself decided it. |
+| [`PlayerActionSlot`](sdk-world-filter-stats-camera.md#playeractionslot) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-world-filter-stats-camera.md](sdk-world-filter-stats-camera.md) | The place an action occupies on the actor. Both can be busy at once. |
 | [`PlayerClassNames`](sdk-world-filter-stats-camera.md#playerclassnames) | `class` | `LocalExile.Client.Sdk.Engine` | [sdk-world-filter-stats-camera.md](sdk-world-filter-stats-camera.md) | Helper mapping Path of Exile 3.29 character class and ascendancy ids to canonical display names (SDK 1.6.0+). |
 | [`PlayerClipCompiler`](asset-pipeline.md#playerclipcompiler) | `class` | `LocalExile.Client.AssetPipeline.Animation` | [asset-pipeline.md](asset-pipeline.md) | — |
 | [`PlayerDiedEventArgs`](sdk-world-filter-stats-camera.md#playerdiedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | [sdk-world-filter-stats-camera.md](sdk-world-filter-stats-camera.md) | Event payload raised when the local player dies (SDK 1.6.0+). |

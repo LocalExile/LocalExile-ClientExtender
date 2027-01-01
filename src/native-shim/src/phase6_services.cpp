@@ -4081,6 +4081,24 @@ nm_status_t Phase6Services::world_set_player_lifecycle_callback(
     return NM_OK;
 }
 
+uintptr_t Phase6Services::local_player_actor() const {
+#if defined(_WIN32)
+    if (build_id_ == NM_BUILD_SYNTHETIC || image_base_ == 0) return 0;
+    int64_t actor = 0;
+    auto fn = [](void* raw) -> int64_t {
+        const auto* self = static_cast<const Phase6Services*>(raw);
+        void* world = resolve_live_pointers_p6(self->build_id_, self->image_base_).client_world;
+        void* entity = resolve_entity_p6(self->build_id_, self->image_base_, world, 0u);
+        return reinterpret_cast<int64_t>(
+            get_comp_p6(self->build_id_, self->image_base_, "components.get_actor", entity));
+    };
+    if (invoke_guarded(fn, const_cast<Phase6Services*>(this), &actor, nullptr) != NM_OK) return 0;
+    return static_cast<uintptr_t>(actor);
+#else
+    return 0;
+#endif
+}
+
 nm_status_t Phase6Services::world_get_actor_state(uint32_t entity_id, nm_actor_state_t* out_state) const {
     if (!out_state) return NM_ERR_INVALID_ARG;
     std::memset(out_state, 0, sizeof(*out_state));

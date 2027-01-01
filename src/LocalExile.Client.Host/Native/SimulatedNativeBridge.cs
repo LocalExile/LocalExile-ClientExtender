@@ -5151,6 +5151,7 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
             if (_disposed) return;
             Volatile.Write(ref _disposed, true);
         }
+        StopActionEvents();
         lock (_actionGate) { _aliases.Clear(); _adapters.Clear(); _projectiles.Clear(); _animations.Clear(); }
         lock (_gate)
         {
