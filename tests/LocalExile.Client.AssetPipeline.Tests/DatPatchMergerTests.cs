@@ -690,10 +690,10 @@ public sealed class DatPatchMergerTests
     {
         Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
 
-        // All 103 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
+        // All 104 appendable registry tables (22 original + 9 audited pure-data tables in LECE 1.6.0
         // + WorldAreas, Maps, AtlasNode + NPCTextAudio + Topologies + ItemisedVisualEffect + Ascendancy + PassiveSkillTreeUIArtAscendancy + 22 node tables + 41 skill and art tables + gated ActionTypes) must be present
         // in the bundled schema.
-        Assert.Equal(103, Dat64SchemaRegistry.AppendableRegistryTables.Count);
+        Assert.Equal(104, Dat64SchemaRegistry.AppendableRegistryTables.Count);
         (string Name, int Stride)[] nodeTables =
         [
             ("PassiveSkills", 354), ("PassiveSkillMasteryGroups", 81), ("PassiveSkillMasteryEffects", 70),
@@ -728,6 +728,7 @@ public sealed class DatPatchMergerTests
         Assert.Equal(141, schema.GetRequiredTable("Ascendancy").RowStride);
         Assert.Equal(281, schema.GetRequiredTable("ItemisedVisualEffect").RowStride);
         Assert.Equal(18, schema.GetRequiredTable("DivinationCardStashTabLayout").RowStride);
+        Assert.Equal(72, schema.GetRequiredTable("FragmentStashTabLayout").RowStride);
         Assert.Equal(112, schema.GetRequiredTable("HarvestCraftOptions").RowStride);
         Assert.Equal(53, schema.GetRequiredTable("UniqueStashTypes").RowStride);
         Assert.Equal(16, schema.GetRequiredTable("DropEffects").RowStride);
@@ -2400,5 +2401,89 @@ public sealed class DatPatchMergerTests
         }
 
         return off;
+    }
+
+    [Fact]
+    public void Merge_FragmentStashTabLayout_AppendsUnaliasedForeignRowArrayAndResolvesBaseItemTypeRef()
+    {
+        Dat64SchemaRegistry schema = Dat64SchemaRegistry.LoadDefault329();
+        Dat64TableSchema fragSchema = schema.GetRequiredTable("FragmentStashTabLayout");
+        Assert.Equal(72, fragSchema.RowStride);
+
+        using var varMs = new MemoryStream();
+        WriteSentinel(varMs);
+        ulong idOff = AppendStr(varMs, "Metadata/Items/MapFragments/ResplendenceAllflamePack");
+        ulong emptyStrOff = AppendStr(varMs, "");
+        ulong storedItemsOff = AppendForeignRowArray(varMs, [0UL]);
+
+        byte[] fragRow = new byte[72];
+        BinaryPrimitives.WriteUInt64LittleEndian(fragRow.AsSpan(0, 8), idOff);
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(8, 4), 278);   // XOffset
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(12, 4), 364);  // YOffset
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(16, 4), 3);    // FirstSlotIndex
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(20, 4), 1);    // Width
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(24, 4), 1);    // Height
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(29, 4), 4);    // Tab
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(33, 4), 75);   // SlotSize
+        BinaryPrimitives.WriteInt32LittleEndian(fragRow.AsSpan(38, 4), 1);    // Subtab
+        Dat64TablePatcher.WriteArrayHeader(fragRow, 42, 1UL, storedItemsOff); // StoredItems
+        BinaryPrimitives.WriteUInt64LittleEndian(fragRow.AsSpan(59, 8), emptyStrOff);
+        byte[] fragBytes = new Dat64Table(1, 72, fragRow, varMs.ToArray()).Serialize();
+
+        var stock = new InMemoryDat64Source(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["BaseItemTypes"] = BuildStockBaseItemTypes(),
+            ["FragmentStashTabLayout"] = fragBytes,
+        });
+
+        DatPatchDocument patch = DatPatchDocument.Parse("""
+        {
+          "schemaVersion": 1,
+          "modId": "test.fragtab",
+          "tables": {
+            "BaseItemTypes": {
+              "append": [
+                {
+                  "key": "CustomOrb",
+                  "cloneFromRow": 0,
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/TestCustomOrb"
+                  }
+                }
+              ]
+            },
+            "FragmentStashTabLayout": {
+              "append": [
+                {
+                  "key": "CustomOrbSlot",
+                  "cloneFromId": "Metadata/Items/MapFragments/ResplendenceAllflamePack",
+                  "fields": {
+                    "Id": "Metadata/Items/Currency/TestCustomOrb",
+                    "FirstSlotIndex": 11,
+                    "XOffset": 278,
+                    "YOffset": 604,
+                    "StoredItems": ["$ref:BaseItemTypes:CustomOrb"]
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """);
+
+        DatPatchMergeResult result = DatPatchMerger.Merge(stock, [patch], schema);
+        Dat64Table merged = Dat64Table.Parse(result.MergedTables["FragmentStashTabLayout"]);
+        Assert.Equal(2, merged.RowCount);
+        Assert.Equal(72, merged.RowStride);
+
+        // Verify pointer-array non-aliasing between stock row 0 and appended row 1.
+        Assert.NotEqual(merged.ReadUInt64(0, 42 + 8), merged.ReadUInt64(1, 42 + 8));
+
+        // Verify $ref:BaseItemTypes:CustomOrb resolved to appended BaseItemTypes row 1.
+        Assert.Equal([1UL], merged.ReadForeignRowArray(1, 42));
+        Assert.Equal(4, merged.ReadInt32(1, 29));
+        Assert.Equal(1, merged.ReadInt32(1, 38));
+        Assert.Equal(11, merged.ReadInt32(1, 16));
+        Assert.Equal("Metadata/Items/Currency/TestCustomOrb", merged.ReadString(1, 0));
     }
 }

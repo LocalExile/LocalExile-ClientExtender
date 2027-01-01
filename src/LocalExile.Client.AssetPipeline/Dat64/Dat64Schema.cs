@@ -332,6 +332,7 @@ public sealed class Dat64SchemaRegistry
         "UniqueStashLayout",
         "ItemVisualEffect",
         "DivinationCardStashTabLayout",
+        "FragmentStashTabLayout",
         "HarvestCraftOptions",
         "UniqueStashTypes",
         "DropEffects",
@@ -703,6 +704,7 @@ public sealed class Dat64SchemaRegistry
     /// <summary>
     /// Builds exact 3.29.3d stride-verified schemas for supplementary appendable tables:
     /// <c>ItemVisualEffect</c> (131 B, 336 stock rows), <c>DivinationCardStashTabLayout</c> (18 B, 470 stock rows),
+    /// <c>FragmentStashTabLayout</c> (72 B, 305 stock rows),
     /// <c>HarvestCraftOptions</c> (112 B, 74 stock rows), <c>UniqueStashTypes</c> (53 B, 23 stock rows),
     /// <c>DropEffects</c> (16 B, 11 stock rows), <c>Maps</c> (143 B), <c>AtlasNode</c> (261 B), <c>NPCTextAudio</c> (127 B, 27,828 stock rows), <c>Topologies</c> (48 B, 2,655 stock rows), <c>Ascendancy</c> (141 B, 21 stock rows), and <c>PassiveSkillTreeUIArtAscendancy</c> (112 B, 15 stock rows).
     /// </summary>
@@ -764,6 +766,25 @@ public sealed class Dat64SchemaRegistry
                 ("StoredItem", Dat64ColumnType.ForeignRow, false, true, false, "BaseItemTypes"),
                 ("IsInGame", Dat64ColumnType.Bool, false, false, false, null),
                 ("IsEnabled", Dat64ColumnType.Bool, false, false, false, null)),
+
+            // 72 B, 305 stock rows (3.29.3c/3.29.3d). StoredItems is a foreignrow[] referencing BaseItemTypes.
+            Build("FragmentStashTabLayout", 3,
+                ("Id", Dat64ColumnType.String, false, true, false, null),
+                ("XOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("YOffset", Dat64ColumnType.I32, false, false, false, null),
+                ("FirstSlotIndex", Dat64ColumnType.I32, false, false, false, null),
+                ("Width", Dat64ColumnType.I32, false, false, false, null),
+                ("Height", Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                ("Tab", Dat64ColumnType.I32, false, false, false, null),
+                ("SlotSize", Dat64ColumnType.I32, false, false, false, null),
+                ("HideIfEmpty", Dat64ColumnType.Bool, false, false, false, null),
+                ("Subtab", Dat64ColumnType.I32, false, false, false, null),
+                ("StoredItems", Dat64ColumnType.ForeignRow, true, false, false, "BaseItemTypes"),
+                (null, Dat64ColumnType.Bool, false, false, false, null),
+                (null, Dat64ColumnType.String, false, false, false, null),
+                (null, Dat64ColumnType.I32, false, false, false, null),
+                (null, Dat64ColumnType.Bool, false, false, false, null)),
 
             Build("HarvestCraftOptions", 1,
                 ("Id", Dat64ColumnType.String, false, true, false, null),
