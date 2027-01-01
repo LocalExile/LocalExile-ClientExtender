@@ -715,6 +715,166 @@ public sealed class UiShapeAndWidgetTests
         Assert.False(host.FileOverlayService.Exists(shapePath));
     }
 
+    [Fact]
+    public void SliderThrashing_KeepsOnlyOneLiveFillAndNeverEvictsOtherLiveShapes()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        RegisterUi(host, "Metadata/UI/Mods/Shapes/Thrash.ui", """
+            begin Frame
+                id = thrash_win;
+                size = 400, 120;
+            end
+            """);
+        using IUiWindow win = host.Ui.Load("Metadata/UI/Mods/Shapes/Thrash.ui", "thrash_win");
+
+        var protectedShape = new UiShape
+        {
+            Kind = UiShapeKind.RoundedRect,
+            Width = 32,
+            Height = 32,
+            FillRgba = 0xFF112233u,
+            CornerRadius = 4f,
+        };
+        IPicture protectedPic = host.Ui.Shapes.CreatePicture(win, protectedShape, "protected_pic");
+        string protectedPath = protectedPic.TexturePath!;
+        Assert.True(host.FileOverlayService.Exists(protectedPath));
+
+        using IUiSliderWidget slider = host.Ui.CreateSlider(win, new UiSliderOptions
+        {
+            Width = 300f,
+            Height = 20f,
+            Minimum = 0,
+            Maximum = 1000,
+            Step = 1,
+            Value = 0,
+        }, "thrash_slider");
+
+        int countBefore = ((UiShapeService)host.Ui.Shapes).CachedEntryCount;
+        for (int v = 1; v <= 600; v++)
+        {
+            slider.SetValue(v);
+        }
+
+        int countAfter = ((UiShapeService)host.Ui.Shapes).CachedEntryCount;
+        Assert.True(
+            countAfter <= countBefore + 1,
+            $"Expected ephemeral slider fill to reuse/evict previous fills, grew from {countBefore} to {countAfter}.");
+        Assert.True(host.FileOverlayService.Exists(protectedPath));
+    }
+
+    [Fact]
+    public void FileOverlay_TextPatcherFailureDoesNotBlockSubsequentPatchers()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+
+        const string path = "Metadata/UI/Mods/Shapes/PatchTest.txt";
+        using IDisposable baseReg = host.FileOverlayService.RegisterVirtualFile(
+            path, ClientTextEncoding.EncodeTextForPath(path, "BASE"));
+        using IDisposable badPatch = host.FileOverlayService.RegisterTextPatch(
+            path, _ => throw new InvalidOperationException("boom"));
+        using IDisposable goodPatch = host.FileOverlayService.RegisterTextPatch(
+            path, txt => txt + "+GOOD");
+
+        byte[]? result = host.FileOverlayService.ReadAllBytes(path);
+        Assert.NotNull(result);
+        string decoded = ClientTextEncoding.DecodeText(result!);
+        Assert.Equal("BASE+GOOD", decoded);
+    }
+
+    [Fact]
+    public void UiShape_MaxDimensionFitsInFileOverlayPerFileBudget()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        using var host = new ClientHostRuntime(bridge);
+
+        var huge = new UiShape
+        {
+            Kind = UiShapeKind.Solid,
+            Width = UiShapeRasterizer.MaxDimension,
+            Height = UiShapeRasterizer.MaxDimension,
+            FillRgba = 0xFF445566u,
+        };
+        string hugePath = host.Ui.Shapes.GetOrCreateTexture(huge);
+        byte[]? ddsBytes = host.FileOverlayService.ReadAllBytes(hugePath);
+        Assert.NotNull(ddsBytes);
+        Assert.True(ddsBytes!.Length <= FileOverlayService.MaxMemoryOverlayFileBytes);
+
+        // Actually exercise SetMemoryOverlayFile budget enforcement.
+        string memPath = host.FileOverlayService.SetMemoryOverlayFile("Art/2DArt/MaxShapeTest.dds", ddsBytes);
+        Assert.True(host.FileOverlayService.Exists(memPath));
+        byte[] tooBig = new byte[FileOverlayService.MaxMemoryOverlayFileBytes + 1];
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            host.FileOverlayService.SetMemoryOverlayFile("Art/2DArt/TooBigTest.dds", tooBig));
+    }
+
+    [Fact]
+    public void UiPanelWidget_DisposeReleasesShapeRefcounts()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        RegisterUi(host, "Metadata/UI/Mods/Shapes/PanelRef.ui", """
+            begin Frame
+                id = panel_ref_win;
+                size = 200, 120;
+            end
+            """);
+        using IUiWindow win = host.Ui.Load("Metadata/UI/Mods/Shapes/PanelRef.ui", "panel_ref_win");
+        IUiPanelWidget panel = host.Ui.CreatePanel(win, new UiPanelOptions { Width = 100f, Height = 60f }, "p1");
+        var cacheField = typeof(UiShapeService).GetField("_cache",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var cache = (System.Collections.IDictionary)cacheField.GetValue(host.Ui.Shapes)!;
+        int totalRefsBefore = 0;
+        foreach (object entry in cache.Values)
+        {
+            totalRefsBefore += (int)entry.GetType().GetProperty("RefCount")!.GetValue(entry)!;
+        }
+
+        Assert.True(totalRefsBefore >= 2);
+        panel.Dispose();
+
+        int totalRefsAfter = 0;
+        foreach (object entry in cache.Values)
+        {
+            totalRefsAfter += (int)entry.GetType().GetProperty("RefCount")!.GetValue(entry)!;
+        }
+
+        Assert.Equal(0, totalRefsAfter);
+    }
+
+    [Fact]
+    public void UiShapeService_ClearCacheClearsBindingsEvenWhenCacheEmpty()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        var activeField = typeof(UiShapeService).GetField("_activeBindings",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var cacheField = typeof(UiShapeService).GetField("_cache",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var shapes = (UiShapeService)host.Ui.Shapes;
+        object active = activeField.GetValue(shapes)!;
+        var countProp = active.GetType().GetProperty("Count")!;
+        var cache = (System.Collections.IDictionary)cacheField.GetValue(shapes)!;
+
+        RegisterUi(host, "Metadata/UI/Mods/Shapes/ClearEmpty.ui", """
+            begin Frame
+                id = clear_empty_win;
+                size = 100, 100;
+            end
+            """);
+        using IUiWindow win = host.Ui.Load("Metadata/UI/Mods/Shapes/ClearEmpty.ui", "clear_empty_win");
+        IPicture pic = shapes.CreatePicture(win, new UiShape
+        {
+            Kind = UiShapeKind.Solid, Width = 8, Height = 8, FillRgba = 0xFFFFFFFFu,
+        }, "ce_pic");
+        Assert.NotNull(pic);
+        Assert.True((int)countProp.GetValue(active)! > 0);
+        cache.Clear(); // Simulate empty cache with lingering binding.
+        shapes.ClearCache();
+        Assert.Equal(0, (int)countProp.GetValue(active)!);
+    }
+
     private sealed class WidgetTrackingMod : IClientMod
     {
         public IUiWindow? Window { get; private set; }
@@ -747,6 +907,46 @@ public sealed class UiShapeAndWidgetTests
             }, "mod_slider");
             Picture = context.Game.Ui.Shapes.CreatePicture(Window, Shape, "mod_picture");
         }
+    }
+
+    [Fact]
+    public void UiShapeService_StandalonePictureDestroy_ReleasesBindingAndRefcount()
+    {
+        using var bridge = new SimulatedNativeBridge { EnableSimulatedNativeUi = true };
+        using var host = new ClientHostRuntime(bridge);
+        RegisterUi(host, "Metadata/UI/Mods/Shapes/Standalone.ui", """
+            begin Frame
+                id = standalone_win;
+                size = 300, 200;
+            end
+            """);
+        using IUiWindow window = host.Ui.Load("Metadata/UI/Mods/Shapes/Standalone.ui", "standalone_win");
+        var pic = (IPicture)host.Ui.CreateControl(window, UiControlKind.Picture, "pic_standalone");
+        var shape = new UiShape { Kind = UiShapeKind.RoundedRect, Width = 24, Height = 24, FillRgba = 0x112233FFu };
+
+        host.Ui.Shapes.ApplyShape(pic, shape);
+
+        var shapesType = host.Ui.Shapes.GetType();
+        var activeField = shapesType.GetField(
+            "_activeBindings",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var cacheField = shapesType.GetField(
+            "_cache",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        object active = activeField.GetValue(host.Ui.Shapes)!;
+        var cache = (System.Collections.IDictionary)cacheField.GetValue(host.Ui.Shapes)!;
+        Assert.Equal(1, (int)active.GetType().GetProperty("Count")!.GetValue(active)!);
+
+        object entry = cache[shape]!;
+        var refCountProp = entry.GetType().GetProperty(
+            "RefCount",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public)!;
+        Assert.Equal(1, (int)refCountProp.GetValue(entry)!);
+
+        pic.Destroy();
+
+        Assert.Equal(0, (int)active.GetType().GetProperty("Count")!.GetValue(active)!);
+        Assert.Equal(0, (int)refCountProp.GetValue(entry)!);
     }
 
     private static void RegisterUi(ClientHostRuntime host, string path, string ui)

@@ -4247,12 +4247,12 @@ public interface IOverlayDraw
 | `void BeginPopupContextWindow(string? id = null, OverlayPopupFlags flags = OverlayPopupFlags.None)` | Begins a context popup triggered by clicking the current window. Always pair with `EndPopup`. |
 | `void BeginTooltip()` | Begins a standalone tooltip window. Always pair with `EndTooltip`. |
 | `void BeginDragDropSource(OverlayDragDropFlags flags = OverlayDragDropFlags.None)` | Begins a drag-and-drop source attached to the preceding item. Always pair with `EndDragDropSource`. |
-| `void SetDragDropPayload(string type, ReadOnlySpan<byte> payload)` | Attaches a typed binary payload (up to 4096 bytes) inside an active drag-and-drop source. |
+| `void SetDragDropPayload(string type, ReadOnlySpan<byte> payload)` | Attaches a typed binary payload (up to 65535 bytes) inside an active drag-and-drop source. |
 | `void EndDragDropSource()` | Ends the current drag-and-drop source scope. |
 | `void BeginDragDropTarget()` | Begins a drag-and-drop target attached to the preceding item. Always pair with `EndDragDropTarget`. |
 | `bool AcceptDragDropPayload(string type, out byte[]? payload, OverlayDragDropFlags flags = OverlayDragDropFlags.None)` | Accepts a delivered drag-and-drop payload matching `type` inside a drag-and-drop target. |
 | `void EndDragDropTarget()` | Ends the current drag-and-drop target scope. |
-| `OverlayListClipperRange BeginListClipper(string id, int itemCount, float itemHeight = 0f)` | Begins a virtualized list/table clipper returning the visible index range `[DisplayStart, DisplayEnd)` so huge lists (100k+ rows) never exceed the 4 MiB frame cap. Always pair with `EndListClipper`. |
+| `OverlayListClipperRange BeginListClipper(string id, int itemCount, float itemHeight = 0f)` | Begins a virtualized list/table clipper returning the visible index range `[DisplayStart, DisplayEnd)` so huge lists (100k+ rows) never exceed the 16 MiB frame cap. Always pair with `EndListClipper`. |
 | `void EndListClipper()` | Ends the current virtualized list clipper and emits trailing spacer height. |
 | `void DrawClippedList(string id, int itemCount, Action<int> drawItem, float itemHeight = 0f)` | Convenience helper that clips `itemCount` items and invokes `drawItem` only for visible indices. |
 | `void TableSetupColumn(string label, OverlayTableColumnFlags flags, float initWidthOrWeight, uint userId)` | Declares a table column with an explicit `userId` propagated into `OverlayTableColumnSortSpec`. |

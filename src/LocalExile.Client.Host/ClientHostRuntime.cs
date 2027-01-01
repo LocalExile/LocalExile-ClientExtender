@@ -341,6 +341,7 @@ public sealed class ClientHostRuntime : IDisposable
         _gameThreadScheduler = new GameThreadScheduler(_bridge);
         Scheduler = _gameThreadScheduler;
         FileOverlayService = new FileOverlayService(_bridge);
+        FileOverlayService.AttachLog(Log);
         DatTables = new DatTableService(FileOverlayService);
         FileOverlayService.AssetInvalidated += DatTables.HandleAssetInvalidated;
         UiControls = new UiControlRegistry(_bridge);

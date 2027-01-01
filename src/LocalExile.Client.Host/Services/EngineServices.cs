@@ -42,8 +42,8 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
 {
     private sealed record VirtualFileLayer(long Id, string NormalizedPath, byte[] Bytes, string OwnerModId, int Priority);
     internal const int MaxAreaTableBytes = 64 << 20;
-    internal const int MaxMemoryOverlayFileBytes = 8 * 1024 * 1024;
-    internal const long MaxTotalMemoryOverlayBytes = 64L * 1024 * 1024;
+    internal const int MaxMemoryOverlayFileBytes = 24 * 1024 * 1024;
+    internal const long MaxTotalMemoryOverlayBytes = 256L * 1024 * 1024;
     private const int MaxVirtualPathChars = 512;
     private const int MaxAreaSnapshotBytes = 256 << 20;
     private const string WorldAreasPath = "data/worldareas.datc64";
@@ -79,9 +79,12 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
     private Dictionary<string, Func<bool>> _existsIndex = new(StringComparer.Ordinal);
     private long _nextLayerId = 1;
     private Func<byte[]?>? _uiImagesBaseReader;
+    private Action<string, string, string>? _log;
 
     /// <summary>Optional hook notified whenever a virtual asset path is invalidated (used by <see cref="DatTableService"/>).</summary>
     internal event Action<string>? AssetInvalidated;
+
+    internal void AttachLog(Action<string, string, string> log) => _log = log;
 
     /// <summary>Creates a new <see cref="FileOverlayService"/> wired to <paramref name="bridge"/>.</summary>
     public FileOverlayService(INativeBridge bridge)
@@ -1226,7 +1229,23 @@ public sealed class FileOverlayService : IFileOverlayService, IStockFileProvider
         string text = ClientTextEncoding.DecodeText(baseBytes);
         foreach (TextPatchRegistration patch in patches)
         {
-            text = patch.Patcher(text) ?? text;
+            try
+            {
+                text = patch.Patcher(text) ?? text;
+            }
+            catch (Exception ex)
+            {
+                string msg = $"Text patcher '{patch.OwnerModId}' threw {ex.GetType().Name} " +
+                    $"while patching '{normalizedPath}': {ex.Message}";
+                if (_log is not null)
+                {
+                    _log("ERROR", "overlay", msg);
+                }
+                else
+                {
+                    System.Diagnostics.Trace.TraceError($"[overlay] {msg}");
+                }
+            }
         }
 
         return ClientTextEncoding.EncodeTextForPath(normalizedPath, text);
