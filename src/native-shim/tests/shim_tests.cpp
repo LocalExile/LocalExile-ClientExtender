@@ -17204,6 +17204,8 @@ static int test_fast_label_layout() {
     }
 
     ++g_tests_passed;
+    return 0;
+}
 
 static int test_custom_loading_screen_hook() {
     using namespace nativemods;

@@ -3545,6 +3545,7 @@ internal sealed class ScopedGameServices : IGameServices
         public void ShowItem(uint inventoryId, uint itemId) => inner.ShowItem(inventoryId, itemId);
         public void ShowExperience(int experience) => inner.ShowExperience(experience);
         public void ShowCompleted(uint inventoryId, uint itemId) => inner.ShowCompleted(inventoryId, itemId);
+    }
 
     internal sealed class TrackedLoadingScreenService(
         LoadingScreenService inner,
