@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `314`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `321`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -99,6 +99,13 @@
 | [`PassiveJewelDistanceDocument`](#passivejeweldistancedocument) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Parsed representation of `Data/PassiveJewelDistanceList.pjd`. |
 | [`PassiveJewelDistanceBuilder`](#passivejeweldistancebuilder) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Parser, serializer, and rebuilder for Path of Exile's `Data/PassiveJewelDistanceList.pjd` binary table. |
 | [`PoeHashing`](#poehashing) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Path of Exile 3.29 hashing functions verified against `Game.exe` and stock `.datc64` / `Bundles2`. |
+| [`NativeStashLayoutKind`](#nativestashlayoutkind) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | Supported native Path of Exile specialty stash tab layout tables. |
+| [`StashTabSlotBox`](#stashtabslotbox) | `record struct` | `LocalExile.Client.AssetPipeline.Dat64` | Axis-aligned bounding box of a reserved stock layout slot used for overlap detection. |
+| [`StashTabSlotDeclaration`](#stashtabslotdeclaration) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Declarative request from a mod to place a single custom item into a shared native specialty stash tab without hardcoding `XOffset`, `YOffset`, or `FirstSlotIndex`. |
+| [`StashTabLayoutPlanOptions`](#stashtablayoutplanoptions) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Layout configuration controlling target table, grid geometry, and collision avoidance. |
+| [`PlannedStashSlot`](#plannedstashslot) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Resolved collision-free native slot assignment for a single declaration. |
+| [`StashTabLayoutPlan`](#stashtablayoutplan) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Deterministic multi-mod layout plan ready for emission as a `DatPatchDocument`. |
+| [`StashTabLayoutPlanner`](#stashtablayoutplanner) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Deterministic multi-mod planner for native Path of Exile specialty stash tab layout tables (`FragmentStashTabLayout`, `CurrencyStashTabLayout`, etc.). Eliminates hardcoded `XOffset`/`YOffset`/`FirstSlotIndex` values and prevents collisions with stock rows (such as `ScarabMercenaries1..4`). |
 | [`VoiceLineSpec`](#voicelinespec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | A new voice line for an existing NPC, declared in a `.datpatch.json` `voiceLines` list. It becomes one `NPCTextAudio` row whose content-row-map key is `Id`; the server plays it with `InstanceNpcs.TextAudio` (0x01c7) using that row index. |
 | [`VoiceLineExpander`](#voicelineexpander) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Expands `VoiceLines` into `NPCTextAudio` appends cloned from a stock line of the same NPC. |
 | [`PoeDdsFormat`](#poeddsformat) | `enum` | `LocalExile.Client.AssetPipeline.Dds` | Supported DDS pixel formats for Path of Exile 3.29.3d textures (verified against stock `Bundles2` textures). |
@@ -2785,6 +2792,184 @@ public static class PoeHashing
 | `public static uint MurmurHash2(ReadOnlySpan<byte> data, uint seed = 0)` | 32-bit MurmurHash2 over raw bytes. |
 | `public static ulong MurmurHash64A(ReadOnlySpan<byte> data, ulong seed = BundleIndexSeed)` | MurmurHash64A used by PoE 3.29 `Bundles2/_.index.bin` file path hashing (seed `0x1337b33f`). |
 | `public static ulong HashBundlePath(string virtualPath)` | Computes the `Bundles2/_.index.bin` path hash (lowercase forward-slash path, UTF-8). |
+
+---
+
+### `NativeStashLayoutKind`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/StashTabLayoutPlanner.cs`
+
+Supported native Path of Exile specialty stash tab layout tables.
+
+```csharp
+public enum NativeStashLayoutKind
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Fragment = 0` | `FragmentStashTabLayout` (multi-subtab, `StoredItems` array). |
+| `Currency = 1` | `CurrencyStashTabLayout` (`StoredItem` scalar, `ShowIfEmpty`, `SlotGroup`). |
+| `Essence = 2` | `EssenceStashTabLayout`. |
+| `Delve = 3` | `DelveStashTabLayout`. |
+| `Blight = 4` | `BlightStashTabLayout`. |
+| `Delirium = 5` | `DeliriumStashTabLayout`. |
+| `Ultimatum = 6` | `Ultimatum` (`MetamorphosisStashTabLayout`). |
+
+---
+
+### `StashTabSlotBox`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/StashTabLayoutPlanner.cs`
+
+Axis-aligned bounding box of a reserved stock layout slot used for overlap detection.
+
+```csharp
+public readonly record struct StashTabSlotBox(string Id, int X, int Y, int Width, int Height)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Id` | — |
+| `int X` | — |
+| `int Y` | — |
+| `int Width` | — |
+| `int Height` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public bool Overlaps(int x, int y, int width, int height)` | — |
+
+---
+
+### `StashTabSlotDeclaration`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/StashTabLayoutPlanner.cs`
+
+Declarative request from a mod to place a single custom item into a shared native specialty stash tab without hardcoding `XOffset`, `YOffset`, or `FirstSlotIndex`.
+
+```csharp
+public sealed record StashTabSlotDeclaration
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public required string Key { get; init; }` | Unique symbolic row key for the emitted `DatAppendEntry`. |
+| `public required string BaseItemTypeId { get; init; }` | Target `BaseItemTypes.Id` (or symbolic `"$ref:BaseItemTypes:<key>"` reference). |
+| `public string? Group { get; init; }` | Optional section/group name used to cluster related items across multiple mods. |
+| `public int Order { get; init; }` | Ascending display order within the group (tie-broken by `Key`). |
+| `public int SlotSize { get; init; }` | Native slot size value (default `1`). |
+| `public bool HideIfEmpty { get; init; }` | When `true`, hides the empty slot on supported tables (default `false`). |
+
+---
+
+### `StashTabLayoutPlanOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/StashTabLayoutPlanner.cs`
+
+Layout configuration controlling target table, grid geometry, and collision avoidance.
+
+```csharp
+public sealed record StashTabLayoutPlanOptions
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public NativeStashLayoutKind TargetTable { get; init; }` | Target native stash tab layout table (defaults to `Fragment`). |
+| `public int Tab { get; init; }` | `Tab` column value for `FragmentStashTabLayout`. |
+| `public int Subtab { get; init; }` | `Subtab` column value for `FragmentStashTabLayout`. |
+| `public int SlotGroup { get; init; }` | `SlotGroup` column value for `CurrencyStashTabLayout`. |
+| `public int Columns { get; init; }` | Number of columns per row before wrapping to the next row. |
+| `public int OriginX { get; init; }` | Top-left X offset of the first slot. |
+| `public int OriginY { get; init; }` | Top-left Y offset of the first slot. |
+| `public int CellWidth { get; init; }` | Horizontal stride between adjacent slot origins. |
+| `public int CellHeight { get; init; }` | Vertical stride between adjacent slot rows. |
+| `public int GroupGapY { get; init; }` | Extra vertical gap inserted between distinct groups. |
+| `public int? StartSlotIndex { get; init; }` | Optional starting `FirstSlotIndex`; auto-picks after the highest reserved slot when omitted. |
+| `public IReadOnlyCollection<int> ReservedSlotIndices { get; init; }` | Occupied stock `FirstSlotIndex` values that the planner must never assign. |
+| `public IReadOnlyList<StashTabSlotBox> ReservedBoxes { get; init; }` | Optional stock slot rectangles used to warn on visual overlap. |
+| `public int? CloneFromRow { get; init; }` | Optional stock row index to clone when emitting `DatAppendEntry` rows. |
+
+---
+
+### `PlannedStashSlot`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/StashTabLayoutPlanner.cs`
+
+Resolved collision-free native slot assignment for a single declaration.
+
+```csharp
+public sealed record PlannedStashSlot(StashTabSlotDeclaration Declaration, int FirstSlotIndex, int XOffset, int YOffset, int Column, int Row, int GroupIndex)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `StashTabSlotDeclaration Declaration` | — |
+| `int FirstSlotIndex` | — |
+| `int XOffset` | — |
+| `int YOffset` | — |
+| `int Column` | — |
+| `int Row` | — |
+| `int GroupIndex` | — |
+
+---
+
+### `StashTabLayoutPlan`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/StashTabLayoutPlanner.cs`
+
+Deterministic multi-mod layout plan ready for emission as a `DatPatchDocument`.
+
+```csharp
+public sealed record StashTabLayoutPlan(string TableName, StashTabLayoutPlanOptions Options, IReadOnlyList<PlannedStashSlot> Slots, IReadOnlyList<string> Warnings)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string TableName` | — |
+| `StashTabLayoutPlanOptions Options` | — |
+| `IReadOnlyList<PlannedStashSlot> Slots` | — |
+| `IReadOnlyList<string> Warnings` | — |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public DatPatchDocument ToDatPatchDocument(string modId, IReadOnlyList<string>? depends = null)` | Converts this layout plan into a declarative `DatPatchDocument` containing append entries for `TableName` with collision-free `FirstSlotIndex`, `XOffset`, and `YOffset`. |
+
+---
+
+### `StashTabLayoutPlanner`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/StashTabLayoutPlanner.cs`
+
+Deterministic multi-mod planner for native Path of Exile specialty stash tab layout tables (`FragmentStashTabLayout`, `CurrencyStashTabLayout`, etc.). Eliminates hardcoded `XOffset`/`YOffset`/`FirstSlotIndex` values and prevents collisions with stock rows (such as `ScarabMercenaries1..4`).
+
+```csharp
+public static class StashTabLayoutPlanner
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static string GetTableName(NativeStashLayoutKind kind)` | Returns the canonical `.datc64` table name for `kind`. |
+| `public static StashTabLayoutPlan Plan(IEnumerable<StashTabSlotDeclaration> declarations, StashTabLayoutPlanOptions? options = null)` | Computes a deterministic, collision-free slot layout invariant to input registration order. |
+| `public static HashSet<int> CollectReservedSlots(Dat64Table table, Dat64TableSchema schema, int? tabFilter = null, int? subtabFilter = null)` | Collects occupied `FirstSlotIndex` values from a stock stash layout `Dat64Table`, optionally filtered by `Tab` and `Subtab` (for `FragmentStashTabLayout`). |
+| `public static byte[] GenerateBlankBackgroundRgba32(int size = 256)` | Generates a seamless 100%-original procedural slate-teal engraved stone background image (RGBA32) with zero copyrighted GGG/PoE assets, suitable for encoding to DDS inside a mod's local overlay cache. |
 
 ---
 

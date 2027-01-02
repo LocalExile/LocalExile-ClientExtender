@@ -1,0 +1,443 @@
+using System.Text.Json;
+
+namespace LocalExile.Client.AssetPipeline.Dat64;
+
+/// <summary>Supported native Path of Exile specialty stash tab layout tables.</summary>
+public enum NativeStashLayoutKind
+{
+    /// <summary><c>FragmentStashTabLayout</c> (multi-subtab, <c>StoredItems</c> array).</summary>
+    Fragment = 0,
+
+    /// <summary><c>CurrencyStashTabLayout</c> (<c>StoredItem</c> scalar, <c>ShowIfEmpty</c>, <c>SlotGroup</c>).</summary>
+    Currency = 1,
+
+    /// <summary><c>EssenceStashTabLayout</c>.</summary>
+    Essence = 2,
+
+    /// <summary><c>DelveStashTabLayout</c>.</summary>
+    Delve = 3,
+
+    /// <summary><c>BlightStashTabLayout</c>.</summary>
+    Blight = 4,
+
+    /// <summary><c>DeliriumStashTabLayout</c>.</summary>
+    Delirium = 5,
+
+    /// <summary><c>Ultimatum</c> (<c>MetamorphosisStashTabLayout</c>).</summary>
+    Ultimatum = 6,
+}
+
+/// <summary>Axis-aligned bounding box of a reserved stock layout slot used for overlap detection.</summary>
+public readonly record struct StashTabSlotBox(string Id, int X, int Y, int Width, int Height)
+{
+    public bool Overlaps(int x, int y, int width, int height) =>
+        x < X + Width && x + width > X && y < Y + Height && y + height > Y;
+}
+
+/// <summary>
+/// Declarative request from a mod to place a single custom item into a shared native specialty stash tab
+/// without hardcoding <c>XOffset</c>, <c>YOffset</c>, or <c>FirstSlotIndex</c>.
+/// </summary>
+public sealed record StashTabSlotDeclaration
+{
+    /// <summary>Unique symbolic row key for the emitted <see cref="DatAppendEntry"/>.</summary>
+    public required string Key { get; init; }
+
+    /// <summary>
+    /// Target <c>BaseItemTypes.Id</c> (or symbolic <c>"$ref:BaseItemTypes:&lt;key&gt;"</c> reference).
+    /// </summary>
+    public required string BaseItemTypeId { get; init; }
+
+    /// <summary>Optional section/group name used to cluster related items across multiple mods.</summary>
+    public string? Group { get; init; }
+
+    /// <summary>Ascending display order within the group (tie-broken by <see cref="Key"/>).</summary>
+    public int Order { get; init; }
+
+    /// <summary>Native slot size value (default <c>1</c>).</summary>
+    public int SlotSize { get; init; } = 1;
+
+    /// <summary>When <c>true</c>, hides the empty slot on supported tables (default <c>false</c>).</summary>
+    public bool HideIfEmpty { get; init; }
+}
+
+/// <summary>Layout configuration controlling target table, grid geometry, and collision avoidance.</summary>
+public sealed record StashTabLayoutPlanOptions
+{
+    /// <summary>Target native stash tab layout table (defaults to <see cref="NativeStashLayoutKind.Fragment"/>).</summary>
+    public NativeStashLayoutKind TargetTable { get; init; } = NativeStashLayoutKind.Fragment;
+
+    /// <summary><c>Tab</c> column value for <c>FragmentStashTabLayout</c>.</summary>
+    public int Tab { get; init; }
+
+    /// <summary><c>Subtab</c> column value for <c>FragmentStashTabLayout</c>.</summary>
+    public int Subtab { get; init; }
+
+    /// <summary><c>SlotGroup</c> column value for <c>CurrencyStashTabLayout</c>.</summary>
+    public int SlotGroup { get; init; }
+
+    /// <summary>Number of columns per row before wrapping to the next row.</summary>
+    public int Columns { get; init; } = 5;
+
+    /// <summary>Top-left X offset of the first slot.</summary>
+    public int OriginX { get; init; } = 120;
+
+    /// <summary>Top-left Y offset of the first slot.</summary>
+    public int OriginY { get; init; } = 180;
+
+    /// <summary>Horizontal stride between adjacent slot origins.</summary>
+    public int CellWidth { get; init; } = 78;
+
+    /// <summary>Vertical stride between adjacent slot rows.</summary>
+    public int CellHeight { get; init; } = 78;
+
+    /// <summary>Extra vertical gap inserted between distinct groups.</summary>
+    public int GroupGapY { get; init; } = 28;
+
+    /// <summary>Optional starting <c>FirstSlotIndex</c>; auto-picks after the highest reserved slot when omitted.</summary>
+    public int? StartSlotIndex { get; init; }
+
+    /// <summary>Occupied stock <c>FirstSlotIndex</c> values that the planner must never assign.</summary>
+    public IReadOnlyCollection<int> ReservedSlotIndices { get; init; } = [];
+
+    /// <summary>Optional stock slot rectangles used to warn on visual overlap.</summary>
+    public IReadOnlyList<StashTabSlotBox> ReservedBoxes { get; init; } = [];
+
+    /// <summary>Optional stock row index to clone when emitting <see cref="DatAppendEntry"/> rows.</summary>
+    public int? CloneFromRow { get; init; }
+}
+
+/// <summary>Resolved collision-free native slot assignment for a single declaration.</summary>
+public sealed record PlannedStashSlot(
+    StashTabSlotDeclaration Declaration,
+    int FirstSlotIndex,
+    int XOffset,
+    int YOffset,
+    int Column,
+    int Row,
+    int GroupIndex);
+
+/// <summary>Deterministic multi-mod layout plan ready for emission as a <see cref="DatPatchDocument"/>.</summary>
+public sealed record StashTabLayoutPlan(
+    string TableName,
+    StashTabLayoutPlanOptions Options,
+    IReadOnlyList<PlannedStashSlot> Slots,
+    IReadOnlyList<string> Warnings)
+{
+    /// <summary>
+    /// Converts this layout plan into a declarative <see cref="DatPatchDocument"/> containing append entries
+    /// for <see cref="TableName"/> with collision-free <c>FirstSlotIndex</c>, <c>XOffset</c>, and <c>YOffset</c>.
+    /// </summary>
+    public DatPatchDocument ToDatPatchDocument(string modId, IReadOnlyList<string>? depends = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modId);
+
+        var appends = new List<DatAppendEntry>(Slots.Count);
+        foreach (PlannedStashSlot slot in Slots)
+        {
+            var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Id"] = JsonSerializer.SerializeToElement(slot.Declaration.Key),
+                ["XOffset"] = JsonSerializer.SerializeToElement(slot.XOffset),
+                ["YOffset"] = JsonSerializer.SerializeToElement(slot.YOffset),
+                ["FirstSlotIndex"] = JsonSerializer.SerializeToElement(slot.FirstSlotIndex),
+                ["Width"] = JsonSerializer.SerializeToElement(1),
+                ["Height"] = JsonSerializer.SerializeToElement(1),
+            };
+
+            string itemRef = slot.Declaration.BaseItemTypeId.StartsWith('$')
+                ? slot.Declaration.BaseItemTypeId
+                : $"$lookup:BaseItemTypes:{slot.Declaration.BaseItemTypeId}";
+
+            switch (Options.TargetTable)
+            {
+                case NativeStashLayoutKind.Fragment:
+                    fields["Tab"] = JsonSerializer.SerializeToElement(Options.Tab);
+                    fields["Subtab"] = JsonSerializer.SerializeToElement(Options.Subtab);
+                    fields["SlotSize"] = JsonSerializer.SerializeToElement(Math.Max(1, slot.Declaration.SlotSize));
+                    fields["HideIfEmpty"] = JsonSerializer.SerializeToElement(slot.Declaration.HideIfEmpty);
+                    fields["StoredItems"] = JsonSerializer.SerializeToElement(new[] { itemRef });
+                    break;
+
+                case NativeStashLayoutKind.Currency:
+                    fields["StoredItem"] = JsonSerializer.SerializeToElement(itemRef);
+                    fields["ShowIfEmpty"] = JsonSerializer.SerializeToElement(!slot.Declaration.HideIfEmpty);
+                    fields["SlotGroup"] = JsonSerializer.SerializeToElement(Options.SlotGroup);
+                    break;
+
+                default:
+                    fields["StoredItem"] = JsonSerializer.SerializeToElement(itemRef);
+                    fields["SlotSize"] = JsonSerializer.SerializeToElement(Math.Max(1, slot.Declaration.SlotSize));
+                    break;
+            }
+
+            appends.Add(new DatAppendEntry
+            {
+                Key = slot.Declaration.Key,
+                CloneFromRow = Options.CloneFromRow,
+                Fields = fields,
+            });
+        }
+
+        return new DatPatchDocument
+        {
+            ModId = modId.Trim(),
+            Depends = depends ?? [],
+            Tables = new Dictionary<string, DatTablePatch>(StringComparer.OrdinalIgnoreCase)
+            {
+                [TableName] = new DatTablePatch { Append = appends },
+            },
+        };
+    }
+}
+
+/// <summary>
+/// Deterministic multi-mod planner for native Path of Exile specialty stash tab layout tables
+/// (<c>FragmentStashTabLayout</c>, <c>CurrencyStashTabLayout</c>, etc.).
+/// Eliminates hardcoded <c>XOffset</c>/<c>YOffset</c>/<c>FirstSlotIndex</c> values and prevents
+/// collisions with stock rows (such as <c>ScarabMercenaries1..4</c>).
+/// </summary>
+public static class StashTabLayoutPlanner
+{
+    /// <summary>Returns the canonical <c>.datc64</c> table name for <paramref name="kind"/>.</summary>
+    public static string GetTableName(NativeStashLayoutKind kind) => kind switch
+    {
+        NativeStashLayoutKind.Fragment => "FragmentStashTabLayout",
+        NativeStashLayoutKind.Currency => "CurrencyStashTabLayout",
+        NativeStashLayoutKind.Essence => "EssenceStashTabLayout",
+        NativeStashLayoutKind.Delve => "DelveStashTabLayout",
+        NativeStashLayoutKind.Blight => "BlightStashTabLayout",
+        NativeStashLayoutKind.Delirium => "DeliriumStashTabLayout",
+        NativeStashLayoutKind.Ultimatum => "MetamorphosisStashTabLayout",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported stash layout table."),
+    };
+
+    /// <summary>
+    /// Computes a deterministic, collision-free slot layout invariant to input registration order.
+    /// </summary>
+    public static StashTabLayoutPlan Plan(
+        IEnumerable<StashTabSlotDeclaration> declarations,
+        StashTabLayoutPlanOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(declarations);
+        options ??= new StashTabLayoutPlanOptions();
+        if (options.Columns <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "Columns must be positive.");
+        }
+
+        if (options.CellWidth <= 0 || options.CellHeight <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "CellWidth and CellHeight must be positive.");
+        }
+
+        var list = declarations.ToList();
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenItems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (StashTabSlotDeclaration decl in list)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(decl.Key);
+            ArgumentException.ThrowIfNullOrWhiteSpace(decl.BaseItemTypeId);
+            if (!seenKeys.Add(decl.Key.Trim()))
+            {
+                throw new InvalidOperationException($"Duplicate stash layout slot key '{decl.Key}'.");
+            }
+
+            if (!seenItems.Add(decl.BaseItemTypeId.Trim()))
+            {
+                throw new InvalidOperationException($"Duplicate stash layout BaseItemTypeId '{decl.BaseItemTypeId}'.");
+            }
+        }
+
+        // Deterministic sort across mods regardless of load order.
+        var ordered = list
+            .OrderBy(static d => d.Group ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static d => d.Order)
+            .ThenBy(static d => d.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var reserved = new HashSet<int>(options.ReservedSlotIndices);
+        int nextSlot = options.StartSlotIndex ?? (reserved.Count > 0 ? reserved.Max() + 1 : 0);
+        if (nextSlot < 0)
+        {
+            nextSlot = 0;
+        }
+
+        var planned = new List<PlannedStashSlot>(ordered.Count);
+        var warnings = new List<string>();
+        string? currentGroup = null;
+        int groupIndex = -1;
+        int localIndex = 0;
+        int cursorY = options.OriginY;
+
+        foreach (StashTabSlotDeclaration decl in ordered)
+        {
+            string normalizedGroup = decl.Group?.Trim() ?? string.Empty;
+            if (currentGroup is null || !string.Equals(currentGroup, normalizedGroup, StringComparison.OrdinalIgnoreCase))
+            {
+                if (currentGroup is not null)
+                {
+                    int prevRows = (localIndex + options.Columns - 1) / options.Columns;
+                    cursorY += (prevRows * options.CellHeight) + options.GroupGapY;
+                }
+
+                currentGroup = normalizedGroup;
+                groupIndex++;
+                localIndex = 0;
+            }
+
+            while (reserved.Contains(nextSlot))
+            {
+                nextSlot++;
+            }
+
+            int slotIndex = nextSlot++;
+            reserved.Add(slotIndex);
+
+            int col = localIndex % options.Columns;
+            int row = localIndex / options.Columns;
+            int x = options.OriginX + (col * options.CellWidth);
+            int y = cursorY + (row * options.CellHeight);
+
+            foreach (StashTabSlotBox box in options.ReservedBoxes)
+            {
+                if (box.Overlaps(x, y, options.CellWidth, options.CellHeight))
+                {
+                    warnings.Add($"Slot '{decl.Key}' ({x},{y}) overlaps reserved stock slot '{box.Id}' ({box.X},{box.Y}).");
+                }
+            }
+
+            planned.Add(new PlannedStashSlot(decl, slotIndex, x, y, col, row, groupIndex));
+            localIndex++;
+        }
+
+        return new StashTabLayoutPlan(GetTableName(options.TargetTable), options, planned, warnings);
+    }
+
+    /// <summary>
+    /// Collects occupied <c>FirstSlotIndex</c> values from a stock stash layout <see cref="Dat64Table"/>,
+    /// optionally filtered by <c>Tab</c> and <c>Subtab</c> (for <c>FragmentStashTabLayout</c>).
+    /// </summary>
+    public static HashSet<int> CollectReservedSlots(
+        Dat64Table table,
+        Dat64TableSchema schema,
+        int? tabFilter = null,
+        int? subtabFilter = null)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        ArgumentNullException.ThrowIfNull(schema);
+        var reserved = new HashSet<int>();
+
+        Dat64ColumnSchema? firstSlotCol = schema.Columns.FirstOrDefault(
+            static c => string.Equals(c.Name, "FirstSlotIndex", StringComparison.OrdinalIgnoreCase));
+        if (firstSlotCol is null)
+        {
+            return reserved;
+        }
+
+        Dat64ColumnSchema? tabCol = tabFilter.HasValue
+            ? schema.Columns.FirstOrDefault(static c => string.Equals(c.Name, "Tab", StringComparison.OrdinalIgnoreCase))
+            : null;
+        Dat64ColumnSchema? subtabCol = subtabFilter.HasValue
+            ? schema.Columns.FirstOrDefault(static c => string.Equals(c.Name, "Subtab", StringComparison.OrdinalIgnoreCase))
+            : null;
+
+        for (int row = 0; row < table.RowCount; row++)
+        {
+            if (tabCol is not null && table.ReadInt32(row, tabCol.Offset) != tabFilter!.Value)
+            {
+                continue;
+            }
+
+            if (subtabCol is not null && table.ReadInt32(row, subtabCol.Offset) != subtabFilter!.Value)
+            {
+                continue;
+            }
+
+            int slot = table.ReadInt32(row, firstSlotCol.Offset);
+            if (slot >= 0)
+            {
+                reserved.Add(slot);
+            }
+        }
+
+        return reserved;
+    }
+
+    /// <summary>
+    /// Generates a seamless 100%-original procedural slate-teal engraved stone background image (RGBA32)
+    /// with zero copyrighted GGG/PoE assets, suitable for encoding to DDS inside a mod's local overlay cache.
+    /// </summary>
+    public static byte[] GenerateBlankBackgroundRgba32(int size = 256)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(size);
+        var rgba = new byte[size * size * 4];
+        float invSize = 1f / size;
+
+        static float Hash2D(int ix, int iy)
+        {
+            unchecked
+            {
+                uint h = (uint)(ix * 374761393 + iy * 668265263);
+                h = (h ^ (h >> 13)) * 1274126177u;
+                return ((h ^ (h >> 16)) & 0xFFFFu) / 65535f;
+            }
+        }
+
+        static float SmoothNoise(float u, float v, int period)
+        {
+            float px = u * period;
+            float py = v * period;
+            int x0 = ((int)MathF.Floor(px)) % period;
+            int y0 = ((int)MathF.Floor(py)) % period;
+            if (x0 < 0) x0 += period;
+            if (y0 < 0) y0 += period;
+            int x1 = (x0 + 1) % period;
+            int y1 = (y0 + 1) % period;
+            float fx = px - MathF.Floor(px);
+            float fy = py - MathF.Floor(py);
+            fx = fx * fx * (3f - 2f * fx);
+            fy = fy * fy * (3f - 2f * fy);
+            float n00 = Hash2D(x0, y0);
+            float n10 = Hash2D(x1, y0);
+            float n01 = Hash2D(x0, y1);
+            float n11 = Hash2D(x1, y1);
+            float nx0 = n00 + ((n10 - n00) * fx);
+            float nx1 = n01 + ((n11 - n01) * fx);
+            return nx0 + ((nx1 - nx0) * fy);
+        }
+
+        for (int y = 0; y < size; y++)
+        {
+            float v = y * invSize;
+            float dy = (v - 0.5f) * 2f;
+            for (int x = 0; x < size; x++)
+            {
+                float u = x * invSize;
+                float dx = (u - 0.5f) * 2f;
+
+                float distSq = (dx * dx * 0.85f) + (dy * dy * 0.72f);
+                float vig = Math.Clamp(1f - (distSq * 0.55f), 0.28f, 1.0f);
+
+                float n = (SmoothNoise(u, v, 4) * 0.5f)
+                    + (SmoothNoise(u, v, 9) * 0.3f)
+                    + (SmoothNoise(u, v, 19) * 0.2f);
+
+                float d1 = MathF.Abs(((u + v) * 6f) - MathF.Round((u + v) * 6f));
+                float d2 = MathF.Abs(((u - v) * 6f) - MathF.Round((u - v) * 6f));
+                float etch = (d1 < 0.045f || d2 < 0.045f) ? (0.4f + (n * 0.6f)) : 0f;
+
+                float grain = (Hash2D(x, y) - 0.5f) * 0.05f;
+                float lum = Math.Clamp(0.30f + (n * 0.12f) + (etch * 0.06f) + grain, 0.14f, 0.60f) * vig;
+
+                int idx = ((y * size) + x) * 4;
+                rgba[idx] = (byte)Math.Clamp((int)(lum * 62f), 0, 255);
+                rgba[idx + 1] = (byte)Math.Clamp((int)(lum * 94f), 0, 255);
+                rgba[idx + 2] = (byte)Math.Clamp((int)(lum * 92f), 0, 255);
+                rgba[idx + 3] = 255;
+            }
+        }
+
+        return rgba;
+    }
+}
