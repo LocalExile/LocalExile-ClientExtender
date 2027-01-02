@@ -779,6 +779,9 @@ public interface IGameServices
     /// <summary>Custom Central Atlas beacons and counter plaques service (SDK 1.8.1+).</summary>
     IAtlasWidgetService AtlasWidgets => NullAtlasWidgetService.Instance;
 
+    /// <summary>Grid-backed native custom stash tabs service (Path A).</summary>
+    ICustomStashTabService CustomStashTabs => NullCustomStashTabService.Instance;
+
     /// <summary>Native Atlas ascendancy wheels in the Atlas passive tree (unreleased, requires matching SDK, host and shim; 3.29.3d).</summary>
     IAtlasAscendancyService AtlasAscendancy => NullAtlasAscendancyService.Instance;
 

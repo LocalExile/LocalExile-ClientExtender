@@ -121,6 +121,7 @@ set(SHIM_SOURCES
     src/passive_tree_class_patch.cpp
     src/atlas_cluster_jewels.cpp
     src/atlas_widgets_patch.cpp
+    src/custom_stash_tab.cpp
     src/coreclr_bootstrap.cpp
     src/extreme_trace.cpp
     src/shim_logger.cpp

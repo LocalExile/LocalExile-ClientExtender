@@ -300,3 +300,6 @@ EXPORTS
     nm_world_get_bone_world_position
     nm_files_hot_reload_all
     nm_player_poll_action_events
+    nm_custom_stash_get_active_page
+    nm_custom_stash_apply_layout
+    nm_custom_stash_clear_layout

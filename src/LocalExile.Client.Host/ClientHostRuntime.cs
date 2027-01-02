@@ -296,6 +296,9 @@ public sealed class ClientHostRuntime : IDisposable
     /// <summary>Custom Central Atlas beacons and counter plaques service (unreleased).</summary>
     public AtlasWidgetService AtlasWidgets { get; }
 
+    /// <summary>Grid-backed native custom stash tabs service (Path A).</summary>
+    public CustomStashTabService CustomStashTabs { get; }
+
     /// <summary>Native Atlas ascendancy wheels (unreleased; 3.29.3d).</summary>
     public AtlasAscendancyService AtlasAscendancy { get; }
 
@@ -389,6 +392,7 @@ public sealed class ClientHostRuntime : IDisposable
         Terrain = new TerrainService(_bridge, Lifecycle);
         PassiveTree = new PassiveTreeService(_bridge);
         AtlasWidgets = new AtlasWidgetService(_bridge, Log);
+        CustomStashTabs = new CustomStashTabService(_bridge, FileOverlayService, Log);
         AtlasExtensions = new AtlasExtensionService(_bridge, Log);
         LeagueCategory = new LeagueCategoryService(_bridge, Addresses, Log);
         CrucibleForge = new CrucibleForgeService(_bridge, Scheduler, Log);
@@ -1031,6 +1035,7 @@ public sealed class ClientHostRuntime : IDisposable
 
         // Lifecycle, timer and key handlers run before Screens.Tick: drop handles into a freed HUD first (closes stay queued).
         Screens.SyncInGameUiHandle();
+        CustomStashTabs.SyncActiveTab();
 
         // Track live InstanceClient socket changes across area transitions (e.g. Lioneye's Watch -> The Coast)
         // and reconnects so every new Gateway TCP session immediately receives a fresh ClientHandshake.
@@ -1486,6 +1491,7 @@ public sealed class ClientHostRuntime : IDisposable
         Player.Dispose();
         Buffs.Dispose();
         AtlasWidgets.Dispose();
+        CustomStashTabs.Dispose();
         AtlasAscendancy.Dispose();
         AtlasExtensions.Dispose();
         LeagueCategory.Dispose();

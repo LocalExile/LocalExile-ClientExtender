@@ -234,6 +234,7 @@ public interface IGameServices
 | `ITerrainService Terrain { get; }` | Terrain walkability grid, elevation height, and world minimap icon service (SDK 1.6.0+). |
 | `IPassiveTreeService PassiveTree { get; }` | Character and Atlas passive skill tree allocation and search highlight service (SDK 1.6.0+). |
 | `IAtlasWidgetService AtlasWidgets { get; }` | Custom Central Atlas beacons and counter plaques service (SDK 1.8.1+). |
+| `ICustomStashTabService CustomStashTabs { get; }` | Grid-backed native custom stash tabs service (Path A). |
 | `IAtlasAscendancyService AtlasAscendancy { get; }` | Native Atlas ascendancy wheels in the Atlas passive tree (unreleased, requires matching SDK, host and shim; 3.29.3d). |
 | `IAtlasExtensionService AtlasExtensions { get; }` | Atlas cluster jewel extension registration service. |
 | `ILeagueCategoryService LeagueCategory { get; }` | League category overrides for single parts of the client (SDK 1.9.0+). |
