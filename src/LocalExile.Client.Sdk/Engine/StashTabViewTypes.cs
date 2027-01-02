@@ -36,67 +36,67 @@ public sealed record StashTabViewTheme
     public static StashTabViewTheme DarkFantasy { get; } = new();
 
     /// <summary>Top panel background color.</summary>
-    public uint PanelBackground { get; init; } = OverlayColors.Rgba(24, 34, 34, 248);
+    public uint PanelBackground { get; init; } = OverlayColors.Rgba(26, 36, 35, 250);
 
     /// <summary>Bottom panel background color for subtle vertical shading.</summary>
-    public uint PanelBackgroundBottom { get; init; } = OverlayColors.Rgba(12, 18, 18, 250);
+    public uint PanelBackgroundBottom { get; init; } = OverlayColors.Rgba(12, 18, 18, 252);
 
     /// <summary>Header strip background color.</summary>
-    public uint HeaderBackground { get; init; } = OverlayColors.Rgba(19, 24, 23, 252);
+    public uint HeaderBackground { get; init; } = OverlayColors.Rgba(22, 20, 17, 252);
 
     /// <summary>Tint applied to the procedural engraved background image.</summary>
     public uint BackgroundTextureTint { get; init; } = 0xFFFFFFFFu;
 
     /// <summary>Outer tarnished bronze frame border.</summary>
-    public uint BorderOuter { get; init; } = OverlayColors.Rgba(112, 92, 58, 255);
+    public uint BorderOuter { get; init; } = OverlayColors.Rgba(122, 99, 62, 255);
 
     /// <summary>Inner recessed iron border.</summary>
-    public uint BorderInner { get; init; } = OverlayColors.Rgba(28, 34, 30, 255);
+    public uint BorderInner { get; init; } = OverlayColors.Rgba(18, 22, 21, 255);
 
     /// <summary>Antique gold accent used for header divider and flourishes.</summary>
-    public uint AccentGold { get; init; } = OverlayColors.Rgba(168, 138, 84, 235);
+    public uint AccentGold { get; init; } = OverlayColors.Rgba(186, 150, 86, 240);
 
     /// <summary>Color of decorative corner bracket flourishes.</summary>
-    public uint CornerFlourish { get; init; } = OverlayColors.Rgba(188, 156, 98, 220);
+    public uint CornerFlourish { get; init; } = OverlayColors.Rgba(202, 166, 98, 230);
 
     /// <summary>Background fill of an empty recessed socket.</summary>
-    public uint SocketEmptyFill { get; init; } = OverlayColors.Rgba(9, 10, 10, 245);
+    public uint SocketEmptyFill { get; init; } = OverlayColors.Rgba(6, 7, 7, 252);
 
     /// <summary>Background fill of an occupied socket.</summary>
-    public uint SocketOccupiedFill { get; init; } = OverlayColors.Rgba(18, 21, 20, 248);
+    public uint SocketOccupiedFill { get; init; } = OverlayColors.Rgba(14, 16, 15, 252);
 
     /// <summary>Top/left inset shadow color inside sockets.</summary>
-    public uint SocketShadow { get; init; } = OverlayColors.Rgba(2, 3, 3, 255);
+    public uint SocketShadow { get; init; } = OverlayColors.Rgba(1, 2, 2, 255);
 
     /// <summary>Bottom/right metallic rim color on empty sockets.</summary>
-    public uint SocketRimEmpty { get; init; } = OverlayColors.Rgba(78, 68, 48, 240);
+    public uint SocketRimEmpty { get; init; } = OverlayColors.Rgba(86, 72, 48, 245);
 
     /// <summary>Highlight rim color on occupied sockets.</summary>
-    public uint SocketRimOccupied { get; init; } = OverlayColors.Rgba(162, 132, 76, 255);
+    public uint SocketRimOccupied { get; init; } = OverlayColors.Rgba(178, 144, 80, 255);
 
     /// <summary>Highlight rim color on hovered sockets.</summary>
-    public uint SocketRimHovered { get; init; } = OverlayColors.Rgba(230, 198, 128, 255);
+    public uint SocketRimHovered { get; init; } = OverlayColors.Rgba(238, 206, 132, 255);
 
     /// <summary>Header title text color.</summary>
-    public uint TitleText { get; init; } = OverlayColors.Rgba(223, 207, 168, 255);
+    public uint TitleText { get; init; } = OverlayColors.Rgba(232, 214, 172, 255);
 
     /// <summary>Group section header text color.</summary>
-    public uint GroupText { get; init; } = OverlayColors.Rgba(214, 190, 138, 255);
+    public uint GroupText { get; init; } = OverlayColors.Rgba(218, 190, 128, 255);
 
     /// <summary>Group divider hairline color.</summary>
-    public uint GroupLine { get; init; } = OverlayColors.Rgba(134, 110, 68, 225);
+    public uint GroupLine { get; init; } = OverlayColors.Rgba(142, 114, 68, 230);
 
     /// <summary>Stack count label color.</summary>
-    public uint StackText { get; init; } = OverlayColors.Rgba(255, 246, 216, 255);
+    public uint StackText { get; init; } = OverlayColors.Rgba(255, 248, 224, 255);
 
     /// <summary>Stack count drop-shadow color.</summary>
-    public uint StackShadow { get; init; } = OverlayColors.Rgba(0, 0, 0, 245);
+    public uint StackShadow { get; init; } = OverlayColors.Rgba(0, 0, 0, 250);
 
     /// <summary>Fallback text color when an icon texture is unavailable.</summary>
-    public uint FallbackLabel { get; init; } = OverlayColors.Rgba(185, 170, 138, 230);
+    public uint FallbackLabel { get; init; } = OverlayColors.Rgba(192, 176, 140, 235);
 
     /// <summary>Tint applied to icons in empty sockets.</summary>
-    public uint EmptyIconTint { get; init; } = 0x5CFFFFFFu;
+    public uint EmptyIconTint { get; init; } = 0x5EFFFFFFu;
 
     /// <summary>Tint applied to icons in occupied sockets.</summary>
     public uint OccupiedIconTint { get; init; } = 0xFFFFFFFFu;

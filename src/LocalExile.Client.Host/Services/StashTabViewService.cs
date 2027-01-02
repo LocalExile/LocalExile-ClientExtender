@@ -778,7 +778,7 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         bool pushedFont = false;
         if (serif.IsValid)
         {
-            ui.PushFont(serif, Math.Clamp(16f * scaleY, 12f, 22f));
+            ui.PushFont(serif, MathF.Round(Math.Clamp(17f * scaleY, 13f, 22f)));
             pushedFont = true;
         }
 
@@ -1121,15 +1121,15 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         float scaleX,
         float scaleY)
     {
-        uint tooltipBg = OverlayColors.Rgba(5, 5, 5, 242);
-        uint headerBg = OverlayColors.Rgba(58, 50, 38, 250);
-        uint borderCol = OverlayColors.Rgba(108, 92, 62, 255);
-        uint titleCol = OverlayColors.Rgba(214, 196, 162, 255);
-        uint labelGrey = OverlayColors.Rgba(136, 136, 136, 255);
+        uint tooltipBg = OverlayColors.Rgba(5, 5, 5, 246);
+        uint headerBg = OverlayColors.Rgba(66, 56, 40, 252);
+        uint borderCol = OverlayColors.Rgba(122, 102, 66, 255);
+        uint titleCol = OverlayColors.Rgba(223, 207, 168, 255);
+        uint labelGrey = OverlayColors.Rgba(158, 158, 158, 255);
         uint valueWhite = OverlayColors.Rgba(255, 255, 255, 255);
         uint descBlue = OverlayColors.Rgba(136, 136, 255, 255);
-        uint hintMuted = OverlayColors.Rgba(158, 148, 126, 235);
-        uint dividerCol = OverlayColors.Rgba(92, 80, 58, 220);
+        uint hintMuted = OverlayColors.Rgba(164, 152, 128, 240);
+        uint dividerCol = OverlayColors.Rgba(106, 90, 62, 225);
 
         string title = slot.ResolvedLabel;
         uint maxStack = slot.MatchingItems.Count > 0 && slot.MatchingItems[0].MaxStackSize > 0
@@ -1361,9 +1361,10 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             _fontAttempted = true;
         }
 
-        // Load a standard OS-provided serif font (never pulling from GGG/PoE assets) for a classic fantasy feel.
+        // Load a standard OS-provided regular serif font (never pulling from GGG/PoE assets)
+        // for crisp engraved fantasy typography without heavy bold stroke muddiness.
         string fontsDir = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
-        string[] candidates = ["palab.ttf", "georgia.ttf", "pala.ttf", "times.ttf"];
+        string[] candidates = ["pala.ttf", "georgia.ttf", "times.ttf", "palab.ttf"];
         OverlayFontHandle loaded = default;
         if (!string.IsNullOrWhiteSpace(fontsDir) && Directory.Exists(fontsDir))
         {
