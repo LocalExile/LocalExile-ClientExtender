@@ -232,4 +232,52 @@ public sealed class StashTabViewServiceTests
         Assert.Equal("12.5k", StashTabViewService.FormatStackCount(12500));
         Assert.Equal("2.5M", StashTabViewService.FormatStackCount(2_500_000));
     }
+
+    [Fact]
+    public void BuildLayout_SupportsVerticalCenterAlignmentAndInsetOverrides()
+    {
+        (StashTabViewService service, _, _, _, _) = CreateHarness();
+        using (service)
+        {
+            using IDisposable topView = service.RegisterView(new StashTabViewDefinition
+            {
+                Key = "align.top",
+                VerticalAlignment = StashTabViewVerticalAlignment.Top,
+                HorizontalAlignment = StashTabViewHorizontalAlignment.Left,
+                GridInsetTop = 220f,
+                GridInsetBottom = 160f,
+            });
+            using IDisposable centerView = service.RegisterView(new StashTabViewDefinition
+            {
+                Key = "align.center",
+                VerticalAlignment = StashTabViewVerticalAlignment.Center,
+                HorizontalAlignment = StashTabViewHorizontalAlignment.Center,
+            });
+
+            using IDisposable s1 = service.RegisterSlot(new StashTabSlotRegistration
+            {
+                Id = "align.top.1",
+                ViewKey = "align.top",
+                BaseItemTypeId = "Metadata/Items/Currency/CurrencyRerollRare",
+            });
+            using IDisposable s2 = service.RegisterSlot(new StashTabSlotRegistration
+            {
+                Id = "align.center.1",
+                ViewKey = "align.center",
+                BaseItemTypeId = "Metadata/Items/Currency/CurrencyRerollRare",
+            });
+
+            StashTabViewLayout top = service.BuildLayout("align.top", 600f, 800f)!;
+            StashTabViewLayout center = service.BuildLayout("align.center", 600f, 800f)!;
+
+            Assert.True(center.Slots[0].Y > top.Slots[0].Y);
+            Assert.True(center.Slots[0].X > top.Slots[0].X);
+
+            UiRect customRect = StashTabViewService.ComputeGridRectVirtual(
+                new UiRect(0f, 0f, 850f, 1600f),
+                service.GetRegisteredViews().Single(v => v.Key == "align.top"));
+            Assert.Equal(220f, customRect.Y);
+            Assert.Equal(1600f - 220f - 160f, customRect.Height);
+        }
+    }
 }

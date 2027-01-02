@@ -1,5 +1,104 @@
 namespace LocalExile.Client.Sdk.Engine;
 
+/// <summary>Horizontal alignment of the socket grid inside a dynamic stash tab view.</summary>
+public enum StashTabViewHorizontalAlignment
+{
+    /// <summary>Center the socket grid horizontally (default).</summary>
+    Center = 0,
+
+    /// <summary>Align the socket grid to the left edge.</summary>
+    Left = 1,
+
+    /// <summary>Align the socket grid to the right edge.</summary>
+    Right = 2,
+}
+
+/// <summary>Vertical alignment of the socket grid and groups inside a dynamic stash tab view.</summary>
+public enum StashTabViewVerticalAlignment
+{
+    /// <summary>Anchor groups to the top of the view below the header (default).</summary>
+    Top = 0,
+
+    /// <summary>Center groups vertically within the panel (similar to the Allflame specialty tab).</summary>
+    Center = 1,
+
+    /// <summary>Anchor groups near the bottom of the view.</summary>
+    Bottom = 2,
+}
+
+/// <summary>
+/// Procedural dark-fantasy color palette (packed ABGR <c>0xAABBGGRR</c>) used when rendering a
+/// <see cref="StashTabViewDefinition"/>. All defaults are pure procedural colors (zero copyrighted assets).
+/// </summary>
+public sealed record StashTabViewTheme
+{
+    /// <summary>Default Path of Exile-inspired dark obsidian and tarnished bronze theme.</summary>
+    public static StashTabViewTheme DarkFantasy { get; } = new();
+
+    /// <summary>Top panel background color.</summary>
+    public uint PanelBackground { get; init; } = OverlayColors.Rgba(17, 14, 12, 248);
+
+    /// <summary>Bottom panel background color for subtle vertical shading.</summary>
+    public uint PanelBackgroundBottom { get; init; } = OverlayColors.Rgba(9, 7, 6, 250);
+
+    /// <summary>Header strip background color.</summary>
+    public uint HeaderBackground { get; init; } = OverlayColors.Rgba(28, 22, 16, 252);
+
+    /// <summary>Outer tarnished bronze frame border.</summary>
+    public uint BorderOuter { get; init; } = OverlayColors.Rgba(104, 82, 48, 255);
+
+    /// <summary>Inner recessed iron border.</summary>
+    public uint BorderInner { get; init; } = OverlayColors.Rgba(40, 32, 23, 255);
+
+    /// <summary>Antique gold accent used for header divider and flourishes.</summary>
+    public uint AccentGold { get; init; } = OverlayColors.Rgba(176, 140, 78, 235);
+
+    /// <summary>Color of decorative corner bracket flourishes.</summary>
+    public uint CornerFlourish { get; init; } = OverlayColors.Rgba(196, 158, 92, 220);
+
+    /// <summary>Background fill of an empty recessed socket.</summary>
+    public uint SocketEmptyFill { get; init; } = OverlayColors.Rgba(7, 6, 5, 255);
+
+    /// <summary>Background fill of an occupied socket.</summary>
+    public uint SocketOccupiedFill { get; init; } = OverlayColors.Rgba(27, 21, 15, 255);
+
+    /// <summary>Top/left inset shadow color inside sockets.</summary>
+    public uint SocketShadow { get; init; } = OverlayColors.Rgba(2, 2, 2, 255);
+
+    /// <summary>Bottom/right metallic rim color on empty sockets.</summary>
+    public uint SocketRimEmpty { get; init; } = OverlayColors.Rgba(68, 55, 39, 255);
+
+    /// <summary>Highlight rim color on occupied sockets.</summary>
+    public uint SocketRimOccupied { get; init; } = OverlayColors.Rgba(158, 126, 70, 255);
+
+    /// <summary>Highlight rim color on hovered sockets.</summary>
+    public uint SocketRimHovered { get; init; } = OverlayColors.Rgba(226, 190, 118, 255);
+
+    /// <summary>Header title text color.</summary>
+    public uint TitleText { get; init; } = OverlayColors.Rgba(228, 198, 140, 255);
+
+    /// <summary>Group section header text color.</summary>
+    public uint GroupText { get; init; } = OverlayColors.Rgba(214, 186, 130, 255);
+
+    /// <summary>Group divider hairline color.</summary>
+    public uint GroupLine { get; init; } = OverlayColors.Rgba(118, 92, 54, 215);
+
+    /// <summary>Stack count label color.</summary>
+    public uint StackText { get; init; } = OverlayColors.Rgba(255, 246, 216, 255);
+
+    /// <summary>Stack count drop-shadow color.</summary>
+    public uint StackShadow { get; init; } = OverlayColors.Rgba(0, 0, 0, 240);
+
+    /// <summary>Fallback text color when an icon texture is unavailable.</summary>
+    public uint FallbackLabel { get; init; } = OverlayColors.Rgba(175, 156, 124, 225);
+
+    /// <summary>Tint applied to icons in empty sockets.</summary>
+    public uint EmptyIconTint { get; init; } = 0x5AFFFFFFu;
+
+    /// <summary>Tint applied to icons in occupied sockets.</summary>
+    public uint OccupiedIconTint { get; init; } = 0xFFFFFFFFu;
+}
+
 /// <summary>
 /// Configuration defining a dynamic custom-currency / slotted stash tab view rendered over a vanilla
 /// normal, premium, or quad backing stash tab. Multiple mods can register slots into the same
@@ -39,6 +138,36 @@ public sealed record StashTabViewDefinition
 
     /// <summary>Spacing between adjacent sockets in PoE virtual UI units.</summary>
     public float SocketPadding { get; init; } = 10f;
+
+    /// <summary>Horizontal alignment of the socket grid inside the panel (defaults to <see cref="StashTabViewHorizontalAlignment.Center"/>).</summary>
+    public StashTabViewHorizontalAlignment HorizontalAlignment { get; init; } = StashTabViewHorizontalAlignment.Center;
+
+    /// <summary>Vertical alignment of the socket grid inside the panel (defaults to <see cref="StashTabViewVerticalAlignment.Top"/>).</summary>
+    public StashTabViewVerticalAlignment VerticalAlignment { get; init; } = StashTabViewVerticalAlignment.Top;
+
+    /// <summary>Optional left inset override (in virtual UI units) from the stash panel left edge.</summary>
+    public float? GridInsetLeft { get; init; }
+
+    /// <summary>Optional right inset override (in virtual UI units) from the stash panel right edge.</summary>
+    public float? GridInsetRight { get; init; }
+
+    /// <summary>Optional top inset override (in virtual UI units) from the stash panel top edge.</summary>
+    public float? GridInsetTop { get; init; }
+
+    /// <summary>Optional bottom inset override (in virtual UI units) from the stash panel bottom edge.</summary>
+    public float? GridInsetBottom { get; init; }
+
+    /// <summary>Optional procedural color theme override (defaults to <see cref="StashTabViewTheme.DarkFantasy"/>).</summary>
+    public StashTabViewTheme? Theme { get; init; }
+
+    /// <summary>Whether to draw ornate antique corner bracket flourishes on the panel and occupied sockets.</summary>
+    public bool ShowCornerFlourishes { get; init; } = true;
+
+    /// <summary>
+    /// When <c>true</c>, clicking an occupied slot forwards a click to the underlying item's real cell
+    /// in the backing normal/premium/quad stash tab so players can pick up or transfer items directly.
+    /// </summary>
+    public bool ForwardClicksToBackingTab { get; init; } = true;
 
     /// <summary>Whether to render the compact top header bar containing the title and affinity toggle.</summary>
     public bool ShowHeader { get; init; } = true;

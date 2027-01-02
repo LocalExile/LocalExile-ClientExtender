@@ -6,44 +6,27 @@ namespace LocalExile.Client.Host.Services;
 /// <summary>
 /// Host implementation of <see cref="IStashTabViewService"/> that renders composable dynamic
 /// custom-currency / slotted stash tab views over vanilla normal, premium, or quad backing tabs
-/// using procedural copyright-safe socket chrome and <see cref="OverlayService"/> textures.
+/// using procedural copyright-safe dark-fantasy chrome and <see cref="OverlayService"/> textures.
 /// </summary>
 public sealed class StashTabViewService : IStashTabViewService, IDisposable
 {
     internal const string TextureOwnerKey = "lece.stash_tab_views";
     private const int MaxCachedIcons = 128;
 
-    // Default interior margins of PoE's StashPanel in 1600-high virtual UI space, kept as
-    // proportional/bounded offsets so the view aligns cleanly over the grid across resolutions
-    // without obscuring the top tab strip or bottom search bar.
-    private const float GridInsetLeftVirtual = 22f;
-    private const float GridInsetRightVirtual = 22f;
-    private const float GridInsetTopVirtual = 140f;
-    private const float GridInsetBottomVirtual = 76f;
-    private const float HeaderBarHeightVirtual = 38f;
-    private const float GroupHeaderHeightVirtual = 28f;
-    private const float GroupGapVirtual = 12f;
-    private const float ContentPaddingVirtual = 14f;
+    // Calibrated interior grid margins of PoE's StashPanel in 1600-high virtual UI space,
+    // leaving the top tab strip and bottom search bar uncovered. Views can override any edge
+    // via StashTabViewDefinition.GridInset*.
+    internal const float DefaultGridInsetLeftVirtual = 22f;
+    internal const float DefaultGridInsetRightVirtual = 28f;
+    internal const float DefaultGridInsetTopVirtual = 205f;
+    internal const float DefaultGridInsetBottomVirtual = 152f;
+
+    private const float HeaderBarHeightVirtual = 44f;
+    private const float GroupHeaderHeightVirtual = 30f;
+    private const float GroupGapVirtual = 16f;
+    private const float ContentPaddingVirtual = 18f;
     private const float MinSocketSizeVirtual = 28f;
     private const float MaxSocketSizeVirtual = 160f;
-
-    // Procedural copyright-safe PoE-inspired dark iron/slate colors (packed ABGR ImU32).
-    private static readonly uint PanelBgAbgr = OverlayColors.Rgba(12, 11, 10, 246);
-    private static readonly uint PanelBorderOuterAbgr = OverlayColors.Rgba(62, 53, 42, 255);
-    private static readonly uint PanelBorderInnerAbgr = OverlayColors.Rgba(34, 29, 23, 255);
-    private static readonly uint SocketFillEmptyAbgr = OverlayColors.Rgba(7, 6, 6, 255);
-    private static readonly uint SocketFillOccupiedAbgr = OverlayColors.Rgba(19, 17, 15, 255);
-    private static readonly uint SocketShadowTopLeftAbgr = OverlayColors.Rgba(2, 2, 2, 255);
-    private static readonly uint SocketRimBottomRightAbgr = OverlayColors.Rgba(52, 44, 34, 255);
-    private static readonly uint SocketRimOccupiedAbgr = OverlayColors.Rgba(138, 112, 68, 255);
-    private static readonly uint SocketRimHoveredAbgr = OverlayColors.Rgba(210, 178, 110, 255);
-    private static readonly uint GroupTextAbgr = OverlayColors.Rgba(214, 192, 146, 255);
-    private static readonly uint GroupLineAbgr = OverlayColors.Rgba(78, 66, 48, 210);
-    private static readonly uint FallbackLabelAbgr = OverlayColors.Rgba(165, 152, 128, 220);
-    private static readonly uint StackTextAbgr = OverlayColors.Rgba(255, 245, 214, 255);
-    private static readonly uint StackShadowAbgr = OverlayColors.Rgba(0, 0, 0, 230);
-    private const uint EmptyIconTintAbgr = 0x55FFFFFFu;
-    private const uint OccupiedIconTintAbgr = 0xFFFFFFFFu;
 
     private sealed class ViewEntry
     {
@@ -59,6 +42,8 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         string ViewKey,
         long Sequence,
         StashTabSlotRegistration Registration);
+
+    private readonly record struct PendingForwardedClick(uint ButtonCode, int TargetX, int TargetY);
 
     private readonly IScreensService _screens;
     private readonly IInventoryService _inventory;
@@ -76,6 +61,8 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
     private readonly Dictionary<string, UiItemArt?> _artCache = new(StringComparer.OrdinalIgnoreCase);
 
     private long _nextSequence;
+    private int _passThroughFrames;
+    private PendingForwardedClick? _pendingClick;
     private bool _disposed;
 
     /// <summary>Creates a new <see cref="StashTabViewService"/>.</summary>
@@ -423,6 +410,7 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         }
 
         float safeWidth = float.IsFinite(panelWidth) && panelWidth > 0f ? panelWidth : 800f;
+        float safeHeight = float.IsFinite(panelHeight) && panelHeight > 0f ? panelHeight : 800f;
         float socketSize = viewDef is not null && float.IsFinite(viewDef.SocketSize)
             ? Math.Clamp(viewDef.SocketSize, MinSocketSizeVirtual, MaxSocketSizeVirtual)
             : 72f;
@@ -431,6 +419,8 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             : 10f;
         bool showHeader = viewDef?.ShowHeader ?? true;
         float headerHeight = showHeader ? HeaderBarHeightVirtual : 0f;
+        StashTabViewHorizontalAlignment hAlign = viewDef?.HorizontalAlignment ?? StashTabViewHorizontalAlignment.Center;
+        StashTabViewVerticalAlignment vAlign = viewDef?.VerticalAlignment ?? StashTabViewVerticalAlignment.Top;
 
         float usableWidth = Math.Max(socketSize, safeWidth - (ContentPaddingVirtual * 2f));
         int autoColumns = Math.Max(1, (int)MathF.Floor((usableWidth + padding) / (socketSize + padding)));
@@ -497,10 +487,35 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             }
         }
 
-        float gridWidth = (columns * socketSize) + ((columns - 1) * padding);
-        float startX = Math.Max(ContentPaddingVirtual, (safeWidth - gridWidth) * 0.5f);
-        float cursorY = headerHeight + ContentPaddingVirtual;
+        // Compute total content block height first so VerticalAlignment (Top/Center/Bottom) works accurately.
+        float totalGroupsHeight = 0f;
+        for (int gi = 0; gi < groupOrder.Count; gi++)
+        {
+            string? label = groupOrder[gi];
+            List<(int Index, SlotEntry Entry)> bucket = label is null ? ungrouped : groupMap[label];
+            if (!string.IsNullOrEmpty(label))
+            {
+                totalGroupsHeight += GroupHeaderHeightVirtual;
+            }
 
+            int rowCount = (bucket.Count + columns - 1) / columns;
+            totalGroupsHeight += (rowCount * socketSize) + (Math.Max(0, rowCount - 1) * padding);
+            if (gi + 1 < groupOrder.Count)
+            {
+                totalGroupsHeight += GroupGapVirtual;
+            }
+        }
+
+        float availableBodyHeight = Math.Max(0f, safeHeight - headerHeight - (ContentPaddingVirtual * 2f));
+        float extraY = Math.Max(0f, availableBodyHeight - totalGroupsHeight);
+        float verticalOffset = vAlign switch
+        {
+            StashTabViewVerticalAlignment.Center => extraY * 0.5f,
+            StashTabViewVerticalAlignment.Bottom => extraY,
+            _ => 0f,
+        };
+
+        float cursorY = headerHeight + ContentPaddingVirtual + verticalOffset;
         var groups = new List<StashTabViewGroupLayout>(groupOrder.Count);
         var allSlots = new List<StashTabViewSlotState>(orderedSlots.Length);
 
@@ -513,6 +528,15 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             {
                 cursorY += GroupHeaderHeightVirtual;
             }
+
+            int usedCols = Math.Min(columns, bucket.Count);
+            float groupGridWidth = (usedCols * socketSize) + (Math.Max(0, usedCols - 1) * padding);
+            float startX = hAlign switch
+            {
+                StashTabViewHorizontalAlignment.Left => ContentPaddingVirtual,
+                StashTabViewHorizontalAlignment.Right => Math.Max(ContentPaddingVirtual, safeWidth - ContentPaddingVirtual - groupGridWidth),
+                _ => Math.Max(ContentPaddingVirtual, (safeWidth - groupGridWidth) * 0.5f),
+            };
 
             var groupSlots = new List<StashTabViewSlotState>(bucket.Count);
             for (int localIdx = 0; localIdx < bucket.Count; localIdx++)
@@ -609,7 +633,36 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
     /// <summary>Renders the active dynamic stash tab view, if the stash is open on a matching backing tab.</summary>
     public void RenderOverlay(IOverlayDraw ui)
     {
-        if (_disposed || !ui.State.IsInitialized || !_screens.IsPanelOpen(GamePanel.Stash))
+        if (_disposed || !ui.State.IsInitialized)
+        {
+            return;
+        }
+
+        // Dispatch any queued synthetic click onto the backing tab during a NoMouseInputs pass-through frame.
+        PendingForwardedClick? pendingToSend = null;
+        bool passThrough = false;
+        lock (_gate)
+        {
+            if (_passThroughFrames > 0)
+            {
+                passThrough = true;
+                _passThroughFrames--;
+                if (_pendingClick.HasValue && _passThroughFrames == 1)
+                {
+                    pendingToSend = _pendingClick;
+                    _pendingClick = null;
+                }
+            }
+        }
+
+        if (pendingToSend.HasValue)
+        {
+            PendingForwardedClick click = pendingToSend.Value;
+            _overlay.SendSyntheticInput(OverlaySyntheticInputKind.MouseMove, 0, click.TargetX, click.TargetY);
+            _overlay.SendSyntheticInput(OverlaySyntheticInputKind.MouseClick, click.ButtonCode, click.TargetX, click.TargetY);
+        }
+
+        if (!_screens.IsPanelOpen(GamePanel.Stash))
         {
             return;
         }
@@ -627,7 +680,7 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             return;
         }
 
-        UiRect viewRectVirtual = ComputeGridRectVirtual(stashRect);
+        UiRect viewRectVirtual = ComputeGridRectVirtual(stashRect, viewDef);
         if (viewRectVirtual.Width <= 10f || viewRectVirtual.Height <= 10f)
         {
             return;
@@ -656,7 +709,9 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             return;
         }
 
-        const OverlayWindowFlags windowFlags =
+        StashTabViewTheme theme = viewDef.Theme ?? StashTabViewTheme.DarkFantasy;
+
+        OverlayWindowFlags windowFlags =
             OverlayWindowFlags.NoTitleBar |
             OverlayWindowFlags.NoResize |
             OverlayWindowFlags.NoMove |
@@ -666,10 +721,15 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             OverlayWindowFlags.NoFocusOnAppearing |
             OverlayWindowFlags.NoBringToFrontOnFocus;
 
+        if (passThrough)
+        {
+            windowFlags |= OverlayWindowFlags.NoMouseInputs;
+        }
+
         ui.SetNextWindowPos(px, py, OverlayCond.Always);
         ui.SetNextWindowSize(pw, ph, OverlayCond.Always);
-        ui.PushStyleColor(OverlayStyleColor.WindowBg, PanelBgAbgr);
-        ui.PushStyleColor(OverlayStyleColor.Border, PanelBorderOuterAbgr);
+        ui.PushStyleColor(OverlayStyleColor.WindowBg, theme.PanelBackground);
+        ui.PushStyleColor(OverlayStyleColor.Border, theme.BorderOuter);
         ui.PushStyleVar(OverlayStyleVar.WindowPadding, 0f, 0f);
         ui.PushStyleVar(OverlayStyleVar.WindowBorderSize, 1f);
         ui.PushStyleVar(OverlayStyleVar.WindowRounding, 0f);
@@ -680,9 +740,9 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             try
             {
                 float headerHeightPx = layout.HeaderHeight * scaleY;
-                if (viewDef.ShowHeader && headerHeightPx >= 18f)
+                if (viewDef.ShowHeader && headerHeightPx >= 20f)
                 {
-                    RenderHeader(ui, viewDef, layout, pw, headerHeightPx);
+                    RenderHeader(ui, viewDef, layout, theme, pw, headerHeightPx, scaleX);
                 }
 
                 float canvasHeightPx = Math.Max(1f, ph - headerHeightPx);
@@ -690,10 +750,24 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
                     $"##lece_stash_canvas_{viewDef.Key}",
                     pw,
                     canvasHeightPx,
-                    PanelBgAbgr);
+                    theme.PanelBackground);
                 try
                 {
-                    RenderCanvasContent(ui, viewDef, activeTab, layout, input, pw, canvasHeightPx, headerHeightPx, scaleX, scaleY);
+                    RenderCanvasContent(
+                        ui,
+                        viewDef,
+                        activeTab,
+                        invId,
+                        layout,
+                        theme,
+                        input,
+                        px,
+                        py,
+                        pw,
+                        canvasHeightPx,
+                        headerHeightPx,
+                        scaleX,
+                        scaleY);
                 }
                 finally
                 {
@@ -716,20 +790,24 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         IOverlayDraw ui,
         StashTabViewDefinition viewDef,
         StashTabViewLayout layout,
+        StashTabViewTheme theme,
         float widthPx,
-        float headerHeightPx)
+        float headerHeightPx,
+        float scaleX)
     {
-        ui.SetCursorPosX(8f);
+        float padX = Math.Max(10f, 16f * scaleX);
+        ui.SetCursorPosX(padX);
         ui.SetCursorPosY(Math.Max(2f, (headerHeightPx - 18f) * 0.5f));
         string title = string.IsNullOrWhiteSpace(layout.Title) ? viewDef.Key : layout.Title;
-        ui.TextColored(GroupTextAbgr, title);
+        ui.TextColored(theme.TitleText, title);
 
         bool affinity = IsAffinityEnabled(viewDef.Key);
-        const float toggleWidthPx = 92f;
-        if (widthPx > toggleWidthPx + 80f)
+        float toggleWidthPx = Math.Max(118f, 152f * scaleX);
+        float rightMarginPx = Math.Max(12f, 18f * scaleX);
+        if (widthPx > toggleWidthPx + rightMarginPx + 80f)
         {
             ui.SameLine();
-            ui.SetCursorPosX(widthPx - toggleWidthPx);
+            ui.SetCursorPosX(widthPx - toggleWidthPx - rightMarginPx);
             ui.SetCursorPosY(Math.Max(1f, (headerHeightPx - 20f) * 0.5f));
             if (ui.Checkbox($"Affinity##{viewDef.Key}", ref affinity))
             {
@@ -742,8 +820,12 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         IOverlayDraw ui,
         StashTabViewDefinition viewDef,
         StashTabInfo activeTab,
+        uint inventoryId,
         StashTabViewLayout layout,
+        StashTabViewTheme theme,
         OverlayCanvasInput input,
+        float panelScreenX,
+        float panelScreenY,
         float widthPx,
         float heightPx,
         float headerHeightPx,
@@ -754,10 +836,31 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         float invScaleX = scaleX > 0f ? 1f / scaleX : 1f;
         float invScaleY = scaleY > 0f ? 1f / scaleY : 1f;
 
-        // Inner panel bevel.
-        ui.CanvasRect(1f, 1f, widthPx - 1f, heightPx - 1f, PanelBorderInnerAbgr, filled: false, thickness: 1f);
+        // Subtle dark-fantasy stepped obsidian vertical shading.
+        const int bands = 6;
+        float bandH = heightPx / bands;
+        for (int b = 0; b < bands; b++)
+        {
+            float t = bands > 1 ? b / (float)(bands - 1) : 0f;
+            uint bandColor = LerpAbgr(theme.PanelBackground, theme.PanelBackgroundBottom, t);
+            ui.CanvasRect(0f, b * bandH, widthPx, (b + 1) * bandH + 0.5f, bandColor, filled: true);
+        }
 
-        // Group section headers and horizontal hairlines.
+        // Tarnished bronze header divider rule right at top of canvas.
+        if (viewDef.ShowHeader)
+        {
+            ui.CanvasLine(0f, 0.5f, widthPx, 0.5f, theme.AccentGold, 1.5f);
+            ui.CanvasLine(0f, 2f, widthPx, 2f, theme.BorderInner, 1f);
+        }
+
+        // Inner recessed iron border and antique corner flourishes.
+        ui.CanvasRect(3f, 3f, widthPx - 3f, heightPx - 3f, theme.BorderInner, filled: false, thickness: 1f);
+        if (viewDef.ShowCornerFlourishes)
+        {
+            DrawCornerFlourishes(ui, 4f, 4f, widthPx - 4f, heightPx - 4f, Math.Clamp(Math.Min(widthPx, heightPx) * 0.045f, 12f, 24f), theme.CornerFlourish, 1.5f);
+        }
+
+        // Centered antique-gold group section headers with flanking divider rules.
         foreach (StashTabViewGroupLayout group in layout.Groups)
         {
             if (string.IsNullOrEmpty(group.Label))
@@ -768,8 +871,15 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             float gy = (group.HeaderY * scaleY) - yOffsetPx;
             float gx = ContentPaddingVirtual * scaleX;
             float gr = widthPx - gx;
-            ui.CanvasText(gx, gy + 2f, GroupTextAbgr, group.Label);
-            ui.CanvasLine(gx, gy + (GroupHeaderHeightVirtual * scaleY) - 4f, gr, gy + (GroupHeaderHeightVirtual * scaleY) - 4f, GroupLineAbgr, 1f);
+            float lineY = gy + (GroupHeaderHeightVirtual * scaleY) - 6f;
+
+            ui.CanvasText(gx + 2f, gy + 1f, theme.GroupText, group.Label);
+            ui.CanvasLine(gx, lineY, gr, lineY, theme.GroupLine, 1f);
+            if (viewDef.ShowCornerFlourishes)
+            {
+                ui.CanvasCircle(gx, lineY, 2f, theme.AccentGold, filled: true);
+                ui.CanvasCircle(gr, lineY, 2f, theme.AccentGold, filled: true);
+            }
         }
 
         // Hit-test hover & clicks in view-local virtual UI units.
@@ -790,58 +900,83 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             float y1 = y0 + (slot.Height * scaleY);
             bool isHovered = hovered is not null && string.Equals(hovered.Registration.Id, slot.Registration.Id, StringComparison.OrdinalIgnoreCase);
 
-            // Recessed dark socket background + inner shadow/bevel chrome.
-            ui.CanvasRect(x0, y0, x1, y1, slot.IsOccupied ? SocketFillOccupiedAbgr : SocketFillEmptyAbgr, filled: true);
-            ui.CanvasLine(x0, y0, x1, y0, SocketShadowTopLeftAbgr, 1.5f);
-            ui.CanvasLine(x0, y0, x0, y1, SocketShadowTopLeftAbgr, 1.5f);
+            // Outer recessed well + 2-step inset dark bevel.
+            ui.CanvasRect(x0 - 1f, y0 - 1f, x1 + 1f, y1 + 1f, theme.BorderInner, filled: true);
+            ui.CanvasRect(x0, y0, x1, y1, slot.IsOccupied ? theme.SocketOccupiedFill : theme.SocketEmptyFill, filled: true);
+            ui.CanvasLine(x0, y0, x1, y0, theme.SocketShadow, 2f);
+            ui.CanvasLine(x0, y0, x0, y1, theme.SocketShadow, 2f);
+            ui.CanvasLine(x0 + 1f, y0 + 1f, x1 - 1f, y0 + 1f, theme.SocketShadow, 1f);
+            ui.CanvasLine(x0 + 1f, y0 + 1f, x0 + 1f, y1 - 1f, theme.SocketShadow, 1f);
+
             uint rimColor = isHovered
-                ? SocketRimHoveredAbgr
+                ? theme.SocketRimHovered
                 : slot.IsOccupied
-                    ? SocketRimOccupiedAbgr
-                    : SocketRimBottomRightAbgr;
-            ui.CanvasLine(x0, y1, x1, y1, rimColor, 1f);
-            ui.CanvasLine(x1, y0, x1, y1, rimColor, 1f);
-            if (isHovered || slot.IsOccupied)
+                    ? theme.SocketRimOccupied
+                    : theme.SocketRimEmpty;
+            ui.CanvasLine(x0, y1, x1, y1, rimColor, 1.2f);
+            ui.CanvasLine(x1, y0, x1, y1, rimColor, 1.2f);
+            ui.CanvasRect(x0, y0, x1, y1, rimColor, filled: false, thickness: isHovered ? 1.8f : slot.IsOccupied ? 1.2f : 0.8f);
+
+            if (viewDef.ShowCornerFlourishes && (slot.IsOccupied || isHovered))
             {
-                ui.CanvasRect(x0, y0, x1, y1, rimColor, filled: false, thickness: isHovered ? 1.5f : 1f);
+                float tick = Math.Clamp((x1 - x0) * 0.16f, 5f, 10f);
+                DrawCornerFlourishes(ui, x0, y0, x1, y1, tick, rimColor, 1.5f);
             }
 
             // Icon rendering (reusing OverlayService DDS cache when available).
             OverlayTextureHandle tex = TryGetIconTexture(slot.ResolvedIconPath);
-            float pad = Math.Max(3f, Math.Min(x1 - x0, y1 - y0) * 0.1f);
+            float pad = Math.Max(4f, Math.Min(x1 - x0, y1 - y0) * 0.11f);
             if (tex.IsValid)
             {
-                uint tint = slot.IsOccupied ? OccupiedIconTintAbgr : EmptyIconTintAbgr;
+                uint tint = slot.IsOccupied ? theme.OccupiedIconTint : theme.EmptyIconTint;
                 ui.CanvasImage(tex, x0 + pad, y0 + pad, x1 - pad, y1 - pad, tint);
             }
             else if (!string.IsNullOrWhiteSpace(slot.ResolvedLabel))
             {
                 string shortLabel = BuildShortLabel(slot.ResolvedLabel);
-                ui.CanvasText(x0 + pad, y0 + pad, FallbackLabelAbgr, shortLabel);
+                ui.CanvasText(x0 + pad, y0 + pad, theme.FallbackLabel, shortLabel);
             }
 
-            // Stack count badge for occupied slots.
+            // Crisp stack count badge for occupied slots.
             if (slot.IsOccupied && slot.TotalStackSize > 0)
             {
                 string countText = FormatStackCount(slot.TotalStackSize);
-                float textX = x0 + pad;
-                float textY = y0 + Math.Max(2f, pad * 0.4f);
-                ui.CanvasText(textX + 1f, textY + 1f, StackShadowAbgr, countText);
-                ui.CanvasText(textX, textY, StackTextAbgr, countText);
+                float textX = x0 + Math.Max(4f, pad * 0.65f);
+                float textY = y0 + Math.Max(2f, pad * 0.35f);
+                ui.CanvasText(textX + 1f, textY + 1f, theme.StackShadow, countText);
+                ui.CanvasText(textX, textY, theme.StackText, countText);
             }
         }
 
-        if (hovered is not null && viewDef.OnSlotClicked is not null)
+        // Hover tooltip with item name and count.
+        if (hovered is not null && !string.IsNullOrWhiteSpace(hovered.ResolvedLabel))
         {
-            OverlayMouseButton? clickedBtn = input.LeftClicked
-                ? OverlayMouseButton.Left
-                : input.RightClicked
-                    ? OverlayMouseButton.Right
-                    : input.MiddleClicked
-                        ? OverlayMouseButton.Middle
-                        : null;
+            ui.BeginTooltip();
+            ui.TextColored(theme.TitleText, hovered.ResolvedLabel);
+            if (hovered.IsOccupied)
+            {
+                ui.TextColored(theme.StackText, $"Stack: {hovered.TotalStackSize} ({hovered.MatchingItems.Count} slot(s))");
+            }
+            else
+            {
+                ui.TextColored(theme.FallbackLabel, "Empty");
+            }
 
-            if (clickedBtn.HasValue)
+            ui.EndTooltip();
+        }
+
+        // Click handling + backing-tab forwarding so players can take out / interact with items directly.
+        OverlayMouseButton? clickedBtn = input.LeftClicked
+            ? OverlayMouseButton.Left
+            : input.RightClicked
+                ? OverlayMouseButton.Right
+                : input.MiddleClicked
+                    ? OverlayMouseButton.Middle
+                    : null;
+
+        if (clickedBtn.HasValue && hovered is not null)
+        {
+            if (viewDef.OnSlotClicked is not null)
             {
                 try
                 {
@@ -857,7 +992,67 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
                     _log?.Invoke("WARN", "StashTabViews", $"OnSlotClicked failed for '{viewDef.Key}/{hovered.Registration.Id}': {ex.Message}");
                 }
             }
+
+            if (viewDef.ForwardClicksToBackingTab && hovered.IsOccupied && hovered.MatchingItems.Count > 0)
+            {
+                HoveredItemInfo targetItem = hovered.MatchingItems[0];
+                int gridW = activeTab.Type == StashTabType.Quad ? 24 : 12;
+                int gridH = activeTab.Type == StashTabType.Quad ? 24 : 12;
+                if (inventoryId != 0 && _inventory.GetInventoryInfo(inventoryId) is { Width: > 0, Height: > 0 } invInfo)
+                {
+                    gridW = invInfo.Width;
+                    gridH = invInfo.Height;
+                }
+
+                float cellW = widthPx / gridW;
+                float cellH = (heightPx + headerHeightPx) / gridH;
+                float targetCenterX = panelScreenX + ((targetItem.GridX + (Math.Max(1, targetItem.Width) * 0.5f)) * cellW);
+                float targetCenterY = panelScreenY + ((targetItem.GridY + (Math.Max(1, targetItem.Height) * 0.5f)) * cellH);
+                uint buttonCode = clickedBtn.Value switch
+                {
+                    OverlayMouseButton.Right => 2u,
+                    OverlayMouseButton.Middle => 3u,
+                    _ => 1u,
+                };
+
+                lock (_gate)
+                {
+                    _passThroughFrames = 3;
+                    _pendingClick = new PendingForwardedClick(
+                        buttonCode,
+                        (int)MathF.Round(targetCenterX),
+                        (int)MathF.Round(targetCenterY));
+                }
+            }
         }
+    }
+
+    private static void DrawCornerFlourishes(IOverlayDraw ui, float x0, float y0, float x1, float y1, float len, uint color, float thickness)
+    {
+        // Top-left
+        ui.CanvasLine(x0, y0, x0 + len, y0, color, thickness);
+        ui.CanvasLine(x0, y0, x0, y0 + len, color, thickness);
+        // Top-right
+        ui.CanvasLine(x1 - len, y0, x1, y0, color, thickness);
+        ui.CanvasLine(x1, y0, x1, y0 + len, color, thickness);
+        // Bottom-left
+        ui.CanvasLine(x0, y1 - len, x0, y1, color, thickness);
+        ui.CanvasLine(x0, y1, x0 + len, y1, color, thickness);
+        // Bottom-right
+        ui.CanvasLine(x1 - len, y1, x1, y1, color, thickness);
+        ui.CanvasLine(x1, y1 - len, x1, y1, color, thickness);
+    }
+
+    private static uint LerpAbgr(uint a, uint b, float t)
+    {
+        float clamped = Math.Clamp(t, 0f, 1f);
+        uint rA = a & 0xFFu, gA = (a >> 8) & 0xFFu, bA = (a >> 16) & 0xFFu, aA = (a >> 24) & 0xFFu;
+        uint rB = b & 0xFFu, gB = (b >> 8) & 0xFFu, bB = (b >> 16) & 0xFFu, aB = (b >> 24) & 0xFFu;
+        uint r = (uint)MathF.Round(rA + ((rB - (float)rA) * clamped));
+        uint g = (uint)MathF.Round(gA + ((gB - (float)gA) * clamped));
+        uint bl = (uint)MathF.Round(bA + ((bB - (float)bA) * clamped));
+        uint al = (uint)MathF.Round(aA + ((aB - (float)aA) * clamped));
+        return (al << 24) | (bl << 16) | (g << 8) | r;
     }
 
     private OverlayTextureHandle TryGetIconTexture(string iconPath)
@@ -1067,12 +1262,16 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         return false;
     }
 
-    internal static UiRect ComputeGridRectVirtual(UiRect stashRect)
+    internal static UiRect ComputeGridRectVirtual(UiRect stashRect, StashTabViewDefinition? view = null)
     {
-        float x = stashRect.X + GridInsetLeftVirtual;
-        float y = stashRect.Y + GridInsetTopVirtual;
-        float width = stashRect.Width - GridInsetLeftVirtual - GridInsetRightVirtual;
-        float height = stashRect.Height - GridInsetTopVirtual - GridInsetBottomVirtual;
+        float left = view?.GridInsetLeft ?? DefaultGridInsetLeftVirtual;
+        float right = view?.GridInsetRight ?? DefaultGridInsetRightVirtual;
+        float top = view?.GridInsetTop ?? DefaultGridInsetTopVirtual;
+        float bottom = view?.GridInsetBottom ?? DefaultGridInsetBottomVirtual;
+        float x = stashRect.X + left;
+        float y = stashRect.Y + top;
+        float width = stashRect.Width - left - right;
+        float height = stashRect.Height - top - bottom;
         return new UiRect(x, y, Math.Max(0f, width), Math.Max(0f, height));
     }
 
@@ -1163,6 +1362,8 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             _affinityOverrides.Clear();
             _artCache.Clear();
             _loadedTexturePaths.Clear();
+            _pendingClick = null;
+            _passThroughFrames = 0;
         }
 
         foreach (IDisposable sub in affinitySubs)

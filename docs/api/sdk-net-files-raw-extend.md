@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `204`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `207`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -165,6 +165,9 @@
 | [`StashAffinityItemContext`](#stashaffinityitemcontext) | `record` | `LocalExile.Client.Sdk.Engine` | Context supplied to `IStashAffinityService` routers and stock affinity rules when evaluating a Ctrl+Click stash transfer (`ui.stash_get_affinity_targets` / `items.compute_affinity_bitset`). |
 | [`StashAffinityRoute`](#stashaffinityroute) | `record` | `LocalExile.Client.Sdk.Engine` | Target stash tab route injected into `StashControl::GetAffinityTargets` and transmitted in `C→S 0x00E1`. Bypasses the stock 22-affinity cap (`0..21`) by targeting any arbitrary `TabIndex`. |
 | [`IStashAffinityService`](#istashaffinityservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Intercepts Ctrl+Click stash affinity routing (`ui.stash_get_affinity_targets` `0xa83460`) and stock affinity bitset calculation (`items.compute_affinity_bitset` `0x1589b20`) so mods can route custom `ItemClass` or predicate-matched items to arbitrary stash tabs (`game.StashAffinity`). |
+| [`StashTabViewHorizontalAlignment`](#stashtabviewhorizontalalignment) | `enum` | `LocalExile.Client.Sdk.Engine` | Horizontal alignment of the socket grid inside a dynamic stash tab view. |
+| [`StashTabViewVerticalAlignment`](#stashtabviewverticalalignment) | `enum` | `LocalExile.Client.Sdk.Engine` | Vertical alignment of the socket grid and groups inside a dynamic stash tab view. |
+| [`StashTabViewTheme`](#stashtabviewtheme) | `record` | `LocalExile.Client.Sdk.Engine` | Procedural dark-fantasy color palette (packed ABGR `0xAABBGGRR`) used when rendering a `StashTabViewDefinition`. All defaults are pure procedural colors (zero copyrighted assets). |
 | [`StashTabViewDefinition`](#stashtabviewdefinition) | `record` | `LocalExile.Client.Sdk.Engine` | Configuration defining a dynamic custom-currency / slotted stash tab view rendered over a vanilla normal, premium, or quad backing stash tab. Multiple mods can register slots into the same `Key` so items compose dynamically with zero hardcoded slot indices or coordinates. |
 | [`StashTabSlotRegistration`](#stashtabslotregistration) | `record` | `LocalExile.Client.Sdk.Engine` | Registers a single item type or metadata prefix into a dynamic `IStashTabViewService` view. |
 | [`StashTabViewSlotState`](#stashtabviewslotstate) | `record` | `LocalExile.Client.Sdk.Engine` | Computed layout and occupancy snapshot for a single slot inside a `StashTabViewLayout`. |
@@ -4627,6 +4630,85 @@ public interface IStashAffinityService
 
 ---
 
+### `StashTabViewHorizontalAlignment`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Horizontal alignment of the socket grid inside a dynamic stash tab view.
+
+```csharp
+public enum StashTabViewHorizontalAlignment
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Center = 0` | Center the socket grid horizontally (default). |
+| `Left = 1` | Align the socket grid to the left edge. |
+| `Right = 2` | Align the socket grid to the right edge. |
+
+---
+
+### `StashTabViewVerticalAlignment`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Vertical alignment of the socket grid and groups inside a dynamic stash tab view.
+
+```csharp
+public enum StashTabViewVerticalAlignment
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `Top = 0` | Anchor groups to the top of the view below the header (default). |
+| `Center = 1` | Center groups vertically within the panel (similar to the Allflame specialty tab). |
+| `Bottom = 2` | Anchor groups near the bottom of the view. |
+
+---
+
+### `StashTabViewTheme`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Procedural dark-fantasy color palette (packed ABGR `0xAABBGGRR`) used when rendering a `StashTabViewDefinition`. All defaults are pure procedural colors (zero copyrighted assets).
+
+```csharp
+public sealed record StashTabViewTheme
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public static StashTabViewTheme DarkFantasy { get; }` | Default Path of Exile-inspired dark obsidian and tarnished bronze theme. |
+| `public uint PanelBackground { get; init; }` | Top panel background color. |
+| `public uint PanelBackgroundBottom { get; init; }` | Bottom panel background color for subtle vertical shading. |
+| `public uint HeaderBackground { get; init; }` | Header strip background color. |
+| `public uint BorderOuter { get; init; }` | Outer tarnished bronze frame border. |
+| `public uint BorderInner { get; init; }` | Inner recessed iron border. |
+| `public uint AccentGold { get; init; }` | Antique gold accent used for header divider and flourishes. |
+| `public uint CornerFlourish { get; init; }` | Color of decorative corner bracket flourishes. |
+| `public uint SocketEmptyFill { get; init; }` | Background fill of an empty recessed socket. |
+| `public uint SocketOccupiedFill { get; init; }` | Background fill of an occupied socket. |
+| `public uint SocketShadow { get; init; }` | Top/left inset shadow color inside sockets. |
+| `public uint SocketRimEmpty { get; init; }` | Bottom/right metallic rim color on empty sockets. |
+| `public uint SocketRimOccupied { get; init; }` | Highlight rim color on occupied sockets. |
+| `public uint SocketRimHovered { get; init; }` | Highlight rim color on hovered sockets. |
+| `public uint TitleText { get; init; }` | Header title text color. |
+| `public uint GroupText { get; init; }` | Group section header text color. |
+| `public uint GroupLine { get; init; }` | Group divider hairline color. |
+| `public uint StackText { get; init; }` | Stack count label color. |
+| `public uint StackShadow { get; init; }` | Stack count drop-shadow color. |
+| `public uint FallbackLabel { get; init; }` | Fallback text color when an icon texture is unavailable. |
+| `public uint EmptyIconTint { get; init; }` | Tint applied to icons in empty sockets. |
+| `public uint OccupiedIconTint { get; init; }` | Tint applied to icons in occupied sockets. |
+
+---
+
 ### `StashTabViewDefinition`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
@@ -4651,6 +4733,15 @@ public sealed record StashTabViewDefinition
 | `public int Columns { get; init; }` | Fixed number of socket columns per row, or `0` to auto-fit from the stash panel width. |
 | `public float SocketSize { get; init; }` | Square socket size in PoE virtual UI units (1600-high coordinate space). |
 | `public float SocketPadding { get; init; }` | Spacing between adjacent sockets in PoE virtual UI units. |
+| `public StashTabViewHorizontalAlignment HorizontalAlignment { get; init; }` | Horizontal alignment of the socket grid inside the panel (defaults to `Center`). |
+| `public StashTabViewVerticalAlignment VerticalAlignment { get; init; }` | Vertical alignment of the socket grid inside the panel (defaults to `Top`). |
+| `public float? GridInsetLeft { get; init; }` | Optional left inset override (in virtual UI units) from the stash panel left edge. |
+| `public float? GridInsetRight { get; init; }` | Optional right inset override (in virtual UI units) from the stash panel right edge. |
+| `public float? GridInsetTop { get; init; }` | Optional top inset override (in virtual UI units) from the stash panel top edge. |
+| `public float? GridInsetBottom { get; init; }` | Optional bottom inset override (in virtual UI units) from the stash panel bottom edge. |
+| `public StashTabViewTheme? Theme { get; init; }` | Optional procedural color theme override (defaults to `DarkFantasy`). |
+| `public bool ShowCornerFlourishes { get; init; }` | Whether to draw ornate antique corner bracket flourishes on the panel and occupied sockets. |
+| `public bool ForwardClicksToBackingTab { get; init; }` | When `true`, clicking an occupied slot forwards a click to the underlying item's real cell in the backing normal/premium/quad stash tab so players can pick up or transfer items directly. |
 | `public bool ShowHeader { get; init; }` | Whether to render the compact top header bar containing the title and affinity toggle. |
 | `public bool ShowEmptySockets { get; init; }` | Whether to render dark recessed empty socket frames when a registered item is not present. |
 | `public bool AffinityEnabled { get; init; }` | Initial state of the lightweight affinity toggle in the view header. |
