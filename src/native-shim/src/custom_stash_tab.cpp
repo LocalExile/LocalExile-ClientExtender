@@ -44,7 +44,6 @@ struct TrackedCustomPage {
 
 std::atomic<nm_build_id_t>                   g_cs_build_id{NM_BUILD_UNKNOWN};
 std::atomic<uint64_t>                        g_cs_image_base{0};
-std::atomic<uint32_t>                        g_cs_game_thread_id{0};
 std::atomic<uint64_t>                        g_cs_epoch{0};
 std::mutex                                   g_cs_op_mutex; // Serializes apply/clear/reset game calls.
 std::mutex                                   g_cs_mutex;    // Leaf lock guarding g_cs_pages only.
@@ -52,9 +51,10 @@ std::unordered_map<void*, TrackedCustomPage> g_cs_pages;
 
 #if defined(_WIN32)
 
+// PoE runs frame.state_stack_pass_a as a job that migrates across worker threads;
+// match LiveEngineHooks::in_pass_a_frame_tick() instead of pinning frame 1's TID.
 bool is_on_game_thread() noexcept {
-    const uint32_t expected = g_cs_game_thread_id.load(std::memory_order_acquire);
-    return expected == 0u || static_cast<uint32_t>(GetCurrentThreadId()) == expected;
+    return LiveEngineHooks::in_pass_a_frame_tick();
 }
 
 bool ptr_readable(const void* ptr, size_t len) noexcept {
@@ -153,9 +153,7 @@ bool resolve_stash_handles(nm_build_id_t bid, uint64_t base, uint32_t mode, Stas
 
     const size_t panel_off = (mode == 0u)
                                  ? off_or(bid, "ui.ingame_ui.stash_panel", 0x630u)
-                                 : ((mode == 1u)
-                                        ? off_or(bid, "ui.ingame_ui.guild_stash_panel", 0x638u)
-                                        : off_or(bid, "ui.ingame_ui.trade_stash_panel", 0x640u));
+                                 : off_or(bid, "ui.ingame_ui.guild_stash_panel", 0x638u);
     if (!read_mem(out.ingame_ui, panel_off, out.stash_panel) || !out.stash_panel) return false;
     if (!read_mem(out.stash_panel, off_or(bid, "ui.stash_panel.stash_control", 0x3A8u), out.stash_ctrl) ||
         !out.stash_ctrl) {
@@ -176,7 +174,7 @@ bool is_page_live(
     uint32_t      stash_kind,
     uint32_t      tab_index,
     uint32_t      inventory_id) noexcept {
-    if (!page_handle || stash_kind > 2u) return false;
+    if (!page_handle || stash_kind > 1u) return false;
     const uint64_t fn_find      = sym_addr(bid, base, "ui.stash_find_tab_view");
     const uint64_t vt_grid_page = sym_addr(bid, base, "ui.vtable_stash_grid_page");
     if (fn_find == 0 || vt_grid_page == 0) return false;
@@ -239,7 +237,7 @@ bool verify_grid_page_direct(
     if (!read_mem(page_handle, off_or(bid, "ui.stash_page.stash_kind", 0x491u), kind)) return false;
     if (!read_mem(page_handle, off_or(bid, "ui.stash_page.tab_index", 0x4A4u), tab_idx)) return false;
     if (!read_mem(page_handle, off_or(bid, "ui.stash_page.inventory_id", 0x4A0u), inv_id)) return false;
-    if (kind > 2u) return false;
+    if (kind > 1u) return false;
     const auto k = static_cast<uint32_t>(kind);
     const auto t = static_cast<uint32_t>(tab_idx);
     if (!is_page_live(bid, base, page_handle, k, t, inv_id)) return false;
@@ -310,7 +308,17 @@ void revert_tracked_page_unlocked(
     TrackedCustomPage& rec,
     LiveEngineHooks*   hooks) noexcept {
     // Pre-allocate outside invoke_guarded: zero heap growth inside VEH-guarded lambda.
-    std::vector<void*> removed_grids(rec.injected_grids.size(), nullptr);
+    std::vector<void*> removed_grids;
+    try {
+        removed_grids.assign(rec.injected_grids.size(), nullptr);
+    } catch (const std::bad_alloc&) {
+        logger_logf("WARN",
+            "[CUSTOM_STASH] OOM allocating revert buffer for page=%p; skipping ui_destroy_control.",
+            rec.page_handle);
+        rec.injected_grids.clear();
+        rec.backdrop = nullptr;
+        return;
+    }
 
     struct Ctx {
         nm_build_id_t bid;
@@ -508,13 +516,6 @@ bool validate_slot_array_pre(const nm_custom_stash_slot_t* slots, uint32_t slot_
 void custom_stash_tab_configure(nm_build_id_t build_id, uint64_t image_base) noexcept {
     g_cs_build_id.store(build_id, std::memory_order_release);
     g_cs_image_base.store(image_base, std::memory_order_release);
-    g_cs_game_thread_id.store(0u, std::memory_order_release);
-}
-
-void custom_stash_tab_set_game_thread_id(uint32_t thread_id) noexcept {
-    if (thread_id != 0u) {
-        g_cs_game_thread_id.store(thread_id, std::memory_order_release);
-    }
 }
 
 void custom_stash_tab_reset(LiveEngineHooks* hooks, bool in_loader_lock) noexcept {
@@ -525,7 +526,6 @@ void custom_stash_tab_reset(LiveEngineHooks* hooks, bool in_loader_lock) noexcep
         g_cs_pages.clear();
         g_cs_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
         g_cs_image_base.store(0, std::memory_order_release);
-        g_cs_game_thread_id.store(0u, std::memory_order_release);
         return;
     }
 
@@ -537,16 +537,19 @@ void custom_stash_tab_reset(LiveEngineHooks* hooks, bool in_loader_lock) noexcep
         std::lock_guard<std::mutex> lock(g_cs_mutex);
         g_cs_epoch.fetch_add(1u, std::memory_order_acq_rel);
         if (bid != NM_BUILD_SYNTHETIC && base != 0) {
-            to_revert.reserve(g_cs_pages.size());
-            for (auto& [ptr, rec] : g_cs_pages) {
-                (void)ptr;
-                to_revert.push_back(std::move(rec));
+            try {
+                to_revert.reserve(g_cs_pages.size());
+                for (auto& [ptr, rec] : g_cs_pages) {
+                    (void)ptr;
+                    to_revert.push_back(std::move(rec));
+                }
+            } catch (const std::bad_alloc&) {
+                logger_logf("WARN", "[CUSTOM_STASH] OOM collecting tracked pages during reset; clearing state.");
             }
         }
         g_cs_pages.clear();
         g_cs_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
         g_cs_image_base.store(0, std::memory_order_release);
-        g_cs_game_thread_id.store(0u, std::memory_order_release);
     }
     for (auto& rec : to_revert) {
         revert_tracked_page_unlocked(bid, base, rec, hooks);
@@ -560,14 +563,13 @@ void custom_stash_tab_reset(LiveEngineHooks* hooks, bool in_loader_lock) noexcep
     g_cs_pages.clear();
     g_cs_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
     g_cs_image_base.store(0, std::memory_order_release);
-    g_cs_game_thread_id.store(0u, std::memory_order_release);
 #endif
 }
 
 nm_status_t custom_stash_get_active_page(
     uint32_t                     stash_mode,
     nm_custom_stash_page_info_t* out_info) {
-    if (!out_info || stash_mode > 2u) return NM_ERR_INVALID_ARG;
+    if (!out_info || stash_mode > 1u) return NM_ERR_INVALID_ARG;
     std::memset(out_info, 0, sizeof(*out_info));
 #if defined(_WIN32)
     if (!is_on_game_thread()) return NM_ERR_INVALID_ARG;

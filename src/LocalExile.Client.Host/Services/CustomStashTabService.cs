@@ -26,9 +26,11 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
     private bool _pendingClearAll;
     private long _version;
     private PageEvalKey? _lastEvaluated;
-    private long _nextNullMatchRetryTs;
+    private readonly Dictionary<NullMatchKey, (int Attempts, long NextRetryTs)> _nullMatchBackoffs = [];
     private bool _disposed;
     private long _nextRegId;
+
+    private readonly record struct NullMatchKey(nint PageHandle, StashKind StashKind, uint TabIndex);
 
     private readonly record struct TabKey(StashKind Kind, string Name)
     {
@@ -192,9 +194,9 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
 
             _version++;
             _lastEvaluated = null;
-            _nextNullMatchRetryTs = 0;
+            _nullMatchBackoffs.Clear();
             bool anySlotsLeft = _tabs.Values.Any(b => b.Slots.Count > 0);
-            if (!anySlotsLeft && _pageOverlays.Count > 0)
+            if (!anySlotsLeft && (_pageOverlays.Count > 0 || _pageTabKeys.Count > 0))
             {
                 _pendingClearAll = true;
             }
@@ -291,10 +293,21 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
 
         if (clearAll)
         {
-            ClearPageSafe(0);
+            NmStatus clearSt = ClearPageSafe(0);
+            if (clearSt == NmStatus.ErrInvalidArg)
+            {
+                // Likely off the game frame thread; preserve pending clear & overlays for the next frame tick.
+                lock (_gate)
+                {
+                    _pendingClearAll = true;
+                    _lastEvaluated = null;
+                }
+                return;
+            }
             lock (_gate)
             {
                 DisposeAllOverlaysLocked();
+                _nullMatchBackoffs.Clear();
                 _lastEvaluated = null;
             }
             if (activeKinds.Count == 0)
@@ -306,10 +319,17 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         {
             foreach (nint pagePtr in clearPages)
             {
-                ClearPageSafe(pagePtr);
+                NmStatus clearSt = ClearPageSafe(pagePtr);
                 lock (_gate)
                 {
-                    DisposePageOverlaysLocked(pagePtr);
+                    if (clearSt == NmStatus.ErrInvalidArg)
+                    {
+                        _pendingClearPages.Add(pagePtr);
+                    }
+                    else
+                    {
+                        DisposePageOverlaysLocked(pagePtr);
+                    }
                 }
             }
         }
@@ -335,12 +355,14 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             return;
         }
 
-        int pageW = float.IsFinite(page.PageWidth)
-            ? (int)MathF.Round(Math.Clamp(page.PageWidth, 0f, CustomStashTabLayoutPlanner.MaxOptionPixels))
-            : 0;
-        int pageH = float.IsFinite(page.PageHeight)
-            ? (int)MathF.Round(Math.Clamp(page.PageHeight, 0f, CustomStashTabLayoutPlanner.MaxOptionPixels))
-            : 0;
+        float clampedPageW = float.IsFinite(page.PageWidth)
+            ? Math.Clamp(page.PageWidth, 0f, CustomStashTabLayoutPlanner.MaxOptionPixels)
+            : 0f;
+        float clampedPageH = float.IsFinite(page.PageHeight)
+            ? Math.Clamp(page.PageHeight, 0f, CustomStashTabLayoutPlanner.MaxOptionPixels)
+            : 0f;
+        int pageW = (int)MathF.Round(clampedPageW);
+        int pageH = (int)MathF.Round(clampedPageH);
         var evalKey = new PageEvalKey(
             page.PageHandle, page.StashKind, page.TabIndex, page.InventoryId,
             currentVersion, pageW, pageH, page.IsQuad, page.IsCustom);
@@ -352,14 +374,14 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             return;
         }
 
-        long retryTs;
+        var nullKey = new NullMatchKey(page.PageHandle, page.StashKind, page.TabIndex);
+        long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_gate)
         {
-            retryTs = _nextNullMatchRetryTs;
-        }
-        if (retryTs != 0 && System.Diagnostics.Stopwatch.GetTimestamp() < retryTs)
-        {
-            return;
+            if (_nullMatchBackoffs.TryGetValue(nullKey, out var backoff) && nowTs < backoff.NextRetryTs)
+            {
+                return;
+            }
         }
 
         StashMode mode = (StashMode)(uint)page.StashKind;
@@ -376,18 +398,20 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
 
         if (match is null || string.IsNullOrWhiteSpace(match.Name))
         {
-            // Transient: tabs list may not have populated yet; retry after 500 ms instead of permanent cache.
-            long nextRetry = System.Diagnostics.Stopwatch.GetTimestamp()
-                + (System.Diagnostics.Stopwatch.Frequency / 2);
+            // Transient per-page exponential backoff (0.5s, 1s, 2s, 4s, 8s, 16s, capped at 30s).
             lock (_gate)
             {
-                _nextNullMatchRetryTs = nextRetry;
+                int attempts = _nullMatchBackoffs.TryGetValue(nullKey, out var prev) ? prev.Attempts : 0;
+                double delaySec = Math.Min(30.0, 0.5 * (1 << Math.Min(attempts, 6)));
+                long nextRetry = System.Diagnostics.Stopwatch.GetTimestamp()
+                    + (long)(delaySec * System.Diagnostics.Stopwatch.Frequency);
+                _nullMatchBackoffs[nullKey] = (Math.Min(attempts + 1, 6), nextRetry);
             }
             return;
         }
         lock (_gate)
         {
-            _nextNullMatchRetryTs = 0;
+            _nullMatchBackoffs.Remove(nullKey);
         }
 
         List<CustomStashTabSlotDeclaration>? decls = null;
@@ -426,7 +450,7 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         IReadOnlyList<CustomStashTabSlotLayout> planned;
         try
         {
-            planned = CustomStashTabLayoutPlanner.Plan(decls, page.PageWidth, page.PageHeight, page.IsQuad, options);
+            planned = CustomStashTabLayoutPlanner.Plan(decls, clampedPageW, clampedPageH, page.IsQuad, options);
         }
         catch (Exception ex)
         {
@@ -466,16 +490,33 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
 
         if (st == NmStatus.Ok)
         {
+            bool disposedDuringApply = false;
             // Commit-last: swap and dispose prior overlays ONLY after native apply succeeds.
             lock (_gate)
             {
-                DisposePageOverlaysLocked(page.PageHandle);
-                if (newOverlays is { Count: > 0 })
+                if (_disposed)
                 {
-                    _pageOverlays[page.PageHandle] = newOverlays;
+                    _pendingClearAll = true;
+                    disposedDuringApply = true;
                 }
-                _pageTabKeys[page.PageHandle] = tabKey;
-                _lastEvaluated = evalKey with { IsCustom = true };
+                else
+                {
+                    DisposePageOverlaysLocked(page.PageHandle);
+                    if (newOverlays is { Count: > 0 })
+                    {
+                        _pageOverlays[page.PageHandle] = newOverlays;
+                    }
+                    _pageTabKeys[page.PageHandle] = tabKey;
+                    _lastEvaluated = evalKey with { IsCustom = true };
+                }
+            }
+            if (disposedDuringApply)
+            {
+                if (newOverlays is not null)
+                {
+                    DisposeList(newOverlays);
+                }
+                return;
             }
             _log?.Invoke("INFO", "custom_stash",
                 $"Applied custom layout for tab '{match.Name}' " +
@@ -488,9 +529,14 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             {
                 DisposeList(newOverlays);
             }
-            lock (_gate)
+            bool suppressRetry = st != NmStatus.ErrInvalidArg
+                || _bridge.TryGetActiveCustomStashPage(page.StashKind, out _);
+            if (suppressRetry)
             {
-                _lastEvaluated = evalKey;
+                lock (_gate)
+                {
+                    _lastEvaluated = evalKey;
+                }
             }
             _log?.Invoke("WARN", "custom_stash",
                 $"ApplyCustomStashLayout failed for tab '{match.Name}' (status={st}).");
@@ -553,7 +599,7 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         return (vfsPath, handles);
     }
 
-    private void ClearPageSafe(nint pageHandle)
+    private NmStatus ClearPageSafe(nint pageHandle)
     {
         NmStatus st = _bridge.ClearCustomStashLayout(pageHandle);
         if (st != NmStatus.Ok && st != NmStatus.ErrNotFound)
@@ -561,6 +607,7 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             _log?.Invoke("WARN", "custom_stash",
                 $"ClearCustomStashLayout(page=0x{pageHandle:X}) returned {st}.");
         }
+        return st;
     }
 
     private void DisposePageOverlaysLocked(nint pageHandle)
@@ -606,7 +653,7 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             _tabs.Clear();
             _version++;
             _lastEvaluated = null;
-            _nextNullMatchRetryTs = 0;
+            _nullMatchBackoffs.Clear();
             _pendingClearAll = true;
             DisposeAllOverlaysLocked();
         }

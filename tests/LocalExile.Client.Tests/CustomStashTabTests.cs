@@ -447,4 +447,68 @@ public sealed class CustomStashTabTests
         Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out var slots));
         Assert.Single(slots);
     }
+
+    [Fact]
+    public void Service_NullMatchBackoffIsPerPage_DoesNotSuppressValidTabSwitch()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        bridge.SetSimulatedStashTabs(StashMode.Personal,
+        [
+            new StashTabInfo(2, 3, StashTabType.Normal, "ValidTab", Color: 0xFFFFFFFFu),
+        ]);
+        using var reg = service.RegisterSlot("ValidTab", new CustomStashTabSlotDeclaration("v0", "ValidOrb"));
+
+        // Tab index 1 has no GetStashTabs entry -> enters per-page backoff.
+        var missingPage = new CustomStashTabPageInfo(
+            0xB001, 0xC001, 1, StashKind.Personal, 80, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(missingPage);
+        service.SyncActiveTab();
+        Assert.False(bridge.TryGetSimulatedCustomStashLayout(missingPage.PageHandle, out _, out _));
+
+        // Immediately switching to valid tab index 2 must apply on the very next call.
+        var validPage = missingPage with { TabIndex = 2, InventoryId = 81 };
+        bridge.SetSimulatedActiveCustomStashPage(validPage);
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(validPage.PageHandle, out _, out var slots));
+        Assert.Single(slots);
+    }
+
+    [Fact]
+    public void Service_RequeuesPendingClearOnErrInvalidArg_AndClearsCustomBackdropTab()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        bridge.SetSimulatedStashTabs(StashMode.Personal,
+        [
+            new StashTabInfo(1, 2, StashTabType.Normal, "CustomBg", Color: 0xFFFFFFFFu),
+        ]);
+        var page = new CustomStashTabPageInfo(
+            0xD001, 0xE001, 1, StashKind.Personal, 90, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(page);
+
+        // BackdropVfsPath-only tab has zero generated _pageOverlays entries.
+        var reg = service.RegisterSlot(
+            "CustomBg",
+            new CustomStashTabSlotDeclaration("c0", "Orb0"),
+            new CustomStashTabOptions("CustomBg", BackdropVfsPath: "Art/Custom/Static.dds"));
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
+        Assert.Empty(files.Files);
+
+        // Unregister queues clear via _pageTabKeys even with zero overlays.
+        reg.Dispose();
+        bridge.SetSimulatedCustomStashClearResult(NmStatus.ErrInvalidArg);
+        service.SyncActiveTab();
+        // Clear failed with ErrInvalidArg (off-thread) -> layout must remain pending, NOT dropped.
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
+
+        bridge.SetSimulatedCustomStashClearResult(NmStatus.Ok);
+        service.SyncActiveTab();
+        Assert.False(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
+    }
 }

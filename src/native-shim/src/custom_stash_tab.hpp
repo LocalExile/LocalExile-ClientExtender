@@ -9,7 +9,6 @@ namespace nativemods {
 class LiveEngineHooks;
 
 void custom_stash_tab_configure(nm_build_id_t build_id, uint64_t image_base) noexcept;
-void custom_stash_tab_set_game_thread_id(uint32_t thread_id) noexcept;
 void custom_stash_tab_reset(LiveEngineHooks* hooks = nullptr, bool in_loader_lock = false) noexcept;
 
 nm_status_t custom_stash_get_active_page(

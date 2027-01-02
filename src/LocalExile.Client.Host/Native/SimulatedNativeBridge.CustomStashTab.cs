@@ -10,6 +10,7 @@ public sealed partial class SimulatedNativeBridge
         _simCustomStashLayouts = [];
     private CustomStashTabPageInfo? _simActiveCustomStashPage;
     private NmStatus _simCustomStashApplyResult = NmStatus.Ok;
+    private NmStatus _simCustomStashClearResult = NmStatus.Ok;
     private int _simCustomStashApplyCalls;
     private int _simCustomStashClearCalls;
     private int _simLastClearThreadId;
@@ -29,6 +30,15 @@ public sealed partial class SimulatedNativeBridge
         lock (_gate)
         {
             _simCustomStashApplyResult = status;
+        }
+    }
+
+    /// <summary>Overrides the status returned by <see cref="ClearCustomStashLayout"/> for failure tests.</summary>
+    public void SetSimulatedCustomStashClearResult(NmStatus status)
+    {
+        lock (_gate)
+        {
+            _simCustomStashClearResult = status;
         }
     }
 
@@ -178,6 +188,10 @@ public sealed partial class SimulatedNativeBridge
         {
             _simCustomStashClearCalls++;
             _simLastClearThreadId = Environment.CurrentManagedThreadId;
+            if (_simCustomStashClearResult != NmStatus.Ok)
+            {
+                return _simCustomStashClearResult;
+            }
             if (pageHandle == 0)
             {
                 _simCustomStashLayouts.Clear();

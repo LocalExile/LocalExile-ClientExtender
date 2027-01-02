@@ -467,10 +467,8 @@ extern "C" void* NM_CALL on_live_game_frame_tick() {
     const uint64_t frame_num = g_live_frame_count.fetch_add(1, std::memory_order_relaxed) + 1;
 
     if (frame_num == 1) {
-        const uint32_t game_tid = static_cast<uint32_t>(GetCurrentThreadId());
-        nativemods::custom_stash_tab_set_game_thread_id(game_tid);
         logger_logf("INFO", "First frame hook hit on game thread (tid=%lu)",
-                    static_cast<unsigned long>(game_tid));
+                    static_cast<unsigned long>(GetCurrentThreadId()));
         trigger_auto_coreclr_bootstrap("first-frame");
     } else if (frame_num == 10 || frame_num == 60 || frame_num == 120) {
         auto& s = state();
@@ -637,7 +635,7 @@ static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_l
     if (!s.phase1.reset(&s.hooks)) teardown_ok = false;
     // Revert custom stash layouts BEFORE live_hooks.reset() clears build_id_/image_base_
     // (needed on both shutdown and re-init so ui_destroy_control still runs).
-    nativemods::custom_stash_tab_reset(in_loader_lock ? nullptr : &s.live_hooks, in_loader_lock);
+    nativemods::custom_stash_tab_reset(&s.live_hooks, false);
     if (!s.live_hooks.reset(&s.hooks)) teardown_ok = false;
     // Never remove_all(), clear non-hook subsystems, or free live trampoline/stub pages while a
     // partial uninstall could still have in-flight or armed callbacks.
