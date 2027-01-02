@@ -757,6 +757,8 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
                         ui,
                         viewDef,
                         activeTab,
+                        stashControl,
+                        stashRect,
                         invId,
                         layout,
                         theme,
@@ -820,6 +822,8 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         IOverlayDraw ui,
         StashTabViewDefinition viewDef,
         StashTabInfo activeTab,
+        IUiControl stashControl,
+        UiRect stashRect,
         uint inventoryId,
         StashTabViewLayout layout,
         StashTabViewTheme theme,
@@ -1004,16 +1008,42 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
                     gridH = invInfo.Height;
                 }
 
-                float cellW = widthPx / gridW;
-                float cellH = (heightPx + headerHeightPx) / gridH;
-                float targetCenterX = panelScreenX + ((targetItem.GridX + (Math.Max(1, targetItem.Width) * 0.5f)) * cellW);
-                float targetCenterY = panelScreenY + ((targetItem.GridY + (Math.Max(1, targetItem.Height) * 0.5f)) * cellH);
+                float targetCenterX;
+                float targetCenterY;
+                if (TryComputeBackingCellScreenCenter(
+                        stashControl,
+                        stashRect,
+                        targetItem,
+                        gridW,
+                        gridH,
+                        _camera.GetState(),
+                        ui.State.DisplayWidth,
+                        ui.State.DisplayHeight,
+                        out float exactX,
+                        out float exactY))
+                {
+                    targetCenterX = exactX;
+                    targetCenterY = exactY;
+                }
+                else
+                {
+                    // Fallback: PoE stash cells are square (width == height), anchored to the top of the grid area.
+                    float cellSize = widthPx / gridW;
+                    targetCenterX = panelScreenX + ((targetItem.GridX + (Math.Max(1, targetItem.Width) * 0.5f)) * cellSize);
+                    targetCenterY = panelScreenY + ((targetItem.GridY + (Math.Max(1, targetItem.Height) * 0.5f)) * cellSize);
+                }
+
                 uint buttonCode = clickedBtn.Value switch
                 {
                     OverlayMouseButton.Right => 2u,
                     OverlayMouseButton.Middle => 3u,
                     _ => 1u,
                 };
+
+                _log?.Invoke(
+                    "INFO",
+                    "StashTabViews",
+                    $"Forwarding {clickedBtn.Value} click for '{targetItem.BaseName}' at cell ({targetItem.GridX},{targetItem.GridY}) of {gridW}x{gridH} -> screen ({(int)MathF.Round(targetCenterX)},{(int)MathF.Round(targetCenterY)})");
 
                 lock (_gate)
                 {
@@ -1260,6 +1290,111 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         }
 
         return false;
+    }
+
+    internal static bool TryComputeBackingCellScreenCenter(
+        IUiControl stashControl,
+        UiRect stashRect,
+        HoveredItemInfo item,
+        int gridW,
+        int gridH,
+        CameraState camera,
+        uint displayWidth,
+        uint displayHeight,
+        out float screenX,
+        out float screenY)
+    {
+        screenX = 0f;
+        screenY = 0f;
+        if (gridW <= 0 || gridH <= 0 || !TryFindBackingGridRectVirtual(stashControl, stashRect, gridW, gridH, out UiRect gridVirtual))
+        {
+            return false;
+        }
+
+        if (!TryMapVirtualToPixels(gridVirtual, camera, displayWidth, displayHeight, out float gx, out float gy, out float gw, out float gh, out _, out _))
+        {
+            return false;
+        }
+
+        float cellW = gw / gridW;
+        float cellH = gh / gridH;
+        screenX = gx + ((item.GridX + (Math.Max(1, item.Width) * 0.5f)) * cellW);
+        screenY = gy + ((item.GridY + (Math.Max(1, item.Height) * 0.5f)) * cellH);
+        return float.IsFinite(screenX) && float.IsFinite(screenY);
+    }
+
+    private static bool TryFindBackingGridRectVirtual(
+        IUiControl stashControl,
+        UiRect stashRect,
+        int gridW,
+        int gridH,
+        out UiRect bestRect)
+    {
+        bestRect = default;
+        if (stashControl.NativeHandle == nint.Zero)
+        {
+            return false;
+        }
+
+        float expectedAspect = (float)gridW / gridH;
+        float bestScore = float.MaxValue;
+        UiRect candidate = default;
+        bool found = false;
+        int budget = 300;
+        var visited = new HashSet<nint> { stashControl.NativeHandle };
+
+        void Walk(IUiControl node, int depth)
+        {
+            if (depth <= 0 || budget <= 0)
+            {
+                return;
+            }
+
+            IReadOnlyList<IUiControl> children;
+            try
+            {
+                children = node.GetChildren();
+            }
+            catch
+            {
+                return;
+            }
+
+            foreach (IUiControl child in children)
+            {
+                if (budget <= 0 || child.NativeHandle == nint.Zero || !visited.Add(child.NativeHandle) || !child.Visible)
+                {
+                    continue;
+                }
+
+                budget--;
+                UiRect r = child.Rect;
+                bool wideEnough = r.Width >= stashRect.Width * 0.72f && r.Width <= stashRect.Width * 1.05f;
+                bool belowHeader = r.Y >= stashRect.Y + 100f && r.Y + r.Height <= stashRect.Y + stashRect.Height + 16f;
+                if (wideEnough && belowHeader && r.Height > 100f)
+                {
+                    float aspect = r.Width / r.Height;
+                    float aspectDiff = MathF.Abs(aspect - expectedAspect);
+                    if (aspectDiff <= 0.12f)
+                    {
+                        // Prefer the tightest matching square grid control.
+                        float score = aspectDiff + (MathF.Abs(r.Width - (stashRect.Width * 0.94f)) / stashRect.Width);
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            candidate = r;
+                            found = true;
+                        }
+                    }
+                }
+
+                Walk(child, depth - 1);
+            }
+        }
+
+        Walk(stashControl, 6);
+        bestRect = candidate;
+        return found;
     }
 
     internal static UiRect ComputeGridRectVirtual(UiRect stashRect, StashTabViewDefinition? view = null)
