@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using LocalExile.Client.Sdk.Assets;
 
 namespace LocalExile.Client.AssetPipeline.Dat64;
@@ -12,16 +13,16 @@ public enum NativeStashLayoutKind
     /// <summary><c>CurrencyStashTabLayout</c> (<c>StoredItem</c> scalar, <c>ShowIfEmpty</c>, <c>SlotGroup</c>).</summary>
     Currency = 1,
 
-    /// <summary><c>EssenceStashTabLayout</c>.</summary>
+    /// <summary><c>EssenceStashTabLayout</c> (<c>StoredItem</c> scalar, <c>IsUpgradableEssenceSlot</c>).</summary>
     Essence = 2,
 
-    /// <summary><c>DelveStashTabLayout</c>.</summary>
+    /// <summary><c>DelveStashTabLayout</c> (<c>StoredItem</c> scalar, <c>SlotSize</c>, <c>HideIfEmpty</c>).</summary>
     Delve = 3,
 
-    /// <summary><c>BlightStashTabLayout</c>.</summary>
+    /// <summary><c>BlightStashTabLayout</c> (<c>StoredItem</c> scalar, <c>SlotSize</c>).</summary>
     Blight = 4,
 
-    /// <summary><c>DeliriumStashTabLayout</c>.</summary>
+    /// <summary><c>DeliriumStashTabLayout</c> (<c>StoredItem</c> scalar, <c>SlotSize</c>).</summary>
     Delirium = 5,
 
     /// <summary><c>Ultimatum</c> (<c>MetamorphosisStashTabLayout</c>).</summary>
@@ -32,7 +33,10 @@ public enum NativeStashLayoutKind
 public readonly record struct StashTabSlotBox(string Id, int X, int Y, int Width, int Height)
 {
     public bool Overlaps(int x, int y, int width, int height) =>
-        x < X + Width && x + width > X && y < Y + Height && y + height > Y;
+        (long)x < (long)X + Width &&
+        (long)x + width > X &&
+        (long)y < (long)Y + Height &&
+        (long)y + height > Y;
 }
 
 /// <summary>
@@ -48,7 +52,8 @@ public sealed record StashTabSlotSpec
     /// <summary>Target <c>BaseItemTypes.Id</c> (or <c>"$ref:BaseItemTypes:&lt;key&gt;"</c>).</summary>
     public required string BaseItemTypeId { get; init; }
 
-    /// <summary>Target specialty stash tab layout table (defaults to <see cref="NativeStashLayoutKind.Fragment"/>).</summary>
+    /// <summary>Target specialty stash tab layout table.</summary>
+    [JsonConverter(typeof(JsonStringEnumConverter))]
     public NativeStashLayoutKind TargetTable { get; init; } = NativeStashLayoutKind.Fragment;
 
     /// <summary><c>Tab</c> column value for <c>FragmentStashTabLayout</c>.</summary>
@@ -82,9 +87,7 @@ public sealed record StashTabSlotDeclaration
     /// <summary>Unique symbolic row key for the emitted <see cref="DatAppendEntry"/>.</summary>
     public required string Key { get; init; }
 
-    /// <summary>
-    /// Target <c>BaseItemTypes.Id</c> (or symbolic <c>"$ref:BaseItemTypes:&lt;key&gt;"</c> reference).
-    /// </summary>
+    /// <summary>Target <c>BaseItemTypes.Id</c> (or <c>"$ref:BaseItemTypes:&lt;key&gt;"</c>).</summary>
     public required string BaseItemTypeId { get; init; }
 
     /// <summary>Optional section/group name used to cluster related items across multiple mods.</summary>
@@ -96,14 +99,17 @@ public sealed record StashTabSlotDeclaration
     /// <summary>Native slot size value (default <c>1</c>).</summary>
     public int SlotSize { get; init; } = 1;
 
-    /// <summary>When <c>true</c>, hides the empty slot on supported tables (default <c>false</c>).</summary>
+    /// <summary>When <c>true</c>, hides the empty slot on supported tables.</summary>
     public bool HideIfEmpty { get; init; }
+
+    /// <summary>Optional <c>SlotGroup</c> override for <c>CurrencyStashTabLayout</c>.</summary>
+    public int? SlotGroupOverride { get; init; }
 }
 
 /// <summary>Layout configuration controlling target table, grid geometry, and collision avoidance.</summary>
 public sealed record StashTabLayoutPlanOptions
 {
-    /// <summary>Target native stash tab layout table (defaults to <see cref="NativeStashLayoutKind.Fragment"/>).</summary>
+    /// <summary>Target native stash tab layout table.</summary>
     public NativeStashLayoutKind TargetTable { get; init; } = NativeStashLayoutKind.Fragment;
 
     /// <summary><c>Tab</c> column value for <c>FragmentStashTabLayout</c>.</summary>
@@ -133,10 +139,10 @@ public sealed record StashTabLayoutPlanOptions
     /// <summary>Extra vertical gap inserted between distinct groups.</summary>
     public int GroupGapY { get; init; } = 28;
 
-    /// <summary>Optional starting <c>FirstSlotIndex</c>; auto-picks after the highest reserved slot when omitted.</summary>
+    /// <summary>Optional starting <c>FirstSlotIndex</c>; auto-picks after the highest reserved slot.</summary>
     public int? StartSlotIndex { get; init; }
 
-    /// <summary>Occupied stock <c>FirstSlotIndex</c> values that the planner must never assign.</summary>
+    /// <summary>Occupied stock or manual <c>FirstSlotIndex</c> values that the planner must never assign.</summary>
     public IReadOnlyCollection<int> ReservedSlotIndices { get; init; } = [];
 
     /// <summary>Optional stock slot rectangles used to warn on visual overlap.</summary>
@@ -165,7 +171,7 @@ public sealed record StashTabLayoutPlan(
 {
     /// <summary>
     /// Converts this layout plan into a declarative <see cref="DatPatchDocument"/> containing append entries
-    /// for <see cref="TableName"/> with collision-free <c>FirstSlotIndex</c>, <c>XOffset</c>, and <c>YOffset</c>.
+    /// matching the exact <see cref="Dat64SchemaRegistry"/> columns of <see cref="TableName"/>.
     /// </summary>
     public DatPatchDocument ToDatPatchDocument(string modId, IReadOnlyList<string>? depends = null)
     {
@@ -174,9 +180,11 @@ public sealed record StashTabLayoutPlan(
         var appends = new List<DatAppendEntry>(Slots.Count);
         foreach (PlannedStashSlot slot in Slots)
         {
+            string key = slot.Declaration.Key.Trim();
+            string itemId = slot.Declaration.BaseItemTypeId.Trim();
             var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase)
             {
-                ["Id"] = JsonSerializer.SerializeToElement(slot.Declaration.Key),
+                ["Id"] = JsonSerializer.SerializeToElement(key),
                 ["XOffset"] = JsonSerializer.SerializeToElement(slot.XOffset),
                 ["YOffset"] = JsonSerializer.SerializeToElement(slot.YOffset),
                 ["FirstSlotIndex"] = JsonSerializer.SerializeToElement(slot.FirstSlotIndex),
@@ -184,9 +192,9 @@ public sealed record StashTabLayoutPlan(
                 ["Height"] = JsonSerializer.SerializeToElement(1),
             };
 
-            string itemRef = slot.Declaration.BaseItemTypeId.StartsWith('$')
-                ? slot.Declaration.BaseItemTypeId
-                : $"$lookup:BaseItemTypes:{slot.Declaration.BaseItemTypeId}";
+            string itemRef = itemId.StartsWith('$')
+                ? itemId
+                : $"$lookup:BaseItemTypes:{itemId}";
 
             switch (Options.TargetTable)
             {
@@ -201,10 +209,24 @@ public sealed record StashTabLayoutPlan(
                 case NativeStashLayoutKind.Currency:
                     fields["StoredItem"] = JsonSerializer.SerializeToElement(itemRef);
                     fields["ShowIfEmpty"] = JsonSerializer.SerializeToElement(!slot.Declaration.HideIfEmpty);
-                    fields["SlotGroup"] = JsonSerializer.SerializeToElement(Options.SlotGroup);
+                    fields["SlotGroup"] = JsonSerializer.SerializeToElement(
+                        slot.Declaration.SlotGroupOverride ?? Options.SlotGroup);
+                    break;
+
+                case NativeStashLayoutKind.Essence:
+                    // EssenceStashTabLayout has no SlotSize column in 3.29.3c/3.29.3d.
+                    fields["StoredItem"] = JsonSerializer.SerializeToElement(itemRef);
+                    fields["IsUpgradableEssenceSlot"] = JsonSerializer.SerializeToElement(false);
+                    break;
+
+                case NativeStashLayoutKind.Delve:
+                    fields["StoredItem"] = JsonSerializer.SerializeToElement(itemRef);
+                    fields["SlotSize"] = JsonSerializer.SerializeToElement(Math.Max(1, slot.Declaration.SlotSize));
+                    fields["HideIfEmpty"] = JsonSerializer.SerializeToElement(slot.Declaration.HideIfEmpty);
                     break;
 
                 default:
+                    // Blight, Delirium, and Metamorphosis (Ultimatum).
                     fields["StoredItem"] = JsonSerializer.SerializeToElement(itemRef);
                     fields["SlotSize"] = JsonSerializer.SerializeToElement(Math.Max(1, slot.Declaration.SlotSize));
                     break;
@@ -212,7 +234,7 @@ public sealed record StashTabLayoutPlan(
 
             appends.Add(new DatAppendEntry
             {
-                Key = slot.Declaration.Key,
+                Key = key,
                 CloneFromRow = Options.CloneFromRow,
                 Fields = fields,
             });
@@ -275,6 +297,7 @@ public static class StashTabLayoutPlanner
         var seenItems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (StashTabSlotDeclaration decl in list)
         {
+            ArgumentNullException.ThrowIfNull(decl);
             ArgumentException.ThrowIfNullOrWhiteSpace(decl.Key);
             ArgumentException.ThrowIfNullOrWhiteSpace(decl.BaseItemTypeId);
             if (!seenKeys.Add(decl.Key.Trim()))
@@ -284,40 +307,47 @@ public static class StashTabLayoutPlanner
 
             if (!seenItems.Add(decl.BaseItemTypeId.Trim()))
             {
-                throw new InvalidOperationException($"Duplicate stash layout BaseItemTypeId '{decl.BaseItemTypeId}'.");
+                throw new InvalidOperationException(
+                    $"Duplicate stash layout BaseItemTypeId '{decl.BaseItemTypeId}'.");
             }
         }
 
-        // Deterministic sort across mods regardless of load order.
         var ordered = list
-            .OrderBy(static d => d.Group ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(static d => d.Group?.Trim() ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .ThenBy(static d => d.Order)
-            .ThenBy(static d => d.Key, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static d => d.Key.Trim(), StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         var reserved = new HashSet<int>(options.ReservedSlotIndices);
-        int nextSlot = options.StartSlotIndex ?? (reserved.Count > 0 ? reserved.Max() + 1 : 0);
-        if (nextSlot < 0)
+        long startSlot = options.StartSlotIndex ?? (reserved.Count > 0 ? (long)reserved.Max() + 1L : 0L);
+        if (startSlot < 0)
         {
-            nextSlot = 0;
+            startSlot = 0;
         }
 
+        if (startSlot > int.MaxValue)
+        {
+            throw new InvalidOperationException("Stash tab slot index space exhausted.");
+        }
+
+        int nextSlot = (int)startSlot;
         var planned = new List<PlannedStashSlot>(ordered.Count);
         var warnings = new List<string>();
         string? currentGroup = null;
         int groupIndex = -1;
         int localIndex = 0;
-        int cursorY = options.OriginY;
+        long cursorY = options.OriginY;
 
         foreach (StashTabSlotDeclaration decl in ordered)
         {
             string normalizedGroup = decl.Group?.Trim() ?? string.Empty;
-            if (currentGroup is null || !string.Equals(currentGroup, normalizedGroup, StringComparison.OrdinalIgnoreCase))
+            if (currentGroup is null ||
+                !string.Equals(currentGroup, normalizedGroup, StringComparison.OrdinalIgnoreCase))
             {
                 if (currentGroup is not null)
                 {
-                    int prevRows = (localIndex + options.Columns - 1) / options.Columns;
-                    cursorY += (prevRows * options.CellHeight) + options.GroupGapY;
+                    long prevRows = ((long)localIndex + options.Columns - 1L) / options.Columns;
+                    cursorY = checked(cursorY + (prevRows * options.CellHeight) + options.GroupGapY);
                 }
 
                 currentGroup = normalizedGroup;
@@ -327,22 +357,33 @@ public static class StashTabLayoutPlanner
 
             while (reserved.Contains(nextSlot))
             {
+                if (nextSlot == int.MaxValue)
+                {
+                    throw new InvalidOperationException("Stash tab slot index space exhausted.");
+                }
+
                 nextSlot++;
             }
 
-            int slotIndex = nextSlot++;
+            int slotIndex = nextSlot;
             reserved.Add(slotIndex);
+            if (nextSlot < int.MaxValue)
+            {
+                nextSlot++;
+            }
 
             int col = localIndex % options.Columns;
             int row = localIndex / options.Columns;
-            int x = options.OriginX + (col * options.CellWidth);
-            int y = cursorY + (row * options.CellHeight);
+            int x = checked((int)((long)options.OriginX + ((long)col * options.CellWidth)));
+            int y = checked((int)(cursorY + ((long)row * options.CellHeight)));
 
             foreach (StashTabSlotBox box in options.ReservedBoxes)
             {
                 if (box.Overlaps(x, y, options.CellWidth, options.CellHeight))
                 {
-                    warnings.Add($"Slot '{decl.Key}' ({x},{y}) overlaps reserved stock slot '{box.Id}' ({box.X},{box.Y}).");
+                    warnings.Add(
+                        $"Slot '{decl.Key.Trim()}' ({x},{y}) overlaps reserved stock slot " +
+                        $"'{box.Id}' ({box.X},{box.Y}).");
                 }
             }
 
@@ -378,7 +419,8 @@ public static class StashTabLayoutPlanner
             ? schema.Columns.FirstOrDefault(static c => string.Equals(c.Name, "Tab", StringComparison.OrdinalIgnoreCase))
             : null;
         Dat64ColumnSchema? subtabCol = subtabFilter.HasValue
-            ? schema.Columns.FirstOrDefault(static c => string.Equals(c.Name, "Subtab", StringComparison.OrdinalIgnoreCase))
+            ? schema.Columns.FirstOrDefault(
+                static c => string.Equals(c.Name, "Subtab", StringComparison.OrdinalIgnoreCase))
             : null;
 
         for (int row = 0; row < table.RowCount; row++)
@@ -405,8 +447,8 @@ public static class StashTabLayoutPlanner
 
     /// <summary>
     /// Expands declarative <see cref="DatPatchDocument.StashSlots"/> across all loaded mods in one
-    /// deterministic pass, reading occupied stock indices from <paramref name="source"/> so slots never
-    /// collide with stock rows or other mods regardless of load order.
+    /// deterministic pass, reserving both stock indices from <paramref name="source"/> and any manual
+    /// <c>Append</c> entries already targeting the same table.
     /// </summary>
     public static List<DatPatchDocument> ExpandAll(
         IReadOnlyList<DatPatchDocument> mods,
@@ -417,18 +459,33 @@ public static class StashTabLayoutPlanner
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(registry);
 
-        if (mods.All(static m => m.StashSlots.Count == 0))
+        if (mods.All(static m => m.StashSlots is null || m.StashSlots.Count == 0))
         {
             return [.. mods];
         }
 
-        // Group declarations by target table + page/subtab/slotGroup so unrelated pages never interact.
-        var groups = new Dictionary<(NativeStashLayoutKind Kind, int Tab, int Subtab, int SlotGroup), List<(int ModIndex, StashTabSlotSpec Spec)>>();
+        // Partition only on tables that genuinely partition slot indices:
+        // Fragment partitions by (Tab, Subtab); all other specialty tables share one flat slot space.
+        var groups = new Dictionary<(NativeStashLayoutKind Kind, int Tab, int Subtab), List<(int ModIndex, StashTabSlotSpec Spec)>>();
         for (int mi = 0; mi < mods.Count; mi++)
         {
-            foreach (StashTabSlotSpec spec in mods[mi].StashSlots)
+            DatPatchDocument mod = mods[mi];
+            if (mod.StashSlots is null)
             {
-                var bucketKey = (spec.TargetTable, spec.Tab, spec.Subtab, spec.SlotGroup);
+                continue;
+            }
+
+            foreach (StashTabSlotSpec spec in mod.StashSlots)
+            {
+                if (spec is null || string.IsNullOrWhiteSpace(spec.Key) || string.IsNullOrWhiteSpace(spec.BaseItemTypeId))
+                {
+                    throw new InvalidDataException(
+                        $"Mod '{mod.ModId}' contains a null or incomplete stashSlots entry.");
+                }
+
+                int tab = spec.TargetTable == NativeStashLayoutKind.Fragment ? spec.Tab : 0;
+                int subtab = spec.TargetTable == NativeStashLayoutKind.Fragment ? spec.Subtab : 0;
+                var bucketKey = (spec.TargetTable, tab, subtab);
                 if (!groups.TryGetValue(bucketKey, out List<(int, StashTabSlotSpec)>? bucket))
                 {
                     bucket = [];
@@ -440,7 +497,7 @@ public static class StashTabLayoutPlanner
         }
 
         var extraAppends = new Dictionary<(int ModIndex, string TableName), List<DatAppendEntry>>();
-        foreach (((NativeStashLayoutKind kind, int tab, int subtab, int slotGroup), List<(int ModIndex, StashTabSlotSpec Spec)> bucket) in groups)
+        foreach (((NativeStashLayoutKind kind, int tab, int subtab), List<(int ModIndex, StashTabSlotSpec Spec)> bucket) in groups)
         {
             string tableName = GetTableName(kind);
             HashSet<int> reserved = [];
@@ -457,19 +514,24 @@ public static class StashTabLayoutPlanner
                     subtabFilter: kind == NativeStashLayoutKind.Fragment ? subtab : null);
             }
 
+            // Also reserve FirstSlotIndex values already claimed by manual Append entries on this table.
+            CollectManualAppendedSlots(mods, tableName, kind, tab, subtab, reserved);
+
             var ownerByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var decls = new List<StashTabSlotDeclaration>(bucket.Count);
             foreach ((int modIndex, StashTabSlotSpec spec) in bucket)
             {
-                ownerByKey[spec.Key.Trim()] = modIndex;
+                string trimmedKey = spec.Key.Trim();
+                ownerByKey[trimmedKey] = modIndex;
                 decls.Add(new StashTabSlotDeclaration
                 {
-                    Key = spec.Key,
-                    BaseItemTypeId = spec.BaseItemTypeId,
+                    Key = trimmedKey,
+                    BaseItemTypeId = spec.BaseItemTypeId.Trim(),
                     Group = spec.Group,
                     Order = spec.Order,
                     SlotSize = spec.SlotSize,
                     HideIfEmpty = spec.HideIfEmpty,
+                    SlotGroupOverride = kind == NativeStashLayoutKind.Currency ? spec.SlotGroup : null,
                 });
             }
 
@@ -480,14 +542,13 @@ public static class StashTabLayoutPlanner
                     TargetTable = kind,
                     Tab = tab,
                     Subtab = subtab,
-                    SlotGroup = slotGroup,
                     ReservedSlotIndices = reserved,
                 });
 
             DatPatchDocument emitted = plan.ToDatPatchDocument("lece.stash_layout_planner");
             foreach (DatAppendEntry entry in emitted.Tables[tableName].Append)
             {
-                int ownerModIdx = ownerByKey[entry.Key];
+                int ownerModIdx = ownerByKey[entry.Key.Trim()];
                 var appendKey = (ownerModIdx, tableName);
                 if (!extraAppends.TryGetValue(appendKey, out List<DatAppendEntry>? list))
                 {
@@ -503,7 +564,7 @@ public static class StashTabLayoutPlanner
         for (int mi = 0; mi < mods.Count; mi++)
         {
             DatPatchDocument mod = mods[mi];
-            if (mod.StashSlots.Count == 0)
+            if (mod.StashSlots is null || mod.StashSlots.Count == 0)
             {
                 result.Add(mod);
                 continue;
@@ -517,7 +578,7 @@ public static class StashTabLayoutPlanner
                     continue;
                 }
 
-                if (tables.TryGetValue(tableName, out DatTablePatch? existing))
+                if (tables.TryGetValue(tableName, out DatTablePatch? existing) && existing is not null)
                 {
                     tables[tableName] = existing with { Append = [.. existing.Append, .. added] };
                 }
@@ -531,6 +592,67 @@ public static class StashTabLayoutPlanner
         }
 
         return result;
+    }
+
+    private static void CollectManualAppendedSlots(
+        IReadOnlyList<DatPatchDocument> mods,
+        string tableName,
+        NativeStashLayoutKind kind,
+        int tab,
+        int subtab,
+        HashSet<int> reserved)
+    {
+        foreach (DatPatchDocument mod in mods)
+        {
+            if (mod.Tables is null ||
+                !mod.Tables.TryGetValue(tableName, out DatTablePatch? tablePatch) ||
+                tablePatch?.Append is null)
+            {
+                continue;
+            }
+
+            foreach (DatAppendEntry entry in tablePatch.Append)
+            {
+                if (entry?.Fields is null)
+                {
+                    continue;
+                }
+
+                if (kind == NativeStashLayoutKind.Fragment)
+                {
+                    if (TryReadIntField(entry.Fields, "Tab", out int entryTab) && entryTab != tab)
+                    {
+                        continue;
+                    }
+
+                    if (TryReadIntField(entry.Fields, "Subtab", out int entrySubtab) && entrySubtab != subtab)
+                    {
+                        continue;
+                    }
+                }
+
+                if (TryReadIntField(entry.Fields, "FirstSlotIndex", out int slot) && slot >= 0)
+                {
+                    reserved.Add(slot);
+                }
+            }
+        }
+    }
+
+    private static bool TryReadIntField(IReadOnlyDictionary<string, JsonElement> fields, string name, out int value)
+    {
+        value = 0;
+        foreach (KeyValuePair<string, JsonElement> kv in fields)
+        {
+            if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase) &&
+                kv.Value.ValueKind == JsonValueKind.Number &&
+                kv.Value.TryGetInt32(out value))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -551,8 +673,15 @@ public static class StashTabLayoutPlanner
     /// </summary>
     public static byte[] GenerateBlankBackgroundRgba32(int size = 256)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(size);
-        var rgba = new byte[size * size * 4];
+        if (size <= 0 || size > DdsCodec.MaxTextureDimension)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(size),
+                $"Size must be between 1 and {DdsCodec.MaxTextureDimension}.");
+        }
+
+        int byteCount = checked((int)((long)size * size * 4L));
+        var rgba = new byte[byteCount];
         float invSize = 1f / size;
 
         static float Hash2D(int ix, int iy)

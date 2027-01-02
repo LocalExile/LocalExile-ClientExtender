@@ -223,9 +223,16 @@ public sealed record DatPatchDocument
         }
 
         if (doc.Tables is null || doc.Depends is null || doc.AllocateDeadStat is null ||
-            doc.StatDescriptions is null || doc.VoiceLines is null)
+            doc.StatDescriptions is null || doc.VoiceLines is null || doc.StashSlots is null)
         {
-            throw new InvalidDataException(".datpatch.json tables, depends, allocateDeadStat, statDescriptions and voiceLines cannot be null.");
+            throw new InvalidDataException(
+                ".datpatch.json tables, depends, allocateDeadStat, statDescriptions, voiceLines and stashSlots cannot be null.");
+        }
+
+        if (doc.StashSlots.Any(s => s is null || string.IsNullOrWhiteSpace(s.Key) || string.IsNullOrWhiteSpace(s.BaseItemTypeId)))
+        {
+            throw new InvalidDataException(
+                ".datpatch.json stashSlots entries cannot be null and must declare non-empty 'key' and 'baseItemTypeId'.");
         }
 
         if (doc.ActionAliases is null || doc.ActionAliases.Any(a => a is null) || doc.SkillGems is null || doc.SupportGems is null || doc.ActiveSkills is null || doc.CustomBuffs is null ||

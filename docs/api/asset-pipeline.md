@@ -2813,10 +2813,10 @@ public enum NativeStashLayoutKind
 |---|---|
 | `Fragment = 0` | `FragmentStashTabLayout` (multi-subtab, `StoredItems` array). |
 | `Currency = 1` | `CurrencyStashTabLayout` (`StoredItem` scalar, `ShowIfEmpty`, `SlotGroup`). |
-| `Essence = 2` | `EssenceStashTabLayout`. |
-| `Delve = 3` | `DelveStashTabLayout`. |
-| `Blight = 4` | `BlightStashTabLayout`. |
-| `Delirium = 5` | `DeliriumStashTabLayout`. |
+| `Essence = 2` | `EssenceStashTabLayout` (`StoredItem` scalar, `IsUpgradableEssenceSlot`). |
+| `Delve = 3` | `DelveStashTabLayout` (`StoredItem` scalar, `SlotSize`, `HideIfEmpty`). |
+| `Blight = 4` | `BlightStashTabLayout` (`StoredItem` scalar, `SlotSize`). |
+| `Delirium = 5` | `DeliriumStashTabLayout` (`StoredItem` scalar, `SlotSize`). |
 | `Ultimatum = 6` | `Ultimatum` (`MetamorphosisStashTabLayout`). |
 
 ---
@@ -2865,7 +2865,7 @@ public sealed record StashTabSlotSpec
 |---|---|
 | `public required string Key { get; init; }` | Unique symbolic row key for the emitted `DatAppendEntry`. |
 | `public required string BaseItemTypeId { get; init; }` | Target `BaseItemTypes.Id` (or `"$ref:BaseItemTypes:<key>"`). |
-| `public NativeStashLayoutKind TargetTable { get; init; }` | Target specialty stash tab layout table (defaults to `Fragment`). |
+| `public NativeStashLayoutKind TargetTable { get; init; }` | Target specialty stash tab layout table. |
 | `public int Tab { get; init; }` | `Tab` column value for `FragmentStashTabLayout`. |
 | `public int Subtab { get; init; }` | `Subtab` column value for `FragmentStashTabLayout`. |
 | `public int SlotGroup { get; init; }` | `SlotGroup` column value for `CurrencyStashTabLayout`. |
@@ -2891,11 +2891,12 @@ public sealed record StashTabSlotDeclaration
 | Property | Summary |
 |---|---|
 | `public required string Key { get; init; }` | Unique symbolic row key for the emitted `DatAppendEntry`. |
-| `public required string BaseItemTypeId { get; init; }` | Target `BaseItemTypes.Id` (or symbolic `"$ref:BaseItemTypes:<key>"` reference). |
+| `public required string BaseItemTypeId { get; init; }` | Target `BaseItemTypes.Id` (or `"$ref:BaseItemTypes:<key>"`). |
 | `public string? Group { get; init; }` | Optional section/group name used to cluster related items across multiple mods. |
 | `public int Order { get; init; }` | Ascending display order within the group (tie-broken by `Key`). |
 | `public int SlotSize { get; init; }` | Native slot size value (default `1`). |
-| `public bool HideIfEmpty { get; init; }` | When `true`, hides the empty slot on supported tables (default `false`). |
+| `public bool HideIfEmpty { get; init; }` | When `true`, hides the empty slot on supported tables. |
+| `public int? SlotGroupOverride { get; init; }` | Optional `SlotGroup` override for `CurrencyStashTabLayout`. |
 
 ---
 
@@ -2913,7 +2914,7 @@ public sealed record StashTabLayoutPlanOptions
 
 | Property | Summary |
 |---|---|
-| `public NativeStashLayoutKind TargetTable { get; init; }` | Target native stash tab layout table (defaults to `Fragment`). |
+| `public NativeStashLayoutKind TargetTable { get; init; }` | Target native stash tab layout table. |
 | `public int Tab { get; init; }` | `Tab` column value for `FragmentStashTabLayout`. |
 | `public int Subtab { get; init; }` | `Subtab` column value for `FragmentStashTabLayout`. |
 | `public int SlotGroup { get; init; }` | `SlotGroup` column value for `CurrencyStashTabLayout`. |
@@ -2923,8 +2924,8 @@ public sealed record StashTabLayoutPlanOptions
 | `public int CellWidth { get; init; }` | Horizontal stride between adjacent slot origins. |
 | `public int CellHeight { get; init; }` | Vertical stride between adjacent slot rows. |
 | `public int GroupGapY { get; init; }` | Extra vertical gap inserted between distinct groups. |
-| `public int? StartSlotIndex { get; init; }` | Optional starting `FirstSlotIndex`; auto-picks after the highest reserved slot when omitted. |
-| `public IReadOnlyCollection<int> ReservedSlotIndices { get; init; }` | Occupied stock `FirstSlotIndex` values that the planner must never assign. |
+| `public int? StartSlotIndex { get; init; }` | Optional starting `FirstSlotIndex`; auto-picks after the highest reserved slot. |
+| `public IReadOnlyCollection<int> ReservedSlotIndices { get; init; }` | Occupied stock or manual `FirstSlotIndex` values that the planner must never assign. |
 | `public IReadOnlyList<StashTabSlotBox> ReservedBoxes { get; init; }` | Optional stock slot rectangles used to warn on visual overlap. |
 | `public int? CloneFromRow { get; init; }` | Optional stock row index to clone when emitting `DatAppendEntry` rows. |
 
@@ -2977,7 +2978,7 @@ public sealed record StashTabLayoutPlan(string TableName, StashTabLayoutPlanOpti
 
 | Method | Summary |
 |---|---|
-| `public DatPatchDocument ToDatPatchDocument(string modId, IReadOnlyList<string>? depends = null)` | Converts this layout plan into a declarative `DatPatchDocument` containing append entries for `TableName` with collision-free `FirstSlotIndex`, `XOffset`, and `YOffset`. |
+| `public DatPatchDocument ToDatPatchDocument(string modId, IReadOnlyList<string>? depends = null)` | Converts this layout plan into a declarative `DatPatchDocument` containing append entries matching the exact `Dat64SchemaRegistry` columns of `TableName`. |
 
 ---
 
@@ -2998,7 +2999,7 @@ public static class StashTabLayoutPlanner
 | `public static string GetTableName(NativeStashLayoutKind kind)` | Returns the canonical `.datc64` table name for `kind`. |
 | `public static StashTabLayoutPlan Plan(IEnumerable<StashTabSlotDeclaration> declarations, StashTabLayoutPlanOptions? options = null)` | Computes a deterministic, collision-free slot layout invariant to input registration order. |
 | `public static HashSet<int> CollectReservedSlots(Dat64Table table, Dat64TableSchema schema, int? tabFilter = null, int? subtabFilter = null)` | Collects occupied `FirstSlotIndex` values from a stock stash layout `Dat64Table`, optionally filtered by `Tab` and `Subtab` (for `FragmentStashTabLayout`). |
-| `public static List<DatPatchDocument> ExpandAll(IReadOnlyList<DatPatchDocument> mods, IDat64Source source, Dat64SchemaRegistry registry)` | Expands declarative `StashSlots` across all loaded mods in one deterministic pass, reading occupied stock indices from `source` so slots never collide with stock rows or other mods regardless of load order. |
+| `public static List<DatPatchDocument> ExpandAll(IReadOnlyList<DatPatchDocument> mods, IDat64Source source, Dat64SchemaRegistry registry)` | Expands declarative `StashSlots` across all loaded mods in one deterministic pass, reserving both stock indices from `source` and any manual `Append` entries already targeting the same table. |
 | `public static byte[] GenerateBlankBackgroundDds(int size = 256)` | Encodes the procedural blank slate-teal engraved stone background directly into a PoE-compatible uncompressed RGBA8 `.dds` texture (zero copyrighted assets), ready for placement in a mod's `Client/Mods/.merged-cache/` overlay. |
 | `public static byte[] GenerateBlankBackgroundRgba32(int size = 256)` | Generates a seamless 100%-original procedural slate-teal engraved stone background image (RGBA32) with zero copyrighted GGG/PoE assets, suitable for encoding to DDS inside a mod's local overlay cache. |
 
