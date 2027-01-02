@@ -2041,7 +2041,7 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
         ok = false;
     }
     if (set_loading_screen_resolver(nullptr, nullptr) != NM_OK) {
-        return false;
+        ok = false;
     }
 #if defined(_WIN32)
     if (hooks) {
@@ -2058,7 +2058,7 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
             if (st == NM_OK || st == NM_ERR_HOOK_NOT_FOUND) {
                 g_loading_screen_hook_handle = NM_HOOK_INVALID;
             } else {
-                return false;
+                ok = false;
             }
         }
     } else {
@@ -2069,10 +2069,10 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     if (!reset_shader_diag_hook()) {
         ok = false;
     }
-    if (!ok) {
-        return false;
-    }
     if (!reset_loading_screen_hook()) {
+        ok = false;
+    }
+    if (!ok) {
         return false;
     }
     filesystem_hooks_installed_ = false;
