@@ -650,13 +650,13 @@ nm_status_t custom_stash_get_active_page(
         uint32_t inv_h   = 0;
         float    w       = 0.0f;
         float    h       = 0.0f;
-        (void)read_mem(page, off_or(c->bid, "ui.stash_page.stash_kind", 0x491u), kind);
-        if (kind > 1u) {
+        if (!read_mem(page, off_or(c->bid, "ui.stash_page.stash_kind", 0x491u), kind) ||
+            kind > 1u ||
+            !read_mem(page, off_or(c->bid, "ui.stash_page.tab_index", 0x4A4u), tab_idx) ||
+            !read_mem(page, off_or(c->bid, "ui.stash_page.inventory_id", 0x4A0u), inv_id)) {
             c->status = NM_ERR_INVALID_DATA;
             return -2;
         }
-        (void)read_mem(page, off_or(c->bid, "ui.stash_page.tab_index", 0x4A4u), tab_idx);
-        (void)read_mem(page, off_or(c->bid, "ui.stash_page.inventory_id", 0x4A0u), inv_id);
         (void)read_inv_dims(c->bid, orig_grid, inv_w, inv_h);
         (void)read_mem(orig_grid, off_or(c->bid, "ui.control.width", 0x268u), w);
         (void)read_mem(orig_grid, off_or(c->bid, "ui.control.height", 0x26Cu), h);

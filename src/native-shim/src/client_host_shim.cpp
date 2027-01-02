@@ -633,8 +633,8 @@ static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_l
         teardown_ok = false;
     }
     if (!s.phase1.reset(&s.hooks)) teardown_ok = false;
-    // Revert custom stash layouts BEFORE live_hooks.reset() clears build_id_/image_base_
-    // (needed on both shutdown and re-init so ui_destroy_control still runs).
+    // Clear custom stash tracking BEFORE live_hooks.reset() (reverts live UI only when called
+    // on a pass-a frame tick; off-frame teardown drops tracking without touching UI pointers).
     nativemods::custom_stash_tab_reset(&s.live_hooks, false);
     if (!s.live_hooks.reset(&s.hooks)) teardown_ok = false;
     // Never remove_all(), clear non-hook subsystems, or free live trampoline/stub pages while a

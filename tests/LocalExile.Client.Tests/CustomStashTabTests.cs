@@ -533,14 +533,17 @@ public sealed class CustomStashTabTests
         Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out string? bp, out _));
         Assert.True(files.Files.ContainsKey(bp!));
 
-        // Switch to non-custom tab while ClearCustomStashLayout returns ErrGameException -> keep overlays & retry.
+        // Switch to non-custom tab while ClearCustomStashLayout returns ErrGameException -> keep overlays & enqueue.
         bridge.SetSimulatedActiveCustomStashPage(page with { TabIndex = 0, IsCustom = true });
         bridge.SetSimulatedCustomStashClearResult(NmStatus.ErrGameException);
         service.SyncActiveTab();
         Assert.True(files.Files.ContainsKey(bp!));
         Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
 
-        // Next tick succeeds -> clears layout and disposes overlays.
+        // Switch away to another tab before retrying -> queued _pendingClearPages must still clear old page!
+        var otherPage = new CustomStashTabPageInfo(
+            0xF002, 0x10002, 0, StashKind.Personal, 101, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(otherPage);
         bridge.SetSimulatedCustomStashClearResult(NmStatus.Ok);
         service.SyncActiveTab();
         Assert.False(files.Files.ContainsKey(bp!));

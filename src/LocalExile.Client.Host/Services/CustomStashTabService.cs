@@ -27,8 +27,12 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
     private long _version;
     private PageEvalKey? _lastEvaluated;
     private const int MaxNullMatchBackoffs = 64;
+    private const int MaxClearBackoffs = 64;
 
     private readonly Dictionary<NullMatchKey, (int Attempts, long NextRetryTs)> _nullMatchBackoffs = [];
+    private readonly Dictionary<nint, (int Attempts, long NextRetryTs)> _clearPageBackoffs = [];
+    private int _clearAllAttempts;
+    private long _nextClearAllRetryTs;
     private bool _disposed;
     private long _nextRegId;
 
@@ -276,16 +280,32 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         }
 
         bool clearAll;
-        List<nint> clearPages;
+        List<nint> clearPages = [];
         List<StashKind> activeKinds;
         long currentVersion;
         PageEvalKey? prevEval;
+        long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_gate)
         {
-            clearAll = _pendingClearAll;
-            _pendingClearAll = false;
-            clearPages = _pendingClearPages.Count > 0 ? [.. _pendingClearPages] : [];
-            _pendingClearPages.Clear();
+            clearAll = _pendingClearAll && nowTs >= _nextClearAllRetryTs;
+            if (clearAll)
+            {
+                _pendingClearAll = false;
+            }
+            if (!clearAll && _pendingClearPages.Count > 0)
+            {
+                foreach (nint p in _pendingClearPages)
+                {
+                    if (!_clearPageBackoffs.TryGetValue(p, out var cb) || nowTs >= cb.NextRetryTs)
+                    {
+                        clearPages.Add(p);
+                    }
+                }
+                foreach (nint p in clearPages)
+                {
+                    _pendingClearPages.Remove(p);
+                }
+            }
             activeKinds = _tabs.Count > 0
                 ? [.. _tabs.Values.Where(b => b.Slots.Count > 0).Select(b => b.Kind).Distinct()]
                 : [];
@@ -295,19 +315,25 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
 
         if (clearAll)
         {
-            NmStatus clearSt = ClearPageSafe(0);
+            int attempts;
+            lock (_gate) { attempts = _clearAllAttempts; }
+            NmStatus clearSt = ClearPageSafe(0, logWarn: ShouldLogClearRetry(attempts));
             if (IsTransientClearError(clearSt))
             {
-                // Preserve pending clear & overlays for the next game-frame tick.
+                // Preserve pending clear & overlays; retry immediately once, then exponential backoff up to 30s.
                 lock (_gate)
                 {
                     _pendingClearAll = true;
                     _lastEvaluated = null;
+                    (_clearAllAttempts, _nextClearAllRetryTs) = ComputeNextClearBackoff(_clearAllAttempts);
                 }
                 return;
             }
             lock (_gate)
             {
+                _clearAllAttempts = 0;
+                _nextClearAllRetryTs = 0;
+                _clearPageBackoffs.Clear();
                 DisposeAllOverlaysLocked();
                 _nullMatchBackoffs.Clear();
                 _lastEvaluated = null;
@@ -319,21 +345,43 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         }
         else if (clearPages.Count > 0)
         {
-            foreach (nint pagePtr in clearPages)
+            for (int i = 0; i < clearPages.Count; i++)
             {
-                NmStatus clearSt = ClearPageSafe(pagePtr);
+                nint pagePtr = clearPages[i];
+                int attempts;
+                lock (_gate)
+                {
+                    attempts = _clearPageBackoffs.TryGetValue(pagePtr, out var prev) ? prev.Attempts : 0;
+                }
+                NmStatus clearSt = ClearPageSafe(pagePtr, logWarn: ShouldLogClearRetry(attempts));
                 lock (_gate)
                 {
                     if (IsTransientClearError(clearSt))
                     {
                         _pendingClearPages.Add(pagePtr);
+                        RecordClearPageBackoffLocked(pagePtr, nowTs);
+                        if (clearSt is NmStatus.ErrInvalidArg or NmStatus.ErrNotInitialized)
+                        {
+                            for (int j = i + 1; j < clearPages.Count; j++)
+                            {
+                                _pendingClearPages.Add(clearPages[j]);
+                            }
+                            return;
+                        }
                     }
                     else
                     {
+                        _clearPageBackoffs.Remove(pagePtr);
                         DisposePageOverlaysLocked(pagePtr);
                         RemoveNullMatchBackoffsForPageLocked(pagePtr);
                     }
                 }
+            }
+            bool hasPendingClear;
+            lock (_gate) { hasPendingClear = _pendingClearPages.Count > 0; }
+            if (hasPendingClear && activeKinds.Count == 0)
+            {
+                return;
             }
         }
 
@@ -378,7 +426,6 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         }
 
         var nullKey = new NullMatchKey(page.PageHandle, page.StashKind, page.TabIndex, page.InventoryId);
-        long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_gate)
         {
             if (_nullMatchBackoffs.TryGetValue(nullKey, out var backoff) && nowTs < backoff.NextRetryTs)
@@ -437,13 +484,27 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         {
             if (page.IsCustom)
             {
-                NmStatus clearSt = ClearPageSafe(page.PageHandle);
+                int attempts;
+                lock (_gate)
+                {
+                    attempts = _clearPageBackoffs.TryGetValue(page.PageHandle, out var prev) ? prev.Attempts : 0;
+                }
+                NmStatus clearSt = ClearPageSafe(page.PageHandle, logWarn: ShouldLogClearRetry(attempts));
                 if (!IsTransientClearError(clearSt))
                 {
                     lock (_gate)
                     {
+                        _clearPageBackoffs.Remove(page.PageHandle);
                         DisposePageOverlaysLocked(page.PageHandle);
                         _lastEvaluated = evalKey with { IsCustom = false };
+                    }
+                }
+                else
+                {
+                    lock (_gate)
+                    {
+                        _pendingClearPages.Add(page.PageHandle);
+                        RecordClearPageBackoffLocked(page.PageHandle, nowTs);
                     }
                 }
             }
@@ -505,18 +566,36 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             lock (_gate)
             {
                 bool anySlotsLeftNow = _tabs.Values.Any(b => b.Slots.Count > 0);
-                if (_disposed || !anySlotsLeftNow)
+                if (_disposed)
                 {
                     _pendingClearAll = true;
                     _lastEvaluated = null;
                     discardNewOverlays = true;
                 }
+                else if (!anySlotsLeftNow)
+                {
+                    // Keep newOverlays mounted until _pendingClearAll clears the native layout next tick.
+                    DisposePageOverlaysLocked(page.PageHandle);
+                    if (newOverlays is { Count: > 0 })
+                    {
+                        _pageOverlays[page.PageHandle] = newOverlays;
+                    }
+                    _pageTabKeys[page.PageHandle] = tabKey;
+                    _pendingClearAll = true;
+                    _lastEvaluated = null;
+                }
                 else if (_version != currentVersion &&
                          (!_tabs.TryGetValue(tabKey, out TabBucket? cur) || cur.Slots.Count == 0))
                 {
+                    // Keep newOverlays mounted until _pendingClearPages clears the native layout next tick.
+                    DisposePageOverlaysLocked(page.PageHandle);
+                    if (newOverlays is { Count: > 0 })
+                    {
+                        _pageOverlays[page.PageHandle] = newOverlays;
+                    }
+                    _pageTabKeys[page.PageHandle] = tabKey;
                     _pendingClearPages.Add(page.PageHandle);
                     _lastEvaluated = null;
-                    discardNewOverlays = true;
                 }
                 else
                 {
@@ -621,6 +700,70 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
     private static bool IsTransientClearError(NmStatus status) =>
         status is NmStatus.ErrInvalidArg or NmStatus.ErrGameException or NmStatus.ErrNotInitialized;
 
+    private static bool ShouldLogClearRetry(int priorAttempts) =>
+        priorAttempts == 0 || priorAttempts == 4 || (priorAttempts % 10 == 0);
+
+    private static (int Attempts, long NextRetryTs) ComputeNextClearBackoff(int priorAttempts)
+    {
+        if (priorAttempts == 0)
+        {
+            // Retry immediately on the next tick for a single transient/off-thread error.
+            return (1, 0);
+        }
+        int nextAttempts = priorAttempts + 1;
+        double delaySec = Math.Min(30.0, 0.5 * (1 << Math.Min(priorAttempts - 1, 6)));
+        long nextRetry = System.Diagnostics.Stopwatch.GetTimestamp()
+            + (long)(delaySec * System.Diagnostics.Stopwatch.Frequency);
+        return (nextAttempts, nextRetry);
+    }
+
+    private void RecordClearPageBackoffLocked(nint pageHandle, long nowTs)
+    {
+        int attempts = _clearPageBackoffs.TryGetValue(pageHandle, out var prev) ? prev.Attempts : 0;
+        if (attempts == 0 && _clearPageBackoffs.Count >= MaxClearBackoffs)
+        {
+            List<nint>? expired = null;
+            nint oldestKey = 0;
+            long oldestRetry = long.MaxValue;
+            foreach (var (key, value) in _clearPageBackoffs)
+            {
+                if (nowTs >= value.NextRetryTs)
+                {
+                    expired ??= [];
+                    expired.Add(key);
+                }
+                if (value.NextRetryTs < oldestRetry)
+                {
+                    oldestRetry = value.NextRetryTs;
+                    oldestKey = key;
+                }
+            }
+            if (expired is not null)
+            {
+                foreach (nint key in expired)
+                {
+                    _clearPageBackoffs.Remove(key);
+                }
+            }
+            if (_clearPageBackoffs.Count >= MaxClearBackoffs)
+            {
+                _clearPageBackoffs.Remove(oldestKey);
+            }
+        }
+        _clearPageBackoffs[pageHandle] = ComputeNextClearBackoff(attempts);
+    }
+
+    private NmStatus ClearPageSafe(nint pageHandle, bool logWarn = true)
+    {
+        NmStatus st = _bridge.ClearCustomStashLayout(pageHandle);
+        if (logWarn && st != NmStatus.Ok && st != NmStatus.ErrNotFound)
+        {
+            _log?.Invoke("WARN", "custom_stash",
+                $"ClearCustomStashLayout(page=0x{pageHandle:X}) returned {st}.");
+        }
+        return st;
+    }
+
     private void RemoveNullMatchBackoffsForPageLocked(nint pageHandle)
     {
         List<NullMatchKey>? remove = null;
@@ -672,17 +815,6 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         }
     }
 
-    private NmStatus ClearPageSafe(nint pageHandle)
-    {
-        NmStatus st = _bridge.ClearCustomStashLayout(pageHandle);
-        if (st != NmStatus.Ok && st != NmStatus.ErrNotFound)
-        {
-            _log?.Invoke("WARN", "custom_stash",
-                $"ClearCustomStashLayout(page=0x{pageHandle:X}) returned {st}.");
-        }
-        return st;
-    }
-
     private void DisposePageOverlaysLocked(nint pageHandle)
     {
         _pageTabKeys.Remove(pageHandle);
@@ -727,6 +859,9 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             _version++;
             _lastEvaluated = null;
             _nullMatchBackoffs.Clear();
+            _clearPageBackoffs.Clear();
+            _clearAllAttempts = 0;
+            _nextClearAllRetryTs = 0;
             _pendingClearAll = true;
             DisposeAllOverlaysLocked();
         }
