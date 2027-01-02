@@ -6759,14 +6759,20 @@ internal sealed class ScopedGameServices : IGameServices
         ICustomStashTabService inner,
         Action<IDisposable> track) : ICustomStashTabService
     {
-        public IDisposable RegisterSlot(string tabName, CustomStashTabSlotDeclaration slot, CustomStashTabOptions? options = null)
+        public IDisposable RegisterSlot(
+            string tabName,
+            CustomStashTabSlotDeclaration slot,
+            CustomStashTabOptions? options = null)
         {
             IDisposable sub = inner.RegisterSlot(tabName, slot, options);
             track(sub);
             return sub;
         }
 
-        public IDisposable RegisterSlots(string tabName, IEnumerable<CustomStashTabSlotDeclaration> slots, CustomStashTabOptions? options = null)
+        public IDisposable RegisterSlots(
+            string tabName,
+            IEnumerable<CustomStashTabSlotDeclaration> slots,
+            CustomStashTabOptions? options = null)
         {
             IDisposable sub = inner.RegisterSlots(tabName, slots, options);
             track(sub);
@@ -6780,8 +6786,11 @@ internal sealed class ScopedGameServices : IGameServices
             return sub;
         }
 
-        public IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(string tabName, float pageWidth, float pageHeight, bool isQuad) =>
-            inner.PlanLayout(tabName, pageWidth, pageHeight, isQuad);
+        public IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(
+            string tabName,
+            float pageWidth,
+            float pageHeight,
+            bool isQuad) => inner.PlanLayout(tabName, pageWidth, pageHeight, isQuad);
 
         public IReadOnlyList<string> GetRegisteredTabNames() => inner.GetRegisteredTabNames();
 

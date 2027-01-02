@@ -9,6 +9,8 @@ namespace LocalExile.Client.Host.Native;
 /// </summary>
 public sealed unsafe partial class NativeShimBridge
 {
+    private const int MaxNativeCustomStashSlots = 576;
+
     [StructLayout(LayoutKind.Sequential)]
     private struct NmCustomStashSlot
     {
@@ -37,9 +39,10 @@ public sealed unsafe partial class NativeShimBridge
         public float PageHeight;
     }
 
+    private static readonly Lock s_customStashResolveLock = new();
     private static int s_customStashResolved;
     private static delegate* unmanaged[Cdecl]<uint, NmCustomStashPageInfo*, NmStatus> s_customStashGetActivePage;
-    private static delegate* unmanaged[Cdecl]<void*, byte*, NmCustomStashSlot*, uint, NmStatus> s_customStashApplyLayout;
+    private static delegate* unmanaged[Cdecl]<void*, byte*, NmCustomStashSlot*, uint, NmStatus> s_customStashApply;
     private static delegate* unmanaged[Cdecl]<void*, NmStatus> s_customStashClearLayout;
 
     private static void EnsureCustomStashResolved()
@@ -49,13 +52,21 @@ public sealed unsafe partial class NativeShimBridge
             return;
         }
 
-        s_customStashGetActivePage =
-            (delegate* unmanaged[Cdecl]<uint, NmCustomStashPageInfo*, NmStatus>)ResolveClientHostExport("nm_custom_stash_get_active_page");
-        s_customStashApplyLayout =
-            (delegate* unmanaged[Cdecl]<void*, byte*, NmCustomStashSlot*, uint, NmStatus>)ResolveClientHostExport("nm_custom_stash_apply_layout");
-        s_customStashClearLayout =
-            (delegate* unmanaged[Cdecl]<void*, NmStatus>)ResolveClientHostExport("nm_custom_stash_clear_layout");
-        Volatile.Write(ref s_customStashResolved, 1);
+        lock (s_customStashResolveLock)
+        {
+            if (s_customStashResolved != 0)
+            {
+                return;
+            }
+
+            s_customStashGetActivePage = (delegate* unmanaged[Cdecl]<uint, NmCustomStashPageInfo*, NmStatus>)
+                ResolveClientHostExport("nm_custom_stash_get_active_page");
+            s_customStashApply = (delegate* unmanaged[Cdecl]<void*, byte*, NmCustomStashSlot*, uint, NmStatus>)
+                ResolveClientHostExport("nm_custom_stash_apply_layout");
+            s_customStashClearLayout = (delegate* unmanaged[Cdecl]<void*, NmStatus>)
+                ResolveClientHostExport("nm_custom_stash_clear_layout");
+            Volatile.Write(ref s_customStashResolved, 1);
+        }
     }
 
     /// <inheritdoc/>
@@ -70,7 +81,7 @@ public sealed unsafe partial class NativeShimBridge
 
             EnsureCustomStashResolved();
             return s_customStashGetActivePage is not null
-                && s_customStashApplyLayout is not null
+                && s_customStashApply is not null
                 && s_customStashClearLayout is not null;
         }
     }
@@ -79,13 +90,18 @@ public sealed unsafe partial class NativeShimBridge
     public bool TryGetActiveCustomStashPage(StashKind stashKind, out CustomStashTabPageInfo info)
     {
         info = default;
-        if (!SupportsCustomStashTabs)
+        if (!SupportsCustomStashTabs || (uint)stashKind > 2u)
         {
             return false;
         }
 
         NmCustomStashPageInfo raw = default;
         if (s_customStashGetActivePage((uint)stashKind, &raw) != NmStatus.Ok || raw.PageHandle == 0)
+        {
+            return false;
+        }
+
+        if (raw.StashKind > 2u || !float.IsFinite(raw.PageWidth) || !float.IsFinite(raw.PageHeight))
         {
             return false;
         }
@@ -115,7 +131,7 @@ public sealed unsafe partial class NativeShimBridge
             return NmStatus.ErrNotInitialized;
         }
 
-        if (pageHandle == 0)
+        if (pageHandle == 0 || slots.Length > MaxNativeCustomStashSlots)
         {
             return NmStatus.ErrInvalidArg;
         }
@@ -124,6 +140,20 @@ public sealed unsafe partial class NativeShimBridge
         for (int i = 0; i < slots.Length; i++)
         {
             CustomStashTabSlotLayout s = slots[i];
+            if (s.Col < 0 || s.Row < 0 || s.WidthCells <= 0 || s.HeightCells <= 0)
+            {
+                return NmStatus.ErrInvalidArg;
+            }
+            if ((long)s.Col + s.WidthCells > uint.MaxValue || (long)s.Row + s.HeightCells > uint.MaxValue)
+            {
+                return NmStatus.ErrInvalidArg;
+            }
+            if (!float.IsFinite(s.X) || !float.IsFinite(s.Y) || !float.IsFinite(s.CellSizePx) ||
+                s.CellSizePx <= 0f)
+            {
+                return NmStatus.ErrInvalidArg;
+            }
+
             nativeSlots[i] = new NmCustomStashSlot
             {
                 Col = (uint)s.Col,
@@ -137,11 +167,13 @@ public sealed unsafe partial class NativeShimBridge
             };
         }
 
-        byte[]? backdropUtf8 = string.IsNullOrWhiteSpace(backdropDdsPath) ? null : ToNullTerminatedUtf8(backdropDdsPath);
+        byte[]? backdropUtf8 = string.IsNullOrWhiteSpace(backdropDdsPath)
+            ? null
+            : ToNullTerminatedUtf8(backdropDdsPath);
         fixed (byte* pBackdrop = backdropUtf8)
         fixed (NmCustomStashSlot* pSlots = nativeSlots)
         {
-            return s_customStashApplyLayout((void*)pageHandle, pBackdrop, pSlots, (uint)nativeSlots.Length);
+            return s_customStashApply((void*)pageHandle, pBackdrop, pSlots, (uint)nativeSlots.Length);
         }
     }
 

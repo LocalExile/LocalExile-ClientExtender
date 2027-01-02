@@ -11,6 +11,7 @@ public sealed class CustomStashTabTests
     {
         public Dictionary<string, byte[]> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int DisposedHandles { get; private set; }
+        public int RegisteredHandles { get; private set; }
 
         public IDisposable RegisterDirectory(string rootDirectory, int priority = 0) => Noop();
         public IDisposable RegisterVirtualTextFile(string virtualPath, string text, int priority = 100) => Noop();
@@ -21,9 +22,13 @@ public sealed class CustomStashTabTests
         public void Invalidate(string virtualPath) { }
         public IReadOnlyList<FileOverlayEntry> GetRegisteredOverlays() => [];
 
-        public IDisposable RegisterVirtualFile(string virtualPath, ReadOnlyMemory<byte> rawBytes, int priority = 100)
+        public IDisposable RegisterVirtualFile(
+            string virtualPath,
+            ReadOnlyMemory<byte> rawBytes,
+            int priority = 100)
         {
             Files[virtualPath] = rawBytes.ToArray();
+            RegisteredHandles++;
             return new ActionDisposable(() =>
             {
                 Files.Remove(virtualPath);
@@ -41,7 +46,7 @@ public sealed class CustomStashTabTests
     }
 
     [Fact]
-    public void Planner_OrdersDeterministicallyByGroupOrderKey_AndAssignsUniqueCells()
+    public void Planner_OrdersDeterministicallyByGroupOrderKey_AndAllocatesColumnMajor()
     {
         var decls = new[]
         {
@@ -51,17 +56,18 @@ public sealed class CustomStashTabTests
             new CustomStashTabSlotDeclaration("modA.orb0", "OrbA0", Group: "Primary", Order: 0),
         };
 
-        var plan = CustomStashTabLayoutPlanner.Plan(decls, 648f, 648f, isQuad: false, new CustomStashTabOptions("Anima Orbs"));
+        var opts = new CustomStashTabOptions("Anima Orbs");
+        var plan = CustomStashTabLayoutPlanner.Plan(decls, 648f, 648f, isQuad: false, opts);
 
         Assert.Equal(["modA.orb0", "modA.orb1", "modB.orb1", "modB.orb2"], plan.Select(p => p.Key).ToArray());
-        Assert.Equal(4, plan.Select(p => (p.Col, p.Row)).Distinct().Count());
+        // Column-major order matches LocalExile's FreeCellIn ((0,0), (0,1), (0,2), (0,3)).
+        Assert.Equal([(0, 0), (0, 1), (0, 2), (0, 3)], plan.Select(p => (p.Col, p.Row)).ToArray());
         Assert.All(plan, p =>
         {
             Assert.InRange(p.Col, 0, 11);
             Assert.InRange(p.Row, 0, 11);
             Assert.True(p.X >= 0f && p.Y >= 0f && p.CellSizePx > 0f);
         });
-        // Secondary group sits strictly below Primary group.
         Assert.True(plan[3].Y > plan[0].Y);
     }
 
@@ -75,23 +81,48 @@ public sealed class CustomStashTabTests
         Assert.Throws<InvalidOperationException>(() =>
             CustomStashTabLayoutPlanner.Plan(decls, 648f, 648f, isQuad: false, new CustomStashTabOptions("Overflow")));
 
-        // Fits cleanly on a 24x24 Quad tab.
-        var quadPlan = CustomStashTabLayoutPlanner.Plan(decls, 648f, 648f, isQuad: true, new CustomStashTabOptions("Quad"));
+        var quadPlan = CustomStashTabLayoutPlanner.Plan(
+            decls, 648f, 648f, isQuad: true, new CustomStashTabOptions("Quad"));
         Assert.Equal(145, quadPlan.Count);
         Assert.Equal(145, quadPlan.Select(p => (p.Col, p.Row)).Distinct().Count());
     }
 
     [Fact]
-    public void RenderBackdrop_ProducesRecessedDarkSockets_AndValidPoeDds()
+    public void Planner_RejectsNonFiniteFloatsNullsAndDuplicateKeys()
+    {
+        var valid = new[] { new CustomStashTabSlotDeclaration("k1", "Item1") };
+        var opts = new CustomStashTabOptions("Test");
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CustomStashTabLayoutPlanner.Plan(valid, float.NaN, 648f, false, opts));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CustomStashTabLayoutPlanner.Plan(valid, 648f, float.PositiveInfinity, false, opts));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CustomStashTabLayoutPlanner.Plan(
+                valid, 648f, 648f, false, opts with { CellSizePx = float.NaN }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CustomStashTabLayoutPlanner.Plan(
+                valid, 648f, 648f, false, opts with { PaddingPx = -1f }));
+        Assert.Throws<ArgumentException>(() =>
+            CustomStashTabLayoutPlanner.Plan(
+                [new CustomStashTabSlotDeclaration("dup", "A"), new CustomStashTabSlotDeclaration("dup", "B")],
+                648f, 648f, false, opts));
+        Assert.Throws<ArgumentNullException>(() =>
+            CustomStashTabLayoutPlanner.Plan([null!], 648f, 648f, false, opts));
+    }
+
+    [Fact]
+    public void RenderBackdrop_ProducesRecessedDarkSockets_HandlesExtremeCoords_AndValidPoeDds()
     {
         var slots = new[]
         {
             new CustomStashTabSlotLayout("orb.0", "Orb0", "Core", 0, 0, 0, 1, 1, 100f, 100f, 50f),
+            new CustomStashTabSlotLayout("orb.inf", "Orb1", "Core", 1, 1, 0, 1, 1, float.NaN, 0f, 50f),
+            new CustomStashTabSlotLayout("orb.huge", "Orb2", "Core", 2, 2, 0, 1, 1, 1e9f, -1e9f, 50f),
         };
         byte[] rgba = CustomStashTabLayoutPlanner.RenderBackdropRgba32(256, 256, slots, drawSlotSockets: true);
         Assert.Equal(256 * 256 * 4, rgba.Length);
 
-        // Interior of socket (125, 125) should be strictly darker than open stone (20, 20).
         int sockIdx = ((125 * 256) + 125) * 4;
         int stoneIdx = ((20 * 256) + 20) * 4;
         Assert.True(rgba[sockIdx + 1] < rgba[stoneIdx + 1]);
@@ -102,7 +133,35 @@ public sealed class CustomStashTabTests
     }
 
     [Fact]
-    public void Service_AppliesIdempotently_RevertsOnTabSwitch_AndCleansUpOnDispose()
+    public void Service_ValidatesRegisterSlotsUpFront()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        Assert.Throws<ArgumentNullException>(() => service.RegisterSlots("Tab", [null!]));
+        Assert.Throws<ArgumentException>(() =>
+            service.RegisterSlots("Tab", [new CustomStashTabSlotDeclaration(" ", "Item")]));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            service.RegisterSlots("Tab", [new CustomStashTabSlotDeclaration("k", "Item", WidthCells: 0)]));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            service.RegisterSlots(
+                "Tab",
+                [new CustomStashTabSlotDeclaration("k", "Item")],
+                new CustomStashTabOptions("Tab", CellSizePx: float.PositiveInfinity)));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            service.RegisterSlots(
+                "Tab",
+                [new CustomStashTabSlotDeclaration("k", "Item")],
+                new CustomStashTabOptions("Tab", StashKind: (StashKind)99)));
+
+        using var reg = service.RegisterSlot("Tab", new CustomStashTabSlotDeclaration("dup", "ItemA"));
+        Assert.Throws<ArgumentException>(() =>
+            service.RegisterSlot("Tab", new CustomStashTabSlotDeclaration("dup", "ItemB")));
+    }
+
+    [Fact]
+    public async Task Service_AppliesIdempotently_RevertsOnSwitch_AndDefersClearToFrameThread()
     {
         using var bridge = new SimulatedNativeBridge();
         var files = new FakeFileOverlayService();
@@ -114,42 +173,155 @@ public sealed class CustomStashTabTests
             new StashTabInfo(1, 2, StashTabType.Normal, "Anima Orbs", Color: 0xFFFFFFFFu),
         ]);
 
-        var page1 = new CustomStashTabPageInfo(0x1001, 0x2001, TabIndex: 1, StashKind.Personal, InventoryId: 42, IsQuad: false, IsCustom: false, ActiveSlots: 0, PageWidth: 648f, PageHeight: 648f);
+        var page1 = new CustomStashTabPageInfo(
+            0x1001, 0x2001, TabIndex: 1, StashKind.Personal, InventoryId: 42,
+            IsQuad: false, IsCustom: false, ActiveSlots: 0, PageWidth: 648f, PageHeight: 648f);
         bridge.SetSimulatedActiveCustomStashPage(page1);
 
         var decls = Enumerable.Range(0, 10)
-            .Select(i => new CustomStashTabSlotDeclaration($"anima.orb.{i}", $"Metadata/Items/Currency/AnimaOrb{i}", Group: "Beasts", Order: i))
+            .Select(i => new CustomStashTabSlotDeclaration(
+                $"anima.orb.{i}", $"Metadata/Items/Currency/AnimaOrb{i}", Group: "Beasts", Order: i))
             .ToList();
 
-        using (var reg = service.RegisterSlots("Anima Orbs", decls))
-        {
-            service.SyncActiveTab();
-            Assert.True(bridge.TryGetSimulatedCustomStashLayout(page1.PageHandle, out string? backdropPath, out var appliedSlots));
-            Assert.Equal(10, appliedSlots.Count);
-            Assert.NotNull(backdropPath);
-            Assert.True(files.Files.ContainsKey(backdropPath!));
-            Assert.True(files.Files.ContainsKey(backdropPath + ".header"));
+        var reg = service.RegisterSlots("Anima Orbs", decls);
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page1.PageHandle, out string? bp, out var applied));
+        Assert.Equal(10, applied.Count);
+        Assert.NotNull(bp);
+        Assert.True(files.Files.ContainsKey(bp!));
+        Assert.True(files.Files.ContainsKey(bp + ".header"));
 
-            // Second sync is a no-op (keeps exact same virtual overlay registrations).
-            int prevDisposed = files.DisposedHandles;
-            service.SyncActiveTab();
-            Assert.Equal(prevDisposed, files.DisposedHandles);
+        // Second sync is a no-op.
+        int callsAfterFirst = bridge.SimulatedCustomStashApplyCalls;
+        int prevDisposed = files.DisposedHandles;
+        service.SyncActiveTab();
+        Assert.Equal(callsAfterFirst, bridge.SimulatedCustomStashApplyCalls);
+        Assert.Equal(prevDisposed, files.DisposedHandles);
 
-            // Switch away to a non-custom tab sharing the same handle -> reverts.
-            var mainTab = page1 with { TabIndex = 0, IsCustom = true };
-            bridge.SetSimulatedActiveCustomStashPage(mainTab);
-            service.SyncActiveTab();
-            Assert.False(bridge.TryGetSimulatedCustomStashLayout(page1.PageHandle, out _, out _));
+        // Switch away to a non-custom tab sharing the same handle -> reverts.
+        var mainTab = page1 with { TabIndex = 0, IsCustom = true };
+        bridge.SetSimulatedActiveCustomStashPage(mainTab);
+        service.SyncActiveTab();
+        Assert.False(bridge.TryGetSimulatedCustomStashLayout(page1.PageHandle, out _, out _));
 
-            // Switch back -> re-applies.
-            bridge.SetSimulatedActiveCustomStashPage(page1);
-            service.SyncActiveTab();
-            Assert.True(bridge.TryGetSimulatedCustomStashLayout(page1.PageHandle, out _, out var reapplied));
-            Assert.Equal(10, reapplied.Count);
-        }
+        // Switch back -> re-applies.
+        bridge.SetSimulatedActiveCustomStashPage(page1);
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page1.PageHandle, out _, out var reapplied));
+        Assert.Equal(10, reapplied.Count);
 
-        // Disposing the registration clears the applied layout and removes virtual DDS files.
+        // Off-thread unregister MUST defer native clear to SyncActiveTab().
+        int clearBefore = bridge.SimulatedCustomStashClearCalls;
+        await Task.Run(() => reg.Dispose());
+        Assert.Equal(clearBefore, bridge.SimulatedCustomStashClearCalls);
+
+        int syncThread = Environment.CurrentManagedThreadId;
+        service.SyncActiveTab();
+        Assert.Equal(clearBefore + 1, bridge.SimulatedCustomStashClearCalls);
+        Assert.Equal(syncThread, bridge.SimulatedLastCustomStashClearThreadId);
         Assert.False(bridge.TryGetSimulatedCustomStashLayout(page1.PageHandle, out _, out _));
         Assert.Empty(files.Files);
+    }
+
+    [Fact]
+    public void Service_CommitLastPreservesLiveOverlayOnFailure_AndBacksOff()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        bridge.SetSimulatedStashTabs(StashMode.Personal,
+        [
+            new StashTabInfo(1, 2, StashTabType.Normal, "Anima Orbs", Color: 0xFFFFFFFFu),
+        ]);
+        var page = new CustomStashTabPageInfo(
+            0x1002, 0x2002, 1, StashKind.Personal, 50, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(page);
+
+        using var r1 = service.RegisterSlot("Anima Orbs", new CustomStashTabSlotDeclaration("a", "OrbA"));
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out string? firstBp, out _));
+        Assert.NotNull(firstBp);
+        Assert.True(files.Files.ContainsKey(firstBp!));
+
+        // Force native apply failure, then add a second slot to trigger re-apply.
+        bridge.SetSimulatedCustomStashApplyResult(NmStatus.ErrGameException);
+        using var r2 = service.RegisterSlot("Anima Orbs", new CustomStashTabSlotDeclaration("b", "OrbB"));
+        int regBefore = files.RegisteredHandles;
+        service.SyncActiveTab();
+        Assert.Equal(regBefore + 2, files.RegisteredHandles);
+        // Existing live overlay MUST remain mounted because new apply failed.
+        Assert.True(files.Files.ContainsKey(firstBp!));
+
+        // Subsequent SyncActiveTab must back off (no DDS regen storm).
+        int regAfterFail = files.RegisteredHandles;
+        int callsAfterFail = bridge.SimulatedCustomStashApplyCalls;
+        service.SyncActiveTab();
+        Assert.Equal(regAfterFail, files.RegisteredHandles);
+        Assert.Equal(callsAfterFail, bridge.SimulatedCustomStashApplyCalls);
+    }
+
+    [Fact]
+    public void Service_SupportsGuildTabs_AndPartialUnregisterPreservesOtherTab()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        bridge.SetSimulatedStashTabs(StashMode.Personal,
+        [
+            new StashTabInfo(0, 1, StashTabType.Normal, "PersonalCustom", Color: 0xFFFFFFFFu),
+        ]);
+        bridge.SetSimulatedStashTabs(StashMode.Guild,
+        [
+            new StashTabInfo(2, 9, StashTabType.Normal, "GuildCustom", Color: 0xFFFFFFFFu),
+        ]);
+
+        var guildPage = new CustomStashTabPageInfo(
+            0x3001, 0x4001, 2, StashKind.Guild, 99, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(guildPage);
+
+        using var personalReg = service.RegisterSlot(
+            "PersonalCustom",
+            new CustomStashTabSlotDeclaration("p0", "P0"),
+            new CustomStashTabOptions("PersonalCustom", StashKind.Personal));
+        var guildReg = service.RegisterSlot(
+            "GuildCustom",
+            new CustomStashTabSlotDeclaration("g0", "G0"),
+            new CustomStashTabOptions("GuildCustom", StashKind.Guild));
+
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(guildPage.PageHandle, out string? guildBp, out var gSlots));
+        Assert.Single(gSlots);
+        Assert.True(files.Files.ContainsKey(guildBp!));
+
+        // Unregister only GuildCustom while PersonalCustom stays registered -> GuildCustom reverts.
+        guildReg.Dispose();
+        service.SyncActiveTab();
+        Assert.False(bridge.TryGetSimulatedCustomStashLayout(guildPage.PageHandle, out _, out _));
+        Assert.False(files.Files.ContainsKey(guildBp!));
+    }
+
+    [Fact]
+    public void SimulatedBridge_MirrorsNativeValidationChecks()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var page = new CustomStashTabPageInfo(
+            0x5001, 0x6001, 0, StashKind.Personal, 1, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(page);
+
+        var badNan = new[] { new CustomStashTabSlotLayout("a", "A", "G", 0, 0, 0, 1, 1, float.NaN, 0f, 50f) };
+        var badNeg = new[] { new CustomStashTabSlotLayout("a", "A", "G", 0, -1, 0, 1, 1, 0f, 0f, 50f) };
+        var badOob = new[] { new CustomStashTabSlotLayout("a", "A", "G", 0, 12, 0, 1, 1, 0f, 0f, 50f) };
+        var badWrap = new[]
+        {
+            new CustomStashTabSlotLayout("a", "A", "G", 0, int.MaxValue, 0, 10, 1, 0f, 0f, 50f)
+        };
+
+        Assert.Equal(NmStatus.ErrInvalidArg, bridge.ApplyCustomStashLayout(0, null, []));
+        Assert.Equal(NmStatus.ErrInvalidArg, bridge.ApplyCustomStashLayout(page.PageHandle, null, badNan));
+        Assert.Equal(NmStatus.ErrInvalidArg, bridge.ApplyCustomStashLayout(page.PageHandle, null, badNeg));
+        Assert.Equal(NmStatus.ErrInvalidArg, bridge.ApplyCustomStashLayout(page.PageHandle, null, badOob));
+        Assert.Equal(NmStatus.ErrInvalidArg, bridge.ApplyCustomStashLayout(page.PageHandle, null, badWrap));
     }
 }

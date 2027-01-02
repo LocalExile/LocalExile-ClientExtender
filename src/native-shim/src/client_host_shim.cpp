@@ -705,8 +705,10 @@ static nm_status_t transition_host(const HostInitialization* next) {
         s.image_size = 0;
         std::memset(s.exe_sha256, 0, sizeof(s.exe_sha256));
         if (!in_loader_lock) {
-            custom_stash_tab_reset();
+            custom_stash_tab_reset(&s.live_hooks, false);
             actions::finish_teardown();
+        } else {
+            custom_stash_tab_reset(nullptr, true);
         }
         return NM_OK;
     }

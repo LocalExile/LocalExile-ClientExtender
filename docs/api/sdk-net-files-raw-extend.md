@@ -1691,7 +1691,9 @@ public static class CustomStashTabLayoutPlanner
 
 | Method | Summary |
 |---|---|
-| `public static IReadOnlyList<CustomStashTabSlotLayout> Plan(IReadOnlyList<CustomStashTabSlotDeclaration> declarations, float pageWidth, float pageHeight, bool isQuad, CustomStashTabOptions options)` | Deterministically orders declarations by `(Group, Order, Key)`, assigns non-overlapping backing `(Col, Row)` cells inside `12x12` or `24x24`, and centers each group cleanly inside `pageWidth` × `pageHeight`. |
+| `public static void ValidateOptions(CustomStashTabOptions options)` | Validates option floats and stash kind. |
+| `public static void ValidateDeclaration(CustomStashTabSlotDeclaration? decl)` | Validates a single slot declaration. |
+| `public static IReadOnlyList<CustomStashTabSlotLayout> Plan(IReadOnlyList<CustomStashTabSlotDeclaration> declarations, float pageWidth, float pageHeight, bool isQuad, CustomStashTabOptions options)` | Deterministically orders declarations by `(Group, Order, Key)`, assigns non-overlapping backing `(Col, Row)` cells inside `12x12` or `24x24` (column-major), and centers each group cleanly inside `pageWidth` × `pageHeight`. |
 | `public static byte[] RenderBackdropRgba32(int width, int height, IReadOnlyList<CustomStashTabSlotLayout>? slots, bool drawSlotSockets = true)` | Renders a 100%-original procedural slate-teal engraved stone backdrop (RGBA32) with optional recessed dark-iron/subtle-gold bevelled sockets aligned behind every planned slot. |
 | `public static void EncodeBackdropDds(byte[] rgba, int width, int height, out byte[] ddsBytes, out byte[] headerBytes)` | Encodes an RGBA32 backdrop buffer into PoE 3.29 paired DDS + DDS header bytes. |
 

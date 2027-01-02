@@ -1035,7 +1035,14 @@ public sealed class ClientHostRuntime : IDisposable
 
         // Lifecycle, timer and key handlers run before Screens.Tick: drop handles into a freed HUD first (closes stay queued).
         Screens.SyncInGameUiHandle();
-        CustomStashTabs.SyncActiveTab();
+        try
+        {
+            CustomStashTabs.SyncActiveTab();
+        }
+        catch (Exception ex)
+        {
+            Log("ERROR", "custom_stash", $"SyncActiveTab threw on frame: {ex.Message}");
+        }
 
         // Track live InstanceClient socket changes across area transitions (e.g. Lioneye's Watch -> The Coast)
         // and reconnects so every new Gateway TCP session immediately receives a fresh ClientHandshake.

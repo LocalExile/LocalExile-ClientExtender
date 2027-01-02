@@ -1953,7 +1953,7 @@ constexpr std::array<EmbeddedSymbol, 640> kSymbols3293c328126 = {{
     {"items.inv_grid_set_view_rect",       "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x02d3d90ull,  "405355565741544883ec30488b81c805"},
 }};
 
-constexpr std::array<EmbeddedOffset, 581> kOffsets3293d = {{
+constexpr std::array<EmbeddedOffset, 580> kOffsets3293d = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2523,7 +2523,6 @@ constexpr std::array<EmbeddedOffset, 581> kOffsets3293d = {{
     {"ui.item_hover_container.primary_popup", 0x2b8u},
     {"ui.item_desc.frame_style",           0x90u},
     {"ui.item_desc.is_compact",            0xf14u},
-    {"ui.stash_page.is_quad",              0x46au},
     {"ui.stash_page.slot_grids_begin",     0x470u},
     {"ui.stash_page.slot_grids_end",       0x478u},
     {"ui.stash_page.needs_refresh",        0x490u},
@@ -2537,7 +2536,7 @@ constexpr std::array<EmbeddedOffset, 581> kOffsets3293d = {{
     {"items.inv_grid.view_rows",           0x5ecu},
 }};
 
-constexpr std::array<EmbeddedOffset, 581> kOffsets3293c327984 = {{
+constexpr std::array<EmbeddedOffset, 580> kOffsets3293c327984 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -3107,7 +3106,6 @@ constexpr std::array<EmbeddedOffset, 581> kOffsets3293c327984 = {{
     {"ui.item_hover_container.primary_popup", 0x2b8u},
     {"ui.item_desc.frame_style",           0x90u},
     {"ui.item_desc.is_compact",            0xf14u},
-    {"ui.stash_page.is_quad",              0x46au},
     {"ui.stash_page.slot_grids_begin",     0x470u},
     {"ui.stash_page.slot_grids_end",       0x478u},
     {"ui.stash_page.needs_refresh",        0x490u},
@@ -3121,7 +3119,7 @@ constexpr std::array<EmbeddedOffset, 581> kOffsets3293c327984 = {{
     {"items.inv_grid.view_rows",           0x5ecu},
 }};
 
-constexpr std::array<EmbeddedOffset, 581> kOffsets3293c328126 = {{
+constexpr std::array<EmbeddedOffset, 580> kOffsets3293c328126 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -3691,7 +3689,6 @@ constexpr std::array<EmbeddedOffset, 581> kOffsets3293c328126 = {{
     {"ui.item_hover_container.primary_popup", 0x2b8u},
     {"ui.item_desc.frame_style",           0x90u},
     {"ui.item_desc.is_compact",            0xf14u},
-    {"ui.stash_page.is_quad",              0x46au},
     {"ui.stash_page.slot_grids_begin",     0x470u},
     {"ui.stash_page.slot_grids_end",       0x478u},
     {"ui.stash_page.needs_refresh",        0x490u},

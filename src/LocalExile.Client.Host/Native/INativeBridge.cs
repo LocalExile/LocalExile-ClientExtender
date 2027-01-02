@@ -1043,13 +1043,13 @@ public interface INativeBridge : IDisposable
         return false;
     }
 
-    /// <summary>Applies a Path A custom slot grid layout and optional DDS backdrop to a live <c>StashGridPage</c>.</summary>
+    /// <summary>Applies a Path A custom slot layout and optional DDS backdrop to a stash page.</summary>
     NmStatus ApplyCustomStashLayout(
         nint pageHandle,
         string? backdropDdsPath,
         ReadOnlySpan<CustomStashTabSlotLayout> slots) => NmStatus.ErrNotSupportedOnPlatform;
 
-    /// <summary>Reverts a previously applied Path A custom layout on <paramref name="pageHandle"/> (or all pages when 0).</summary>
+    /// <summary>Reverts a Path A custom layout on <paramref name="pageHandle"/> (or all pages when 0).</summary>
     NmStatus ClearCustomStashLayout(nint pageHandle) => NmStatus.ErrNotSupportedOnPlatform;
 
     /// <summary>Reads enriched world entity metadata (<c>world_get_entity_extra</c>) (SDK 1.6.0+).</summary>

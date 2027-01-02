@@ -69,16 +69,26 @@ public readonly record struct CustomStashTabPageInfo(
 public interface ICustomStashTabService
 {
     /// <summary>Registers a single custom slot into the named grid stash tab.</summary>
-    IDisposable RegisterSlot(string tabName, CustomStashTabSlotDeclaration slot, CustomStashTabOptions? options = null);
+    IDisposable RegisterSlot(
+        string tabName,
+        CustomStashTabSlotDeclaration slot,
+        CustomStashTabOptions? options = null);
 
     /// <summary>Registers multiple custom slots into the named grid stash tab as one disposable handle.</summary>
-    IDisposable RegisterSlots(string tabName, IEnumerable<CustomStashTabSlotDeclaration> slots, CustomStashTabOptions? options = null);
+    IDisposable RegisterSlots(
+        string tabName,
+        IEnumerable<CustomStashTabSlotDeclaration> slots,
+        CustomStashTabOptions? options = null);
 
     /// <summary>Configures visual/layout options for the named grid stash tab.</summary>
     IDisposable ConfigureTab(string tabName, CustomStashTabOptions options);
 
     /// <summary>Deterministically computes the current layout for <paramref name="tabName"/>.</summary>
-    IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(string tabName, float pageWidth, float pageHeight, bool isQuad);
+    IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(
+        string tabName,
+        float pageWidth,
+        float pageHeight,
+        bool isQuad);
 
     /// <summary>Returns the currently registered custom stash tab names.</summary>
     IReadOnlyList<string> GetRegisteredTabNames();
@@ -102,19 +112,26 @@ public sealed class NullCustomStashTabService : ICustomStashTabService
     private NullCustomStashTabService() { }
 
     /// <inheritdoc/>
-    public IDisposable RegisterSlot(string tabName, CustomStashTabSlotDeclaration slot, CustomStashTabOptions? options = null) =>
-        EmptyDisposable.Instance;
+    public IDisposable RegisterSlot(
+        string tabName,
+        CustomStashTabSlotDeclaration slot,
+        CustomStashTabOptions? options = null) => EmptyDisposable.Instance;
 
     /// <inheritdoc/>
-    public IDisposable RegisterSlots(string tabName, IEnumerable<CustomStashTabSlotDeclaration> slots, CustomStashTabOptions? options = null) =>
-        EmptyDisposable.Instance;
+    public IDisposable RegisterSlots(
+        string tabName,
+        IEnumerable<CustomStashTabSlotDeclaration> slots,
+        CustomStashTabOptions? options = null) => EmptyDisposable.Instance;
 
     /// <inheritdoc/>
-    public IDisposable ConfigureTab(string tabName, CustomStashTabOptions options) =>
-        EmptyDisposable.Instance;
+    public IDisposable ConfigureTab(string tabName, CustomStashTabOptions options) => EmptyDisposable.Instance;
 
     /// <inheritdoc/>
-    public IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(string tabName, float pageWidth, float pageHeight, bool isQuad) => [];
+    public IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(
+        string tabName,
+        float pageWidth,
+        float pageHeight,
+        bool isQuad) => [];
 
     /// <inheritdoc/>
     public IReadOnlyList<string> GetRegisteredTabNames() => [];
@@ -141,10 +158,49 @@ public static class CustomStashTabLayoutPlanner
     /// <summary>Quad stash tab backing grid height.</summary>
     public const int QuadGridRows = 24;
 
+    /// <summary>Validates option floats and stash kind.</summary>
+    public static void ValidateOptions(CustomStashTabOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if ((uint)options.StashKind > 2u)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), $"Unsupported StashKind '{options.StashKind}'.");
+        }
+        RequireFiniteNonNegative(options.CellSizePx, nameof(options.CellSizePx));
+        RequireFiniteNonNegative(options.HorizontalGapPx, nameof(options.HorizontalGapPx));
+        RequireFiniteNonNegative(options.VerticalGapPx, nameof(options.VerticalGapPx));
+        RequireFiniteNonNegative(options.GroupGapPx, nameof(options.GroupGapPx));
+        RequireFiniteNonNegative(options.PaddingPx, nameof(options.PaddingPx));
+    }
+
+    private static void RequireFiniteNonNegative(float value, string name)
+    {
+        if (!float.IsFinite(value) || value < 0f)
+        {
+            throw new ArgumentOutOfRangeException(name, $"{name} must be a finite non-negative value.");
+        }
+    }
+
+    /// <summary>Validates a single slot declaration.</summary>
+    public static void ValidateDeclaration(CustomStashTabSlotDeclaration? decl)
+    {
+        ArgumentNullException.ThrowIfNull(decl);
+        if (string.IsNullOrWhiteSpace(decl.Key))
+        {
+            throw new ArgumentException("Custom stash slot declaration Key must be non-empty.", nameof(decl));
+        }
+        if (decl.WidthCells <= 0 || decl.HeightCells <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(decl),
+                $"Slot '{decl.Key}' must have positive cell dimensions.");
+        }
+    }
+
     /// <summary>
     /// Deterministically orders declarations by <c>(Group, Order, Key)</c>, assigns non-overlapping
-    /// backing <c>(Col, Row)</c> cells inside <c>12x12</c> or <c>24x24</c>, and centers each group
-    /// cleanly inside <paramref name="pageWidth"/> × <paramref name="pageHeight"/>.
+    /// backing <c>(Col, Row)</c> cells inside <c>12x12</c> or <c>24x24</c> (column-major), and centers
+    /// each group cleanly inside <paramref name="pageWidth"/> × <paramref name="pageHeight"/>.
     /// </summary>
     public static IReadOnlyList<CustomStashTabSlotLayout> Plan(
         IReadOnlyList<CustomStashTabSlotDeclaration> declarations,
@@ -154,7 +210,13 @@ public static class CustomStashTabLayoutPlanner
         CustomStashTabOptions options)
     {
         ArgumentNullException.ThrowIfNull(declarations);
-        ArgumentNullException.ThrowIfNull(options);
+        ValidateOptions(options);
+        if (!float.IsFinite(pageWidth) || !float.IsFinite(pageHeight))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(pageWidth),
+                "pageWidth and pageHeight must be finite values.");
+        }
         if (declarations.Count == 0)
         {
             return [];
@@ -165,41 +227,41 @@ public static class CustomStashTabLayoutPlanner
         float effW = pageWidth > 64f ? pageWidth : 648f;
         float effH = pageHeight > 64f ? pageHeight : 648f;
 
-        // Deduplicate by Key (last writer wins if two declarations collide).
-        var byKey = new Dictionary<string, CustomStashTabSlotDeclaration>(StringComparer.Ordinal);
+        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        var unique = new List<CustomStashTabSlotDeclaration>(declarations.Count);
         foreach (CustomStashTabSlotDeclaration d in declarations)
         {
-            if (string.IsNullOrWhiteSpace(d.Key))
+            ValidateDeclaration(d);
+            if (!seenKeys.Add(d.Key))
             {
-                throw new ArgumentException("Custom stash slot declaration Key must be non-empty.", nameof(declarations));
-            }
-            if (d.WidthCells <= 0 || d.HeightCells <= 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(declarations), $"Slot '{d.Key}' must have positive cell dimensions.");
+                throw new ArgumentException(
+                    $"Duplicate custom stash slot Key '{d.Key}' on tab '{options.TabName}'.",
+                    nameof(declarations));
             }
             if (d.WidthCells > gridCols || d.HeightCells > gridRows)
             {
                 throw new InvalidOperationException(
-                    $"Slot '{d.Key}' ({d.WidthCells}x{d.HeightCells}) exceeds backing grid ({gridCols}x{gridRows}).");
+                    $"Slot '{d.Key}' ({d.WidthCells}x{d.HeightCells}) exceeds grid ({gridCols}x{gridRows}).");
             }
-            byKey[d.Key] = d;
+            unique.Add(d);
         }
 
-        var sorted = byKey.Values
+        var sorted = unique
             .OrderBy(d => d.Group ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .ThenBy(d => d.Order)
             .ThenBy(d => d.Key, StringComparer.Ordinal)
             .ToList();
 
-        // Allocate non-overlapping (col, row) positions using a simple first-fit occupancy grid.
         var occupied = new bool[gridCols, gridRows];
         var cells = new List<(CustomStashTabSlotDeclaration Decl, int Col, int Row)>(sorted.Count);
         foreach (CustomStashTabSlotDeclaration decl in sorted)
         {
-            if (!TryAllocateCell(occupied, gridCols, gridRows, decl.WidthCells, decl.HeightCells, out int col, out int row))
+            if (!TryAllocateCell(
+                occupied, gridCols, gridRows, decl.WidthCells, decl.HeightCells, out int col, out int row))
             {
                 throw new InvalidOperationException(
-                    $"Custom stash tab '{options.TabName}' ran out of backing cells ({gridCols}x{gridRows}) while placing '{decl.Key}'.");
+                    $"Custom stash tab '{options.TabName}' ran out of cells ({gridCols}x{gridRows}) " +
+                    $"while placing '{decl.Key}'.");
             }
             for (int dy = 0; dy < decl.HeightCells; dy++)
             {
@@ -211,22 +273,24 @@ public static class CustomStashTabLayoutPlanner
             cells.Add((decl, col, row));
         }
 
-        // Determine rendered cell pixel size (keep native PoE feel on both Normal and Quad tabs).
         float defaultCell = Math.Clamp(effW / 12f, 44f, 62f);
         float cellPx = options.CellSizePx > 0f ? options.CellSizePx : defaultCell;
-        float gapX = Math.Max(0f, options.HorizontalGapPx);
-        float gapY = Math.Max(0f, options.VerticalGapPx);
-        float groupGap = Math.Max(0f, options.GroupGapPx);
-        float pad = Math.Max(0f, options.PaddingPx);
+        float gapX = options.HorizontalGapPx;
+        float gapY = options.VerticalGapPx;
+        float groupGap = options.GroupGapPx;
+        float pad = options.PaddingPx;
         float usableW = Math.Max(cellPx, effW - (pad * 2f));
         float usableH = Math.Max(cellPx, effH - (pad * 2f));
 
-        // Wrap each group into centered horizontal rows.
         var groups = cells
             .GroupBy(c => c.Decl.Group ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var visualRows = new List<(bool StartNewGroup, float RowWidth, float RowHeight, List<(CustomStashTabSlotDeclaration Decl, int Col, int Row, float W, float H)> Items)>();
+        var visualRows = new List<(
+            bool StartNewGroup,
+            float RowWidth,
+            float RowHeight,
+            List<(CustomStashTabSlotDeclaration Decl, int Col, int Row, float W, float H)> Items)>();
         for (int gi = 0; gi < groups.Count; gi++)
         {
             var items = groups[gi].ToList();
@@ -270,7 +334,6 @@ public static class CustomStashTabLayoutPlanner
             totalH += visualRows[i].RowHeight;
         }
 
-        // If the total layout is taller than usableH, scale cell size down slightly so all slots fit.
         if (totalH > usableH && totalH > 0f)
         {
             float scale = Math.Clamp(usableH / totalH, 0.5f, 1f);
@@ -335,7 +398,14 @@ public static class CustomStashTabLayoutPlanner
         return result;
     }
 
-    private static bool TryAllocateCell(bool[,] occupied, int cols, int rows, int w, int h, out int outCol, out int outRow)
+    private static bool TryAllocateCell(
+        bool[,] occupied,
+        int cols,
+        int rows,
+        int w,
+        int h,
+        out int outCol,
+        out int outRow)
     {
         // Column-major order matches LocalExile's FreeCellIn fill order ((0,0), (0,1), ...).
         for (int c = 0; c <= cols - w; c++)
@@ -458,25 +528,44 @@ public static class CustomStashTabLayoutPlanner
         {
             foreach (CustomStashTabSlotLayout s in slots)
             {
+                if (!float.IsFinite(s.X) || !float.IsFinite(s.Y) || !float.IsFinite(s.CellSizePx) ||
+                    s.CellSizePx <= 0f || s.WidthCells <= 0 || s.HeightCells <= 0)
+                {
+                    continue;
+                }
+                double sw = (double)s.WidthCells * s.CellSizePx;
+                double sh = (double)s.HeightCells * s.CellSizePx;
                 DrawRecessedSocket(
                     rgba, width, height,
-                    (int)MathF.Floor(s.X),
-                    (int)MathF.Floor(s.Y),
-                    (int)MathF.Ceiling(s.WidthCells * s.CellSizePx),
-                    (int)MathF.Ceiling(s.HeightCells * s.CellSizePx));
+                    (long)Math.Floor(s.X),
+                    (long)Math.Floor(s.Y),
+                    (long)Math.Ceiling(sw),
+                    (long)Math.Ceiling(sh));
             }
         }
 
         return rgba;
     }
 
-    private static void DrawRecessedSocket(byte[] rgba, int texW, int texH, int x0, int y0, int w, int h)
+    private static void DrawRecessedSocket(byte[] rgba, int texW, int texH, long x0, long y0, long w, long h)
     {
-        const int pad = 3;
-        int lx = Math.Max(0, x0 - pad);
-        int ly = Math.Max(0, y0 - pad);
-        int rx = Math.Min(texW - 1, x0 + w + pad - 1);
-        int by = Math.Min(texH - 1, y0 + h + pad - 1);
+        if (w <= 0 || h <= 0)
+        {
+            return;
+        }
+        const long pad = 3;
+        long lxLong = Math.Clamp(x0 - pad, 0L, texW - 1L);
+        long lyLong = Math.Clamp(y0 - pad, 0L, texH - 1L);
+        long rxLong = Math.Clamp(x0 + w + pad - 1L, 0L, texW - 1L);
+        long byLong = Math.Clamp(y0 + h + pad - 1L, 0L, texH - 1L);
+        if (lxLong > rxLong || lyLong > byLong)
+        {
+            return;
+        }
+        int lx = (int)lxLong;
+        int ly = (int)lyLong;
+        int rx = (int)rxLong;
+        int by = (int)byLong;
 
         for (int y = ly; y <= by; y++)
         {
@@ -486,51 +575,40 @@ public static class CustomStashTabLayoutPlanner
                 int distEdge = Math.Min(Math.Min(x - lx, rx - x), Math.Min(y - ly, by - y));
                 if (distEdge == 0)
                 {
-                    // Outer dark bezel line.
                     rgba[idx] = 10;
                     rgba[idx + 1] = 12;
                     rgba[idx + 2] = 12;
-                    rgba[idx + 3] = 255;
                 }
                 else if (distEdge == 1)
                 {
-                    // Subtle antique iron-bronze rim highlight.
                     bool topOrLeft = (y - ly == 1) || (x - lx == 1);
-                    if (topOrLeft)
-                    {
-                        rgba[idx] = 44;
-                        rgba[idx + 1] = 40;
-                        rgba[idx + 2] = 32;
-                    }
-                    else
-                    {
-                        rgba[idx] = 74;
-                        rgba[idx + 1] = 66;
-                        rgba[idx + 2] = 52;
-                    }
-                    rgba[idx + 3] = 255;
+                    rgba[idx] = topOrLeft ? (byte)44 : (byte)74;
+                    rgba[idx + 1] = topOrLeft ? (byte)40 : (byte)66;
+                    rgba[idx + 2] = topOrLeft ? (byte)32 : (byte)52;
                 }
                 else if (distEdge == 2)
                 {
-                    // Inner recessed bevel shadow.
                     rgba[idx] = 16;
                     rgba[idx + 1] = 18;
                     rgba[idx + 2] = 19;
-                    rgba[idx + 3] = 255;
                 }
                 else
                 {
-                    // Deep dark well interior.
                     rgba[idx] = 7;
                     rgba[idx + 1] = 9;
                     rgba[idx + 2] = 10;
-                    rgba[idx + 3] = 255;
                 }
+                rgba[idx + 3] = 255;
             }
         }
     }
 
     /// <summary>Encodes an RGBA32 backdrop buffer into PoE 3.29 paired DDS + DDS header bytes.</summary>
-    public static void EncodeBackdropDds(byte[] rgba, int width, int height, out byte[] ddsBytes, out byte[] headerBytes) =>
+    public static void EncodeBackdropDds(
+        byte[] rgba,
+        int width,
+        int height,
+        out byte[] ddsBytes,
+        out byte[] headerBytes) =>
         DdsCodec.EncodePoeRgba8Dds(rgba, width, height, out ddsBytes, out headerBytes);
 }

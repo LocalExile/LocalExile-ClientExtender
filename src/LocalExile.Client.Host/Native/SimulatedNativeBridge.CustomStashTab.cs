@@ -4,8 +4,15 @@ namespace LocalExile.Client.Host.Native;
 
 public sealed partial class SimulatedNativeBridge
 {
-    private readonly Dictionary<nint, (string? BackdropPath, CustomStashTabSlotLayout[] Slots)> _simCustomStashLayouts = [];
+    private const int MaxSimCustomStashSlots = 576;
+
+    private readonly Dictionary<nint, (string? BackdropPath, CustomStashTabSlotLayout[] Slots)>
+        _simCustomStashLayouts = [];
     private CustomStashTabPageInfo? _simActiveCustomStashPage;
+    private NmStatus _simCustomStashApplyResult = NmStatus.Ok;
+    private int _simCustomStashApplyCalls;
+    private int _simCustomStashClearCalls;
+    private int _simLastClearThreadId;
 
     /// <summary>Configures the active simulated stash grid page for custom stash tab unit tests.</summary>
     public void SetSimulatedActiveCustomStashPage(CustomStashTabPageInfo? info)
@@ -16,8 +23,38 @@ public sealed partial class SimulatedNativeBridge
         }
     }
 
+    /// <summary>Overrides the status returned by <see cref="ApplyCustomStashLayout"/> for failure tests.</summary>
+    public void SetSimulatedCustomStashApplyResult(NmStatus status)
+    {
+        lock (_gate)
+        {
+            _simCustomStashApplyResult = status;
+        }
+    }
+
+    /// <summary>Gets the total number of <see cref="ApplyCustomStashLayout"/> calls.</summary>
+    public int SimulatedCustomStashApplyCalls
+    {
+        get { lock (_gate) { return _simCustomStashApplyCalls; } }
+    }
+
+    /// <summary>Gets the total number of <see cref="ClearCustomStashLayout"/> calls.</summary>
+    public int SimulatedCustomStashClearCalls
+    {
+        get { lock (_gate) { return _simCustomStashClearCalls; } }
+    }
+
+    /// <summary>Gets the managed thread ID of the most recent <see cref="ClearCustomStashLayout"/> call.</summary>
+    public int SimulatedLastCustomStashClearThreadId
+    {
+        get { lock (_gate) { return _simLastClearThreadId; } }
+    }
+
     /// <summary>Returns the last applied simulated layout for <paramref name="pageHandle"/>, if any.</summary>
-    public bool TryGetSimulatedCustomStashLayout(nint pageHandle, out string? backdropPath, out IReadOnlyList<CustomStashTabSlotLayout> slots)
+    public bool TryGetSimulatedCustomStashLayout(
+        nint pageHandle,
+        out string? backdropPath,
+        out IReadOnlyList<CustomStashTabSlotLayout> slots)
     {
         lock (_gate)
         {
@@ -40,6 +77,12 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public bool TryGetActiveCustomStashPage(StashKind stashKind, out CustomStashTabPageInfo info)
     {
+        if ((uint)stashKind > 2u)
+        {
+            info = default;
+            return false;
+        }
+
         lock (_gate)
         {
             if (_simActiveCustomStashPage is { } page && page.StashKind == stashKind)
@@ -69,13 +112,51 @@ public sealed partial class SimulatedNativeBridge
             return NmStatus.ErrNotInitialized;
         }
 
-        if (pageHandle == 0)
+        if (pageHandle == 0 || slots.Length > MaxSimCustomStashSlots)
         {
             return NmStatus.ErrInvalidArg;
         }
 
+        for (int i = 0; i < slots.Length; i++)
+        {
+            CustomStashTabSlotLayout s = slots[i];
+            if (s.Col < 0 || s.Row < 0 || s.WidthCells <= 0 || s.HeightCells <= 0)
+            {
+                return NmStatus.ErrInvalidArg;
+            }
+            if ((long)s.Col + s.WidthCells > uint.MaxValue || (long)s.Row + s.HeightCells > uint.MaxValue)
+            {
+                return NmStatus.ErrInvalidArg;
+            }
+            if (!float.IsFinite(s.X) || !float.IsFinite(s.Y) || !float.IsFinite(s.CellSizePx) ||
+                s.CellSizePx <= 0f)
+            {
+                return NmStatus.ErrInvalidArg;
+            }
+        }
+
         lock (_gate)
         {
+            _simCustomStashApplyCalls++;
+            if (_simActiveCustomStashPage is { } active && active.PageHandle == pageHandle)
+            {
+                int maxCols = active.IsQuad ? 24 : 12;
+                int maxRows = active.IsQuad ? 24 : 12;
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    CustomStashTabSlotLayout s = slots[i];
+                    if ((long)s.Col + s.WidthCells > maxCols || (long)s.Row + s.HeightCells > maxRows)
+                    {
+                        return NmStatus.ErrInvalidArg;
+                    }
+                }
+            }
+
+            if (_simCustomStashApplyResult != NmStatus.Ok)
+            {
+                return _simCustomStashApplyResult;
+            }
+
             _simCustomStashLayouts[pageHandle] = (backdropDdsPath, slots.ToArray());
         }
 
@@ -92,6 +173,8 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
+            _simCustomStashClearCalls++;
+            _simLastClearThreadId = Environment.CurrentManagedThreadId;
             if (pageHandle == 0)
             {
                 _simCustomStashLayouts.Clear();
