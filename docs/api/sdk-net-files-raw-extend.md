@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `197`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `204`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -165,6 +165,13 @@
 | [`StashAffinityItemContext`](#stashaffinityitemcontext) | `record` | `LocalExile.Client.Sdk.Engine` | Context supplied to `IStashAffinityService` routers and stock affinity rules when evaluating a Ctrl+Click stash transfer (`ui.stash_get_affinity_targets` / `items.compute_affinity_bitset`). |
 | [`StashAffinityRoute`](#stashaffinityroute) | `record` | `LocalExile.Client.Sdk.Engine` | Target stash tab route injected into `StashControl::GetAffinityTargets` and transmitted in `C→S 0x00E1`. Bypasses the stock 22-affinity cap (`0..21`) by targeting any arbitrary `TabIndex`. |
 | [`IStashAffinityService`](#istashaffinityservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Intercepts Ctrl+Click stash affinity routing (`ui.stash_get_affinity_targets` `0xa83460`) and stock affinity bitset calculation (`items.compute_affinity_bitset` `0x1589b20`) so mods can route custom `ItemClass` or predicate-matched items to arbitrary stash tabs (`game.StashAffinity`). |
+| [`StashTabViewDefinition`](#stashtabviewdefinition) | `record` | `LocalExile.Client.Sdk.Engine` | Configuration defining a dynamic custom-currency / slotted stash tab view rendered over a vanilla normal, premium, or quad backing stash tab. Multiple mods can register slots into the same `Key` so items compose dynamically with zero hardcoded slot indices or coordinates. |
+| [`StashTabSlotRegistration`](#stashtabslotregistration) | `record` | `LocalExile.Client.Sdk.Engine` | Registers a single item type or metadata prefix into a dynamic `IStashTabViewService` view. |
+| [`StashTabViewSlotState`](#stashtabviewslotstate) | `record` | `LocalExile.Client.Sdk.Engine` | Computed layout and occupancy snapshot for a single slot inside a `StashTabViewLayout`. |
+| [`StashTabViewGroupLayout`](#stashtabviewgrouplayout) | `record` | `LocalExile.Client.Sdk.Engine` | Computed group section inside a `StashTabViewLayout`. |
+| [`StashTabViewLayout`](#stashtabviewlayout) | `record` | `LocalExile.Client.Sdk.Engine` | Complete auto-reflowed layout for a dynamic stash tab view. |
+| [`StashTabViewSlotInteraction`](#stashtabviewslotinteraction) | `record` | `LocalExile.Client.Sdk.Engine` | Payload passed to `OnSlotClicked` when a user clicks a slot. |
+| [`IStashTabViewService`](#istashtabviewservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Composable dynamic custom-currency / slotted stash tab view service rendered over a vanilla normal, premium, or quad backing stash tab (`game.StashTabViews`). |
 | [`TooltipAugmentMode`](#tooltipaugmentmode) | `enum` | `LocalExile.Client.Sdk.Engine` | Insertion mode controlling where an augmented `TooltipSection` is placed relative to stock or other mod sections (SDK 1.6.0+). |
 | [`TooltipLine`](#tooltipline) | `record` | `LocalExile.Client.Sdk.Engine` | Single styled line inside a stock item tooltip augmentation or custom mod tooltip. |
 | [`TooltipSection`](#tooltipsection) | `record` | `LocalExile.Client.Sdk.Engine` | Logical section of lines appended to a stock item tooltip or displayed inside a custom tooltip. |
@@ -4617,6 +4624,192 @@ public interface IStashAffinityService
 | `IDisposable RegisterStockAffinityRule(string id, Func<StashAffinityItemContext, byte?> affinitySelector, int priority = 0)` | Registers a rule mapping custom items into a stock `StashTabAffinityId` bit (`0..21`) inside `items.compute_affinity_bitset` (`0x1589b20`) so stock stash tab affinity checkboxes apply natively. Returns: Disposable handle that unregisters the rule. |
 | `IReadOnlyList<StashAffinityRoute> EvaluateRoutes(StashAffinityItemContext context)` | Evaluates all registered custom routes for `context` in priority order. |
 | `uint EvaluateStockAffinityMask(StashAffinityItemContext context)` | Evaluates all registered stock affinity rules for `context`, returning the OR-ed 22-bit mask. |
+
+---
+
+### `StashTabViewDefinition`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Configuration defining a dynamic custom-currency / slotted stash tab view rendered over a vanilla normal, premium, or quad backing stash tab. Multiple mods can register slots into the same `Key` so items compose dynamically with zero hardcoded slot indices or coordinates.
+
+```csharp
+public sealed record StashTabViewDefinition
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public required string Key { get; init; }` | Unique view key (case-insensitive) shared by slot registrations belonging to this view. |
+| `public string Title { get; init; }` | Optional display title rendered in the view header bar. |
+| `public string? TabName { get; init; }` | Optional backing stash tab name to bind to (case-insensitive exact match). |
+| `public int? TabIndex { get; init; }` | Optional backing stash tab server index to bind to (`Index`). |
+| `public uint? TabId { get; init; }` | Optional backing stash tab unique identifier to bind to (`Id`). |
+| `public uint? InventoryId { get; init; }` | Optional explicit backing inventory id used to read items from `IInventoryService`. Defaults to the active `Id` when omitted. |
+| `public StashMode StashMode { get; init; }` | Stash container mode matched by this view (defaults to `Personal`). |
+| `public int Columns { get; init; }` | Fixed number of socket columns per row, or `0` to auto-fit from the stash panel width. |
+| `public float SocketSize { get; init; }` | Square socket size in PoE virtual UI units (1600-high coordinate space). |
+| `public float SocketPadding { get; init; }` | Spacing between adjacent sockets in PoE virtual UI units. |
+| `public bool ShowHeader { get; init; }` | Whether to render the compact top header bar containing the title and affinity toggle. |
+| `public bool ShowEmptySockets { get; init; }` | Whether to render dark recessed empty socket frames when a registered item is not present. |
+| `public bool AffinityEnabled { get; init; }` | Initial state of the lightweight affinity toggle in the view header. |
+| `public bool AllowQuadTab { get; init; }` | When `true`, allows binding to `Quad` backing tabs in addition to `Normal` and `Premium`. |
+| `public bool AutoRegisterAffinityRoute { get; init; }` | When `true`, automatically registers a custom route on `IStashAffinityService` that routes items matching any slot in this view to the bound backing tab while affinity is enabled. |
+| `public int AffinityRoutePriority { get; init; }` | Priority used when `AutoRegisterAffinityRoute` registers on `IStashAffinityService`. |
+| `public Action<StashTabViewSlotInteraction>? OnSlotClicked { get; init; }` | Optional callback invoked when the player clicks a rendered slot in this view. |
+| `public Action<bool>? OnAffinityToggled { get; init; }` | Optional callback invoked when the player toggles the affinity control in the view header. |
+
+---
+
+### `StashTabSlotRegistration`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Registers a single item type or metadata prefix into a dynamic `IStashTabViewService` view.
+
+```csharp
+public sealed record StashTabSlotRegistration
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public required string Id { get; init; }` | Unique registration identifier (case-insensitive). |
+| `public required string ViewKey { get; init; }` | Target view key (`Key`). |
+| `public string? BaseItemTypeId { get; init; }` | Exact `BaseItemTypes` metadata id to match (for example `Metadata/Items/Currency/...`). |
+| `public string? MetadataPrefix { get; init; }` | Optional metadata path prefix to match when `BaseItemTypeId` is omitted. |
+| `public string? Group { get; init; }` | Optional section/group label; slots sharing the same group render together under a header. |
+| `public string? DisplayName { get; init; }` | Optional display label used as tooltip/fallback when item art or base name is unavailable. |
+| `public string? IconPath { get; init; }` | Optional explicit virtual `.dds` icon path. When omitted, the host resolves the icon from `BaseItemTypes` / `ItemVisualIdentity.DDSFile` using `BaseItemTypeId`. |
+| `public int Order { get; init; }` | Ascending display order within the group (tie-broken by registration sequence). |
+| `public Func<HoveredItemInfo, bool>? Matcher { get; init; }` | Optional custom predicate matching an inventory item into this slot. |
+
+---
+
+### `StashTabViewSlotState`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Computed layout and occupancy snapshot for a single slot inside a `StashTabViewLayout`.
+
+```csharp
+public sealed record StashTabViewSlotState(StashTabSlotRegistration Registration, int GroupIndex, int Column, int Row, float X, float Y, float Width, float Height, bool IsOccupied, uint TotalStackSize, IReadOnlyList<HoveredItemInfo> MatchingItems, string ResolvedIconPath, string ResolvedLabel)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `StashTabSlotRegistration Registration` | Source registration that produced this slot. |
+| `int GroupIndex` | Zero-based index of the owning group. |
+| `int Column` | Zero-based column index within the group grid. |
+| `int Row` | Zero-based row index within the group grid. |
+| `float X` | Left edge in view-local virtual UI units. |
+| `float Y` | Top edge in view-local virtual UI units. |
+| `float Width` | Socket width in virtual UI units. |
+| `float Height` | Socket height in virtual UI units. |
+| `bool IsOccupied` | `true` when at least one matching item is present in the backing tab. |
+| `uint TotalStackSize` | Combined stack count across all matching items in the backing tab. |
+| `IReadOnlyList<HoveredItemInfo> MatchingItems` | Items from the backing tab matched to this slot. |
+| `string ResolvedIconPath` | Resolved virtual `.dds` icon path (may be empty if unresolved). |
+| `string ResolvedLabel` | Resolved display name/label for tooltip and fallback rendering. |
+
+---
+
+### `StashTabViewGroupLayout`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Computed group section inside a `StashTabViewLayout`.
+
+```csharp
+public sealed record StashTabViewGroupLayout(string? Label, float HeaderY, IReadOnlyList<StashTabViewSlotState> Slots)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string? Label` | Optional group header text, or `null` for ungrouped slots. |
+| `float HeaderY` | Top Y coordinate of the group header in view-local virtual UI units. |
+| `IReadOnlyList<StashTabViewSlotState> Slots` | Ordered slots belonging to this group. |
+
+---
+
+### `StashTabViewLayout`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Complete auto-reflowed layout for a dynamic stash tab view.
+
+```csharp
+public sealed record StashTabViewLayout(string ViewKey, string Title, int Columns, float ContentWidth, float ContentHeight, float HeaderHeight, IReadOnlyList<StashTabViewGroupLayout> Groups, IReadOnlyList<StashTabViewSlotState> Slots, IReadOnlyList<HoveredItemInfo> UnmatchedItems)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ViewKey` | Canonical view key. |
+| `string Title` | Header title text. |
+| `int Columns` | Resolved number of columns per row. |
+| `float ContentWidth` | Total inner width used for layout in virtual UI units. |
+| `float ContentHeight` | Total inner height consumed by header, groups, and sockets in virtual UI units. |
+| `float HeaderHeight` | Height reserved for the top header bar in virtual UI units. |
+| `IReadOnlyList<StashTabViewGroupLayout> Groups` | Ordered group sections. |
+| `IReadOnlyList<StashTabViewSlotState> Slots` | Flattened ordered list of all laid-out slots. |
+| `IReadOnlyList<HoveredItemInfo> UnmatchedItems` | Items in the backing tab that did not match any registered slot. |
+
+---
+
+### `StashTabViewSlotInteraction`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Payload passed to `OnSlotClicked` when a user clicks a slot.
+
+```csharp
+public sealed record StashTabViewSlotInteraction(string ViewKey, StashTabViewSlotState Slot, OverlayMouseButton Button, bool IsCtrlHeld, StashTabInfo? ActiveTab)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string ViewKey` | Canonical view key. |
+| `StashTabViewSlotState Slot` | Clicked slot state and matching items. |
+| `OverlayMouseButton Button` | Mouse button used for the click. |
+| `bool IsCtrlHeld` | `true` if Ctrl was held during the click. |
+| `StashTabInfo? ActiveTab` | Currently active backing stash tab snapshot, if available. |
+
+---
+
+### `IStashTabViewService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/StashTabViewTypes.cs`
+
+Composable dynamic custom-currency / slotted stash tab view service rendered over a vanilla normal, premium, or quad backing stash tab (`game.StashTabViews`).
+
+```csharp
+public interface IStashTabViewService
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IDisposable RegisterView(StashTabViewDefinition view)` | Registers or configures a dynamic stash tab view bound to a backing normal, premium, or quad tab. Returns: Disposable handle that unregisters the view. |
+| `IDisposable RegisterSlot(StashTabSlotRegistration slot)` | Registers a single item slot into the view identified by `ViewKey`. Multiple mods may register slots into the same view key; the grid auto-reflows as slots are added or removed. Returns: Disposable handle that unregisters the slot. |
+| `IDisposable RegisterSlots(IEnumerable<StashTabSlotRegistration> slots)` | Registers a batch of item slots and returns a single disposable that unregisters all of them together. Returns: Composite disposable handle. |
+| `IReadOnlyList<StashTabViewDefinition> GetRegisteredViews()` | Returns all explicitly registered view definitions. |
+| `IReadOnlyList<StashTabSlotRegistration> GetRegisteredSlots(string viewKey)` | Returns all registered slots for `viewKey` in display order. |
+| `StashTabViewDefinition? FindMatchingView(StashTabInfo? tab)` | Returns the first registered view definition matching `tab`, or `null`. |
+| `bool IsAffinityEnabled(string viewKey)` | Gets whether the lightweight affinity toggle for `viewKey` is currently enabled. |
+| `void SetAffinityEnabled(string viewKey, bool enabled)` | Sets the lightweight affinity toggle state for `viewKey`. |
+| `StashTabViewLayout? BuildLayout(string viewKey, float panelWidth, float panelHeight, IReadOnlyList<HoveredItemInfo>? items = null)` | Computes the auto-reflowed grid layout and occupancy state for `viewKey` given the available backing grid area in virtual UI units. Returns: Computed layout snapshot, or `null` if the view has no registered slots. |
+| `StashTabViewSlotState? HitTestSlot(StashTabViewLayout layout, float localX, float localY)` | Hit-tests a view-local virtual UI point against the slots in `layout`. Returns: The slot containing the point, or `null`. |
 
 ---
 

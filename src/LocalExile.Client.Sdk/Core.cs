@@ -728,6 +728,9 @@ public interface IGameServices
     /// <summary>Ctrl+Click custom stash affinity routing and stock affinity bitset extension service.</summary>
     IStashAffinityService StashAffinity { get; }
 
+    /// <summary>Dynamic custom-currency / slotted stash tab views rendered over normal, premium, or quad backing tabs.</summary>
+    IStashTabViewService StashTabViews => NullStashTabViewService.Instance;
+
     /// <summary>Extended 32-bit stack deserialization (&gt; 65,535), millions stack formatting, and per-entity stack size override service.</summary>
     IStackExtensionService StackExtension { get; }
 

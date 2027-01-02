@@ -3395,6 +3395,7 @@ internal sealed class ScopedGameServices : IGameServices
         track(tooltips);
         Tooltips = tooltips;
         StashAffinity = new TrackedStashAffinityService(runtime.StashAffinity, loader, mod.Manifest.Id, track);
+        StashTabViews = new TrackedStashTabViewService(runtime.StashTabViews, loader, mod.Manifest.Id, track);
         var stackExtension = new TrackedStackExtensionService(runtime.StackExtension, mod.Manifest.Id);
         track(stackExtension);
         StackExtension = stackExtension;
@@ -3433,6 +3434,7 @@ internal sealed class ScopedGameServices : IGameServices
     public ICameraService Camera { get; }
     public ITooltipService Tooltips { get; }
     public IStashAffinityService StashAffinity { get; }
+    public IStashTabViewService StashTabViews { get; }
     public IStackExtensionService StackExtension { get; }
     public IGealBuiltinRegistry GealBuiltins { get; }
     public IUiControlRegistry UiControls { get; }
@@ -6783,6 +6785,87 @@ internal sealed class ScopedGameServices : IGameServices
 
         public IReadOnlyList<StashAffinityRoute> EvaluateRoutes(StashAffinityItemContext context) => inner.EvaluateRoutes(context);
         public uint EvaluateStockAffinityMask(StashAffinityItemContext context) => inner.EvaluateStockAffinityMask(context);
+    }
+
+    private sealed class TrackedStashTabViewService(StashTabViewService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IStashTabViewService
+    {
+        public IDisposable RegisterView(StashTabViewDefinition view)
+        {
+            ArgumentNullException.ThrowIfNull(view);
+            StashTabViewDefinition wrapped = view with
+            {
+                OnSlotClicked = view.OnSlotClicked is null
+                    ? null
+                    : interaction => loader.ExecuteFaultIsolated(modId, () => view.OnSlotClicked(interaction)),
+                OnAffinityToggled = view.OnAffinityToggled is null
+                    ? null
+                    : enabled => loader.ExecuteFaultIsolated(modId, () => view.OnAffinityToggled(enabled)),
+            };
+            IDisposable sub = inner.RegisterView(wrapped);
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable RegisterSlot(StashTabSlotRegistration slot)
+        {
+            ArgumentNullException.ThrowIfNull(slot);
+            StashTabSlotRegistration wrapped = slot with
+            {
+                Matcher = slot.Matcher is null
+                    ? null
+                    : item =>
+                    {
+                        bool matched = false;
+                        loader.ExecuteFaultIsolated(modId, () => matched = slot.Matcher(item));
+                        return matched;
+                    },
+            };
+            IDisposable sub = inner.RegisterSlot(wrapped);
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable RegisterSlots(IEnumerable<StashTabSlotRegistration> slots)
+        {
+            ArgumentNullException.ThrowIfNull(slots);
+            var handles = new List<IDisposable>();
+            try
+            {
+                foreach (StashTabSlotRegistration slot in slots)
+                {
+                    handles.Add(RegisterSlot(slot));
+                }
+            }
+            catch
+            {
+                for (int i = handles.Count - 1; i >= 0; i--)
+                {
+                    handles[i].Dispose();
+                }
+
+                throw;
+            }
+
+            IDisposable composite = new ActionDisposable(() =>
+            {
+                for (int i = handles.Count - 1; i >= 0; i--)
+                {
+                    handles[i].Dispose();
+                }
+            });
+            track(composite);
+            return composite;
+        }
+
+        public IReadOnlyList<StashTabViewDefinition> GetRegisteredViews() => inner.GetRegisteredViews();
+        public IReadOnlyList<StashTabSlotRegistration> GetRegisteredSlots(string viewKey) => inner.GetRegisteredSlots(viewKey);
+        public StashTabViewDefinition? FindMatchingView(StashTabInfo? tab) => inner.FindMatchingView(tab);
+        public bool IsAffinityEnabled(string viewKey) => inner.IsAffinityEnabled(viewKey);
+        public void SetAffinityEnabled(string viewKey, bool enabled) => inner.SetAffinityEnabled(viewKey, enabled);
+        public StashTabViewLayout? BuildLayout(string viewKey, float panelWidth, float panelHeight, IReadOnlyList<HoveredItemInfo>? items = null) =>
+            inner.BuildLayout(viewKey, panelWidth, panelHeight, items);
+        public StashTabViewSlotState? HitTestSlot(StashTabViewLayout layout, float localX, float localY) =>
+            inner.HitTestSlot(layout, localX, localY);
     }
 
     private sealed class TrackedStackExtensionService(StackExtensionService inner, string modId) : IStackExtensionService, IDisposable

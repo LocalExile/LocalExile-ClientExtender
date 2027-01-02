@@ -217,6 +217,7 @@ public interface IGameServices
 | `ICameraService Camera { get; }` | Live camera projection, world-to-screen coordinate transform, and zoom override service. |
 | `ITooltipService Tooltips { get; }` | Stock item tooltip augmentation and custom anchored mod tooltip overlay service. |
 | `IStashAffinityService StashAffinity { get; }` | Ctrl+Click custom stash affinity routing and stock affinity bitset extension service. |
+| `IStashTabViewService StashTabViews { get; }` | Dynamic custom-currency / slotted stash tab views rendered over normal, premium, or quad backing tabs. |
 | `IStackExtensionService StackExtension { get; }` | Extended 32-bit stack deserialization (> 65,535), millions stack formatting, and per-entity stack size override service. |
 | `IGealBuiltinRegistry GealBuiltins { get; }` | Registry for extending the GEAL VM with custom built-in functions. |
 | `IUiControlRegistry UiControls { get; }` | Registry for extending the UI parser with custom control types. |

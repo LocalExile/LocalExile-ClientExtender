@@ -139,6 +139,7 @@ public sealed class ClientHostRuntime : IDisposable
     private bool _mountingMergedCache;
     private MergedCacheMountResult? _mergedCacheMount;
     private IDisposable? _customUiDrawableRenderer;
+    private IDisposable? _stashTabViewRenderer;
     private IDisposable? _hotReloadWatcherHandle;
     private IDisposable? _builtInModSettingsTabHandle;
     private readonly LeceCjkFont _builtInSettingsCjkFont;
@@ -232,6 +233,9 @@ public sealed class ClientHostRuntime : IDisposable
 
     /// <summary>Custom Ctrl+Click stash affinity router and stock affinity bitset service.</summary>
     public StashAffinityService StashAffinity { get; }
+
+    /// <summary>Dynamic custom-currency / slotted stash tab view service.</summary>
+    public StashTabViewService StashTabViews { get; }
 
     /// <summary>Extended 32-bit stack deserialization, millions stack formatting, and per-entity stack override service.</summary>
     public StackExtensionService StackExtension { get; }
@@ -477,6 +481,19 @@ public sealed class ClientHostRuntime : IDisposable
                 }
             },
             priority: 100,
+            drawWhenHidden: true);
+        StashTabViews = new StashTabViewService(Screens, Inventory, StashAffinity, Camera, Overlay, DatTables, Log);
+        FileOverlayService.AssetInvalidated += StashTabViews.HandleAssetInvalidated;
+        _stashTabViewRenderer = Overlay.RegisterRenderer(
+            "lece.ui.stash_tab_views",
+            ui =>
+            {
+                if (ui.State.IsInitialized)
+                {
+                    StashTabViews.RenderOverlay(ui);
+                }
+            },
+            priority: 110,
             drawWhenHidden: true);
         Loader = new ClientModLoader(this, _options.ShadowCopyRoot, _options.MaxModFaults);
         Mods = new ModRegistryService(Loader);
@@ -1437,6 +1454,7 @@ public sealed class ClientHostRuntime : IDisposable
         _bridge.SetShaderDiagCallback(null);
         Loader.ModLoaded -= HandleModSettingsTabSync;
         Loader.ModUnloaded -= HandleModSettingsTabSyncUnload;
+        FileOverlayService.AssetInvalidated -= StashTabViews.HandleAssetInvalidated;
         FileOverlayService.AssetInvalidated -= HandleOverlayTextureInvalidated;
         FileOverlayService.AssetInvalidated -= DatTables.HandleAssetInvalidated;
         Ui.WindowTreeInvalidated -= DetachWindowUiEvents;
@@ -1465,6 +1483,7 @@ public sealed class ClientHostRuntime : IDisposable
             Content.SetRowMap(null);
             Interlocked.Exchange(ref _mergedCacheMount, null)?.OverlayHandle?.Dispose();
         }
+        Interlocked.Exchange(ref _stashTabViewRenderer, null)?.Dispose();
         Interlocked.Exchange(ref _customUiDrawableRenderer, null)?.Dispose();
         ControlServer?.Dispose();
         ControlServer = null;
@@ -1479,6 +1498,7 @@ public sealed class ClientHostRuntime : IDisposable
         Overlay.Dispose();
         StackExtension.Dispose();
         Ui.ResetCompactSockets();
+        StashTabViews.Dispose();
         StashAffinity.Dispose();
         Tooltips.Dispose();
         Camera.Dispose();
