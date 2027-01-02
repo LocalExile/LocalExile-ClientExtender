@@ -552,6 +552,14 @@ public sealed class ScreensService : IScreensService, IDisposable
         public Dictionary<nint, UiRect> Stock { get; } = [];
         public List<(ManagedLeagueModeRegistration Mode, nint Handle, float Width)> Injected { get; } = [];
         public bool MovedStack { get; set; }
+
+        /// <summary>The card's stock checkboxes that an injected mode excludes.</summary>
+        public List<(StockLeagueModes Mode, nint Handle)> Excludable { get; } = [];
+        public List<IDisposable> StockSubscriptions { get; } = [];
+
+        /// <summary>Stock modes disabled by this service. One the game disabled itself is never enabled here.</summary>
+        public StockLeagueModes LockedStock { get; set; }
+        public bool SettlingExclusions { get; set; }
     }
 
     private bool _disposed;
@@ -1095,6 +1103,11 @@ public sealed class ScreensService : IScreensService, IDisposable
             reg.ClearLiveBindings();
         }
 
+        foreach (MountedLeagueCard mount in _mountedLeagueCards)
+        {
+            ReleaseStockSubscriptions(mount);
+        }
+
         if (!cardsRebuilt)
         {
             foreach (MountedLeagueCard mount in _mountedLeagueCards)
@@ -1110,6 +1123,7 @@ public sealed class ScreensService : IScreensService, IDisposable
         LeagueCardInfo card = mount.Card;
         if (!_bridge.IsLeagueCardLive(_lastOverlayHandle, card))
         {
+            ReleaseStockSubscriptions(mount);
             mount.Injected.Clear();
             lock (_gate)
             {
@@ -1134,12 +1148,15 @@ public sealed class ScreensService : IScreensService, IDisposable
             }
         }
         mount.Injected.RemoveAll(box => mode is null || box.Mode == mode || !children.Contains(box.Handle));
+        ApplyStockLocks(mount);
 
         if (mount.Injected.Count > 0)
         {
             LayoutLeagueCard(mount);
             return;
         }
+
+        ReleaseStockSubscriptions(mount);
 
         // The stock card has already equalized its fixed-width controls. Restore each original size
         // before asking the layout to measure the shorter stack again.
@@ -1216,6 +1233,11 @@ public sealed class ScreensService : IScreensService, IDisposable
                     NativeControlHandle = cbHandle,
                 };
                 cbNode.SetBaseTextSilent(reg.Caption);
+                if (reg.Options.IncompatibleStockModes != StockLeagueModes.None)
+                {
+                    // Before the mod's own handlers, so they already see the other checkboxes settled.
+                    cbNode.CheckedChanged += _ => SettleStockExclusions(mount, stockWins: false);
+                }
                 IDisposable nativeSub = _bridge.SubscribeNativeUiCheckBoxChanged(cbHandle, cbNode.OnNativeCheckedChanged);
                 reg.BindLiveCheckBox(card.LeagueId, cbNode, nativeSub);
             }
@@ -1224,6 +1246,141 @@ public sealed class ScreensService : IScreensService, IDisposable
             {
                 _mountedLeagueCards.Add(mount);
                 LayoutLeagueCard(mount);
+                BindStockExclusions(mount);
+            }
+        }
+
+        // Fill checks the stock modes of the selected league without raising their changed event. Settling can run mod
+        // handlers that register or dispose a mode, so it waits until every card is mounted.
+        foreach (MountedLeagueCard mount in _mountedLeagueCards.ToArray())
+        {
+            SettleStockExclusions(mount, stockWins: true);
+        }
+    }
+
+    private static readonly (StockLeagueModes Mode, string Offset)[] StockModeCheckBoxes =
+    [
+        (StockLeagueModes.Hardcore, "ui.league_card.hc_checkbox"),
+        (StockLeagueModes.SoloSelfFound, "ui.league_card.ssf_checkbox"),
+        (StockLeagueModes.Ruthless, "ui.league_card.ruthless_checkbox"),
+    ];
+
+    private void BindStockExclusions(MountedLeagueCard mount)
+    {
+        StockLeagueModes excluded = StockLeagueModes.None;
+        foreach (var box in mount.Injected)
+        {
+            excluded |= box.Mode.Options.IncompatibleStockModes;
+        }
+
+        if (excluded == StockLeagueModes.None)
+        {
+            return;
+        }
+
+        IReadOnlyList<nint> children = _bridge.GetNativeUiChildren(mount.Card.ModeStackHandle);
+        Span<byte> pointer = stackalloc byte[sizeof(long)];
+        foreach ((StockLeagueModes mode, string offsetName) in StockModeCheckBoxes)
+        {
+            // The card holds null for a mode its league does not offer.
+            if ((excluded & mode) != 0 && _bridge.LookupOffset(offsetName, out uint offset) &&
+                _bridge.TryReadMemory(mount.Card.CardHandle + (nint)offset, pointer) &&
+                (nint)BitConverter.ToInt64(pointer) is var handle && children.Contains(handle))
+            {
+                mount.Excludable.Add((mode, handle));
+                mount.StockSubscriptions.Add(
+                    _bridge.SubscribeNativeUiCheckBoxChanged(handle, () => SettleStockExclusions(mount, stockWins: true)));
+            }
+        }
+    }
+
+    private static void ReleaseStockSubscriptions(MountedLeagueCard mount)
+    {
+        foreach (IDisposable sub in mount.StockSubscriptions)
+        {
+            sub.Dispose();
+        }
+        mount.StockSubscriptions.Clear();
+    }
+
+    private bool IsNativeChecked(nint handle) => _bridge.GetNativeUiCheckBoxChecked(handle) == true;
+
+    private StockLeagueModes CheckedStockModes(MountedLeagueCard mount) =>
+        mount.Excludable.Where(s => IsNativeChecked(s.Handle)).Aggregate(StockLeagueModes.None, (modes, s) => modes | s.Mode);
+
+    private StockLeagueModes ExcludedStockModes(MountedLeagueCard mount) =>
+        mount.Injected.Where(b => IsNativeChecked(b.Handle))
+            .Aggregate(StockLeagueModes.None, (modes, b) => modes | b.Mode.Options.IncompatibleStockModes);
+
+    /// <summary>Unchecks the losing side where a checked mod mode excludes a checked stock mode, then updates the locks.</summary>
+    private void SettleStockExclusions(MountedLeagueCard mount, bool stockWins)
+    {
+        if (mount.SettlingExclusions || mount.Excludable.Count == 0 || !_mountedLeagueCards.Contains(mount) ||
+            !_bridge.IsLeagueCardLive(_lastOverlayHandle, mount.Card))
+        {
+            return;
+        }
+
+        mount.SettlingExclusions = true;
+        try
+        {
+            StockLeagueModes conflict = CheckedStockModes(mount) & ExcludedStockModes(mount);
+            IEnumerable<nint> losers = stockWins
+                ? mount.Injected.Where(b => (b.Mode.Options.IncompatibleStockModes & conflict) != 0).Select(b => b.Handle)
+                : mount.Excludable.Where(s => (s.Mode & conflict) != 0).Select(s => s.Handle);
+            foreach (nint handle in losers.Where(IsNativeChecked).ToArray())
+            {
+                _bridge.SetNativeUiCheckBoxChecked(handle, false);
+            }
+        }
+        finally
+        {
+            mount.SettlingExclusions = false;
+        }
+
+        // A mod's handler may have disposed its mode and with it this mount.
+        if (_mountedLeagueCards.Contains(mount))
+        {
+            ApplyStockLocks(mount);
+        }
+    }
+
+    /// <summary>
+    /// Disables each checkbox that a checked one excludes and enables the rest. Derived from the live checkboxes every
+    /// time, so several mods can exclude the same stock mode. A checked one stays enabled: the player can always undo it.
+    /// </summary>
+    private void ApplyStockLocks(MountedLeagueCard mount)
+    {
+        if (mount.Excludable.Count == 0)
+        {
+            return;
+        }
+
+        StockLeagueModes stock = CheckedStockModes(mount);
+        StockLeagueModes locked = ExcludedStockModes(mount) & ~stock;
+        foreach ((StockLeagueModes mode, nint handle) in mount.Excludable)
+        {
+            if ((locked & mode) == 0)
+            {
+                if ((mount.LockedStock & mode) != 0)
+                {
+                    _bridge.SetNativeUiEnabled(handle, true);
+                    mount.LockedStock &= ~mode;
+                }
+            }
+            else if (_bridge.TryGetNativeUiEnabled(handle, out bool enabled) && enabled)
+            {
+                _bridge.SetNativeUiEnabled(handle, false);
+                mount.LockedStock |= mode;
+            }
+        }
+
+        foreach (var box in mount.Injected)
+        {
+            StockLeagueModes incompatible = box.Mode.Options.IncompatibleStockModes;
+            if (incompatible != StockLeagueModes.None)
+            {
+                _bridge.SetNativeUiEnabled(box.Handle, (incompatible & stock) == 0 || IsNativeChecked(box.Handle));
             }
         }
     }

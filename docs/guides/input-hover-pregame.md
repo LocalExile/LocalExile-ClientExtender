@@ -143,6 +143,17 @@ context.Game.PreGame.CharacterCreated += result =>
 };
 ```
 
+A mode that cannot be combined with a stock mode names it in `IncompatibleStockModes`. This one excludes Hardcore and Ruthless and leaves Solo Self-Found available:
+
+```csharp
+new LeagueModeCheckboxOptions(Id: "ascension", Caption: "Exiled Ascension")
+{
+    IncompatibleStockModes = StockLeagueModes.Hardcore | StockLeagueModes.Ruthless,
+}
+```
+
+On each card, checking one side unchecks and disables the other until it is unchecked. Hardcore challenge leagues such as Hardcore Allflame are separate cards with no Hardcore checkbox, so the mode stays available there. The server must still reject the combination, because players without the client mod can send it.
+
 ### Server Side (`LocalExileGatewayHost` + `GameEvents.CharacterCreated`)
 
 ```csharp

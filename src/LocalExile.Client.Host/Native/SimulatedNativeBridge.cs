@@ -2469,12 +2469,13 @@ public sealed partial class SimulatedNativeBridge : INativeBridge
         ulong vtableAddress = 0,
         uint tag = 0,
         UiRect rect = default,
-        bool visible = true)
+        bool visible = true,
+        nint handle = 0)
     {
         lock (_gate)
         {
             nint parent = parentHandle != nint.Zero ? parentHandle : _simulatedUiRootHandle;
-            nint handle = (nint)Interlocked.Increment(ref _nextNativeUiHandle);
+            handle = handle != nint.Zero ? handle : (nint)Interlocked.Increment(ref _nextNativeUiHandle);
             var ctrl = new SimulatedNativeUiControl
             {
                 Handle = handle,

@@ -5,7 +5,7 @@
 
 Complete deterministic API reference generated directly from the C# public declarations
 and `///` XML documentation comments across all **4 public NativeMods assemblies**
-(`874` public types, `7410` public members/parameters, `25` namespaces).
+(`875` public types, `7415` public members/parameters, `25` namespaces).
 
 [← Documentation Home](../README.md) · [Capabilities & Limits](../guides/capabilities-and-limits.md) · [Getting Started](../guides/getting-started.md)
 
@@ -20,7 +20,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | Page | Assembly | Public Types | Covers |
 |---|---|---:|---|
 | [Client SDK — Core & Address Library](sdk-core.md) | `LocalExile.Client.Sdk` | 12 | Core mod entry contracts (`IClientMod`, `IClientContext`, `IGameServices`, `SdkVersion`, `ClientModManifest`) and build-matched Address Library types (`IAddressLibrary`, `AddressEntry`, `ClientBuildId`). |
-| [Client SDK — UI, Stock Screens & Toasts](sdk-ui-screens.md) | `LocalExile.Client.Sdk` | 73 | Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`). |
+| [Client SDK — UI, Stock Screens & Toasts](sdk-ui-screens.md) | `LocalExile.Client.Sdk` | 74 | Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`). |
 | [Client SDK — Input, Keybinds, Hover & Pre-Game](sdk-input-hover-pregame.md) | `LocalExile.Client.Sdk` | 21 | Suppressible keyboard/mouse hooks (`IInputService`, `IKeybindRegistry`, `KeyChord`), hovered and cursor item inspection (`IHoverService`), and pre-game character creation option injection (`IPreGameService`). |
 | [Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera](sdk-world-filter-stats-camera.md) | `LocalExile.Client.Sdk` | 72 | Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`). |
 | [Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw](sdk-net-files-raw-extend.md) | `LocalExile.Client.Sdk` | 197 | Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`). |
@@ -50,7 +50,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | `LocalExile.Client.Sdk` | `LocalExile.Client.Sdk` | 54 |
 | `LocalExile.Client.Sdk.Addresses` | `LocalExile.Client.Sdk` | 4 |
 | `LocalExile.Client.Sdk.Assets` | `LocalExile.Client.Sdk` | 1 |
-| `LocalExile.Client.Sdk.Engine` | `LocalExile.Client.Sdk` | 277 |
+| `LocalExile.Client.Sdk.Engine` | `LocalExile.Client.Sdk` | 278 |
 | `LocalExile.Client.Sdk.Extend` | `LocalExile.Client.Sdk` | 18 |
 | `LocalExile.Client.Sdk.Protocol` | `LocalExile.Client.Sdk` | 13 |
 | `LocalExile.Client.Sdk.Raw` | `LocalExile.Client.Sdk` | 8 |
@@ -833,6 +833,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`StashTabInfo`](sdk-ui-screens.md#stashtabinfo) | `record` | `LocalExile.Client.Sdk.Engine` | [sdk-ui-screens.md](sdk-ui-screens.md) | Metadata describing the currently selected stash tab (including nested folder resolution and active map tier). |
 | [`StashTabType`](sdk-ui-screens.md#stashtabtype) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-ui-screens.md](sdk-ui-screens.md) | Stock Path of Exile 3.29 stash tab type codes (`StashTabInfo + 0x34`). |
 | [`StatDescriptionsMerger`](asset-pipeline.md#statdescriptionsmerger) | `class` | `LocalExile.Client.AssetPipeline.Text` | [asset-pipeline.md](asset-pipeline.md) | — |
+| [`StockLeagueModes`](sdk-ui-screens.md#stockleaguemodes) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-ui-screens.md](sdk-ui-screens.md) | The game's own mode checkboxes on a league card. A card shows only the ones its league offers. |
 | [`StoredAffixPayload`](server-bridge.md#storedaffixpayload) | `record` | `LocalExile.Client.ServerBridge` | [server-bridge.md](server-bridge.md) | Persistent representation of an affix stored inside a Charged Currency item (such as Charged Orb of Siphoning). Maps 1:1 to a single `ItemMod` serialized in the currency item's `Mods` component and persisted in LocalExile's `characters.db` `item_mods` table. |
 | [`StructOffsetEntry`](sdk-core.md#structoffsetentry) | `record` | `LocalExile.Client.Sdk.Addresses` | [sdk-core.md](sdk-core.md) | Struct field offset entry parsed from `data/addresses/*.json`. |
 | [`SupportGemBuilder`](asset-pipeline.md#supportgembuilder) | `class` | `LocalExile.Client.AssetPipeline.Skills` | [asset-pipeline.md](asset-pipeline.md) | — |
