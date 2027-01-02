@@ -576,4 +576,54 @@ public sealed class CustomStashTabTests
         Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out var slots));
         Assert.Single(slots);
     }
+
+    [Fact]
+    public void Service_ClearAllClearsPendingPages_AndNonCustomBranchRespectsClearBackoff()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        bridge.SetSimulatedStashTabs(StashMode.Personal,
+        [
+            new StashTabInfo(0, 1, StashTabType.Normal, "PlainTab", Color: 0xFFFFFFFFu),
+            new StashTabInfo(1, 2, StashTabType.Normal, "TabA", Color: 0xFFFFFFFFu),
+            new StashTabInfo(2, 3, StashTabType.Normal, "TabB", Color: 0xFFFFFFFFu),
+        ]);
+        var page = new CustomStashTabPageInfo(
+            0xF201, 0x10201, 1, StashKind.Personal, 120, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(page);
+
+        var regA = service.RegisterSlot("TabA", new CustomStashTabSlotDeclaration("a0", "OrbA"));
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
+
+        // Transiently fail clear on non-custom switch -> enters _pendingClearPages & backoff.
+        bridge.SetSimulatedActiveCustomStashPage(page with { TabIndex = 0, IsCustom = true });
+        bridge.SetSimulatedCustomStashClearResult(NmStatus.ErrGameException);
+        service.SyncActiveTab(); // attempt 0 -> 1 (immediate next retry allowed)
+        int callsAfter1 = bridge.SimulatedCustomStashClearCalls;
+        service.SyncActiveTab(); // attempt 1 -> 2 (backoff 0.5s, must NOT double-call on same tick!)
+        Assert.Equal(callsAfter1 + 1, bridge.SimulatedCustomStashClearCalls);
+
+        int callsAfter2 = bridge.SimulatedCustomStashClearCalls;
+        service.SyncActiveTab(); // inside 0.5s backoff -> skipped completely
+        Assert.Equal(callsAfter2, bridge.SimulatedCustomStashClearCalls);
+
+        // Now unregister TabA (triggers _pendingClearAll) and register TabB on same page handle.
+        regA.Dispose();
+        using var regB = service.RegisterSlot("TabB", new CustomStashTabSlotDeclaration("b0", "OrbB"));
+        bridge.SetSimulatedActiveCustomStashPage(page with { TabIndex = 2, InventoryId = 121 });
+        bridge.SetSimulatedCustomStashClearResult(NmStatus.Ok);
+        service.SyncActiveTab(); // clearAll succeeds, clears _pendingClearPages, applies TabB
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out string? bpB, out var bSlots));
+        Assert.Single(bSlots);
+        Assert.True(files.Files.ContainsKey(bpB!));
+
+        // Next tick must NOT wipe TabB via a stale _pendingClearPages entry.
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out var bSlots2));
+        Assert.Single(bSlots2);
+        Assert.True(files.Files.ContainsKey(bpB!));
+    }
 }
