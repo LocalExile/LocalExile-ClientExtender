@@ -19,7 +19,7 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
     // via StashTabViewDefinition.GridInset*.
     internal const float DefaultGridInsetLeftVirtual = 21f;
     internal const float DefaultGridInsetRightVirtual = 19f;
-    internal const float DefaultGridInsetTopVirtual = 196f;
+    internal const float DefaultGridInsetTopVirtual = 193f;
     internal const float DefaultGridInsetBottomVirtual = 328f;
     private const int BackgroundTexSize = 256;
 
@@ -1003,11 +1003,12 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             {
                 try
                 {
+                    bool ctrlHeld = IsControlKeyDown();
                     viewDef.OnSlotClicked(new StashTabViewSlotInteraction(
                         ViewKey: viewDef.Key,
                         Slot: hovered,
                         Button: clickedBtn.Value,
-                        IsCtrlHeld: false,
+                        IsCtrlHeld: ctrlHeld,
                         ActiveTab: activeTab));
                 }
                 catch (Exception ex)
@@ -1830,6 +1831,19 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         >= 10_000 => $"{stack / 1_000f:0.#}k",
         _ => stack.ToString(System.Globalization.CultureInfo.InvariantCulture),
     };
+
+    private static bool IsControlKeyDown()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        return (GetAsyncKeyState(0x11) & 0x8000) != 0;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
 
     private static string BuildShortLabel(string label)
     {
