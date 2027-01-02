@@ -48,8 +48,14 @@ void arm_shader_diag_hook(
     nm_build_id_t build_id,
     uint64_t image_base,
     HookEngine& hooks);
+nm_hook_handle_t g_loading_screen_hook_handle = NM_HOOK_INVALID;
+void arm_loading_screen_hook(
+    nm_build_id_t build_id,
+    uint64_t image_base,
+    HookEngine& hooks);
 #endif
 bool reset_shader_diag_hook() noexcept;
+bool reset_loading_screen_hook() noexcept;
 
 // Encodes UTF-8 string into PoE 3.29 C->S 0x0015 chat wire format (spikes/agent.js#L234-L239).
 std::vector<uint8_t> encode_poe_chat_wire(const char* text_utf8) {
@@ -1983,8 +1989,10 @@ void LiveEngineHooks::install_live_hooks(
                 ok_pump ? "OK" : "SKIP");
 
     // 4. Shader & effect-graph error capture hook (runtime.log_write_message)
+    // 5. Custom loading screen hook (frame.area_loading_pick_image)
     if (build_id == NM_BUILD_3_29_3D_328228) {
         arm_shader_diag_hook(build_id, image_base, hooks);
+        arm_loading_screen_hook(build_id, image_base, hooks);
     }
 
     // 5. Fast O(N) ground-item label layout hooks (LabelLayoutManager)
@@ -2032,6 +2040,9 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
     if (set_shader_diag_callback(nullptr, nullptr) != NM_OK) {
         ok = false;
     }
+    if (set_loading_screen_resolver(nullptr, nullptr) != NM_OK) {
+        ok = false;
+    }
 #if defined(_WIN32)
     if (hooks) {
         if (g_shader_diag_hook_handle != NM_HOOK_INVALID) {
@@ -2042,11 +2053,23 @@ bool LiveEngineHooks::reset(HookEngine* hooks) {
                 ok = false;
             }
         }
+        if (g_loading_screen_hook_handle != NM_HOOK_INVALID) {
+            const nm_status_t st = hooks->remove(g_loading_screen_hook_handle);
+            if (st == NM_OK || st == NM_ERR_HOOK_NOT_FOUND) {
+                g_loading_screen_hook_handle = NM_HOOK_INVALID;
+            } else {
+                ok = false;
+            }
+        }
     } else {
         g_shader_diag_hook_handle = NM_HOOK_INVALID;
+        g_loading_screen_hook_handle = NM_HOOK_INVALID;
     }
 #endif
     if (!reset_shader_diag_hook()) {
+        ok = false;
+    }
+    if (!reset_loading_screen_hook()) {
         ok = false;
     }
     if (!ok) {
@@ -4464,6 +4487,609 @@ void LiveEngineHooks::dispatch_shader_diag_message(
         g_shader_diag_cb_inflight.fetch_sub(1u, std::memory_order_release);
     };
     invoke_with_seh_finally(body, cleanup, &ctx);
+}
+
+// ---------------------------------------------------------------------------
+// Custom Loading Screen Hook (AreaLoadingState::PickImage 0x152abb0)
+// ---------------------------------------------------------------------------
+namespace {
+
+static_assert(sizeof(nm_loading_screen_context_t) == 48u, "nm_loading_screen_context_t must be 48 bytes");
+
+constexpr size_t kMaxLoadingScreenPathUtf8  = 512u;
+constexpr size_t kMaxLoadingScreenPathUtf16 = 512u;
+constexpr size_t kMaxWorldAreaFieldUtf16    = 256u;
+constexpr size_t kMaxWorldAreaFieldUtf8     = 512u;
+
+struct UiImageHandlePod {
+    void* vtable;
+    void* resource;
+};
+
+using AreaLoadingPickImageFn   = void* (NM_CALL *)(void* ctx, void* out_handle);
+using UiImageHandleFromCStrFn  = void* (NM_CALL *)(void* out_handle, const uint16_t* wide_path);
+using UiImageSyncLoadFn        = void  (NM_CALL *)(void* image_resource);
+using UiImageHandleReleaseFn   = void  (NM_CALL *)(void* image_resource);
+using GpuTexTouchFn            = void  (NM_CALL *)(void* gpu_tex);
+
+std::mutex                             g_loading_screen_mutex;
+nm_loading_screen_resolver_t           g_loading_screen_resolver = nullptr;
+void*                                  g_loading_screen_ud       = nullptr;
+std::atomic<bool>                      g_has_loading_screen_resolver{false};
+std::atomic<uint32_t>                  g_loading_screen_cb_inflight{0u};
+std::atomic<uint32_t>                  g_loading_screen_active_calls{0u};
+thread_local bool                      g_in_loading_screen_cb     = false;
+
+#if defined(_WIN32)
+thread_local bool                      g_in_loading_screen_detour = false;
+HookOriginal<AreaLoadingPickImageFn>   g_orig_area_loading_pick_image;
+std::atomic<UiImageHandleFromCStrFn>   g_ui_image_handle_from_cstr{nullptr};
+std::atomic<UiImageSyncLoadFn>         g_ui_image_sync_load{nullptr};
+std::atomic<UiImageHandleReleaseFn>    g_ui_image_handle_release{nullptr};
+#endif
+
+bool drain_loading_screen_callbacks(uint32_t timeout_ms) noexcept {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (g_loading_screen_cb_inflight.load(std::memory_order_acquire) != 0u) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::yield();
+    }
+    return true;
+}
+
+// Converts UTF-8 virtual path to NUL-terminated UTF-16LE, normalizing '\\' -> '/'.
+// Returns false on empty input, invalid UTF-8, embedded NUL, or buffer overflow.
+bool utf8_to_utf16le_path(const char* src, uint16_t* dst, size_t dst_cap) noexcept {
+    if (!src || !dst || dst_cap < 2u || src[0] == '\0') {
+        return false;
+    }
+    size_t out = 0u;
+    const auto* p = reinterpret_cast<const uint8_t*>(src);
+    while (*p != 0u) {
+        uint32_t cp = 0u;
+        const uint8_t b0 = *p++;
+        if (b0 < 0x80u) {
+            cp = (b0 == '\\') ? '/' : b0;
+        } else if ((b0 & 0xE0u) == 0xC0u) {
+            const uint8_t b1 = *p;
+            if ((b1 & 0xC0u) != 0x80u) return false;
+            ++p;
+            cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+            if (cp < 0x80u) return false;
+        } else if ((b0 & 0xF0u) == 0xE0u) {
+            const uint8_t b1 = *p;
+            if ((b1 & 0xC0u) != 0x80u) return false;
+            ++p;
+            const uint8_t b2 = *p;
+            if ((b2 & 0xC0u) != 0x80u) return false;
+            ++p;
+            cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+            if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) return false;
+        } else if ((b0 & 0xF8u) == 0xF0u) {
+            const uint8_t b1 = *p;
+            if ((b1 & 0xC0u) != 0x80u) return false;
+            ++p;
+            const uint8_t b2 = *p;
+            if ((b2 & 0xC0u) != 0x80u) return false;
+            ++p;
+            const uint8_t b3 = *p;
+            if ((b3 & 0xC0u) != 0x80u) return false;
+            ++p;
+            cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+            if (cp < 0x10000u || cp > 0x10FFFFu) return false;
+        } else {
+            return false;
+        }
+
+        if (cp <= 0xFFFFu) {
+            if (out + 1u >= dst_cap) return false;
+            dst[out++] = static_cast<uint16_t>(cp);
+        } else {
+            if (out + 2u >= dst_cap) return false;
+            const uint32_t v = cp - 0x10000u;
+            dst[out++] = static_cast<uint16_t>(0xD800u | (v >> 10));
+            dst[out++] = static_cast<uint16_t>(0xDC00u | (v & 0x3FFu));
+        }
+    }
+    if (out == 0u) {
+        return false;
+    }
+    dst[out] = 0u;
+    return true;
+}
+
+bool try_load_custom_loading_screen(
+    void*                                            out_handle,
+    const uint16_t*                                  wide_path,
+    const LiveEngineHooks::LoadingScreenDispatchOps& ops) noexcept {
+    if (!out_handle || !wide_path || wide_path[0] == 0u ||
+        !ops.from_cstr || !ops.sync_load || !ops.release_res) {
+        return false;
+    }
+
+    struct LoadCtx {
+        UiImageHandlePod*        handle;
+        const uint16_t*          wide_path;
+        UiImageHandleFromCStrFn  from_cstr;
+        UiImageSyncLoadFn        sync_load;
+        bool                     loaded;
+    } lctx{
+        static_cast<UiImageHandlePod*>(out_handle),
+        wide_path,
+        ops.from_cstr,
+        ops.sync_load,
+        false,
+    };
+
+    lctx.handle->vtable   = nullptr;
+    lctx.handle->resource = nullptr;
+
+    auto guarded_load = [](void* raw) -> int64_t {
+        auto* c = static_cast<LoadCtx*>(raw);
+        c->from_cstr(c->handle, c->wide_path);
+        void* res = c->handle->resource;
+        if (!res) {
+            return 0;
+        }
+        const auto* res_bytes = static_cast<const uint8_t*>(res);
+        if (res_bytes[0x89] == 0u) {
+            c->sync_load(res);
+        }
+        void* tex = nullptr;
+        std::memcpy(&tex, res_bytes + 0x28, sizeof(tex));
+        if (!tex) {
+            return 0;
+        }
+        // Match stock AreaLoadingState::PickImage (0x14152AFA3..0x14152AFAF): touch tex->vtable[3] (+0x18).
+        void* const* vt = nullptr;
+        std::memcpy(&vt, tex, sizeof(vt));
+        if (vt && vt[3]) {
+            const auto touch = reinterpret_cast<GpuTexTouchFn>(vt[3]);
+            touch(tex);
+        }
+        c->loaded = true;
+        return 1;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t exc{};
+    const nm_status_t st = invoke_guarded(guarded_load, &lctx, &rc, &exc);
+    if (st == NM_OK && rc == 1 && lctx.loaded) {
+        return true;
+    }
+
+    // Fault or failed load: clear out_handle before guarded release so a faulting release_res never double-releases.
+    void* res_to_release  = lctx.handle->resource;
+    lctx.handle->vtable   = nullptr;
+    lctx.handle->resource = nullptr;
+    if (res_to_release) {
+        struct ReleaseCtx {
+            void*                  res;
+            UiImageHandleReleaseFn release_res;
+        } rctx{res_to_release, ops.release_res};
+        auto guarded_release = [](void* raw) -> int64_t {
+            auto* r = static_cast<ReleaseCtx*>(raw);
+            r->release_res(r->res);
+            return 1;
+        };
+        int64_t rrc = 0;
+        nm_exception_info_t rexc{};
+        (void)invoke_guarded(guarded_release, &rctx, &rrc, &rexc);
+    }
+    return false;
+}
+
+void* dispatch_loading_screen_core(
+    const nm_loading_screen_context_t*               ctx,
+    void*                                            raw_ctx,
+    void*                                            out_handle,
+    const LiveEngineHooks::LoadingScreenDispatchOps& ops) {
+    if (ctx && out_handle && g_has_loading_screen_resolver.load(std::memory_order_acquire)) {
+        char custom_path_utf8[kMaxLoadingScreenPathUtf8];
+        custom_path_utf8[0] = '\0';
+        const int32_t resolved = LiveEngineHooks::invoke_loading_screen_resolver(
+            ctx, custom_path_utf8, sizeof(custom_path_utf8));
+        if (resolved != 0 && custom_path_utf8[0] != '\0') {
+            uint16_t wide_path[kMaxLoadingScreenPathUtf16];
+            if (utf8_to_utf16le_path(custom_path_utf8, wide_path, kMaxLoadingScreenPathUtf16)) {
+                if (try_load_custom_loading_screen(out_handle, wide_path, ops)) {
+                    return out_handle;
+                }
+                try {
+                    logger_logf(
+                        "WARN",
+                        "[LOADSCREEN] Custom loading screen failed to load ('%s'); falling back to stock",
+                        custom_path_utf8);
+                } catch (...) {
+                }
+            }
+        }
+    }
+    return ops.orig_pick_image ? ops.orig_pick_image(raw_ctx, out_handle) : out_handle;
+}
+
+#if defined(_WIN32)
+size_t copy_wide_cstr_bounded_pod(const uint16_t* src, uint16_t* dst, size_t max_chars) noexcept {
+    if (!src || !dst || max_chars == 0u) return 0u;
+    size_t n = 0u;
+    while (n < max_chars && src[n] != 0u) {
+        dst[n] = src[n];
+        ++n;
+    }
+    dst[n] = 0u;
+    return n;
+}
+
+bool wide_buf_to_utf8(const uint16_t* wbuf, size_t wlen, char* out, size_t out_cap) noexcept {
+    if (!out || out_cap == 0u) return false;
+    out[0] = '\0';
+    if (!wbuf || wlen == 0u) return true;
+    const int written = WideCharToMultiByte(
+        CP_UTF8, 0,
+        reinterpret_cast<const wchar_t*>(wbuf),
+        static_cast<int>(wlen),
+        out,
+        static_cast<int>(out_cap - 1u),
+        nullptr, nullptr);
+    if (written <= 0 || static_cast<size_t>(written) >= out_cap) {
+        out[0] = '\0';
+        return false;
+    }
+    out[written] = '\0';
+    return true;
+}
+
+struct ExtractedAreaLoadingInfo {
+    int32_t  act;
+    uint16_t hash16;
+    uint16_t override_flags;
+    uint16_t area_id_w[kMaxWorldAreaFieldUtf16 + 1u];
+    size_t   area_id_wlen;
+    uint16_t area_name_w[kMaxWorldAreaFieldUtf16 + 1u];
+    size_t   area_name_wlen;
+    uint16_t stock_img_w[kMaxWorldAreaFieldUtf16 + 1u];
+    size_t   stock_img_wlen;
+    bool     has_stock_img;
+};
+
+bool extract_area_loading_info_guarded(void* raw_ctx, ExtractedAreaLoadingInfo* out) noexcept {
+    if (!raw_ctx || !out) return false;
+    std::memset(out, 0, sizeof(*out));
+    struct ExtractCtx {
+        void*                     raw_ctx;
+        ExtractedAreaLoadingInfo* out;
+    } ectx{raw_ctx, out};
+
+    auto fn = [](void* raw) -> int64_t {
+        auto* c = static_cast<ExtractCtx*>(raw);
+        const auto* ctx_bytes = static_cast<const uint8_t*>(c->raw_ctx);
+
+        void* state = nullptr;
+        std::memcpy(&state, ctx_bytes + 0x00, sizeof(state));
+        if (state) {
+            const auto* st_bytes = static_cast<const uint8_t*>(state);
+            c->out->override_flags = static_cast<uint16_t>(st_bytes[0x88A]);
+        }
+
+        void** row_slot = nullptr;
+        std::memcpy(&row_slot, ctx_bytes + 0x08, sizeof(row_slot));
+        if (!row_slot) {
+            return 1;
+        }
+        const uint8_t* row = nullptr;
+        std::memcpy(&row, row_slot, sizeof(row));
+        if (!row) {
+            return 1;
+        }
+
+        const uint16_t* id_ptr = nullptr;
+        const uint16_t* name_ptr = nullptr;
+        std::memcpy(&id_ptr, row + 0x00, sizeof(id_ptr));
+        std::memcpy(&name_ptr, row + 0x08, sizeof(name_ptr));
+        std::memcpy(&c->out->act, row + 0x10, sizeof(c->out->act));
+        std::memcpy(&c->out->hash16, row + 0x2A, sizeof(c->out->hash16));
+
+        c->out->area_id_wlen = copy_wide_cstr_bounded_pod(id_ptr, c->out->area_id_w, kMaxWorldAreaFieldUtf16);
+        c->out->area_name_wlen = copy_wide_cstr_bounded_pod(name_ptr, c->out->area_name_w, kMaxWorldAreaFieldUtf16);
+
+        uint64_t ls_count = 0u;
+        const uint16_t* const* ls_ptr = nullptr;
+        std::memcpy(&ls_count, row + 0x34, sizeof(ls_count));
+        std::memcpy(&ls_ptr, row + 0x3C, sizeof(ls_ptr));
+        if (ls_count > 0u && ls_count < 1024u && ls_ptr) {
+            const uint16_t* first_img = nullptr;
+            std::memcpy(&first_img, ls_ptr, sizeof(first_img));
+            if (first_img && first_img[0] != 0u) {
+                c->out->stock_img_wlen = copy_wide_cstr_bounded_pod(
+                    first_img, c->out->stock_img_w, kMaxWorldAreaFieldUtf16);
+                c->out->has_stock_img = c->out->stock_img_wlen > 0u;
+            }
+        }
+        return 1;
+    };
+
+    int64_t rc = 0;
+    nm_exception_info_t exc{};
+    const nm_status_t st = invoke_guarded(fn, &ectx, &rc, &exc);
+    return st == NM_OK && rc == 1;
+}
+
+void* NM_CALL detour_area_loading_pick_image(void* ctx, void* out_handle) {
+    const AreaLoadingPickImageFn orig = g_orig_area_loading_pick_image.load();
+    if (!g_has_loading_screen_resolver.load(std::memory_order_acquire) ||
+        g_in_loading_screen_detour || !ctx || !out_handle) {
+        return orig ? orig(ctx, out_handle) : out_handle;
+    }
+
+    struct DetourCtx {
+        void*                    raw_ctx;
+        void*                    out_handle;
+        AreaLoadingPickImageFn   orig;
+        void*                    result;
+        bool                     reentry_set;
+        std::optional<ActiveWork> work;
+    } dctx{ctx, out_handle, orig, out_handle, false, std::nullopt};
+
+    g_loading_screen_active_calls.fetch_add(1u, std::memory_order_acq_rel);
+    dctx.work.emplace();
+
+    auto body = [](void* raw) {
+        auto* d = static_cast<DetourCtx*>(raw);
+        if (!d->work || !d->work->admitted()) {
+            d->work.reset();
+            d->result = d->orig ? d->orig(d->raw_ctx, d->out_handle) : d->out_handle;
+            return;
+        }
+
+        g_in_loading_screen_detour = true;
+        d->reentry_set = true;
+
+        ExtractedAreaLoadingInfo info{};
+        const bool extracted = extract_area_loading_info_guarded(d->raw_ctx, &info);
+        char area_id_utf8[kMaxWorldAreaFieldUtf8];
+        char area_name_utf8[kMaxWorldAreaFieldUtf8];
+        char stock_img_utf8[kMaxWorldAreaFieldUtf8];
+        area_id_utf8[0]   = '\0';
+        area_name_utf8[0] = '\0';
+        stock_img_utf8[0] = '\0';
+
+        nm_loading_screen_context_t ls_ctx{};
+        ls_ctx.struct_size    = static_cast<uint32_t>(sizeof(nm_loading_screen_context_t));
+        ls_ctx.area_id_utf8   = area_id_utf8;
+        ls_ctx.area_name_utf8 = area_name_utf8;
+        ls_ctx.stock_image_utf8 = nullptr;
+
+        if (extracted) {
+            ls_ctx.act            = info.act;
+            ls_ctx.hash16         = info.hash16;
+            ls_ctx.override_flags = info.override_flags;
+            (void)wide_buf_to_utf8(info.area_id_w, info.area_id_wlen, area_id_utf8, sizeof(area_id_utf8));
+            (void)wide_buf_to_utf8(info.area_name_w, info.area_name_wlen, area_name_utf8, sizeof(area_name_utf8));
+            if (info.has_stock_img &&
+                wide_buf_to_utf8(info.stock_img_w, info.stock_img_wlen, stock_img_utf8, sizeof(stock_img_utf8)) &&
+                stock_img_utf8[0] != '\0') {
+                ls_ctx.stock_image_utf8 = stock_img_utf8;
+            }
+        }
+
+        LiveEngineHooks::LoadingScreenDispatchOps ops{};
+        ops.orig_pick_image = d->orig;
+        ops.from_cstr       = g_ui_image_handle_from_cstr.load(std::memory_order_acquire);
+        ops.sync_load       = g_ui_image_sync_load.load(std::memory_order_acquire);
+        ops.release_res     = g_ui_image_handle_release.load(std::memory_order_acquire);
+
+        d->result = dispatch_loading_screen_core(
+            extracted ? &ls_ctx : nullptr,
+            d->raw_ctx,
+            d->out_handle,
+            ops);
+
+        g_in_loading_screen_detour = false;
+        d->reentry_set = false;
+        d->work.reset();
+    };
+
+    auto cleanup = [](void* raw) {
+        auto* d = static_cast<DetourCtx*>(raw);
+        if (d->reentry_set) {
+            g_in_loading_screen_detour = false;
+            d->reentry_set = false;
+        }
+        d->work.reset();
+        g_loading_screen_active_calls.fetch_sub(1u, std::memory_order_release);
+    };
+
+    invoke_with_seh_finally(body, cleanup, &dctx);
+    return dctx.result;
+}
+
+template <typename Fn>
+bool resolve_verified_code_symbol(
+    nm_build_id_t build_id,
+    uint64_t      image_base,
+    const char*   symbol_name,
+    Fn*           out_fn) noexcept {
+    if (!out_fn) return false;
+    *out_fn = nullptr;
+    const EmbeddedSymbol* sym = find_symbol(build_id, symbol_name);
+    if (!sym || sym->rva == 0u || sym->status == NM_SYM_STATUS_UNVERIFIED) {
+        return false;
+    }
+    const uint64_t addr = image_base + sym->rva;
+    if (!is_ptr_readable(reinterpret_cast<const void*>(static_cast<uintptr_t>(addr)), 16u)) {
+        return false;
+    }
+    if (sym->expected_bytes_hex && sym->expected_bytes_hex[0] != '\0') {
+        if (nm_verify_bytes(addr, sym->expected_bytes_hex) != NM_OK) {
+            return false;
+        }
+    }
+    *out_fn = reinterpret_cast<Fn>(static_cast<uintptr_t>(addr));
+    return true;
+}
+
+void arm_loading_screen_hook(
+    nm_build_id_t build_id,
+    uint64_t      image_base,
+    HookEngine&   hooks) {
+    UiImageHandleFromCStrFn from_cstr = nullptr;
+    UiImageSyncLoadFn       sync_load = nullptr;
+    UiImageHandleReleaseFn  release_res = nullptr;
+
+    const bool ok_helpers =
+        resolve_verified_code_symbol(build_id, image_base, "ui.image_handle_from_cstr", &from_cstr) &&
+        resolve_verified_code_symbol(build_id, image_base, "ui.image_sync_load", &sync_load) &&
+        resolve_verified_code_symbol(build_id, image_base, "ui.image_handle_release", &release_res);
+    if (!ok_helpers) {
+        logger_logf(
+            "WARN",
+            "[LOADSCREEN] Skipping AreaLoadingState::PickImage hook (helper verification failed)");
+        return;
+    }
+
+    g_ui_image_handle_from_cstr.store(from_cstr, std::memory_order_release);
+    g_ui_image_sync_load.store(sync_load, std::memory_order_release);
+    g_ui_image_handle_release.store(release_res, std::memory_order_release);
+
+    std::vector<nm_hook_handle_t> tmp;
+    const bool ok = arm_live_hook(
+        build_id,
+        image_base,
+        hooks,
+        tmp,
+        "frame.area_loading_pick_image",
+        reinterpret_cast<void*>(&detour_area_loading_pick_image),
+        g_orig_area_loading_pick_image,
+        HookEngine::ContinuationLifetime::UntilUnload);
+    if (ok && !tmp.empty()) {
+        g_loading_screen_hook_handle = tmp.back();
+    } else {
+        g_ui_image_handle_from_cstr.store(nullptr, std::memory_order_release);
+        g_ui_image_sync_load.store(nullptr, std::memory_order_release);
+        g_ui_image_handle_release.store(nullptr, std::memory_order_release);
+    }
+    logger_logf(
+        "INFO",
+        "[LOADSCREEN] Armed AreaLoadingState::PickImage hook (%s)",
+        ok ? "OK" : "SKIP");
+}
+#endif
+
+bool reset_loading_screen_hook() noexcept {
+    if (!LiveEngineHooks::drain_loading_screen_calls(500u)) {
+        try {
+            logger_logf(
+                "WARN",
+                "[LOADSCREEN] AreaLoadingState::PickImage detour still active after 500ms drain; keeping trampoline");
+        } catch (...) {
+        }
+        return false;
+    }
+#if defined(_WIN32)
+    g_ui_image_handle_from_cstr.store(nullptr, std::memory_order_release);
+    g_ui_image_sync_load.store(nullptr, std::memory_order_release);
+    g_ui_image_handle_release.store(nullptr, std::memory_order_release);
+#endif
+    return true;
+}
+
+} // namespace
+
+nm_status_t LiveEngineHooks::set_loading_screen_resolver(
+    nm_loading_screen_resolver_t resolver,
+    void*                        user_data) {
+    {
+        std::lock_guard<std::mutex> lock(g_loading_screen_mutex);
+        g_loading_screen_resolver = resolver;
+        g_loading_screen_ud       = resolver ? user_data : nullptr;
+        g_has_loading_screen_resolver.store(resolver != nullptr, std::memory_order_release);
+    }
+    if (!resolver) {
+        if (g_in_loading_screen_cb || !drain_loading_screen_callbacks(500u)) {
+            return NM_ERR_QUEUE_FULL;
+        }
+    }
+    return NM_OK;
+}
+
+bool LiveEngineHooks::has_loading_screen_resolver_for_tests() noexcept {
+    return g_has_loading_screen_resolver.load(std::memory_order_acquire);
+}
+
+bool LiveEngineHooks::drain_loading_screen_calls(uint32_t timeout_ms) noexcept {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (g_loading_screen_active_calls.load(std::memory_order_acquire) != 0u) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::yield();
+    }
+    return true;
+}
+
+int32_t LiveEngineHooks::invoke_loading_screen_resolver(
+    const nm_loading_screen_context_t* ctx,
+    char*                              out_path_utf8,
+    size_t                             out_cap) noexcept {
+    if (!ctx || !out_path_utf8 || out_cap < 2u) {
+        return 0;
+    }
+    out_path_utf8[0] = '\0';
+
+    nm_loading_screen_resolver_t cb = nullptr;
+    void* ud = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_loading_screen_mutex);
+        cb = g_loading_screen_resolver;
+        ud = g_loading_screen_ud;
+        if (cb) {
+            g_loading_screen_cb_inflight.fetch_add(1u, std::memory_order_acq_rel);
+        }
+    }
+    if (!cb) {
+        return 0;
+    }
+
+    struct ResolverCtx {
+        nm_loading_screen_resolver_t       cb;
+        const nm_loading_screen_context_t* ctx;
+        char*                              out_path;
+        size_t                             out_cap;
+        void*                              ud;
+        int32_t                            result;
+        bool                               prev_in_cb;
+    } rctx{cb, ctx, out_path_utf8, out_cap, ud, 0, g_in_loading_screen_cb};
+
+    g_in_loading_screen_cb = true;
+    auto body = [](void* raw) {
+        auto* c = static_cast<ResolverCtx*>(raw);
+        try {
+            c->result = c->cb(c->ctx, c->out_path, c->out_cap, c->ud);
+            c->out_path[c->out_cap - 1u] = '\0';
+        } catch (...) {
+            c->out_path[0] = '\0';
+            c->result = 0;
+        }
+    };
+    auto cleanup = [](void* raw) {
+        auto* c = static_cast<ResolverCtx*>(raw);
+        g_in_loading_screen_cb = c->prev_in_cb;
+        g_loading_screen_cb_inflight.fetch_sub(1u, std::memory_order_release);
+    };
+    invoke_with_seh_finally(body, cleanup, &rctx);
+    return rctx.result;
+}
+
+void* LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(
+    const nm_loading_screen_context_t* ctx,
+    void*                              raw_ctx,
+    void*                              out_handle,
+    const LoadingScreenDispatchOps&    ops) {
+    return dispatch_loading_screen_core(ctx, raw_ctx, out_handle, ops);
 }
 
 } // namespace nativemods

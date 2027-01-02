@@ -366,7 +366,7 @@ int test_address_table_3293d_and_3293c() {
     CHECK(host.build_id == NM_BUILD_3_29_3D_328228);
     CHECK(std::strcmp(host.build_version, "3.29.3d") == 0);
     CHECK(host.image_base == kRebased);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 639u);
 
     nm_symbol_info_t sym{};
     CHECK(nm_lookup_symbol("frame.state_stack_pass_a", &sym) == NM_OK);
@@ -535,7 +535,7 @@ int test_address_table_3293d_and_3293c() {
 
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 639u);
     CHECK(nm_lookup_symbol("ui.item_popup_build_sections", &sym) == NM_OK);
     CHECK(sym.rva == 0x16c5740ull && sym.status == NM_SYM_STATUS_STATIC_VERIFIED);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK);
@@ -593,7 +593,7 @@ int test_address_table_3293d_and_3293c() {
               "cc8aa38345be2a837575215d2ce142ebecf7b007345843265b335ebb8ac5964c") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
     CHECK(std::strcmp(host.build_version, "3.29.3c") == 0);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 639u);
     CHECK(nm_lookup_symbol("rulesets.creator_table", &sym) == NM_OK && sym.rva == 0x475dc70ull);
     CHECK(nm_lookup_symbol("ui.control_factory_map_global", &sym) == NM_OK && sym.rva == 0x475e990ull);
     CHECK(nm_lookup_symbol("items.vtable_stack", &sym) == NM_OK && sym.rva == 0x363f6e8ull);
@@ -602,7 +602,7 @@ int test_address_table_3293d_and_3293c() {
     for (nm_build_id_t bid : {NM_BUILD_3_29_3C_327984, NM_BUILD_3_29_3C_328126}) {
         uint32_t cnt = 0;
         const auto* tbl = nativemods::get_symbol_table(bid, cnt);
-        CHECK(tbl != nullptr && cnt == 636u);
+        CHECK(tbl != nullptr && cnt == 639u);
         uint32_t unverified_code = 0;
         for (uint32_t i = 0; i < cnt; ++i) {
             CHECK((tbl[i].status == NM_SYM_STATUS_UNVERIFIED) == (tbl[i].rva == 0ull));
@@ -611,7 +611,7 @@ int test_address_table_3293d_and_3293c() {
                 CHECK(tbl[i].expected_bytes_hex == nullptr);
             }
         }
-        CHECK(unverified_code == 79u);  // 20 skill, 11 league, 34 Atlas, 10 live FX/diag, 4 label layout
+        CHECK(unverified_code == 82u);  // 20 skill, 11 league, 34 Atlas, 10 live FX/diag, 4 label layout, 3 loading screen
     }
     CHECK(nm_shutdown() == NM_OK);
 
@@ -6052,7 +6052,7 @@ int test_phase5_prologues_and_address_table() {
 
     nm_host_info_t host{};
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 639u);
 
     uint32_t off_count = 0;
     const nativemods::EmbeddedOffset* offs = nativemods::get_offset_table(NM_BUILD_3_29_3D_328228, off_count);
@@ -6157,7 +6157,7 @@ int test_phase5_prologues_and_address_table() {
               0x4d9a000u,
               "01a22facf36886b39bca74793c0d8c7295b1495f1625b4ebc7b23c2de32a70cf") == NM_OK);
     CHECK(nm_get_host_info(&host) == NM_OK);
-    CHECK(host.symbol_count == 636u);
+    CHECK(host.symbol_count == 639u);
     nm_symbol_info_t sym3c{};
     CHECK(nm_lookup_symbol("items.stack_deserialise", &sym3c) == NM_OK);
     CHECK(sym3c.rva == 0x23fb5f0ull && sym3c.status == NM_SYM_STATUS_STATIC_VERIFIED);
@@ -17207,6 +17207,232 @@ static int test_fast_label_layout() {
     return 0;
 }
 
+static int test_custom_loading_screen_hook() {
+    using namespace nativemods;
+
+    CHECK(nm_initialize_for_build(
+              NM_BUILD_3_29_3D_328228,
+              0x140000000ull,
+              0x4d9a000u,
+              "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d") == NM_OK);
+
+    // 1. Address table verification for 3.29.3d loading-screen symbols.
+    nm_symbol_info_t pick_sym{}, from_sym{}, sync_sym{}, rel_sym{};
+    CHECK(nm_lookup_symbol("frame.area_loading_pick_image", &pick_sym) == NM_OK);
+    CHECK(nm_lookup_symbol("ui.image_handle_from_cstr", &from_sym) == NM_OK);
+    CHECK(nm_lookup_symbol("ui.image_sync_load", &sync_sym) == NM_OK);
+    CHECK(nm_lookup_symbol("ui.image_handle_release", &rel_sym) == NM_OK);
+    CHECK(pick_sym.rva == 0x152abb0ull
+          && pick_sym.expected_bytes_hex != nullptr && pick_sym.expected_bytes_hex[0] != '\0');
+    CHECK(from_sym.rva == 0x0f2e30ull
+          && from_sym.expected_bytes_hex != nullptr && from_sym.expected_bytes_hex[0] != '\0');
+    CHECK(sync_sym.rva == 0x186b600ull
+          && sync_sym.expected_bytes_hex != nullptr && sync_sym.expected_bytes_hex[0] != '\0');
+    CHECK(rel_sym.rva == 0x186b400ull
+          && rel_sym.expected_bytes_hex != nullptr && rel_sym.expected_bytes_hex[0] != '\0');
+    CHECK(sizeof(nm_loading_screen_context_t) == 48u);
+
+    // 2. Dispatch harness with fake image resource + gpu texture vtable.
+    struct FakeHandle { void* vtable; void* resource; };
+    struct FakeGpuTex { void* const* vtable; };
+    struct FakeRes {
+        uint8_t bytes[0x90];
+    };
+    struct Harness {
+        int orig_calls = 0;
+        int from_cstr_calls = 0;
+        int sync_load_calls = 0;
+        int release_calls = 0;
+        int tex_touch_calls = 0;
+        bool fail_load = false;
+        bool release_throws = false;
+        std::u16string last_wide_path;
+        FakeRes res{};
+        FakeGpuTex gpu_tex{};
+        void* tex_vtable[4]{nullptr, nullptr, nullptr, nullptr};
+    };
+    static Harness* s_h = nullptr;
+    Harness h{};
+    s_h = &h;
+
+    auto fake_tex_touch = +[](void* /*tex*/) NM_CALL {
+        s_h->tex_touch_calls++;
+    };
+    h.tex_vtable[3] = reinterpret_cast<void*>(fake_tex_touch);
+    h.gpu_tex.vtable = h.tex_vtable;
+
+    auto fake_orig = +[](void* /*raw_ctx*/, void* out_handle) NM_CALL -> void* {
+        s_h->orig_calls++;
+        auto* fh = static_cast<FakeHandle*>(out_handle);
+        fh->vtable = reinterpret_cast<void*>(0x1111);
+        fh->resource = reinterpret_cast<void*>(0x2222);
+        return out_handle;
+    };
+    auto fake_from_cstr = +[](void* out_handle, const uint16_t* wide_path) NM_CALL -> void* {
+        s_h->from_cstr_calls++;
+        s_h->last_wide_path.clear();
+        for (const uint16_t* p = wide_path; p && *p != 0u; ++p) {
+            s_h->last_wide_path.push_back(static_cast<char16_t>(*p));
+        }
+        std::memset(&s_h->res, 0, sizeof(s_h->res));
+        auto* fh = static_cast<FakeHandle*>(out_handle);
+        fh->vtable = reinterpret_cast<void*>(0x3333);
+        fh->resource = &s_h->res;
+        return out_handle;
+    };
+    auto fake_sync_load = +[](void* image_res) NM_CALL {
+        s_h->sync_load_calls++;
+        auto* r = static_cast<FakeRes*>(image_res);
+        r->bytes[0x89] = 1u;
+        if (!s_h->fail_load) {
+            void* tex_ptr = &s_h->gpu_tex;
+            std::memcpy(r->bytes + 0x28, &tex_ptr, sizeof(tex_ptr));
+        }
+    };
+    auto fake_release = +[](void* /*image_res*/) NM_CALL {
+        s_h->release_calls++;
+        if (s_h->release_throws) {
+            throw std::runtime_error("release boom");
+        }
+    };
+
+    LiveEngineHooks::LoadingScreenDispatchOps ops{};
+    ops.orig_pick_image = fake_orig;
+    ops.from_cstr       = fake_from_cstr;
+    ops.sync_load       = fake_sync_load;
+    ops.release_res     = fake_release;
+
+    nm_loading_screen_context_t ctx{};
+    ctx.struct_size      = static_cast<uint32_t>(sizeof(ctx));
+    ctx.area_id_utf8     = "1_1_town";
+    ctx.area_name_utf8   = "Lioneye's Watch";
+    ctx.act              = 1;
+    ctx.hash16           = 0x1234u;
+    ctx.override_flags   = 0u;
+    ctx.stock_image_utf8 = "Art/Textures/Interface/LoadingImages/LioneyesWatch.dds";
+
+    // Case A: no resolver -> falls through to original.
+    CHECK(nm_loading_screen_set_resolver(nullptr, nullptr) == NM_OK);
+    CHECK(!LiveEngineHooks::has_loading_screen_resolver_for_tests());
+    FakeHandle fh{};
+    void* ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
+    CHECK(ret == &fh);
+    CHECK(h.orig_calls == 1);
+    CHECK(h.from_cstr_calls == 0);
+
+    // Case B: resolver returns custom path with backslashes -> normalized, loaded, touched, no stock fallback.
+    struct ResolverState {
+        std::string return_path;
+        int32_t     return_code = 1;
+        bool        throw_exc   = false;
+        std::string seen_area_id;
+        int32_t     seen_act    = -1;
+    } rstate{};
+    rstate.return_path = "Art\\Textures\\Interface\\LoadingImages\\Mhfz\\wp_00.dds";
+
+    auto test_resolver = +[](const nm_loading_screen_context_t* c, char* out, size_t cap, void* ud) NM_CALL -> int32_t {
+        auto* rs = static_cast<ResolverState*>(ud);
+        if (rs->throw_exc) {
+            throw std::runtime_error("resolver boom");
+        }
+        rs->seen_area_id = c->area_id_utf8 ? c->area_id_utf8 : "";
+        rs->seen_act     = c->act;
+        if (rs->return_code != 0 && !rs->return_path.empty() && rs->return_path.size() < cap) {
+            std::memcpy(out, rs->return_path.c_str(), rs->return_path.size() + 1u);
+        }
+        return rs->return_code;
+    };
+
+    CHECK(nm_loading_screen_set_resolver(test_resolver, &rstate) == NM_OK);
+    CHECK(LiveEngineHooks::has_loading_screen_resolver_for_tests());
+    fh = {};
+    ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
+    CHECK(ret == &fh);
+    CHECK(rstate.seen_area_id == "1_1_town");
+    CHECK(rstate.seen_act == 1);
+    CHECK(h.orig_calls == 1);
+    CHECK(h.from_cstr_calls == 1);
+    CHECK(h.sync_load_calls == 1);
+    CHECK(h.tex_touch_calls == 1);
+    CHECK(h.release_calls == 0);
+    CHECK(h.last_wide_path == u"Art/Textures/Interface/LoadingImages/Mhfz/wp_00.dds");
+    CHECK(fh.resource == &h.res);
+
+    // Case C: sync load fails (tex == nullptr) -> releases resource and falls back to stock.
+    h.fail_load = true;
+    fh = {};
+    ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
+    CHECK(ret == &fh);
+    CHECK(h.from_cstr_calls == 2);
+    CHECK(h.sync_load_calls == 2);
+    CHECK(h.release_calls == 1);
+    CHECK(h.orig_calls == 2);
+    CHECK(fh.resource == reinterpret_cast<void*>(0x2222));
+
+    // Case D: resolver returns 0 -> falls back to stock without touching image loader.
+    h.fail_load = false;
+    rstate.return_code = 0;
+    fh = {};
+    ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
+    CHECK(ret == &fh);
+    CHECK(h.from_cstr_calls == 2);
+    CHECK(h.orig_calls == 3);
+
+    // Case E: resolver throws -> caught cleanly, falls back to stock.
+    rstate.return_code = 1;
+    rstate.throw_exc = true;
+    fh = {};
+    ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
+    CHECK(ret == &fh);
+    CHECK(h.orig_calls == 4);
+
+    // Case F: truncated 2/3/4-byte UTF-8 sequences -> rejected without reading past NUL, falls back to stock.
+    rstate.throw_exc = false;
+    const char* truncated_utf8[] = {
+        "\xC2",
+        "\xE2",
+        "\xE2\x82",
+        "\xF0",
+        "\xF0\x9F",
+        "\xF0\x9F\x98",
+        "Art/\xE2",
+        "Art/\xF0\x9F",
+    };
+    int expected_orig = h.orig_calls;
+    const int from_before_utf8 = h.from_cstr_calls;
+    for (const char* bad : truncated_utf8) {
+        rstate.return_path = bad;
+        fh = {};
+        ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
+        CHECK(ret == &fh);
+        expected_orig++;
+        CHECK(h.orig_calls == expected_orig);
+        CHECK(h.from_cstr_calls == from_before_utf8);
+        CHECK(fh.resource == reinterpret_cast<void*>(0x2222));
+    }
+
+    // Case G: sync_load fails AND release_res faults -> released at most once (no double-release), stock fallback.
+    rstate.return_path = "Art/Loading/fault_release.dds";
+    h.fail_load = true;
+    h.release_throws = true;
+    const int release_before = h.release_calls;
+    fh = {};
+    ret = LiveEngineHooks::dispatch_loading_screen_pick_image_for_tests(&ctx, nullptr, &fh, ops);
+    CHECK(ret == &fh);
+    CHECK(h.release_calls == release_before + 1);
+    CHECK(h.orig_calls == expected_orig + 1);
+    CHECK(fh.resource == reinterpret_cast<void*>(0x2222));
+    h.fail_load = false;
+    h.release_throws = false;
+
+    // Cleanup
+    CHECK(nm_loading_screen_set_resolver(nullptr, nullptr) == NM_OK);
+    CHECK(!LiveEngineHooks::has_loading_screen_resolver_for_tests());
+    s_h = nullptr;
+    nm_shutdown();
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--audio-lifecycle") == 0) return test_audio_lifecycle();
 #if defined(_WIN32)
@@ -17411,6 +17637,7 @@ int main(int argc, char** argv) {
         ++g_tests_passed;
     }
     if (test_fast_label_layout() != 0) return 1;
+    if (test_custom_loading_screen_hook() != 0) return 1;
 
     std::printf("ALL %d NATIVEMODS C++20 SHIM TESTS PASSED!\n", g_tests_passed);
     return 0;

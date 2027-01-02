@@ -3,6 +3,19 @@ using System.Diagnostics;
 namespace LocalExile.Client.AssetPipeline.Dds;
 
 /// <summary>
+/// How a source image is fitted when resized to explicit target dimensions.
+/// </summary>
+public enum ImageFitMode
+{
+    /// <summary>Stretch directly to target dimensions without preserving aspect ratio.</summary>
+    Stretch = 0,
+    /// <summary>Scale uniformly to fill the target frame and center-crop any overflow.</summary>
+    Cover = 1,
+    /// <summary>Scale uniformly to fit entirely inside the target frame with opaque black letterboxing.</summary>
+    Contain = 2,
+}
+
+/// <summary>
 /// Row-major RGBA8 image (straight alpha, top-left origin).
 /// </summary>
 public sealed class RgbaImage
@@ -469,6 +482,115 @@ public sealed class RgbaImage
         }
 
         return new RgbaImage(targetWidth, targetHeight, dst);
+    }
+
+    /// <summary>
+    /// Resizes this image to <paramref name="targetWidth"/> x <paramref name="targetHeight"/> using the specified
+    /// <paramref name="fit"/> mode (<see cref="ImageFitMode.Stretch"/>, <see cref="ImageFitMode.Cover"/>, or
+    /// <see cref="ImageFitMode.Contain"/>).
+    /// </summary>
+    public RgbaImage ResizeWithFit(int targetWidth, int targetHeight, ImageFitMode fit)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetWidth);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(targetHeight);
+
+        if (targetWidth == Width && targetHeight == Height)
+        {
+            return new RgbaImage(Width, Height, (byte[])Pixels.Clone());
+        }
+
+        switch (fit)
+        {
+            case ImageFitMode.Stretch:
+                return (targetWidth <= Width && targetHeight <= Height)
+                    ? ResizePremultipliedArea(targetWidth, targetHeight)
+                    : ResizeBilinear(targetWidth, targetHeight);
+
+            case ImageFitMode.Cover:
+            {
+                double scale = Math.Max((double)targetWidth / Width, (double)targetHeight / Height);
+                double srcSpanW = targetWidth / scale;
+                double srcSpanH = targetHeight / scale;
+                double srcOffX = (Width - srcSpanW) * 0.5;
+                double srcOffY = (Height - srcSpanH) * 0.5;
+
+                // Crop to source region and resize using area averaging when downscaling,
+                // or direct bilinear when upscaling.
+                if (scale < 1.0)
+                {
+                    int cropX = Math.Clamp((int)Math.Floor(srcOffX), 0, Width - 1);
+                    int cropY = Math.Clamp((int)Math.Floor(srcOffY), 0, Height - 1);
+                    int cropW = Math.Clamp((int)Math.Round(srcSpanW), 1, Width - cropX);
+                    int cropH = Math.Clamp((int)Math.Round(srcSpanH), 1, Height - cropY);
+                    byte[] cropped = new byte[checked(cropW * cropH * 4)];
+                    int rowBytes = cropW * 4;
+                    for (int y = 0; y < cropH; y++)
+                    {
+                        Buffer.BlockCopy(Pixels, ((cropY + y) * Width + cropX) * 4, cropped, y * rowBytes, rowBytes);
+                    }
+
+                    return new RgbaImage(cropW, cropH, cropped).ResizePremultipliedArea(targetWidth, targetHeight);
+                }
+
+                byte[] dst = new byte[checked(targetWidth * targetHeight * 4)];
+                for (int y = 0; y < targetHeight; y++)
+                {
+                    double fy = srcOffY + (((y + 0.5) * srcSpanH / targetHeight) - 0.5);
+                    int y0 = Math.Clamp((int)Math.Floor(fy), 0, Height - 1);
+                    int y1 = Math.Clamp(y0 + 1, 0, Height - 1);
+                    float ty = (float)Math.Clamp(fy - y0, 0.0, 1.0);
+
+                    for (int x = 0; x < targetWidth; x++)
+                    {
+                        double fx = srcOffX + (((x + 0.5) * srcSpanW / targetWidth) - 0.5);
+                        int x0 = Math.Clamp((int)Math.Floor(fx), 0, Width - 1);
+                        int x1 = Math.Clamp(x0 + 1, 0, Width - 1);
+                        float tx = (float)Math.Clamp(fx - x0, 0.0, 1.0);
+
+                        int p00 = ((y0 * Width) + x0) * 4;
+                        int p10 = ((y0 * Width) + x1) * 4;
+                        int p01 = ((y1 * Width) + x0) * 4;
+                        int p11 = ((y1 * Width) + x1) * 4;
+                        int di = ((y * targetWidth) + x) * 4;
+
+                        for (int c = 0; c < 4; c++)
+                        {
+                            float top = Pixels[p00 + c] + ((Pixels[p10 + c] - Pixels[p00 + c]) * tx);
+                            float bot = Pixels[p01 + c] + ((Pixels[p11 + c] - Pixels[p01 + c]) * tx);
+                            float val = top + ((bot - top) * ty);
+                            dst[di + c] = (byte)Math.Clamp((int)MathF.Round(val), 0, 255);
+                        }
+                    }
+                }
+
+                return new RgbaImage(targetWidth, targetHeight, dst);
+            }
+
+            case ImageFitMode.Contain:
+            {
+                double scale = Math.Min((double)targetWidth / Width, (double)targetHeight / Height);
+                int scaledW = Math.Clamp((int)Math.Round(Width * scale), 1, targetWidth);
+                int scaledH = Math.Clamp((int)Math.Round(Height * scale), 1, targetHeight);
+                RgbaImage inner = (scaledW <= Width && scaledH <= Height)
+                    ? ResizePremultipliedArea(scaledW, scaledH)
+                    : ResizeBilinear(scaledW, scaledH);
+
+                RgbaImage canvas = CreateSolid(targetWidth, targetHeight, 0, 0, 0, 255);
+                int offX = (targetWidth - scaledW) / 2;
+                int offY = (targetHeight - scaledH) / 2;
+                int rowBytes = scaledW * 4;
+                for (int y = 0; y < scaledH; y++)
+                {
+                    int dstOff = (((offY + y) * targetWidth) + offX) * 4;
+                    Buffer.BlockCopy(inner.Pixels, y * rowBytes, canvas.Pixels, dstOff, rowBytes);
+                }
+
+                return canvas;
+            }
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(fit), fit, "Unsupported fit mode.");
+        }
     }
 
     /// <summary>

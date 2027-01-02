@@ -8283,6 +8283,45 @@
       "signature": "void CrucibleTree::OnNodeMouseDown(CrucibleTree* this, void* node)",
       "notes": "Crucible passive tree: a node was pressed (node +0x2b0 column, +0x2b4 row, +0x2ec state); starts the channel in the Forge popup.",
       "source": "Crucible Forge popup RE; Game.exe 3.29.3d"
+    },
+    {
+      "name": "frame.area_loading_pick_image",
+      "category": "frame",
+      "kind": "code",
+      "rva": "0x152abb0",
+      "va": "0x14152abb0",
+      "expectedBytes": "48895c2408488974241848897c242048",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "UIImageHandle* AreaLoadingState::PickImage(void* ctx, UIImageHandle* outHandle)",
+      "notes": "Selects the loading screen texture for an AreaLoadingState transition; ctx+0=AreaLoadingState*, ctx+8=WorldAreasRow**, state+0x88a=overrideFlags.",
+      "source": "IDA + PathOfExileSteam.exe 3.29.3d verified"
+    },
+    {
+      "name": "ui.image_handle_from_cstr",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0xf2e30",
+      "va": "0x1400f2e30",
+      "expectedBytes": "48895c2408488974241048897c241855",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "UIImageHandle* UIImageHandle::FromWideCStr(UIImageHandle* outHandle, const wchar_t* virtualPath)",
+      "notes": "Constructs a UIImageHandle from a null-terminated UTF-16LE virtual .dds path; called directly by AreaLoadingState::PickImage.",
+      "source": "IDA + PathOfExileSteam.exe 3.29.3d verified"
+    },
+    {
+      "name": "ui.image_sync_load",
+      "category": "ui",
+      "kind": "code",
+      "rva": "0x186b600",
+      "va": "0x14186b600",
+      "expectedBytes": "48895c24104889742418574883ec5048",
+      "status": "static_verified",
+      "callingConvention": "win64",
+      "signature": "void ImageResource::SyncLoad(void* imageResource)",
+      "notes": "Synchronously loads a UI ImageResource texture when *(u8*)(res+0x89) == 0; sets res+0x28 GPU texture and *(u8*)(res+0x89) = 1.",
+      "source": "IDA + PathOfExileSteam.exe 3.29.3d verified"
     }
   ],
   "offsets": [

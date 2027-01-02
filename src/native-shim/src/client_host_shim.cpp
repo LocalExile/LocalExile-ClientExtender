@@ -2961,6 +2961,14 @@ NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable)
     return NM_OK;
 }
 
+NM_API nm_status_t NM_CALL nm_loading_screen_set_resolver(
+    nm_loading_screen_resolver_t resolver,
+    void*                        user_data) {
+    ActiveWork work;
+    if (!work.admitted()) return NM_ERR_NOT_INITIALIZED;
+    return state().live_hooks.set_loading_screen_resolver(resolver, user_data);
+}
+
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,
     const char* runtimeconfig_path_utf8,

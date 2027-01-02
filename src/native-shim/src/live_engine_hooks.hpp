@@ -197,6 +197,27 @@ public:
     static void enter_shader_diag_call_for_tests() noexcept;
     static void leave_shader_diag_call_for_tests() noexcept;
     static bool drain_shader_diag_calls(uint32_t timeout_ms = 500u) noexcept;
+
+    // Custom loading screen resolver (AreaLoadingState::PickImage 0x152abb0)
+    nm_status_t set_loading_screen_resolver(nm_loading_screen_resolver_t resolver, void* user_data);
+    static bool has_loading_screen_resolver_for_tests() noexcept;
+    static int32_t invoke_loading_screen_resolver(
+        const nm_loading_screen_context_t* ctx,
+        char*                              out_path_utf8,
+        size_t                             out_cap) noexcept;
+    static bool drain_loading_screen_calls(uint32_t timeout_ms = 500u) noexcept;
+
+    struct LoadingScreenDispatchOps {
+        void* (NM_CALL *orig_pick_image)(void* ctx, void* out_handle);
+        void* (NM_CALL *from_cstr)(void* out_handle, const uint16_t* wide_path);
+        void  (NM_CALL *sync_load)(void* image_resource);
+        void  (NM_CALL *release_res)(void* image_resource);
+    };
+    static void* dispatch_loading_screen_pick_image_for_tests(
+        const nm_loading_screen_context_t* ctx,
+        void*                              raw_ctx,
+        void*                              out_handle,
+        const LoadingScreenDispatchOps&    ops);
 #if defined(_WIN32)
     static void invoke_log_write_message_detour_for_tests(
         uint32_t    category_hash,

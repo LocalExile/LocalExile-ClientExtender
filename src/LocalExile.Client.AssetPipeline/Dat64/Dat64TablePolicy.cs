@@ -122,7 +122,7 @@ public static class Dat64TableClassification
     private static readonly FrozenSet<string> CosmeticTables = new[]
     {
         "ClientStrings", "ClientStrings2", "SoundEffects", "Music", "MinimapIcons", "BuffVisualSetEntries",
-        "MiscEffectPacks", "NPCTalk", "FlavourText", AscendancyArtAppendRules.TableName,
+        "MiscEffectPacks", "NPCTalk", "FlavourText", "Tips", AscendancyArtAppendRules.TableName,
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenSet<string> LocalizedDisplayColumns = new[]
@@ -138,7 +138,7 @@ public static class Dat64TableClassification
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenSet<string> CosmeticColumns = LocalizedDisplayColumns
-        .Concat(["Icon_DDSFile", "AOFile", "DDSFile", "AnimatedObject", "NodeIcon"])
+        .Concat(["Icon_DDSFile", "AOFile", "DDSFile", "AnimatedObject", "NodeIcon", "LoadingScreens"])
         .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static bool IsCosmeticColumn(string columnName) =>

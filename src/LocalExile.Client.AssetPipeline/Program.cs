@@ -496,7 +496,65 @@ public static class Program
     {
         string input = RequireOption(opts, "--in");
         string output = RequireOption(opts, "--out");
-        string fmtStr = opts.GetValueOrDefault("--format", "bc1").ToLowerInvariant();
+
+        string? preset = opts.GetValueOrDefault("--preset")?.Trim().ToLowerInvariant();
+        int? width = null;
+        int? height = null;
+        ImageFitMode fit = ImageFitMode.Stretch;
+        string defaultFormat = "bc1";
+
+        if (!string.IsNullOrEmpty(preset))
+        {
+            switch (preset)
+            {
+                case "loading-screen":
+                    // Stock 3.29.3d loading screens are 2844x1600 DX10 DXGI_FORMAT_BC1_UNORM (12 mips).
+                    width = 2844;
+                    height = 1600;
+                    fit = ImageFitMode.Cover;
+                    defaultFormat = "bc1";
+                    break;
+                default:
+                    throw new ArgumentException($"Unsupported preset '{preset}' (use loading-screen).");
+            }
+        }
+
+        if (opts.TryGetValue("--width", out string? widthStr))
+        {
+            if (!int.TryParse(widthStr, CultureInfo.InvariantCulture, out int parsedW)
+                || parsedW <= 0
+                || parsedW > 16384)
+            {
+                throw new ArgumentException($"Invalid --width '{widthStr}' (expected integer 1..16384).");
+            }
+
+            width = parsedW;
+        }
+
+        if (opts.TryGetValue("--height", out string? heightStr))
+        {
+            if (!int.TryParse(heightStr, CultureInfo.InvariantCulture, out int parsedH)
+                || parsedH <= 0
+                || parsedH > 16384)
+            {
+                throw new ArgumentException($"Invalid --height '{heightStr}' (expected integer 1..16384).");
+            }
+
+            height = parsedH;
+        }
+
+        if (opts.TryGetValue("--fit", out string? fitStr))
+        {
+            fit = fitStr.Trim().ToLowerInvariant() switch
+            {
+                "cover" => ImageFitMode.Cover,
+                "contain" => ImageFitMode.Contain,
+                "stretch" => ImageFitMode.Stretch,
+                _ => throw new ArgumentException($"Unsupported --fit '{fitStr}' (use cover|contain|stretch)."),
+            };
+        }
+
+        string fmtStr = opts.GetValueOrDefault("--format", defaultFormat).ToLowerInvariant();
         PoeDdsFormat fmt = fmtStr switch
         {
             "bc1" or "dxt1" => PoeDdsFormat.Bc1,
@@ -512,7 +570,7 @@ public static class Program
             _ => throw new ArgumentException($"Unsupported DDS format '{fmtStr}' (use bc1|bc1-srgb|bc3|bc3-srgb|bc4|bc5|bc7|bc7-srgb|rgba8|rgba8-srgb)."),
         };
 
-        DdsOutput dds = DdsTextureConverter.ConvertImageFile(input, fmt);
+        DdsOutput dds = DdsTextureConverter.ConvertImageFile(input, fmt, width, height, fit);
         DdsTextureConverter.Validate(dds.DdsBytes, dds.HeaderBytes);
         DdsTextureConverter.WritePair(output, dds);
         Console.WriteLine($"Wrote {output} + .header ({dds.Width}x{dds.Height}, {dds.MipCount} mips, {fmt}).");
@@ -1981,7 +2039,9 @@ public static class Program
         Console.WriteLine("  copy-clip          --ast <rig.ast> --amd <rig.amd> --from <clip> --name <new clip> --contact <fraction> --out <outDir> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  roundtrip-check    --corpus <folder with stock .smd/.fmt (+ rig.ast)> [--ooz <ooz_worker.mjs>]");
         Console.WriteLine("  inspect-mesh       --in <file.fmt|file.smd|file.ast> [--header <file.header>] [--ooz <ooz_worker.mjs>]");
-        Console.WriteLine("  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|bc7|rgba8]");
+        Console.WriteLine(
+            "  convert-dds        --in <image> --out <file.dds> [--format bc1|bc3|bc7|rgba8] "
+            + "[--width N] [--height N] [--fit cover|contain|stretch] [--preset loading-screen]");
         Console.WriteLine("  ui-sprite          --in <image> --out <file.dds> --texture <virtual/path.dds> --name <spriteName> [--format rgba8|bc3|bc7] [--json-out <file.json>] [--border-slice (3x3 grid; --name is prefix)]");
         Console.WriteLine("  ui-border          --in <grid.png | tl.png,t.png,tr.png,l.png,r.png,bl.png,b.png,br.png> --out <file.dds> --texture <virtual/path.dds> --name <spriteNamePrefix> [--format rgba8|bc3|bc7] [--json-out <file.json>]");
         Console.WriteLine("  build-minimap      --manifest <tiles.json> --out <outDir>   (minimap images of new .tdt tiles -> Minimap/*.mtp + pages)");
