@@ -1634,6 +1634,7 @@ public interface ICustomStashTabService
 | `IDisposable RegisterSlots(string tabName, IEnumerable<CustomStashTabSlotDeclaration> slots, CustomStashTabOptions? options = null)` | Registers multiple custom slots into the named grid stash tab as one disposable handle. |
 | `IDisposable ConfigureTab(string tabName, CustomStashTabOptions options)` | Configures visual/layout options for the named grid stash tab. |
 | `IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(string tabName, float pageWidth, float pageHeight, bool isQuad)` | Deterministically computes the current layout for `tabName`. |
+| `IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(string tabName, StashKind stashKind, float pageWidth, float pageHeight, bool isQuad)` | Deterministically computes the current layout for `tabName` and `stashKind`. |
 | `IReadOnlyList<string> GetRegisteredTabNames()` | Returns the currently registered custom stash tab names. |
 | `void SyncActiveTab()` | Synchronizes the currently visible stash tab with registered custom layouts. |
 
@@ -1686,6 +1687,7 @@ public static class CustomStashTabLayoutPlanner
 | `public const int NormalGridRows = 12` | Normal/Premium stash tab backing grid height. |
 | `public const int QuadGridCols = 24` | Quad stash tab backing grid dimensions (`24x24 = 576` cells). |
 | `public const int QuadGridRows = 24` | Quad stash tab backing grid height. |
+| `public const float MaxOptionPixels = 16384f` | Maximum allowed finite pixel option value to prevent layout overflow. |
 
 **Methods:**
 

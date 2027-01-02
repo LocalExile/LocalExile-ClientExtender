@@ -6792,6 +6792,13 @@ internal sealed class ScopedGameServices : IGameServices
             float pageHeight,
             bool isQuad) => inner.PlanLayout(tabName, pageWidth, pageHeight, isQuad);
 
+        public IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(
+            string tabName,
+            StashKind stashKind,
+            float pageWidth,
+            float pageHeight,
+            bool isQuad) => inner.PlanLayout(tabName, stashKind, pageWidth, pageHeight, isQuad);
+
         public IReadOnlyList<string> GetRegisteredTabNames() => inner.GetRegisteredTabNames();
 
         public void SyncActiveTab() => inner.SyncActiveTab();

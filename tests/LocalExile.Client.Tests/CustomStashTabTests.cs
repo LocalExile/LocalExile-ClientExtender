@@ -323,5 +323,128 @@ public sealed class CustomStashTabTests
         Assert.Equal(NmStatus.ErrInvalidArg, bridge.ApplyCustomStashLayout(page.PageHandle, null, badNeg));
         Assert.Equal(NmStatus.ErrInvalidArg, bridge.ApplyCustomStashLayout(page.PageHandle, null, badOob));
         Assert.Equal(NmStatus.ErrInvalidArg, bridge.ApplyCustomStashLayout(page.PageHandle, null, badWrap));
+        Assert.False(bridge.TryGetActiveCustomStashPage((StashKind)2, out _));
+
+        bridge.SetSimulatedActiveCustomStashPage(page with { PageWidth = float.NaN });
+        Assert.False(bridge.TryGetActiveCustomStashPage(StashKind.Personal, out _));
+        bridge.SetSimulatedActiveCustomStashPage(page with { PageHeight = float.PositiveInfinity });
+        Assert.False(bridge.TryGetActiveCustomStashPage(StashKind.Personal, out _));
+    }
+
+    [Fact]
+    public void Service_RevertsLayoutWhenOnlyOptionsStackRemains_AndReleasesOverlaysOnDispose()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        var service = new CustomStashTabService(bridge, files);
+
+        bridge.SetSimulatedStashTabs(StashMode.Personal,
+        [
+            new StashTabInfo(1, 2, StashTabType.Normal, "OptionsOnly", Color: 0xFFFFFFFFu),
+        ]);
+        var page = new CustomStashTabPageInfo(
+            0x7001, 0x8001, 1, StashKind.Personal, 10, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(page);
+
+        using var optsReg = service.ConfigureTab("OptionsOnly", new CustomStashTabOptions("OptionsOnly"));
+        var slotReg = service.RegisterSlot("OptionsOnly", new CustomStashTabSlotDeclaration("o0", "Orb0"));
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out string? bp, out _));
+        Assert.True(files.Files.ContainsKey(bp!));
+
+        // Disposing only the slot registration must still clear the custom layout even though OptionsStack remains.
+        slotReg.Dispose();
+        service.SyncActiveTab();
+        Assert.False(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
+        Assert.False(files.Files.ContainsKey(bp!));
+
+        // Re-apply and verify Dispose() releases managed overlays immediately while deferring native clear.
+        using var slotReg2 = service.RegisterSlot("OptionsOnly", new CustomStashTabSlotDeclaration("o1", "Orb1"));
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out string? bp2, out _));
+        Assert.True(files.Files.ContainsKey(bp2!));
+        int clearsBefore = bridge.SimulatedCustomStashClearCalls;
+
+        service.Dispose();
+        Assert.Empty(files.Files);
+        Assert.Equal(clearsBefore, bridge.SimulatedCustomStashClearCalls);
+    }
+
+    [Fact]
+    public void Service_PlanLayoutDisambiguatesPersonalAndGuild_AndRejectsUndefinedKind()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        using var pReg = service.RegisterSlot(
+            "SharedName",
+            new CustomStashTabSlotDeclaration("personal.orb", "POrb"),
+            new CustomStashTabOptions("SharedName", StashKind.Personal));
+        using var gReg = service.RegisterSlot(
+            "SharedName",
+            new CustomStashTabSlotDeclaration("guild.orb", "GOrb"),
+            new CustomStashTabOptions("SharedName", StashKind.Guild));
+
+        var pPlan = service.PlanLayout("SharedName", StashKind.Personal, 648f, 648f, isQuad: false);
+        var gPlan = service.PlanLayout("SharedName", StashKind.Guild, 648f, 648f, isQuad: false);
+        var badPlan = service.PlanLayout("SharedName", (StashKind)2, 648f, 648f, isQuad: false);
+
+        Assert.Equal(["personal.orb"], pPlan.Select(s => s.Key).ToArray());
+        Assert.Equal(["guild.orb"], gPlan.Select(s => s.Key).ToArray());
+        Assert.Empty(badPlan);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            service.RegisterSlot(
+                "BadKind",
+                new CustomStashTabSlotDeclaration("bad", "Bad"),
+                new CustomStashTabOptions("BadKind", StashKind: (StashKind)2)));
+    }
+
+    [Fact]
+    public void Planner_RejectsExtremeFloatOptions_AndBackdropClampsExtremeCoords()
+    {
+        var valid = new[] { new CustomStashTabSlotDeclaration("k1", "Item1") };
+        var opts = new CustomStashTabOptions("Test");
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CustomStashTabLayoutPlanner.Plan(valid, 648f, 648f, false, opts with { CellSizePx = float.MaxValue }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CustomStashTabLayoutPlanner.Plan(valid, 648f, 648f, false, opts with { PaddingPx = float.MaxValue }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CustomStashTabLayoutPlanner.Plan(valid, 648f, 648f, false, opts with { GroupGapPx = 16385f }));
+
+        var extremeSlots = new[]
+        {
+            new CustomStashTabSlotLayout("orb.max", "Orb", "G", 0, 0, 0, 1, 1, 1e30f, -1e30f, 1e30f),
+        };
+        byte[] rgba = CustomStashTabLayoutPlanner.RenderBackdropRgba32(64, 64, extremeSlots, drawSlotSockets: true);
+        Assert.Equal(64 * 64 * 4, rgba.Length);
+    }
+
+    [Fact]
+    public async Task Service_RetriesAfterTransientNullTabMatch()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        var page = new CustomStashTabPageInfo(
+            0x9001, 0xA001, 1, StashKind.Personal, 77, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(page);
+        using var reg = service.RegisterSlot("LateTab", new CustomStashTabSlotDeclaration("l0", "LateOrb"));
+
+        // First sync sees empty GetStashTabs -> must NOT permanently cache null match.
+        service.SyncActiveTab();
+        Assert.False(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
+
+        // Now populate tabs and wait past the 500 ms transient retry backoff.
+        bridge.SetSimulatedStashTabs(StashMode.Personal,
+        [
+            new StashTabInfo(1, 2, StashTabType.Normal, "LateTab", Color: 0xFFFFFFFFu),
+        ]);
+        await Task.Delay(550);
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out var slots));
+        Assert.Single(slots);
     }
 }

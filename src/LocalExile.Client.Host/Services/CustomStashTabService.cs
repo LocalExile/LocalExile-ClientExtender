@@ -26,6 +26,7 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
     private bool _pendingClearAll;
     private long _version;
     private PageEvalKey? _lastEvaluated;
+    private long _nextNullMatchRetryTs;
     private bool _disposed;
     private long _nextRegId;
 
@@ -191,11 +192,13 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
 
             _version++;
             _lastEvaluated = null;
-            if (_tabs.Count == 0 && _pageOverlays.Count > 0)
+            _nextNullMatchRetryTs = 0;
+            bool anySlotsLeft = _tabs.Values.Any(b => b.Slots.Count > 0);
+            if (!anySlotsLeft && _pageOverlays.Count > 0)
             {
                 _pendingClearAll = true;
             }
-            else if (!_tabs.ContainsKey(key))
+            else if (!_tabs.TryGetValue(key, out TabBucket? remaining) || remaining.Slots.Count == 0)
             {
                 foreach (var (pagePtr, tabKey) in _pageTabKeys)
                 {
@@ -213,20 +216,27 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         string tabName,
         float pageWidth,
         float pageHeight,
+        bool isQuad) => PlanLayout(tabName, StashKind.Personal, pageWidth, pageHeight, isQuad);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(
+        string tabName,
+        StashKind stashKind,
+        float pageWidth,
+        float pageHeight,
         bool isQuad)
     {
-        if (string.IsNullOrWhiteSpace(tabName))
+        if (string.IsNullOrWhiteSpace(tabName) || stashKind is not (StashKind.Personal or StashKind.Guild))
         {
             return [];
         }
 
         List<CustomStashTabSlotDeclaration>? decls = null;
         CustomStashTabOptions? options = null;
+        var key = TabKey.Create(stashKind, tabName);
         lock (_gate)
         {
-            TabBucket? bucket = _tabs.Values.FirstOrDefault(
-                b => string.Equals(b.TabName, tabName, StringComparison.OrdinalIgnoreCase) && b.Slots.Count > 0);
-            if (bucket is not null)
+            if (_tabs.TryGetValue(key, out TabBucket? bucket) && bucket.Slots.Count > 0)
             {
                 decls = bucket.Slots.Select(e => e.Slot).ToList();
                 options = bucket.EffectiveOptions;
@@ -325,8 +335,12 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             return;
         }
 
-        int pageW = (int)MathF.Round(page.PageWidth);
-        int pageH = (int)MathF.Round(page.PageHeight);
+        int pageW = float.IsFinite(page.PageWidth)
+            ? (int)MathF.Round(Math.Clamp(page.PageWidth, 0f, CustomStashTabLayoutPlanner.MaxOptionPixels))
+            : 0;
+        int pageH = float.IsFinite(page.PageHeight)
+            ? (int)MathF.Round(Math.Clamp(page.PageHeight, 0f, CustomStashTabLayoutPlanner.MaxOptionPixels))
+            : 0;
         var evalKey = new PageEvalKey(
             page.PageHandle, page.StashKind, page.TabIndex, page.InventoryId,
             currentVersion, pageW, pageH, page.IsQuad, page.IsCustom);
@@ -334,6 +348,16 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         // Fast-path: skip GetStashTabs/Plan/DDS work if this exact page+version was already evaluated
         // (covers steady-state custom tabs, non-custom tabs, and failed-apply backoff).
         if (prevEval == evalKey)
+        {
+            return;
+        }
+
+        long retryTs;
+        lock (_gate)
+        {
+            retryTs = _nextNullMatchRetryTs;
+        }
+        if (retryTs != 0 && System.Diagnostics.Stopwatch.GetTimestamp() < retryTs)
         {
             return;
         }
@@ -352,11 +376,18 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
 
         if (match is null || string.IsNullOrWhiteSpace(match.Name))
         {
+            // Transient: tabs list may not have populated yet; retry after 500 ms instead of permanent cache.
+            long nextRetry = System.Diagnostics.Stopwatch.GetTimestamp()
+                + (System.Diagnostics.Stopwatch.Frequency / 2);
             lock (_gate)
             {
-                _lastEvaluated = evalKey;
+                _nextNullMatchRetryTs = nextRetry;
             }
             return;
+        }
+        lock (_gate)
+        {
+            _nextNullMatchRetryTs = 0;
         }
 
         List<CustomStashTabSlotDeclaration>? decls = null;
@@ -563,7 +594,8 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
-        // Defer native ClearCustomStashLayout to the game frame thread (SyncActiveTab).
+        // Release managed overlay handles immediately; defer native ClearCustomStashLayout
+        // to the game frame thread (SyncActiveTab).
         lock (_gate)
         {
             if (_disposed)
@@ -574,7 +606,9 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             _tabs.Clear();
             _version++;
             _lastEvaluated = null;
+            _nextNullMatchRetryTs = 0;
             _pendingClearAll = true;
+            DisposeAllOverlaysLocked();
         }
     }
 }

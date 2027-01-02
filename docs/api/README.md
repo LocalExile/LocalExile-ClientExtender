@@ -5,7 +5,7 @@
 
 Complete deterministic API reference generated directly from the C# public declarations
 and `///` XML documentation comments across all **4 public NativeMods assemblies**
-(`881` public types, `7469` public members/parameters, `25` namespaces).
+(`881` public types, `7471` public members/parameters, `25` namespaces).
 
 [← Documentation Home](../README.md) · [Capabilities & Limits](../guides/capabilities-and-limits.md) · [Getting Started](../guides/getting-started.md)
 

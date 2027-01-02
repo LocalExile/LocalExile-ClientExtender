@@ -90,7 +90,7 @@ public sealed unsafe partial class NativeShimBridge
     public bool TryGetActiveCustomStashPage(StashKind stashKind, out CustomStashTabPageInfo info)
     {
         info = default;
-        if (!SupportsCustomStashTabs || (uint)stashKind > 2u)
+        if (!SupportsCustomStashTabs || stashKind is not (StashKind.Personal or StashKind.Guild))
         {
             return false;
         }
@@ -101,7 +101,7 @@ public sealed unsafe partial class NativeShimBridge
             return false;
         }
 
-        if (raw.StashKind > 2u || !float.IsFinite(raw.PageWidth) || !float.IsFinite(raw.PageHeight))
+        if (raw.StashKind > 1u || !float.IsFinite(raw.PageWidth) || !float.IsFinite(raw.PageHeight))
         {
             return false;
         }

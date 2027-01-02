@@ -77,7 +77,7 @@ public sealed partial class SimulatedNativeBridge
     /// <inheritdoc/>
     public bool TryGetActiveCustomStashPage(StashKind stashKind, out CustomStashTabPageInfo info)
     {
-        if ((uint)stashKind > 2u)
+        if (stashKind is not (StashKind.Personal or StashKind.Guild))
         {
             info = default;
             return false;
@@ -85,7 +85,10 @@ public sealed partial class SimulatedNativeBridge
 
         lock (_gate)
         {
-            if (_simActiveCustomStashPage is { } page && page.StashKind == stashKind)
+            if (_simActiveCustomStashPage is { } page &&
+                page.StashKind == stashKind &&
+                float.IsFinite(page.PageWidth) &&
+                float.IsFinite(page.PageHeight))
             {
                 bool isCustom = _simCustomStashLayouts.TryGetValue(page.PageHandle, out var rec);
                 info = page with

@@ -44,10 +44,18 @@ struct TrackedCustomPage {
 
 std::atomic<nm_build_id_t>                   g_cs_build_id{NM_BUILD_UNKNOWN};
 std::atomic<uint64_t>                        g_cs_image_base{0};
-std::mutex                                   g_cs_mutex;
+std::atomic<uint32_t>                        g_cs_game_thread_id{0};
+std::atomic<uint64_t>                        g_cs_epoch{0};
+std::mutex                                   g_cs_op_mutex; // Serializes apply/clear/reset game calls.
+std::mutex                                   g_cs_mutex;    // Leaf lock guarding g_cs_pages only.
 std::unordered_map<void*, TrackedCustomPage> g_cs_pages;
 
 #if defined(_WIN32)
+
+bool is_on_game_thread() noexcept {
+    const uint32_t expected = g_cs_game_thread_id.load(std::memory_order_acquire);
+    return expected == 0u || static_cast<uint32_t>(GetCurrentThreadId()) == expected;
+}
 
 bool ptr_readable(const void* ptr, size_t len) noexcept {
     if (!ptr || len == 0) return false;
@@ -176,6 +184,8 @@ bool is_page_live(
     StashLiveHandles sh{};
     if (!resolve_stash_handles(bid, base, stash_kind, sh) || !sh.view_manager) return false;
 
+    // ui.stash_find_tab_view (0x140b08700) walks folder child_views (+0x160..+0x168) when
+    // view_flags & 0x02, returning the matching child view directly.
     using FindTabViewFn = void*(NM_CALL*)(void*, uint16_t);
     void* view = reinterpret_cast<FindTabViewFn>(static_cast<uintptr_t>(fn_find))(
         sh.view_manager, static_cast<uint16_t>(tab_index));
@@ -198,14 +208,18 @@ bool read_inv_dims(nm_build_id_t bid, void* orig_grid, uint32_t& out_cols, uint3
     if (!read_mem(orig_grid, off_or(bid, "items.inv_grid.inventory", 0x5C8u), inv_ptr) || !inv_ptr) {
         return false;
     }
+    // Address library types items.inventory.cols/rows as signed int32_t.
     const size_t cols_off = off_or(bid, "items.inventory.cols", 0x150u);
     const size_t rows_off = off_or(bid, "items.inventory.rows", 0x154u);
-    if (!read_mem(inv_ptr, cols_off, out_cols) || !read_mem(inv_ptr, rows_off, out_rows)) {
-        out_cols = 0;
-        out_rows = 0;
+    int32_t cols_i32 = 0;
+    int32_t rows_i32 = 0;
+    if (!read_mem(inv_ptr, cols_off, cols_i32) || !read_mem(inv_ptr, rows_off, rows_i32)) {
         return false;
     }
-    return out_cols > 0u && out_rows > 0u;
+    if (cols_i32 <= 0 || rows_i32 <= 0) return false;
+    out_cols = static_cast<uint32_t>(cols_i32);
+    out_rows = static_cast<uint32_t>(rows_i32);
+    return true;
 }
 
 bool verify_grid_page_direct(
@@ -235,64 +249,89 @@ bool verify_grid_page_direct(
     return true;
 }
 
-// Removes matching pointers from page->slot_grids and records ONLY the pointers actually removed.
-// Never destroy a grid pointer that could not be removed from slot_grids (prevents dangling entries).
-void remove_from_slot_grids_vector(
-    nm_build_id_t             bid,
-    void*                     page,
-    const std::vector<void*>& targets,
-    std::vector<void*>&       out_removed) noexcept {
-    out_removed.clear();
-    if (!page || targets.empty()) return;
+// Zero-allocation compaction inside invoke_guarded (safe under MinGW-w64 VEH recovery).
+// Returns true ONLY if page->slot_grids was successfully updated (or targets was empty).
+bool remove_from_slot_grids_vector_noalloc(
+    nm_build_id_t bid,
+    void*         page,
+    void* const*  targets,
+    size_t        target_count,
+    void**        removed_buf,
+    size_t        removed_cap,
+    size_t&       out_removed_count) noexcept {
+    out_removed_count = 0;
+    if (!page || target_count == 0u || !targets) return true;
     const size_t begin_off = off_or(bid, "ui.stash_page.slot_grids_begin", 0x470u);
     const size_t end_off   = off_or(bid, "ui.stash_page.slot_grids_end", 0x478u);
     void** begin = nullptr;
     void** end   = nullptr;
     if (!read_mem(page, begin_off, begin) || !read_mem(page, end_off, end) || !begin || !end || end < begin) {
-        return;
+        return false;
     }
     const size_t count = static_cast<size_t>(end - begin);
-    if (count == 0 || count > 4096u || !ptr_writable(begin, count * sizeof(void*))) return;
+    if (count == 0u) return true;
+    if (count > 4096u || !ptr_writable(begin, count * sizeof(void*))) return false;
 
     size_t write_idx = 0;
     for (size_t read_idx = 0; read_idx < count; ++read_idx) {
         void* item = begin[read_idx];
-        const bool drop = std::find(targets.begin(), targets.end(), item) != targets.end();
+        bool drop = false;
+        for (size_t t = 0; t < target_count; ++t) {
+            if (targets[t] == item) {
+                drop = true;
+                break;
+            }
+        }
         if (drop) {
-            out_removed.push_back(item);
+            // Deduplicate so duplicate pointers never overflow removed_buf or double-destroy.
+            bool already = false;
+            for (size_t r = 0; r < out_removed_count; ++r) {
+                if (removed_buf[r] == item) {
+                    already = true;
+                    break;
+                }
+            }
+            if (!already && out_removed_count < removed_cap) {
+                removed_buf[out_removed_count++] = item;
+            }
         } else {
             begin[write_idx++] = item;
         }
     }
-    if (write_idx != count) {
-        void** new_end = begin + write_idx;
-        (void)write_mem(page, end_off, new_end);
-    }
+    if (write_idx == count) return true;
+    void** new_end = begin + write_idx;
+    return write_mem(page, end_off, new_end);
 }
 
-// Reverts a tracked page WITHOUT holding g_cs_mutex (safe across game UI calls and re-entrancy).
+// Reverts a tracked page WITHOUT holding g_cs_mutex (caller holds g_cs_op_mutex).
 void revert_tracked_page_unlocked(
     nm_build_id_t      bid,
     uint64_t           base,
     TrackedCustomPage& rec,
     LiveEngineHooks*   hooks) noexcept {
-    std::vector<void*> removed_grids;
-    removed_grids.reserve(rec.injected_grids.size());
+    // Pre-allocate outside invoke_guarded: zero heap growth inside VEH-guarded lambda.
+    std::vector<void*> removed_grids(rec.injected_grids.size(), nullptr);
 
     struct Ctx {
-        nm_build_id_t       bid;
-        uint64_t            base;
-        void*               page;
-        void*               orig_grid;
-        uint32_t            kind;
-        uint32_t            tab_idx;
-        uint32_t            inv_id;
-        std::vector<void*>* injected;
-        std::vector<void*>* removed;
-        bool                live = false;
+        nm_build_id_t bid;
+        uint64_t      base;
+        void*         page;
+        void*         orig_grid;
+        uint32_t      kind;
+        uint32_t      tab_idx;
+        uint32_t      inv_id;
+        void* const*  targets;
+        size_t        target_count;
+        void**        removed_buf;
+        size_t        removed_cap;
+        size_t        removed_count      = 0;
+        bool          live               = false;
+        bool          slot_grids_updated = false;
     } ctx{
         bid, base, rec.page_handle, rec.orig_grid, rec.stash_kind, rec.tab_index, rec.inventory_id,
-        &rec.injected_grids, &removed_grids, false
+        rec.injected_grids.data(), rec.injected_grids.size(),
+        removed_grids.data(), removed_grids.size(),
+        0, false, false
     };
 
     auto fn = [](void* raw) -> int64_t {
@@ -302,7 +341,12 @@ void revert_tracked_page_unlocked(
             return 0;
         }
         c->live = true;
-        remove_from_slot_grids_vector(c->bid, c->page, *c->injected, *c->removed);
+        c->slot_grids_updated = remove_from_slot_grids_vector_noalloc(
+            c->bid, c->page, c->targets, c->target_count,
+            c->removed_buf, c->removed_cap, c->removed_count);
+        if (!c->slot_grids_updated) {
+            return -1;
+        }
         if (c->orig_grid) {
             const size_t flags_off = off_or(c->bid, "ui.control.flags", 0x1E8u);
             uint32_t flags = 0;
@@ -316,16 +360,18 @@ void revert_tracked_page_unlocked(
         return 0;
     };
 
+    int64_t rc = 0;
     nm_exception_info_t ex{};
-    (void)invoke_guarded(fn, &ctx, nullptr, &ex);
+    const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
 
-    if (ctx.live && hooks) {
-        if (removed_grids.size() != rec.injected_grids.size()) {
+    if (st == NM_OK && rc == 0 && ctx.live && ctx.slot_grids_updated && hooks) {
+        if (ctx.removed_count != rec.injected_grids.size()) {
             logger_logf("WARN",
                 "[CUSTOM_STASH] Only removed %zu/%zu injected grids from slot_grids on page=%p; skipping unremoved.",
-                removed_grids.size(), rec.injected_grids.size(), rec.page_handle);
+                ctx.removed_count, rec.injected_grids.size(), rec.page_handle);
         }
-        for (void* grid : removed_grids) {
+        for (size_t i = 0; i < ctx.removed_count; ++i) {
+            void* grid = removed_grids[i];
             if (!grid) continue;
             const nm_status_t dst = hooks->ui_destroy_control(grid);
             if (dst != NM_OK) {
@@ -340,6 +386,11 @@ void revert_tracked_page_unlocked(
                             rec.backdrop, static_cast<int>(dst));
             }
         }
+    } else if (ctx.live && (!ctx.slot_grids_updated || st != NM_OK || rc != 0)) {
+        logger_logf("WARN",
+            "[CUSTOM_STASH] Skipping ui_destroy_control on page=%p because slot_grids compaction did not commit "
+            "(st=%d rc=%lld updated=%d).",
+            rec.page_handle, static_cast<int>(st), static_cast<long long>(rc), ctx.slot_grids_updated ? 1 : 0);
     }
     rec.injected_grids.clear();
     rec.backdrop = nullptr;
@@ -373,7 +424,7 @@ void call_mark_dirty(void* ctrl) noexcept {
 }
 
 void call_set_size(void* ctrl, float w, float h) noexcept {
-    if (!ctrl) return;
+    if (!ctrl || !std::isfinite(w) || !std::isfinite(h) || w <= 0.0f || h <= 0.0f) return;
     void** vt = nullptr;
     constexpr size_t kSlot = 0x98u / sizeof(void*); // slot 19 (0x13)
     if (!read_mem(ctrl, 0u, vt) || !vt || !ptr_readable(vt + kSlot, sizeof(void*))) return;
@@ -403,7 +454,6 @@ void* resolve_active_view_page(nm_build_id_t bid, void* view, uint64_t vt_grid_p
     uint8_t view_flags = 0;
     (void)read_mem(view, off_or(bid, "ui.stash_tab_view.view_flags", 0x38u), view_flags);
     if ((view_flags & kViewFlagFolder) != 0u) {
-        // Folder views store child tab views in child_views_begin..end; pick the first visible page.
         void** cbegin = nullptr;
         void** cend   = nullptr;
         if (read_mem(view, off_or(bid, "ui.stash_tab_view.child_views_begin", 0x160u), cbegin) &&
@@ -458,16 +508,35 @@ bool validate_slot_array_pre(const nm_custom_stash_slot_t* slots, uint32_t slot_
 void custom_stash_tab_configure(nm_build_id_t build_id, uint64_t image_base) noexcept {
     g_cs_build_id.store(build_id, std::memory_order_release);
     g_cs_image_base.store(image_base, std::memory_order_release);
+    g_cs_game_thread_id.store(0u, std::memory_order_release);
+}
+
+void custom_stash_tab_set_game_thread_id(uint32_t thread_id) noexcept {
+    if (thread_id != 0u) {
+        g_cs_game_thread_id.store(thread_id, std::memory_order_release);
+    }
 }
 
 void custom_stash_tab_reset(LiveEngineHooks* hooks, bool in_loader_lock) noexcept {
 #if defined(_WIN32)
+    if (in_loader_lock) {
+        std::lock_guard<std::mutex> lock(g_cs_mutex);
+        g_cs_epoch.fetch_add(1u, std::memory_order_acq_rel);
+        g_cs_pages.clear();
+        g_cs_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
+        g_cs_image_base.store(0, std::memory_order_release);
+        g_cs_game_thread_id.store(0u, std::memory_order_release);
+        return;
+    }
+
+    std::lock_guard<std::mutex> op_lock(g_cs_op_mutex);
     const nm_build_id_t bid = g_cs_build_id.load(std::memory_order_acquire);
     const uint64_t base     = g_cs_image_base.load(std::memory_order_acquire);
     std::vector<TrackedCustomPage> to_revert;
     {
         std::lock_guard<std::mutex> lock(g_cs_mutex);
-        if (!in_loader_lock && bid != NM_BUILD_SYNTHETIC && base != 0) {
+        g_cs_epoch.fetch_add(1u, std::memory_order_acq_rel);
+        if (bid != NM_BUILD_SYNTHETIC && base != 0) {
             to_revert.reserve(g_cs_pages.size());
             for (auto& [ptr, rec] : g_cs_pages) {
                 (void)ptr;
@@ -477,6 +546,7 @@ void custom_stash_tab_reset(LiveEngineHooks* hooks, bool in_loader_lock) noexcep
         g_cs_pages.clear();
         g_cs_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
         g_cs_image_base.store(0, std::memory_order_release);
+        g_cs_game_thread_id.store(0u, std::memory_order_release);
     }
     for (auto& rec : to_revert) {
         revert_tracked_page_unlocked(bid, base, rec, hooks);
@@ -484,10 +554,13 @@ void custom_stash_tab_reset(LiveEngineHooks* hooks, bool in_loader_lock) noexcep
 #else
     (void)hooks;
     (void)in_loader_lock;
+    std::lock_guard<std::mutex> op_lock(g_cs_op_mutex);
     std::lock_guard<std::mutex> lock(g_cs_mutex);
+    g_cs_epoch.fetch_add(1u, std::memory_order_acq_rel);
     g_cs_pages.clear();
     g_cs_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
     g_cs_image_base.store(0, std::memory_order_release);
+    g_cs_game_thread_id.store(0u, std::memory_order_release);
 #endif
 }
 
@@ -497,6 +570,7 @@ nm_status_t custom_stash_get_active_page(
     if (!out_info || stash_mode > 2u) return NM_ERR_INVALID_ARG;
     std::memset(out_info, 0, sizeof(*out_info));
 #if defined(_WIN32)
+    if (!is_on_game_thread()) return NM_ERR_INVALID_ARG;
     const nm_build_id_t bid = g_cs_build_id.load(std::memory_order_acquire);
     const uint64_t base     = g_cs_image_base.load(std::memory_order_acquire);
     if (bid == NM_BUILD_SYNTHETIC || base == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
@@ -560,6 +634,10 @@ nm_status_t custom_stash_get_active_page(
         (void)read_inv_dims(c->bid, orig_grid, inv_w, inv_h);
         (void)read_mem(orig_grid, off_or(c->bid, "ui.control.width", 0x268u), w);
         (void)read_mem(orig_grid, off_or(c->bid, "ui.control.height", 0x26Cu), h);
+        if (!std::isfinite(w) || !std::isfinite(h)) {
+            w = 0.0f;
+            h = 0.0f;
+        }
 
         c->out->page_handle  = page;
         c->out->orig_grid    = orig_grid;
@@ -598,10 +676,13 @@ nm_status_t custom_stash_apply_layout(
     uint32_t                      slot_count,
     LiveEngineHooks*              hooks) {
 #if defined(_WIN32)
+    if (!is_on_game_thread()) return NM_ERR_INVALID_ARG;
     if (!page_handle || !validate_slot_array_pre(slots, slot_count)) return NM_ERR_INVALID_ARG;
 
-    const nm_build_id_t bid = g_cs_build_id.load(std::memory_order_acquire);
-    const uint64_t base     = g_cs_image_base.load(std::memory_order_acquire);
+    std::lock_guard<std::mutex> op_lock(g_cs_op_mutex);
+    const uint64_t start_epoch = g_cs_epoch.load(std::memory_order_acquire);
+    const nm_build_id_t bid    = g_cs_build_id.load(std::memory_order_acquire);
+    const uint64_t base        = g_cs_image_base.load(std::memory_order_acquire);
     if (bid == NM_BUILD_SYNTHETIC || base == 0) return NM_ERR_NOT_SUPPORTED_ON_PLATFORM;
 
     std::wstring backdrop_w;
@@ -620,7 +701,6 @@ nm_status_t custom_stash_apply_layout(
         return NM_ERR_SYMBOL_NOT_FOUND;
     }
 
-    // Copy caller slot buffer so subsequent reads are isolated from caller memory mutations.
     std::vector<nm_custom_stash_slot_t> slot_copy;
     if (slot_count > 0u) {
         slot_copy.assign(slots, slots + slot_count);
@@ -628,18 +708,18 @@ nm_status_t custom_stash_apply_layout(
 
     // 1. Validate page liveness and backing inventory bounds BEFORE reverting any existing layout.
     struct PreCtx {
-        nm_build_id_t                        bid;
-        uint64_t                             base;
-        void*                                page;
-        const nm_custom_stash_slot_t*        slots;
-        uint32_t                             slot_count;
-        uint32_t                             kind      = 0;
-        uint32_t                             tab_idx   = 0;
-        uint32_t                             inv_id    = 0;
-        uint32_t                             inv_w     = 0;
-        uint32_t                             inv_h     = 0;
-        void*                                orig_grid = nullptr;
-        nm_status_t                          status    = NM_ERR_NOT_FOUND;
+        nm_build_id_t                 bid;
+        uint64_t                      base;
+        void*                         page;
+        const nm_custom_stash_slot_t* slots;
+        uint32_t                      slot_count;
+        uint32_t                      kind      = 0;
+        uint32_t                      tab_idx   = 0;
+        uint32_t                      inv_id    = 0;
+        uint32_t                      inv_w     = 0;
+        uint32_t                      inv_h     = 0;
+        void*                         orig_grid = nullptr;
+        nm_status_t                   status    = NM_ERR_NOT_FOUND;
     } pre{bid, base, page_handle, slot_copy.data(), slot_count, 0, 0, 0, 0, 0, nullptr, NM_ERR_NOT_FOUND};
 
     auto pre_fn = [](void* raw) -> int64_t {
@@ -682,7 +762,7 @@ nm_status_t custom_stash_apply_layout(
         return (pre_st != NM_OK) ? pre_st : pre.status;
     }
 
-    // 2. Extract any prior tracked record under lock, then release g_cs_mutex before game calls.
+    // 2. Extract any prior tracked record under leaf lock, then revert without holding g_cs_mutex.
     TrackedCustomPage prior{};
     bool had_prior = false;
     {
@@ -698,7 +778,7 @@ nm_status_t custom_stash_apply_layout(
         revert_tracked_page_unlocked(bid, base, prior, hooks);
     }
 
-    // 3. Apply new layout without holding g_cs_mutex.
+    // 3. Apply new layout (pre-reserve created_grids so VEH recovery cannot trigger heap growth).
     std::vector<void*> created_grids;
     created_grids.reserve(slot_count);
 
@@ -720,14 +800,19 @@ nm_status_t custom_stash_apply_layout(
         uint32_t                      inv_id;
         void*                         orig_grid;
         void*                         backdrop = nullptr;
-        std::vector<void*>*           created_grids;
+        void**                        created_buf;
+        size_t                        created_cap;
+        size_t                        created_count = 0;
         nm_status_t                   status = NM_ERR_GAME_EXCEPTION;
     } ctx{
         bid, base, page_handle,
         fn_create_slot, fn_set_cell_sz, fn_set_view, fn_add_child, fn_pic_factory, fn_load_source,
         &backdrop_w, slot_copy.data(), slot_count,
-        pre.kind, pre.tab_idx, pre.inv_id, pre.orig_grid, nullptr, &created_grids, NM_ERR_GAME_EXCEPTION
+        pre.kind, pre.tab_idx, pre.inv_id, pre.orig_grid, nullptr,
+        created_grids.data(), slot_count, 0, NM_ERR_GAME_EXCEPTION
     };
+    created_grids.resize(slot_count, nullptr);
+    ctx.created_buf = created_grids.data();
 
     auto fn = [](void* raw) -> int64_t {
         auto* c = static_cast<Ctx*>(raw);
@@ -741,7 +826,6 @@ nm_status_t custom_stash_apply_layout(
         (void)read_mem(c->orig_grid, off_or(c->bid, "ui.control.width", 0x268u), orig_w);
         (void)read_mem(c->orig_grid, off_or(c->bid, "ui.control.height", 0x26Cu), orig_h);
 
-        // Hide original 12x12 / 24x24 grid (never destroy it so revert is instant & safe).
         const size_t flags_off = off_or(c->bid, "ui.control.flags", 0x1E8u);
         uint32_t orig_flags = 0;
         if (!read_mem(c->orig_grid, flags_off, orig_flags)) {
@@ -754,12 +838,11 @@ nm_status_t custom_stash_apply_layout(
             return -2;
         }
 
-        // Mount optional procedural DDS backdrop Picture behind all slot grids (child index 0).
-        if (!c->backdrop_w->empty() && orig_w > 0.0f && orig_h > 0.0f) {
+        if (!c->backdrop_w->empty() && std::isfinite(orig_w) && std::isfinite(orig_h) &&
+            orig_w > 0.0f && orig_h > 0.0f) {
             using PicFactoryFn = void*(NM_CALL*)();
             void* pic = reinterpret_cast<PicFactoryFn>(static_cast<uintptr_t>(c->fn_pic_factory))();
             if (pic) {
-                // Record immediately so rollback destroys pic if LoadSource/AddChild faults.
                 c->backdrop = pic;
                 init_dynamic_control_bounds(pic);
                 call_set_size(pic, orig_w, orig_h);
@@ -779,7 +862,6 @@ nm_status_t custom_stash_apply_layout(
             }
         }
 
-        // Create one real native InventoryGrid per custom slot on the exact same backing Inventory*.
         using CreateSlotGridFn = void*(NM_CALL*)(void*, uint8_t);
         using SetCellSizeFn    = void(NM_CALL*)(void*, float, uint8_t);
         struct IntRect { uint32_t x; uint32_t y; uint32_t right; uint32_t bottom; };
@@ -793,8 +875,9 @@ nm_status_t custom_stash_apply_layout(
             const nm_custom_stash_slot_t& s = c->slots[i];
             void* grid = create_slot(c->page, 1u);
             if (!grid) continue;
-            // Record immediately before mutating so rollback removes/destroys it on any fault.
-            c->created_grids->push_back(grid);
+            if (c->created_count < c->created_cap) {
+                c->created_buf[c->created_count++] = grid;
+            }
             set_cell_sz(grid, s.cell_size_px, 1u);
             set_top_left_pos(c->bid, grid, s.x_px, s.y_px);
             IntRect rect{s.col, s.row, s.col + s.w_cells, s.row + s.h_cells};
@@ -810,6 +893,8 @@ nm_status_t custom_stash_apply_layout(
     int64_t rc = 0;
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
+    created_grids.resize(ctx.created_count);
+
     if (st != NM_OK || rc != 0 || ctx.status != NM_OK) {
         TrackedCustomPage rollback{};
         rollback.page_handle    = page_handle;
@@ -832,9 +917,18 @@ nm_status_t custom_stash_apply_layout(
     rec.inventory_id   = ctx.inv_id;
     const size_t n     = created_grids.size();
     rec.injected_grids = std::move(created_grids);
+    bool epoch_changed = false;
     {
         std::lock_guard<std::mutex> lock(g_cs_mutex);
-        g_cs_pages[page_handle] = std::move(rec);
+        if (g_cs_epoch.load(std::memory_order_acquire) != start_epoch) {
+            epoch_changed = true;
+        } else {
+            g_cs_pages[page_handle] = std::move(rec);
+        }
+    }
+    if (epoch_changed) {
+        revert_tracked_page_unlocked(bid, base, rec, hooks);
+        return NM_ERR_NOT_INITIALIZED;
     }
 
     logger_logf("INFO", "[CUSTOM_STASH] Applied layout on page=%p tab=%u inv=%u slots=%zu backdrop=%s",
@@ -852,6 +946,8 @@ nm_status_t custom_stash_apply_layout(
 
 nm_status_t custom_stash_clear_layout(void* page_handle, LiveEngineHooks* hooks) {
 #if defined(_WIN32)
+    if (!is_on_game_thread()) return NM_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> op_lock(g_cs_op_mutex);
     const nm_build_id_t bid = g_cs_build_id.load(std::memory_order_acquire);
     const uint64_t base     = g_cs_image_base.load(std::memory_order_acquire);
     std::vector<TrackedCustomPage> to_revert;
@@ -867,6 +963,7 @@ nm_status_t custom_stash_clear_layout(void* page_handle, LiveEngineHooks* hooks)
             to_revert.push_back(std::move(it->second));
             g_cs_pages.erase(it);
         } else {
+            g_cs_epoch.fetch_add(1u, std::memory_order_acq_rel);
             to_revert.reserve(g_cs_pages.size());
             for (auto& [ptr, rec] : g_cs_pages) {
                 (void)ptr;

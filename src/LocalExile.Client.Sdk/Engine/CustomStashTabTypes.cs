@@ -90,6 +90,16 @@ public interface ICustomStashTabService
         float pageHeight,
         bool isQuad);
 
+    /// <summary>
+    /// Deterministically computes the current layout for <paramref name="tabName"/> and <paramref name="stashKind"/>.
+    /// </summary>
+    IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(
+        string tabName,
+        StashKind stashKind,
+        float pageWidth,
+        float pageHeight,
+        bool isQuad) => PlanLayout(tabName, pageWidth, pageHeight, isQuad);
+
     /// <summary>Returns the currently registered custom stash tab names.</summary>
     IReadOnlyList<string> GetRegisteredTabNames();
 
@@ -158,11 +168,14 @@ public static class CustomStashTabLayoutPlanner
     /// <summary>Quad stash tab backing grid height.</summary>
     public const int QuadGridRows = 24;
 
+    /// <summary>Maximum allowed finite pixel option value to prevent layout overflow.</summary>
+    public const float MaxOptionPixels = 16384f;
+
     /// <summary>Validates option floats and stash kind.</summary>
     public static void ValidateOptions(CustomStashTabOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if ((uint)options.StashKind > 2u)
+        if (options.StashKind is not (StashKind.Personal or StashKind.Guild))
         {
             throw new ArgumentOutOfRangeException(nameof(options), $"Unsupported StashKind '{options.StashKind}'.");
         }
@@ -175,9 +188,11 @@ public static class CustomStashTabLayoutPlanner
 
     private static void RequireFiniteNonNegative(float value, string name)
     {
-        if (!float.IsFinite(value) || value < 0f)
+        if (!float.IsFinite(value) || value < 0f || value > MaxOptionPixels)
         {
-            throw new ArgumentOutOfRangeException(name, $"{name} must be a finite non-negative value.");
+            throw new ArgumentOutOfRangeException(
+                name,
+                $"{name} must be a finite value in [0, {MaxOptionPixels}].");
         }
     }
 
@@ -533,12 +548,14 @@ public static class CustomStashTabLayoutPlanner
                 {
                     continue;
                 }
-                double sw = (double)s.WidthCells * s.CellSizePx;
-                double sh = (double)s.HeightCells * s.CellSizePx;
+                double sw = Math.Clamp((double)s.WidthCells * s.CellSizePx, 0d, 1_000_000d);
+                double sh = Math.Clamp((double)s.HeightCells * s.CellSizePx, 0d, 1_000_000d);
+                double sx = Math.Clamp(s.X, -1_000_000d, 1_000_000d);
+                double sy = Math.Clamp(s.Y, -1_000_000d, 1_000_000d);
                 DrawRecessedSocket(
                     rgba, width, height,
-                    (long)Math.Floor(s.X),
-                    (long)Math.Floor(s.Y),
+                    (long)Math.Floor(sx),
+                    (long)Math.Floor(sy),
                     (long)Math.Ceiling(sw),
                     (long)Math.Ceiling(sh));
             }
