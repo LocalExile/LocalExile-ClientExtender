@@ -3518,7 +3518,7 @@ typedef struct nm_custom_stash_page_info_t {
     void*    page_handle;   /* StashGridPage* (vtable == ui.vtable_stash_grid_page). */
     void*    orig_grid;     /* Original 12x12 / 24x24 InventoryGrid* (slot_grids[0]). */
     uint32_t tab_index;     /* Server stash tab index (page+0x4a4). */
-    uint32_t stash_kind;    /* 0 = personal, 1 = guild, 2 = trade. */
+    uint32_t stash_kind;    /* 0 = personal, 1 = guild. */
     uint32_t inventory_id;  /* Backing inventory id (page+0x4a0). */
     uint32_t is_quad;       /* 1 if 24x24 Quad tab, 0 if 12x12 Normal/Premium. */
     uint32_t is_custom;     /* 1 if custom layout is currently applied to this page. */

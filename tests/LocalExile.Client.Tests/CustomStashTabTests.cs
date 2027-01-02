@@ -511,4 +511,66 @@ public sealed class CustomStashTabTests
         service.SyncActiveTab();
         Assert.False(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
     }
+
+    [Fact]
+    public void Service_RequeuesTransientClearErrors_AndPreservesOverlaysOnNonCustomTab()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        bridge.SetSimulatedStashTabs(StashMode.Personal,
+        [
+            new StashTabInfo(0, 1, StashTabType.Normal, "PlainTab", Color: 0xFFFFFFFFu),
+            new StashTabInfo(1, 2, StashTabType.Normal, "CustomTab", Color: 0xFFFFFFFFu),
+        ]);
+        var page = new CustomStashTabPageInfo(
+            0xF001, 0x10001, 1, StashKind.Personal, 100, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(page);
+
+        using var reg = service.RegisterSlot("CustomTab", new CustomStashTabSlotDeclaration("k0", "Orb0"));
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out string? bp, out _));
+        Assert.True(files.Files.ContainsKey(bp!));
+
+        // Switch to non-custom tab while ClearCustomStashLayout returns ErrGameException -> keep overlays & retry.
+        bridge.SetSimulatedActiveCustomStashPage(page with { TabIndex = 0, IsCustom = true });
+        bridge.SetSimulatedCustomStashClearResult(NmStatus.ErrGameException);
+        service.SyncActiveTab();
+        Assert.True(files.Files.ContainsKey(bp!));
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
+
+        // Next tick succeeds -> clears layout and disposes overlays.
+        bridge.SetSimulatedCustomStashClearResult(NmStatus.Ok);
+        service.SyncActiveTab();
+        Assert.False(files.Files.ContainsKey(bp!));
+        Assert.False(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
+    }
+
+    [Fact]
+    public void Service_NullMatchKeyIncludesInventoryId_NoBackoffBleedOnAddressReuse()
+    {
+        using var bridge = new SimulatedNativeBridge();
+        var files = new FakeFileOverlayService();
+        using var service = new CustomStashTabService(bridge, files);
+
+        var page = new CustomStashTabPageInfo(
+            0xF101, 0x10101, 1, StashKind.Personal, 110, false, false, 0, 648f, 648f);
+        bridge.SetSimulatedActiveCustomStashPage(page);
+        using var reg = service.RegisterSlot("ReusedTab", new CustomStashTabSlotDeclaration("r0", "Orb0"));
+
+        // Inventory 110 sees empty GetStashTabs -> enters backoff.
+        service.SyncActiveTab();
+        Assert.False(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out _));
+
+        // Same PageHandle/TabIndex reused for Inventory 111 with populated tabs -> must apply immediately.
+        bridge.SetSimulatedStashTabs(StashMode.Personal,
+        [
+            new StashTabInfo(1, 2, StashTabType.Normal, "ReusedTab", Color: 0xFFFFFFFFu),
+        ]);
+        bridge.SetSimulatedActiveCustomStashPage(page with { InventoryId = 111 });
+        service.SyncActiveTab();
+        Assert.True(bridge.TryGetSimulatedCustomStashLayout(page.PageHandle, out _, out var slots));
+        Assert.Single(slots);
+    }
 }

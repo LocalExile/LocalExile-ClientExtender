@@ -26,11 +26,13 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
     private bool _pendingClearAll;
     private long _version;
     private PageEvalKey? _lastEvaluated;
+    private const int MaxNullMatchBackoffs = 64;
+
     private readonly Dictionary<NullMatchKey, (int Attempts, long NextRetryTs)> _nullMatchBackoffs = [];
     private bool _disposed;
     private long _nextRegId;
 
-    private readonly record struct NullMatchKey(nint PageHandle, StashKind StashKind, uint TabIndex);
+    private readonly record struct NullMatchKey(nint PageHandle, StashKind StashKind, uint TabIndex, uint InventoryId);
 
     private readonly record struct TabKey(StashKind Kind, string Name)
     {
@@ -294,9 +296,9 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         if (clearAll)
         {
             NmStatus clearSt = ClearPageSafe(0);
-            if (clearSt == NmStatus.ErrInvalidArg)
+            if (IsTransientClearError(clearSt))
             {
-                // Likely off the game frame thread; preserve pending clear & overlays for the next frame tick.
+                // Preserve pending clear & overlays for the next game-frame tick.
                 lock (_gate)
                 {
                     _pendingClearAll = true;
@@ -322,13 +324,14 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
                 NmStatus clearSt = ClearPageSafe(pagePtr);
                 lock (_gate)
                 {
-                    if (clearSt == NmStatus.ErrInvalidArg)
+                    if (IsTransientClearError(clearSt))
                     {
                         _pendingClearPages.Add(pagePtr);
                     }
                     else
                     {
                         DisposePageOverlaysLocked(pagePtr);
+                        RemoveNullMatchBackoffsForPageLocked(pagePtr);
                     }
                 }
             }
@@ -374,7 +377,7 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             return;
         }
 
-        var nullKey = new NullMatchKey(page.PageHandle, page.StashKind, page.TabIndex);
+        var nullKey = new NullMatchKey(page.PageHandle, page.StashKind, page.TabIndex, page.InventoryId);
         long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_gate)
         {
@@ -402,6 +405,10 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             lock (_gate)
             {
                 int attempts = _nullMatchBackoffs.TryGetValue(nullKey, out var prev) ? prev.Attempts : 0;
+                if (attempts == 0 && _nullMatchBackoffs.Count >= MaxNullMatchBackoffs)
+                {
+                    EvictNullMatchBackoffsLocked(nowTs);
+                }
                 double delaySec = Math.Min(30.0, 0.5 * (1 << Math.Min(attempts, 6)));
                 long nextRetry = System.Diagnostics.Stopwatch.GetTimestamp()
                     + (long)(delaySec * System.Diagnostics.Stopwatch.Frequency);
@@ -430,11 +437,14 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
         {
             if (page.IsCustom)
             {
-                ClearPageSafe(page.PageHandle);
-                lock (_gate)
+                NmStatus clearSt = ClearPageSafe(page.PageHandle);
+                if (!IsTransientClearError(clearSt))
                 {
-                    DisposePageOverlaysLocked(page.PageHandle);
-                    _lastEvaluated = evalKey with { IsCustom = false };
+                    lock (_gate)
+                    {
+                        DisposePageOverlaysLocked(page.PageHandle);
+                        _lastEvaluated = evalKey with { IsCustom = false };
+                    }
                 }
             }
             else
@@ -490,14 +500,23 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
 
         if (st == NmStatus.Ok)
         {
-            bool disposedDuringApply = false;
+            bool discardNewOverlays = false;
             // Commit-last: swap and dispose prior overlays ONLY after native apply succeeds.
             lock (_gate)
             {
-                if (_disposed)
+                bool anySlotsLeftNow = _tabs.Values.Any(b => b.Slots.Count > 0);
+                if (_disposed || !anySlotsLeftNow)
                 {
                     _pendingClearAll = true;
-                    disposedDuringApply = true;
+                    _lastEvaluated = null;
+                    discardNewOverlays = true;
+                }
+                else if (_version != currentVersion &&
+                         (!_tabs.TryGetValue(tabKey, out TabBucket? cur) || cur.Slots.Count == 0))
+                {
+                    _pendingClearPages.Add(page.PageHandle);
+                    _lastEvaluated = null;
+                    discardNewOverlays = true;
                 }
                 else
                 {
@@ -507,10 +526,10 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
                         _pageOverlays[page.PageHandle] = newOverlays;
                     }
                     _pageTabKeys[page.PageHandle] = tabKey;
-                    _lastEvaluated = evalKey with { IsCustom = true };
+                    _lastEvaluated = _version == currentVersion ? evalKey with { IsCustom = true } : null;
                 }
             }
-            if (disposedDuringApply)
+            if (discardNewOverlays)
             {
                 if (newOverlays is not null)
                 {
@@ -597,6 +616,60 @@ public sealed class CustomStashTabService : ICustomStashTabService, IDisposable
             throw;
         }
         return (vfsPath, handles);
+    }
+
+    private static bool IsTransientClearError(NmStatus status) =>
+        status is NmStatus.ErrInvalidArg or NmStatus.ErrGameException or NmStatus.ErrNotInitialized;
+
+    private void RemoveNullMatchBackoffsForPageLocked(nint pageHandle)
+    {
+        List<NullMatchKey>? remove = null;
+        foreach (NullMatchKey key in _nullMatchBackoffs.Keys)
+        {
+            if (key.PageHandle == pageHandle)
+            {
+                remove ??= [];
+                remove.Add(key);
+            }
+        }
+        if (remove is not null)
+        {
+            foreach (NullMatchKey key in remove)
+            {
+                _nullMatchBackoffs.Remove(key);
+            }
+        }
+    }
+
+    private void EvictNullMatchBackoffsLocked(long nowTs)
+    {
+        List<NullMatchKey>? expired = null;
+        NullMatchKey oldestKey = default;
+        long oldestRetry = long.MaxValue;
+        foreach (var (key, value) in _nullMatchBackoffs)
+        {
+            if (nowTs >= value.NextRetryTs)
+            {
+                expired ??= [];
+                expired.Add(key);
+            }
+            if (value.NextRetryTs < oldestRetry)
+            {
+                oldestRetry = value.NextRetryTs;
+                oldestKey = key;
+            }
+        }
+        if (expired is not null)
+        {
+            foreach (NullMatchKey key in expired)
+            {
+                _nullMatchBackoffs.Remove(key);
+            }
+        }
+        if (_nullMatchBackoffs.Count >= MaxNullMatchBackoffs)
+        {
+            _nullMatchBackoffs.Remove(oldestKey);
+        }
     }
 
     private NmStatus ClearPageSafe(nint pageHandle)

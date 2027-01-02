@@ -301,6 +301,13 @@ bool remove_from_slot_grids_vector_noalloc(
     return write_mem(page, end_off, new_end);
 }
 
+// Trivially zero-allocation, noexcept logging helper for OOM/noexcept paths.
+void log_noalloc(const char* msg) noexcept {
+    if (msg) {
+        logger_try_write_raw_noalloc(msg, std::strlen(msg));
+    }
+}
+
 // Reverts a tracked page WITHOUT holding g_cs_mutex (caller holds g_cs_op_mutex).
 void revert_tracked_page_unlocked(
     nm_build_id_t      bid,
@@ -308,16 +315,24 @@ void revert_tracked_page_unlocked(
     TrackedCustomPage& rec,
     LiveEngineHooks*   hooks) noexcept {
     // Pre-allocate outside invoke_guarded: zero heap growth inside VEH-guarded lambda.
-    std::vector<void*> removed_grids;
-    try {
-        removed_grids.assign(rec.injected_grids.size(), nullptr);
-    } catch (const std::bad_alloc&) {
-        logger_logf("WARN",
-            "[CUSTOM_STASH] OOM allocating revert buffer for page=%p; skipping ui_destroy_control.",
-            rec.page_handle);
-        rec.injected_grids.clear();
-        rec.backdrop = nullptr;
-        return;
+    // On OOM, skip destroying injected grids (cannot verify slot_grids removal) but still
+    // restore orig_grid visibility and destroy backdrop if the page is verified live.
+    void* stack_removed[64]{};
+    std::vector<void*> heap_removed;
+    void** removed_buf = stack_removed;
+    size_t removed_cap = 64u;
+    bool   have_removed_buf = (rec.injected_grids.size() <= removed_cap);
+    if (!have_removed_buf) {
+        try {
+            heap_removed.assign(rec.injected_grids.size(), nullptr);
+            removed_buf = heap_removed.data();
+            removed_cap = heap_removed.size();
+            have_removed_buf = true;
+        } catch (const std::bad_alloc&) {
+            log_noalloc("[WARN] [CUSTOM_STASH] OOM allocating revert buffer; skipping injected grid destroy.\n");
+            removed_buf = nullptr;
+            removed_cap = 0u;
+        }
     }
 
     struct Ctx {
@@ -332,13 +347,14 @@ void revert_tracked_page_unlocked(
         size_t        target_count;
         void**        removed_buf;
         size_t        removed_cap;
+        bool          have_removed_buf;
         size_t        removed_count      = 0;
         bool          live               = false;
         bool          slot_grids_updated = false;
     } ctx{
         bid, base, rec.page_handle, rec.orig_grid, rec.stash_kind, rec.tab_index, rec.inventory_id,
         rec.injected_grids.data(), rec.injected_grids.size(),
-        removed_grids.data(), removed_grids.size(),
+        removed_buf, removed_cap, have_removed_buf,
         0, false, false
     };
 
@@ -349,11 +365,13 @@ void revert_tracked_page_unlocked(
             return 0;
         }
         c->live = true;
-        c->slot_grids_updated = remove_from_slot_grids_vector_noalloc(
-            c->bid, c->page, c->targets, c->target_count,
-            c->removed_buf, c->removed_cap, c->removed_count);
-        if (!c->slot_grids_updated) {
-            return -1;
+        if (c->have_removed_buf) {
+            c->slot_grids_updated = remove_from_slot_grids_vector_noalloc(
+                c->bid, c->page, c->targets, c->target_count,
+                c->removed_buf, c->removed_cap, c->removed_count);
+            if (!c->slot_grids_updated) {
+                return -1;
+            }
         }
         if (c->orig_grid) {
             const size_t flags_off = off_or(c->bid, "ui.control.flags", 0x1E8u);
@@ -372,33 +390,28 @@ void revert_tracked_page_unlocked(
     nm_exception_info_t ex{};
     const nm_status_t st = invoke_guarded(fn, &ctx, &rc, &ex);
 
-    if (st == NM_OK && rc == 0 && ctx.live && ctx.slot_grids_updated && hooks) {
-        if (ctx.removed_count != rec.injected_grids.size()) {
-            logger_logf("WARN",
-                "[CUSTOM_STASH] Only removed %zu/%zu injected grids from slot_grids on page=%p; skipping unremoved.",
-                ctx.removed_count, rec.injected_grids.size(), rec.page_handle);
-        }
-        for (size_t i = 0; i < ctx.removed_count; ++i) {
-            void* grid = removed_grids[i];
-            if (!grid) continue;
-            const nm_status_t dst = hooks->ui_destroy_control(grid);
-            if (dst != NM_OK) {
-                logger_logf("WARN", "[CUSTOM_STASH] ui_destroy_control(grid=%p) failed (status=%d)",
-                            grid, static_cast<int>(dst));
+    if (st == NM_OK && rc == 0 && ctx.live && hooks) {
+        if (ctx.have_removed_buf && ctx.slot_grids_updated) {
+            if (ctx.removed_count != rec.injected_grids.size()) {
+                log_noalloc("[WARN] [CUSTOM_STASH] Partial slot_grids removal; skipping unremoved grids.\n");
+            }
+            for (size_t i = 0; i < ctx.removed_count; ++i) {
+                void* grid = removed_buf[i];
+                if (!grid) continue;
+                const nm_status_t dst = hooks->ui_destroy_control(grid);
+                if (dst != NM_OK) {
+                    log_noalloc("[WARN] [CUSTOM_STASH] ui_destroy_control(grid) failed during revert.\n");
+                }
             }
         }
         if (rec.backdrop) {
             const nm_status_t dst = hooks->ui_destroy_control(rec.backdrop);
             if (dst != NM_OK) {
-                logger_logf("WARN", "[CUSTOM_STASH] ui_destroy_control(backdrop=%p) failed (status=%d)",
-                            rec.backdrop, static_cast<int>(dst));
+                log_noalloc("[WARN] [CUSTOM_STASH] ui_destroy_control(backdrop) failed during revert.\n");
             }
         }
     } else if (ctx.live && (!ctx.slot_grids_updated || st != NM_OK || rc != 0)) {
-        logger_logf("WARN",
-            "[CUSTOM_STASH] Skipping ui_destroy_control on page=%p because slot_grids compaction did not commit "
-            "(st=%d rc=%lld updated=%d).",
-            rec.page_handle, static_cast<int>(st), static_cast<long long>(rc), ctx.slot_grids_updated ? 1 : 0);
+        log_noalloc("[WARN] [CUSTOM_STASH] Skipping ui_destroy_control: slot_grids compaction did not commit.\n");
     }
     rec.injected_grids.clear();
     rec.backdrop = nullptr;
@@ -532,11 +545,14 @@ void custom_stash_tab_reset(LiveEngineHooks* hooks, bool in_loader_lock) noexcep
     std::lock_guard<std::mutex> op_lock(g_cs_op_mutex);
     const nm_build_id_t bid = g_cs_build_id.load(std::memory_order_acquire);
     const uint64_t base     = g_cs_image_base.load(std::memory_order_acquire);
+    const bool on_frame     = is_on_game_thread();
     std::vector<TrackedCustomPage> to_revert;
+    bool had_pages = false;
     {
         std::lock_guard<std::mutex> lock(g_cs_mutex);
         g_cs_epoch.fetch_add(1u, std::memory_order_acq_rel);
-        if (bid != NM_BUILD_SYNTHETIC && base != 0) {
+        had_pages = !g_cs_pages.empty();
+        if (on_frame && bid != NM_BUILD_SYNTHETIC && base != 0) {
             try {
                 to_revert.reserve(g_cs_pages.size());
                 for (auto& [ptr, rec] : g_cs_pages) {
@@ -544,12 +560,16 @@ void custom_stash_tab_reset(LiveEngineHooks* hooks, bool in_loader_lock) noexcep
                     to_revert.push_back(std::move(rec));
                 }
             } catch (const std::bad_alloc&) {
-                logger_logf("WARN", "[CUSTOM_STASH] OOM collecting tracked pages during reset; clearing state.");
+                log_noalloc("[WARN] [CUSTOM_STASH] OOM collecting tracked pages during reset; clearing state.\n");
             }
         }
         g_cs_pages.clear();
         g_cs_build_id.store(NM_BUILD_UNKNOWN, std::memory_order_release);
         g_cs_image_base.store(0, std::memory_order_release);
+    }
+    if (!on_frame && had_pages && bid != NM_BUILD_SYNTHETIC && base != 0) {
+        log_noalloc(
+            "[INFO] [CUSTOM_STASH] Reset called off pass-a frame tick; cleared tracking without touching UI.\n");
     }
     for (auto& rec : to_revert) {
         revert_tracked_page_unlocked(bid, base, rec, hooks);
@@ -631,6 +651,10 @@ nm_status_t custom_stash_get_active_page(
         float    w       = 0.0f;
         float    h       = 0.0f;
         (void)read_mem(page, off_or(c->bid, "ui.stash_page.stash_kind", 0x491u), kind);
+        if (kind > 1u) {
+            c->status = NM_ERR_INVALID_DATA;
+            return -2;
+        }
         (void)read_mem(page, off_or(c->bid, "ui.stash_page.tab_index", 0x4A4u), tab_idx);
         (void)read_mem(page, off_or(c->bid, "ui.stash_page.inventory_id", 0x4A0u), inv_id);
         (void)read_inv_dims(c->bid, orig_grid, inv_w, inv_h);
