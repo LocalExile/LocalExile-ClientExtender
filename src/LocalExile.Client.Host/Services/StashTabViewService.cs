@@ -45,7 +45,11 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         long Sequence,
         StashTabSlotRegistration Registration);
 
-    private readonly record struct PendingForwardedClick(uint ButtonCode, int TargetX, int TargetY);
+    private readonly record struct PendingForwardedClick(
+        uint ButtonCode,
+        int TargetX,
+        int TargetY,
+        bool SplitSingle = false);
 
     private readonly IScreensService _screens;
     private readonly IInventoryService _inventory;
@@ -65,6 +69,7 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
     private long _nextSequence;
     private int _passThroughFrames;
     private PendingForwardedClick? _pendingClick;
+    private int _pendingSplitConfirmFrames;
     private OverlayTextureHandle _backgroundTexture;
     private bool _backgroundAttempted;
     private OverlayFontHandle _serifFont;
@@ -644,8 +649,9 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             return;
         }
 
-        // Dispatch any queued synthetic click onto the backing tab during a NoMouseInputs pass-through frame.
+        // Dispatch any queued synthetic click / split-1 confirmation onto the backing tab during a NoMouseInputs pass-through frame.
         PendingForwardedClick? pendingToSend = null;
+        bool confirmSplit = false;
         bool passThrough = false;
         lock (_gate)
         {
@@ -653,10 +659,19 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             {
                 passThrough = true;
                 _passThroughFrames--;
-                if (_pendingClick.HasValue && _passThroughFrames == 1)
+                if (_pendingClick.HasValue && _passThroughFrames == 2)
                 {
                     pendingToSend = _pendingClick;
                     _pendingClick = null;
+                }
+            }
+
+            if (_pendingSplitConfirmFrames > 0)
+            {
+                _pendingSplitConfirmFrames--;
+                if (_pendingSplitConfirmFrames == 0)
+                {
+                    confirmSplit = true;
                 }
             }
         }
@@ -665,7 +680,26 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         {
             PendingForwardedClick click = pendingToSend.Value;
             _overlay.SendSyntheticInput(OverlaySyntheticInputKind.MouseMove, 0, click.TargetX, click.TargetY);
-            _overlay.SendSyntheticInput(OverlaySyntheticInputKind.MouseClick, click.ButtonCode, click.TargetX, click.TargetY);
+            if (click.SplitSingle)
+            {
+                _overlay.SendSyntheticInput(OverlaySyntheticInputKind.KeyDown, 0x10); // VK_SHIFT
+                _overlay.SendSyntheticInput(OverlaySyntheticInputKind.MouseClick, click.ButtonCode, click.TargetX, click.TargetY);
+                _overlay.SendSyntheticInput(OverlaySyntheticInputKind.KeyUp, 0x10);   // VK_SHIFT
+                lock (_gate)
+                {
+                    _pendingSplitConfirmFrames = 3;
+                }
+            }
+            else
+            {
+                _overlay.SendSyntheticInput(OverlaySyntheticInputKind.MouseClick, click.ButtonCode, click.TargetX, click.TargetY);
+            }
+        }
+
+        if (confirmSplit)
+        {
+            _overlay.SendSyntheticInput(OverlaySyntheticInputKind.Char, '1');
+            _overlay.SendSyntheticInput(OverlaySyntheticInputKind.KeyPress, 0x0D); // VK_RETURN
         }
 
         if (!_screens.IsPanelOpen(GamePanel.Stash))
@@ -1059,19 +1093,22 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
                     OverlayMouseButton.Middle => 3u,
                     _ => 1u,
                 };
+                bool ctrlHeld = IsControlKeyDown();
+                bool splitSingle = clickedBtn.Value == OverlayMouseButton.Left && !ctrlHeld && targetItem.StackSize > 1;
 
                 _log?.Invoke(
                     "INFO",
                     "StashTabViews",
-                    $"Forwarding {clickedBtn.Value} click for '{targetItem.BaseName}' at cell ({targetItem.GridX},{targetItem.GridY}) of {gridW}x{gridH} -> screen ({(int)MathF.Round(targetCenterX)},{(int)MathF.Round(targetCenterY)})");
+                    $"Forwarding {clickedBtn.Value} click (splitSingle={splitSingle}, ctrl={ctrlHeld}) for '{targetItem.BaseName}' at cell ({targetItem.GridX},{targetItem.GridY}) of {gridW}x{gridH} -> screen ({(int)MathF.Round(targetCenterX)},{(int)MathF.Round(targetCenterY)})");
 
                 lock (_gate)
                 {
-                    _passThroughFrames = 3;
+                    _passThroughFrames = 4;
                     _pendingClick = new PendingForwardedClick(
                         buttonCode,
                         (int)MathF.Round(targetCenterX),
-                        (int)MathF.Round(targetCenterY));
+                        (int)MathF.Round(targetCenterY),
+                        splitSingle);
                 }
             }
         }
@@ -1109,11 +1146,7 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         float stackGap = Math.Max(4f, 5f * fontScale);
 
         string stackLabel = "Stack Size:";
-        string hint = slot.IsOccupied
-            ? (slot.MatchingItems.Count > 1
-                ? $"Click to withdraw ({slot.MatchingItems.Count} stacks)"
-                : "Click to withdraw from stash")
-            : "Empty slot";
+        string hint = slot.IsOccupied ? "Click to withdraw" : "Empty slot";
 
         // Measure all tooltip strings using ImGui's real font metrics (with fallback estimate on frame 1).
         OverlayVec2 titleSize = ui.CalcTextSize(title);
@@ -1884,6 +1917,7 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             _artCache.Clear();
             _loadedTexturePaths.Clear();
             _pendingClick = null;
+            _pendingSplitConfirmFrames = 0;
             _passThroughFrames = 0;
             bgToDestroy = _backgroundTexture;
             _backgroundTexture = default;
