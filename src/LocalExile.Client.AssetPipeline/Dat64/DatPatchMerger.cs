@@ -496,9 +496,13 @@ public static partial class DatPatchMerger
         }
 
         // 1. Deterministic topological sort by Declared Depends + OrdinalIgnoreCase ModId tie-breaker,
-        //    then lower skill and voice declarations before reserving cross-table references.
-        List<DatPatchDocument> orderedMods = [.. SortModsDeterministically(patches)
-            .Select(Skills.SkillPatchExpander.Expand).Select(p => VoiceLineExpander.Expand(p, source, registry))];
+        //    then lower skill, voice, and specialty stash slot declarations before reserving cross-table references.
+        List<DatPatchDocument> orderedMods = StashTabLayoutPlanner.ExpandAll(
+            [.. SortModsDeterministically(patches)
+                .Select(Skills.SkillPatchExpander.Expand)
+                .Select(p => VoiceLineExpander.Expand(p, source, registry))],
+            source,
+            registry);
 
         if (ActionCatalog.Validate(orderedMods, source, registry).FirstOrDefault() is { } actionError)
             throw new InvalidOperationException(actionError);

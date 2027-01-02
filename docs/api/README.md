@@ -5,7 +5,7 @@
 
 Complete deterministic API reference generated directly from the C# public declarations
 and `///` XML documentation comments across all **4 public NativeMods assemblies**
-(`881` public types, `7459` public members/parameters, `25` namespaces).
+(`882` public types, `7472` public members/parameters, `25` namespaces).
 
 [← Documentation Home](../README.md) · [Capabilities & Limits](../guides/capabilities-and-limits.md) · [Getting Started](../guides/getting-started.md)
 
@@ -25,7 +25,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [Client SDK — World, Audio, Stats, Lifecycle, Item Filter & Camera](sdk-world-filter-stats-camera.md) | `LocalExile.Client.Sdk` | 72 | Live `EntityManager` queries & client VFX (`IWorldService`), FMOD 2.03 2D/3D spatial audio (`IAudioService`), live entity/player stats (`IStatsService`), area transitions (`IGameLifecycle`), client item filter integration (`IItemFilterService`), and camera projection/UI coords/zoom (`ICameraService`, `TryWorldToUiPosition`). |
 | [Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw](sdk-net-files-raw-extend.md) | `LocalExile.Client.Sdk` | 197 | Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`). |
 | [ServerBridge API Reference](server-bridge.md) | `LocalExile.Client.ServerBridge` | 136 | Gateway-side dual-mod host (`ClientBridgeHost`, `LocalExileGatewayHost`), Tier 1 `0.3.0`/`0.4.0`/`1.2.0` sessions (`IClientPhase1Session`, `IClientPhase2Session`, `IClientPhase4Session`), server-driven UI (`IClientUiSession`), atomic item transactions (`LocalExileGatewayTransactions`), custom Pet MTX & Currency registrars, and affix manipulation (`LocalExileItemAffixService`). |
-| [AssetPipeline API Reference](asset-pipeline.md) | `LocalExile.Client.AssetPipeline` | 321 | Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`). |
+| [AssetPipeline API Reference](asset-pipeline.md) | `LocalExile.Client.AssetPipeline` | 322 | Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`). |
 | [Waypoint Integration API Reference](waypoint.md) | `LocalExile.Client.Waypoint` | 49 | Dual-side `mod.json` manifest models (`DualModManifest`, `NativeClientManifest`), package & `.ui` validation (`DualModPackageValidator`, `UiLayoutLinter`), stored-block `NMB1` bundling (`ModBundlePacker`), SemVer ranges, PE patcher bridge, and installer/extender management (`WaypointModInstaller`, `WaypointExtenderManager`). |
 
 ## Namespaces
@@ -36,7 +36,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | `LocalExile.Client.AssetPipeline.Animation` | `LocalExile.Client.AssetPipeline` | 19 |
 | `LocalExile.Client.AssetPipeline.Audio` | `LocalExile.Client.AssetPipeline` | 6 |
 | `LocalExile.Client.AssetPipeline.Codecs` | `LocalExile.Client.AssetPipeline` | 4 |
-| `LocalExile.Client.AssetPipeline.Dat64` | `LocalExile.Client.AssetPipeline` | 65 |
+| `LocalExile.Client.AssetPipeline.Dat64` | `LocalExile.Client.AssetPipeline` | 66 |
 | `LocalExile.Client.AssetPipeline.Dds` | `LocalExile.Client.AssetPipeline` | 7 |
 | `LocalExile.Client.AssetPipeline.Graphs` | `LocalExile.Client.AssetPipeline` | 4 |
 | `LocalExile.Client.AssetPipeline.Mesh` | `LocalExile.Client.AssetPipeline` | 67 |
@@ -838,6 +838,7 @@ and `///` XML documentation comments across all **4 public NativeMods assemblies
 | [`StashTabLayoutPlanOptions`](asset-pipeline.md#stashtablayoutplanoptions) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | Layout configuration controlling target table, grid geometry, and collision avoidance. |
 | [`StashTabSlotBox`](asset-pipeline.md#stashtabslotbox) | `record struct` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | Axis-aligned bounding box of a reserved stock layout slot used for overlap detection. |
 | [`StashTabSlotDeclaration`](asset-pipeline.md#stashtabslotdeclaration) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | Declarative request from a mod to place a single custom item into a shared native specialty stash tab without hardcoding `XOffset`, `YOffset`, or `FirstSlotIndex`. |
+| [`StashTabSlotSpec`](asset-pipeline.md#stashtabslotspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | [asset-pipeline.md](asset-pipeline.md) | Declarative `.datpatch.json` entry (`"stashSlots"`) allowing mods to register specialty stash tab slots without hardcoding `XOffset`, `YOffset`, or `FirstSlotIndex`. Expanded deterministically across all loaded mods by `ExpandAll`. |
 | [`StashTabType`](sdk-ui-screens.md#stashtabtype) | `enum` | `LocalExile.Client.Sdk.Engine` | [sdk-ui-screens.md](sdk-ui-screens.md) | Stock Path of Exile 3.29 stash tab type codes (`StashTabInfo + 0x34`). |
 | [`StatDescriptionsMerger`](asset-pipeline.md#statdescriptionsmerger) | `class` | `LocalExile.Client.AssetPipeline.Text` | [asset-pipeline.md](asset-pipeline.md) | — |
 | [`StoredAffixPayload`](server-bridge.md#storedaffixpayload) | `record` | `LocalExile.Client.ServerBridge` | [server-bridge.md](server-bridge.md) | Persistent representation of an affix stored inside a Charged Currency item (such as Charged Orb of Siphoning). Maps 1:1 to a single `ItemMod` serialized in the currency item's `Mods` component and persisted in LocalExile's `characters.db` `item_mods` table. |

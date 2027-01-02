@@ -123,4 +123,73 @@ public sealed class StashTabLayoutPlannerTests
         Assert.Equal(64 * 64 * 4, px.Length);
         Assert.Equal(255, px[3]);
     }
+
+    [Fact]
+    public void GenerateBlankBackgroundDds_ProducesValidDdsHeader()
+    {
+        byte[] dds = StashTabLayoutPlanner.GenerateBlankBackgroundDds(64);
+        Assert.True(dds.Length > 128);
+        Assert.Equal((byte)'D', dds[0]);
+        Assert.Equal((byte)'D', dds[1]);
+        Assert.Equal((byte)'S', dds[2]);
+        Assert.Equal((byte)' ', dds[3]);
+    }
+
+    [Fact]
+    public void ExpandAll_MergesDeclarativeStashSlotsDeterministicallyAcrossMods()
+    {
+        var modA = new DatPatchDocument
+        {
+            ModId = "mod-a",
+            StashSlots =
+            [
+                new StashTabSlotSpec
+                {
+                    Key = "moda.orb.b",
+                    BaseItemTypeId = "Metadata/Items/Currency/ModAOrbB",
+                    TargetTable = NativeStashLayoutKind.Fragment,
+                    Tab = 4,
+                    Subtab = 1,
+                    Group = "Orbs",
+                    Order = 2,
+                },
+            ],
+        };
+        var modB = new DatPatchDocument
+        {
+            ModId = "mod-b",
+            StashSlots =
+            [
+                new StashTabSlotSpec
+                {
+                    Key = "modb.orb.a",
+                    BaseItemTypeId = "Metadata/Items/Currency/ModBOrbA",
+                    TargetTable = NativeStashLayoutKind.Fragment,
+                    Tab = 4,
+                    Subtab = 1,
+                    Group = "Orbs",
+                    Order = 1,
+                },
+            ],
+        };
+
+        var source = new InMemoryDat64Source(new Dictionary<string, byte[]>());
+        var registry = Dat64SchemaRegistry.LoadDefault329();
+
+        List<DatPatchDocument> ab = StashTabLayoutPlanner.ExpandAll([modA, modB], source, registry);
+        List<DatPatchDocument> ba = StashTabLayoutPlanner.ExpandAll([modB, modA], source, registry);
+
+        int slotA_ab = ab[0].Tables["FragmentStashTabLayout"].Append[0].Fields["FirstSlotIndex"].GetInt32();
+        int slotB_ab = ab[1].Tables["FragmentStashTabLayout"].Append[0].Fields["FirstSlotIndex"].GetInt32();
+        int slotB_ba = ba[0].Tables["FragmentStashTabLayout"].Append[0].Fields["FirstSlotIndex"].GetInt32();
+        int slotA_ba = ba[1].Tables["FragmentStashTabLayout"].Append[0].Fields["FirstSlotIndex"].GetInt32();
+
+        // modb.orb.a (Order 1) always gets slot 0; moda.orb.b (Order 2) always gets slot 1.
+        Assert.Equal(0, slotB_ab);
+        Assert.Equal(1, slotA_ab);
+        Assert.Equal(slotB_ab, slotB_ba);
+        Assert.Equal(slotA_ab, slotA_ba);
+        Assert.Empty(ab[0].StashSlots);
+        Assert.Empty(ab[1].StashSlots);
+    }
 }

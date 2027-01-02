@@ -71,6 +71,13 @@ public sealed record DatPatchDocument
     public IReadOnlyList<CustomProjectileSpec> CustomProjectiles { get; init; } = [];
     public IReadOnlyList<SkillStatFilterSpec> StatFilterOverrides { get; init; } = [];
 
+    /// <summary>
+    /// Declarative native specialty stash tab slot requests across one or more mods, expanded deterministically
+    /// by <see cref="StashTabLayoutPlanner.ExpandAll"/> into collision-free <c>*StashTabLayout</c> append entries
+    /// (avoiding hardcoded <c>XOffset</c>/<c>YOffset</c>/<c>FirstSlotIndex</c> values).
+    /// </summary>
+    public IReadOnlyList<StashTabSlotSpec> StashSlots { get; init; } = [];
+
     public static DatPatchDocument Parse(string json)
     {
         ArgumentNullException.ThrowIfNull(json);

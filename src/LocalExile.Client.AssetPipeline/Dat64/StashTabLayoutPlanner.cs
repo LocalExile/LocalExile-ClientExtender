@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LocalExile.Client.Sdk.Assets;
 
 namespace LocalExile.Client.AssetPipeline.Dat64;
 
@@ -32,6 +33,44 @@ public readonly record struct StashTabSlotBox(string Id, int X, int Y, int Width
 {
     public bool Overlaps(int x, int y, int width, int height) =>
         x < X + Width && x + width > X && y < Y + Height && y + height > Y;
+}
+
+/// <summary>
+/// Declarative <c>.datpatch.json</c> entry (<c>"stashSlots"</c>) allowing mods to register specialty
+/// stash tab slots without hardcoding <c>XOffset</c>, <c>YOffset</c>, or <c>FirstSlotIndex</c>.
+/// Expanded deterministically across all loaded mods by <see cref="StashTabLayoutPlanner.ExpandAll"/>.
+/// </summary>
+public sealed record StashTabSlotSpec
+{
+    /// <summary>Unique symbolic row key for the emitted <see cref="DatAppendEntry"/>.</summary>
+    public required string Key { get; init; }
+
+    /// <summary>Target <c>BaseItemTypes.Id</c> (or <c>"$ref:BaseItemTypes:&lt;key&gt;"</c>).</summary>
+    public required string BaseItemTypeId { get; init; }
+
+    /// <summary>Target specialty stash tab layout table (defaults to <see cref="NativeStashLayoutKind.Fragment"/>).</summary>
+    public NativeStashLayoutKind TargetTable { get; init; } = NativeStashLayoutKind.Fragment;
+
+    /// <summary><c>Tab</c> column value for <c>FragmentStashTabLayout</c>.</summary>
+    public int Tab { get; init; }
+
+    /// <summary><c>Subtab</c> column value for <c>FragmentStashTabLayout</c>.</summary>
+    public int Subtab { get; init; }
+
+    /// <summary><c>SlotGroup</c> column value for <c>CurrencyStashTabLayout</c>.</summary>
+    public int SlotGroup { get; init; }
+
+    /// <summary>Optional section/group name clustering items across multiple mods.</summary>
+    public string? Group { get; init; }
+
+    /// <summary>Ascending display order within the group (tie-broken by <see cref="Key"/>).</summary>
+    public int Order { get; init; }
+
+    /// <summary>Native slot size value (default <c>1</c>).</summary>
+    public int SlotSize { get; init; } = 1;
+
+    /// <summary>When <c>true</c>, hides the empty slot on supported tables.</summary>
+    public bool HideIfEmpty { get; init; }
 }
 
 /// <summary>
@@ -362,6 +401,148 @@ public static class StashTabLayoutPlanner
         }
 
         return reserved;
+    }
+
+    /// <summary>
+    /// Expands declarative <see cref="DatPatchDocument.StashSlots"/> across all loaded mods in one
+    /// deterministic pass, reading occupied stock indices from <paramref name="source"/> so slots never
+    /// collide with stock rows or other mods regardless of load order.
+    /// </summary>
+    public static List<DatPatchDocument> ExpandAll(
+        IReadOnlyList<DatPatchDocument> mods,
+        IDat64Source source,
+        Dat64SchemaRegistry registry)
+    {
+        ArgumentNullException.ThrowIfNull(mods);
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(registry);
+
+        if (mods.All(static m => m.StashSlots.Count == 0))
+        {
+            return [.. mods];
+        }
+
+        // Group declarations by target table + page/subtab/slotGroup so unrelated pages never interact.
+        var groups = new Dictionary<(NativeStashLayoutKind Kind, int Tab, int Subtab, int SlotGroup), List<(int ModIndex, StashTabSlotSpec Spec)>>();
+        for (int mi = 0; mi < mods.Count; mi++)
+        {
+            foreach (StashTabSlotSpec spec in mods[mi].StashSlots)
+            {
+                var bucketKey = (spec.TargetTable, spec.Tab, spec.Subtab, spec.SlotGroup);
+                if (!groups.TryGetValue(bucketKey, out List<(int, StashTabSlotSpec)>? bucket))
+                {
+                    bucket = [];
+                    groups[bucketKey] = bucket;
+                }
+
+                bucket.Add((mi, spec));
+            }
+        }
+
+        var extraAppends = new Dictionary<(int ModIndex, string TableName), List<DatAppendEntry>>();
+        foreach (((NativeStashLayoutKind kind, int tab, int subtab, int slotGroup), List<(int ModIndex, StashTabSlotSpec Spec)> bucket) in groups)
+        {
+            string tableName = GetTableName(kind);
+            HashSet<int> reserved = [];
+            if (registry.TryGetTable(tableName, out Dat64TableSchema? schema) &&
+                schema is not null &&
+                source.TryReadTable(tableName, out byte[] raw) &&
+                raw.Length > 0)
+            {
+                Dat64Table stockTable = Dat64Table.Parse(raw);
+                reserved = CollectReservedSlots(
+                    stockTable,
+                    schema,
+                    tabFilter: kind == NativeStashLayoutKind.Fragment ? tab : null,
+                    subtabFilter: kind == NativeStashLayoutKind.Fragment ? subtab : null);
+            }
+
+            var ownerByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var decls = new List<StashTabSlotDeclaration>(bucket.Count);
+            foreach ((int modIndex, StashTabSlotSpec spec) in bucket)
+            {
+                ownerByKey[spec.Key.Trim()] = modIndex;
+                decls.Add(new StashTabSlotDeclaration
+                {
+                    Key = spec.Key,
+                    BaseItemTypeId = spec.BaseItemTypeId,
+                    Group = spec.Group,
+                    Order = spec.Order,
+                    SlotSize = spec.SlotSize,
+                    HideIfEmpty = spec.HideIfEmpty,
+                });
+            }
+
+            StashTabLayoutPlan plan = Plan(
+                decls,
+                new StashTabLayoutPlanOptions
+                {
+                    TargetTable = kind,
+                    Tab = tab,
+                    Subtab = subtab,
+                    SlotGroup = slotGroup,
+                    ReservedSlotIndices = reserved,
+                });
+
+            DatPatchDocument emitted = plan.ToDatPatchDocument("lece.stash_layout_planner");
+            foreach (DatAppendEntry entry in emitted.Tables[tableName].Append)
+            {
+                int ownerModIdx = ownerByKey[entry.Key];
+                var appendKey = (ownerModIdx, tableName);
+                if (!extraAppends.TryGetValue(appendKey, out List<DatAppendEntry>? list))
+                {
+                    list = [];
+                    extraAppends[appendKey] = list;
+                }
+
+                list.Add(entry);
+            }
+        }
+
+        var result = new List<DatPatchDocument>(mods.Count);
+        for (int mi = 0; mi < mods.Count; mi++)
+        {
+            DatPatchDocument mod = mods[mi];
+            if (mod.StashSlots.Count == 0)
+            {
+                result.Add(mod);
+                continue;
+            }
+
+            var tables = new Dictionary<string, DatTablePatch>(mod.Tables, StringComparer.OrdinalIgnoreCase);
+            foreach (((int ownerIdx, string tableName), List<DatAppendEntry> added) in extraAppends)
+            {
+                if (ownerIdx != mi)
+                {
+                    continue;
+                }
+
+                if (tables.TryGetValue(tableName, out DatTablePatch? existing))
+                {
+                    tables[tableName] = existing with { Append = [.. existing.Append, .. added] };
+                }
+                else
+                {
+                    tables[tableName] = new DatTablePatch { Append = added };
+                }
+            }
+
+            result.Add(mod with { Tables = tables, StashSlots = [] });
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Encodes the procedural blank slate-teal engraved stone background directly into a PoE-compatible
+    /// uncompressed RGBA8 <c>.dds</c> texture (zero copyrighted assets), ready for placement in a mod's
+    /// <c>Client/Mods/.merged-cache/</c> overlay.
+    /// </summary>
+    public static byte[] GenerateBlankBackgroundDds(int size = 256)
+    {
+        byte[] rgba = GenerateBlankBackgroundRgba32(size);
+        DdsCodec.EncodePoeRgba8Dds(rgba, size, size, out byte[] ddsBytes, out _);
+        return ddsBytes;
     }
 
     /// <summary>

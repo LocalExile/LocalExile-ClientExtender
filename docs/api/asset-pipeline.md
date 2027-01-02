@@ -3,7 +3,7 @@
 
 # AssetPipeline API Reference
 
-> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `321`
+> **Assembly:** `LocalExile.Client.AssetPipeline` · **Public types:** `322`
 >
 > Deterministic 3.29.3d content conversion and `.datc64` row-appending library & CLI (`Bundles2Reader`, `Dat64Table`, `Dat64TablePatcher`, `DatPatchMerger`, `MaxwellDatPatcher`, `CurrencyDatPatcher`, `PoeHashing`, `DdsTextureConverter`, `GlbToFmtConverter`, `GlbToAstConverter`, `GlbToSmdConverter`, `GlbToPoeMeshConverter`, `PoeFmtWriter`, `PoeSmdWriter`, multi-bone `PoeAstWriter`, `AudioTranscoder`).
 
@@ -101,6 +101,7 @@
 | [`PoeHashing`](#poehashing) | `class` | `LocalExile.Client.AssetPipeline.Dat64` | Path of Exile 3.29 hashing functions verified against `Game.exe` and stock `.datc64` / `Bundles2`. |
 | [`NativeStashLayoutKind`](#nativestashlayoutkind) | `enum` | `LocalExile.Client.AssetPipeline.Dat64` | Supported native Path of Exile specialty stash tab layout tables. |
 | [`StashTabSlotBox`](#stashtabslotbox) | `record struct` | `LocalExile.Client.AssetPipeline.Dat64` | Axis-aligned bounding box of a reserved stock layout slot used for overlap detection. |
+| [`StashTabSlotSpec`](#stashtabslotspec) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Declarative `.datpatch.json` entry (`"stashSlots"`) allowing mods to register specialty stash tab slots without hardcoding `XOffset`, `YOffset`, or `FirstSlotIndex`. Expanded deterministically across all loaded mods by `ExpandAll`. |
 | [`StashTabSlotDeclaration`](#stashtabslotdeclaration) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Declarative request from a mod to place a single custom item into a shared native specialty stash tab without hardcoding `XOffset`, `YOffset`, or `FirstSlotIndex`. |
 | [`StashTabLayoutPlanOptions`](#stashtablayoutplanoptions) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Layout configuration controlling target table, grid geometry, and collision avoidance. |
 | [`PlannedStashSlot`](#plannedstashslot) | `record` | `LocalExile.Client.AssetPipeline.Dat64` | Resolved collision-free native slot assignment for a single declaration. |
@@ -1985,6 +1986,7 @@ public sealed record DatPatchDocument
 | `public IReadOnlyList<CustomBuffSpec> CustomBuffs { get; init; }` | — |
 | `public IReadOnlyList<CustomProjectileSpec> CustomProjectiles { get; init; }` | — |
 | `public IReadOnlyList<SkillStatFilterSpec> StatFilterOverrides { get; init; }` | — |
+| `public IReadOnlyList<StashTabSlotSpec> StashSlots { get; init; }` | Declarative native specialty stash tab slot requests across one or more mods, expanded deterministically by `ExpandAll` into collision-free `*StashTabLayout` append entries (avoiding hardcoded `XOffset`/`YOffset`/`FirstSlotIndex` values). |
 
 **Methods:**
 
@@ -2847,6 +2849,33 @@ public readonly record struct StashTabSlotBox(string Id, int X, int Y, int Width
 
 ---
 
+### `StashTabSlotSpec`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/StashTabLayoutPlanner.cs`
+
+Declarative `.datpatch.json` entry (`"stashSlots"`) allowing mods to register specialty stash tab slots without hardcoding `XOffset`, `YOffset`, or `FirstSlotIndex`. Expanded deterministically across all loaded mods by `ExpandAll`.
+
+```csharp
+public sealed record StashTabSlotSpec
+```
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public required string Key { get; init; }` | Unique symbolic row key for the emitted `DatAppendEntry`. |
+| `public required string BaseItemTypeId { get; init; }` | Target `BaseItemTypes.Id` (or `"$ref:BaseItemTypes:<key>"`). |
+| `public NativeStashLayoutKind TargetTable { get; init; }` | Target specialty stash tab layout table (defaults to `Fragment`). |
+| `public int Tab { get; init; }` | `Tab` column value for `FragmentStashTabLayout`. |
+| `public int Subtab { get; init; }` | `Subtab` column value for `FragmentStashTabLayout`. |
+| `public int SlotGroup { get; init; }` | `SlotGroup` column value for `CurrencyStashTabLayout`. |
+| `public string? Group { get; init; }` | Optional section/group name clustering items across multiple mods. |
+| `public int Order { get; init; }` | Ascending display order within the group (tie-broken by `Key`). |
+| `public int SlotSize { get; init; }` | Native slot size value (default `1`). |
+| `public bool HideIfEmpty { get; init; }` | When `true`, hides the empty slot on supported tables. |
+
+---
+
 ### `StashTabSlotDeclaration`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.AssetPipeline.Dat64` · **Source:** `LocalExile.Client.AssetPipeline/Dat64/StashTabLayoutPlanner.cs`
@@ -2969,6 +2998,8 @@ public static class StashTabLayoutPlanner
 | `public static string GetTableName(NativeStashLayoutKind kind)` | Returns the canonical `.datc64` table name for `kind`. |
 | `public static StashTabLayoutPlan Plan(IEnumerable<StashTabSlotDeclaration> declarations, StashTabLayoutPlanOptions? options = null)` | Computes a deterministic, collision-free slot layout invariant to input registration order. |
 | `public static HashSet<int> CollectReservedSlots(Dat64Table table, Dat64TableSchema schema, int? tabFilter = null, int? subtabFilter = null)` | Collects occupied `FirstSlotIndex` values from a stock stash layout `Dat64Table`, optionally filtered by `Tab` and `Subtab` (for `FragmentStashTabLayout`). |
+| `public static List<DatPatchDocument> ExpandAll(IReadOnlyList<DatPatchDocument> mods, IDat64Source source, Dat64SchemaRegistry registry)` | Expands declarative `StashSlots` across all loaded mods in one deterministic pass, reading occupied stock indices from `source` so slots never collide with stock rows or other mods regardless of load order. |
+| `public static byte[] GenerateBlankBackgroundDds(int size = 256)` | Encodes the procedural blank slate-teal engraved stone background directly into a PoE-compatible uncompressed RGBA8 `.dds` texture (zero copyrighted assets), ready for placement in a mod's `Client/Mods/.merged-cache/` overlay. |
 | `public static byte[] GenerateBlankBackgroundRgba32(int size = 256)` | Generates a seamless 100%-original procedural slate-teal engraved stone background image (RGBA32) with zero copyrighted GGG/PoE assets, suitable for encoding to DDS inside a mod's local overlay cache. |
 
 ---
