@@ -19,7 +19,8 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
     internal const float DefaultGridInsetLeftVirtual = 22f;
     internal const float DefaultGridInsetRightVirtual = 28f;
     internal const float DefaultGridInsetTopVirtual = 205f;
-    internal const float DefaultGridInsetBottomVirtual = 152f;
+    internal const float DefaultGridInsetBottomVirtual = 350f;
+    private const int BackgroundTexSize = 256;
 
     private const float HeaderBarHeightVirtual = 44f;
     private const float GroupHeaderHeightVirtual = 30f;
@@ -63,6 +64,10 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
     private long _nextSequence;
     private int _passThroughFrames;
     private PendingForwardedClick? _pendingClick;
+    private OverlayTextureHandle _backgroundTexture;
+    private bool _backgroundAttempted;
+    private OverlayFontHandle _serifFont;
+    private bool _fontAttempted;
     private bool _disposed;
 
     /// <summary>Creates a new <see cref="StashTabViewService"/>.</summary>
@@ -728,11 +733,19 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
 
         ui.SetNextWindowPos(px, py, OverlayCond.Always);
         ui.SetNextWindowSize(pw, ph, OverlayCond.Always);
-        ui.PushStyleColor(OverlayStyleColor.WindowBg, theme.PanelBackground);
+        ui.PushStyleColor(OverlayStyleColor.WindowBg, theme.HeaderBackground);
         ui.PushStyleColor(OverlayStyleColor.Border, theme.BorderOuter);
         ui.PushStyleVar(OverlayStyleVar.WindowPadding, 0f, 0f);
         ui.PushStyleVar(OverlayStyleVar.WindowBorderSize, 1f);
         ui.PushStyleVar(OverlayStyleVar.WindowRounding, 0f);
+
+        OverlayFontHandle serif = TryGetSerifFont();
+        bool pushedFont = false;
+        if (serif.IsValid)
+        {
+            ui.PushFont(serif, Math.Clamp(16f * scaleY, 12f, 22f));
+            pushedFont = true;
+        }
 
         try
         {
@@ -783,6 +796,11 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         }
         finally
         {
+            if (pushedFont)
+            {
+                ui.PopFont();
+            }
+
             ui.PopStyleVar(3);
             ui.PopStyleColor(2);
         }
@@ -840,14 +858,23 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         float invScaleX = scaleX > 0f ? 1f / scaleX : 1f;
         float invScaleY = scaleY > 0f ? 1f / scaleY : 1f;
 
-        // Subtle dark-fantasy stepped obsidian vertical shading.
-        const int bands = 6;
-        float bandH = heightPx / bands;
-        for (int b = 0; b < bands; b++)
+        // Subtle engraved slate-teal stone background image (procedural, zero copyrighted assets)
+        // with vertical gradient fallback when textures are unavailable.
+        OverlayTextureHandle bgTex = viewDef.ShowBackgroundPattern ? TryGetBackgroundTexture() : default;
+        if (bgTex.IsValid)
         {
-            float t = bands > 1 ? b / (float)(bands - 1) : 0f;
-            uint bandColor = LerpAbgr(theme.PanelBackground, theme.PanelBackgroundBottom, t);
-            ui.CanvasRect(0f, b * bandH, widthPx, (b + 1) * bandH + 0.5f, bandColor, filled: true);
+            ui.CanvasImage(bgTex, 0f, 0f, widthPx, heightPx, theme.BackgroundTextureTint);
+        }
+        else
+        {
+            const int bands = 6;
+            float bandH = heightPx / bands;
+            for (int b = 0; b < bands; b++)
+            {
+                float t = bands > 1 ? b / (float)(bands - 1) : 0f;
+                uint bandColor = LerpAbgr(theme.PanelBackground, theme.PanelBackgroundBottom, t);
+                ui.CanvasRect(0f, b * bandH, widthPx, (b + 1) * bandH + 0.5f, bandColor, filled: true);
+            }
         }
 
         // Tarnished bronze header divider rule right at top of canvas.
@@ -877,6 +904,7 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             float gr = widthPx - gx;
             float lineY = gy + (GroupHeaderHeightVirtual * scaleY) - 6f;
 
+            ui.CanvasText(gx + 3f, gy + 2f, theme.StackShadow, group.Label);
             ui.CanvasText(gx + 2f, gy + 1f, theme.GroupText, group.Label);
             ui.CanvasLine(gx, lineY, gr, lineY, theme.GroupLine, 1f);
             if (viewDef.ShowCornerFlourishes)
@@ -1083,6 +1111,137 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
         uint bl = (uint)MathF.Round(bA + ((bB - (float)bA) * clamped));
         uint al = (uint)MathF.Round(aA + ((aB - (float)aA) * clamped));
         return (al << 24) | (bl << 16) | (g << 8) | r;
+    }
+
+    private OverlayTextureHandle TryGetBackgroundTexture()
+    {
+        lock (_gate)
+        {
+            if (_backgroundAttempted)
+            {
+                return _backgroundTexture;
+            }
+
+            _backgroundAttempted = true;
+        }
+
+        byte[] rgba = GenerateProceduralBackgroundRgba32(BackgroundTexSize);
+        OverlayTextureHandle handle = _overlay.CreateOrUpdateTextureForOwner(
+            TextureOwnerKey,
+            BackgroundTexSize,
+            BackgroundTexSize,
+            rgba);
+
+        lock (_gate)
+        {
+            _backgroundTexture = handle;
+        }
+
+        return handle;
+    }
+
+    private OverlayFontHandle TryGetSerifFont()
+    {
+        lock (_gate)
+        {
+            if (_fontAttempted)
+            {
+                return _serifFont;
+            }
+
+            _fontAttempted = true;
+        }
+
+        // Load a standard OS-provided serif font (never pulling from GGG/PoE assets) for a classic fantasy feel.
+        string fontsDir = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+        string[] candidates = ["palab.ttf", "georgia.ttf", "pala.ttf", "times.ttf"];
+        OverlayFontHandle loaded = default;
+        if (!string.IsNullOrWhiteSpace(fontsDir) && Directory.Exists(fontsDir))
+        {
+            foreach (string file in candidates)
+            {
+                string fullPath = Path.Combine(fontsDir, file);
+                if (!File.Exists(fullPath))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    OverlayFontHandle handle = _overlay.LoadFontFromFileForOwner(TextureOwnerKey, fullPath, 16f);
+                    if (handle.IsValid)
+                    {
+                        loaded = handle;
+                        break;
+                    }
+                }
+                catch
+                {
+                    // Fall back to next candidate or default overlay font.
+                }
+            }
+        }
+
+        lock (_gate)
+        {
+            _serifFont = loaded;
+        }
+
+        return loaded;
+    }
+
+    /// <summary>
+    /// Generates a seamless 100%-original engraved slate-teal damask/stone background image
+    /// (zero copyrighted assets) reminiscent of classic ARPG specialty stash panels.
+    /// </summary>
+    internal static byte[] GenerateProceduralBackgroundRgba32(int size)
+    {
+        var rgba = new byte[size * size * 4];
+        float invSize = 1f / size;
+        float twoPi = MathF.PI * 2f;
+
+        for (int y = 0; y < size; y++)
+        {
+            float v = y * invSize;
+            float dy = (v - 0.5f) * 2f;
+            for (int x = 0; x < size; x++)
+            {
+                float u = x * invSize;
+                float dx = (u - 0.5f) * 2f;
+
+                // Soft radial vignette (lighter luminous slate-teal center, darker shadowed edges).
+                float distSq = (dx * dx * 0.85f) + (dy * dy * 0.72f);
+                float vig = Math.Clamp(1f - (distSq * 0.58f), 0.25f, 1.0f);
+
+                // Symmetric procedural damask / diamond scrollwork lattice (tile-friendly).
+                float sx = MathF.Sin(u * twoPi * 4f);
+                float sy = MathF.Sin(v * twoPi * 4f);
+                float lattice = MathF.Abs(sx * sy);
+                float arch = MathF.Cos((u + v) * twoPi * 2f) * MathF.Cos((u - v) * twoPi * 2f);
+                float swirl = MathF.Sin((u * twoPi * 6f) + MathF.Sin(v * twoPi * 3f)) * 0.5f + 0.5f;
+                float ornament = (lattice * 0.45f) + ((arch * 0.5f + 0.5f) * 0.35f) + (swirl * 0.2f);
+                float ridge = ornament > 0.62f ? (ornament - 0.62f) * 2.1f : 0f;
+
+                // Subtle deterministic stone grain noise.
+                uint h = (uint)(x * 374761393 + y * 668265263);
+                h = (h ^ (h >> 13)) * 1274126177u;
+                float grain = (((h >> 24) & 0xFFu) / 255f - 0.5f) * 0.08f;
+
+                // Deep slate-teal / verdigris-iron palette (matching dark fantasy ARPG chrome).
+                float lum = Math.Clamp(0.28f + (ridge * 0.24f) + grain, 0.12f, 0.75f) * vig;
+                byte r = (byte)Math.Clamp((int)(lum * 64f + (ridge * 10f * vig)), 0, 255);
+                byte g = (byte)Math.Clamp((int)(lum * 96f + (ridge * 14f * vig)), 0, 255);
+                byte b = (byte)Math.Clamp((int)(lum * 94f + (ridge * 11f * vig)), 0, 255);
+
+                int idx = ((y * size) + x) * 4;
+                rgba[idx] = r;
+                rgba[idx + 1] = g;
+                rgba[idx + 2] = b;
+                rgba[idx + 3] = 248;
+            }
+        }
+
+        return rgba;
     }
 
     private OverlayTextureHandle TryGetIconTexture(string iconPath)
@@ -1482,6 +1641,7 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
 
         _disposed = true;
         List<IDisposable> affinitySubs = [];
+        OverlayTextureHandle bgToDestroy;
         lock (_gate)
         {
             foreach (ViewEntry entry in _views.Values)
@@ -1499,6 +1659,14 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             _loadedTexturePaths.Clear();
             _pendingClick = null;
             _passThroughFrames = 0;
+            bgToDestroy = _backgroundTexture;
+            _backgroundTexture = default;
+            _serifFont = default;
+        }
+
+        if (bgToDestroy.IsValid)
+        {
+            _overlay.DestroyTexture(bgToDestroy);
         }
 
         foreach (IDisposable sub in affinitySubs)

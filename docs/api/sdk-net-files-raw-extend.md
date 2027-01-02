@@ -4684,10 +4684,11 @@ public sealed record StashTabViewTheme
 
 | Property | Summary |
 |---|---|
-| `public static StashTabViewTheme DarkFantasy { get; }` | Default Path of Exile-inspired dark obsidian and tarnished bronze theme. |
+| `public static StashTabViewTheme DarkFantasy { get; }` | Default Path of Exile-inspired slate-teal engraved stone and tarnished bronze theme. |
 | `public uint PanelBackground { get; init; }` | Top panel background color. |
 | `public uint PanelBackgroundBottom { get; init; }` | Bottom panel background color for subtle vertical shading. |
 | `public uint HeaderBackground { get; init; }` | Header strip background color. |
+| `public uint BackgroundTextureTint { get; init; }` | Tint applied to the procedural engraved background image. |
 | `public uint BorderOuter { get; init; }` | Outer tarnished bronze frame border. |
 | `public uint BorderInner { get; init; }` | Inner recessed iron border. |
 | `public uint AccentGold { get; init; }` | Antique gold accent used for header divider and flourishes. |
@@ -4741,6 +4742,7 @@ public sealed record StashTabViewDefinition
 | `public float? GridInsetBottom { get; init; }` | Optional bottom inset override (in virtual UI units) from the stash panel bottom edge. |
 | `public StashTabViewTheme? Theme { get; init; }` | Optional procedural color theme override (defaults to `DarkFantasy`). |
 | `public bool ShowCornerFlourishes { get; init; }` | Whether to draw ornate antique corner bracket flourishes on the panel and occupied sockets. |
+| `public bool ShowBackgroundPattern { get; init; }` | Whether to draw the procedural copyright-safe engraved slate-teal stone background image behind sockets. |
 | `public bool ForwardClicksToBackingTab { get; init; }` | When `true`, clicking an occupied slot forwards a click to the underlying item's real cell in the backing normal/premium/quad stash tab so players can pick up or transfer items directly. |
 | `public bool ShowHeader { get; init; }` | Whether to render the compact top header bar containing the title and affinity toggle. |
 | `public bool ShowEmptySockets { get; init; }` | Whether to render dark recessed empty socket frames when a registered item is not present. |

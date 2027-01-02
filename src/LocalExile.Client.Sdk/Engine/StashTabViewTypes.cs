@@ -32,68 +32,71 @@ public enum StashTabViewVerticalAlignment
 /// </summary>
 public sealed record StashTabViewTheme
 {
-    /// <summary>Default Path of Exile-inspired dark obsidian and tarnished bronze theme.</summary>
+    /// <summary>Default Path of Exile-inspired slate-teal engraved stone and tarnished bronze theme.</summary>
     public static StashTabViewTheme DarkFantasy { get; } = new();
 
     /// <summary>Top panel background color.</summary>
-    public uint PanelBackground { get; init; } = OverlayColors.Rgba(17, 14, 12, 248);
+    public uint PanelBackground { get; init; } = OverlayColors.Rgba(24, 34, 34, 248);
 
     /// <summary>Bottom panel background color for subtle vertical shading.</summary>
-    public uint PanelBackgroundBottom { get; init; } = OverlayColors.Rgba(9, 7, 6, 250);
+    public uint PanelBackgroundBottom { get; init; } = OverlayColors.Rgba(12, 18, 18, 250);
 
     /// <summary>Header strip background color.</summary>
-    public uint HeaderBackground { get; init; } = OverlayColors.Rgba(28, 22, 16, 252);
+    public uint HeaderBackground { get; init; } = OverlayColors.Rgba(19, 24, 23, 252);
+
+    /// <summary>Tint applied to the procedural engraved background image.</summary>
+    public uint BackgroundTextureTint { get; init; } = 0xFFFFFFFFu;
 
     /// <summary>Outer tarnished bronze frame border.</summary>
-    public uint BorderOuter { get; init; } = OverlayColors.Rgba(104, 82, 48, 255);
+    public uint BorderOuter { get; init; } = OverlayColors.Rgba(112, 92, 58, 255);
 
     /// <summary>Inner recessed iron border.</summary>
-    public uint BorderInner { get; init; } = OverlayColors.Rgba(40, 32, 23, 255);
+    public uint BorderInner { get; init; } = OverlayColors.Rgba(28, 34, 30, 255);
 
     /// <summary>Antique gold accent used for header divider and flourishes.</summary>
-    public uint AccentGold { get; init; } = OverlayColors.Rgba(176, 140, 78, 235);
+    public uint AccentGold { get; init; } = OverlayColors.Rgba(168, 138, 84, 235);
 
     /// <summary>Color of decorative corner bracket flourishes.</summary>
-    public uint CornerFlourish { get; init; } = OverlayColors.Rgba(196, 158, 92, 220);
+    public uint CornerFlourish { get; init; } = OverlayColors.Rgba(188, 156, 98, 220);
 
     /// <summary>Background fill of an empty recessed socket.</summary>
-    public uint SocketEmptyFill { get; init; } = OverlayColors.Rgba(7, 6, 5, 255);
+    public uint SocketEmptyFill { get; init; } = OverlayColors.Rgba(9, 10, 10, 245);
 
     /// <summary>Background fill of an occupied socket.</summary>
-    public uint SocketOccupiedFill { get; init; } = OverlayColors.Rgba(27, 21, 15, 255);
+    public uint SocketOccupiedFill { get; init; } = OverlayColors.Rgba(18, 21, 20, 248);
 
     /// <summary>Top/left inset shadow color inside sockets.</summary>
-    public uint SocketShadow { get; init; } = OverlayColors.Rgba(2, 2, 2, 255);
+    public uint SocketShadow { get; init; } = OverlayColors.Rgba(2, 3, 3, 255);
 
     /// <summary>Bottom/right metallic rim color on empty sockets.</summary>
-    public uint SocketRimEmpty { get; init; } = OverlayColors.Rgba(68, 55, 39, 255);
+    public uint SocketRimEmpty { get; init; } = OverlayColors.Rgba(78, 68, 48, 240);
 
     /// <summary>Highlight rim color on occupied sockets.</summary>
-    public uint SocketRimOccupied { get; init; } = OverlayColors.Rgba(158, 126, 70, 255);
+    public uint SocketRimOccupied { get; init; } = OverlayColors.Rgba(162, 132, 76, 255);
 
     /// <summary>Highlight rim color on hovered sockets.</summary>
-    public uint SocketRimHovered { get; init; } = OverlayColors.Rgba(226, 190, 118, 255);
+    public uint SocketRimHovered { get; init; } = OverlayColors.Rgba(230, 198, 128, 255);
 
     /// <summary>Header title text color.</summary>
-    public uint TitleText { get; init; } = OverlayColors.Rgba(228, 198, 140, 255);
+    public uint TitleText { get; init; } = OverlayColors.Rgba(223, 207, 168, 255);
 
     /// <summary>Group section header text color.</summary>
-    public uint GroupText { get; init; } = OverlayColors.Rgba(214, 186, 130, 255);
+    public uint GroupText { get; init; } = OverlayColors.Rgba(214, 190, 138, 255);
 
     /// <summary>Group divider hairline color.</summary>
-    public uint GroupLine { get; init; } = OverlayColors.Rgba(118, 92, 54, 215);
+    public uint GroupLine { get; init; } = OverlayColors.Rgba(134, 110, 68, 225);
 
     /// <summary>Stack count label color.</summary>
     public uint StackText { get; init; } = OverlayColors.Rgba(255, 246, 216, 255);
 
     /// <summary>Stack count drop-shadow color.</summary>
-    public uint StackShadow { get; init; } = OverlayColors.Rgba(0, 0, 0, 240);
+    public uint StackShadow { get; init; } = OverlayColors.Rgba(0, 0, 0, 245);
 
     /// <summary>Fallback text color when an icon texture is unavailable.</summary>
-    public uint FallbackLabel { get; init; } = OverlayColors.Rgba(175, 156, 124, 225);
+    public uint FallbackLabel { get; init; } = OverlayColors.Rgba(185, 170, 138, 230);
 
     /// <summary>Tint applied to icons in empty sockets.</summary>
-    public uint EmptyIconTint { get; init; } = 0x5AFFFFFFu;
+    public uint EmptyIconTint { get; init; } = 0x5CFFFFFFu;
 
     /// <summary>Tint applied to icons in occupied sockets.</summary>
     public uint OccupiedIconTint { get; init; } = 0xFFFFFFFFu;
@@ -162,6 +165,9 @@ public sealed record StashTabViewDefinition
 
     /// <summary>Whether to draw ornate antique corner bracket flourishes on the panel and occupied sockets.</summary>
     public bool ShowCornerFlourishes { get; init; } = true;
+
+    /// <summary>Whether to draw the procedural copyright-safe engraved slate-teal stone background image behind sockets.</summary>
+    public bool ShowBackgroundPattern { get; init; } = true;
 
     /// <summary>
     /// When <c>true</c>, clicking an occupied slot forwards a click to the underlying item's real cell
