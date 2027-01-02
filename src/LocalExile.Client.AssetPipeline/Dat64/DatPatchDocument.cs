@@ -226,13 +226,19 @@ public sealed record DatPatchDocument
             doc.StatDescriptions is null || doc.VoiceLines is null || doc.StashSlots is null)
         {
             throw new InvalidDataException(
-                ".datpatch.json tables, depends, allocateDeadStat, statDescriptions, voiceLines and stashSlots cannot be null.");
+                ".datpatch.json tables, depends, allocateDeadStat, statDescriptions, " +
+                "voiceLines and stashSlots cannot be null.");
         }
 
-        if (doc.StashSlots.Any(s => s is null || string.IsNullOrWhiteSpace(s.Key) || string.IsNullOrWhiteSpace(s.BaseItemTypeId)))
+        if (doc.StashSlots.Any(static s =>
+                s is null ||
+                string.IsNullOrWhiteSpace(s.Key) ||
+                string.IsNullOrWhiteSpace(s.BaseItemTypeId) ||
+                !Enum.IsDefined(s.TargetTable)))
         {
             throw new InvalidDataException(
-                ".datpatch.json stashSlots entries cannot be null and must declare non-empty 'key' and 'baseItemTypeId'.");
+                ".datpatch.json stashSlots entries cannot be null and must declare a valid " +
+                "'targetTable' and non-empty 'key' and 'baseItemTypeId'.");
         }
 
         if (doc.ActionAliases is null || doc.ActionAliases.Any(a => a is null) || doc.SkillGems is null || doc.SupportGems is null || doc.ActiveSkills is null || doc.CustomBuffs is null ||
