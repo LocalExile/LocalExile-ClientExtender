@@ -4775,6 +4775,7 @@ public sealed record StashTabSlotRegistration
 | `public string? MetadataPrefix { get; init; }` | Optional metadata path prefix to match when `BaseItemTypeId` is omitted. |
 | `public string? Group { get; init; }` | Optional section/group label; slots sharing the same group render together under a header. |
 | `public string? DisplayName { get; init; }` | Optional display label used as tooltip/fallback when item art or base name is unavailable. |
+| `public string? Description { get; init; }` | Optional effect/description line rendered in blue inside the slot hover tooltip. |
 | `public string? IconPath { get; init; }` | Optional explicit virtual `.dds` icon path. When omitted, the host resolves the icon from `BaseItemTypes` / `ItemVisualIdentity.DDSFile` using `BaseItemTypeId`. |
 | `public int Order { get; init; }` | Ascending display order within the group (tie-broken by registration sequence). |
 | `public Func<HoveredItemInfo, bool>? Matcher { get; init; }` | Optional custom predicate matching an inventory item into this slot. |

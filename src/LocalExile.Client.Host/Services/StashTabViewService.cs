@@ -16,10 +16,10 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
     // Calibrated interior grid margins of PoE's StashPanel in 1600-high virtual UI space,
     // leaving the top tab strip and bottom search bar uncovered. Views can override any edge
     // via StashTabViewDefinition.GridInset*.
-    internal const float DefaultGridInsetLeftVirtual = 22f;
-    internal const float DefaultGridInsetRightVirtual = 28f;
+    internal const float DefaultGridInsetLeftVirtual = 18f;
+    internal const float DefaultGridInsetRightVirtual = 22f;
     internal const float DefaultGridInsetTopVirtual = 205f;
-    internal const float DefaultGridInsetBottomVirtual = 350f;
+    internal const float DefaultGridInsetBottomVirtual = 328f;
     private const int BackgroundTexSize = 256;
 
     private const float HeaderBarHeightVirtual = 44f;
@@ -980,21 +980,11 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             }
         }
 
-        // Hover tooltip with item name and count.
+        // Hover tooltip styled like a classic dark-fantasy ARPG currency tooltip:
+        // centered header band, muted grey/white stack size, optional blue description, and subtle helper footer.
         if (hovered is not null && !string.IsNullOrWhiteSpace(hovered.ResolvedLabel))
         {
-            ui.BeginTooltip();
-            ui.TextColored(theme.TitleText, hovered.ResolvedLabel);
-            if (hovered.IsOccupied)
-            {
-                ui.TextColored(theme.StackText, $"Stack: {hovered.TotalStackSize} ({hovered.MatchingItems.Count} slot(s))");
-            }
-            else
-            {
-                ui.TextColored(theme.FallbackLabel, "Empty");
-            }
-
-            ui.EndTooltip();
+            RenderPoEStyleTooltip(ui, hovered, theme, scaleX, scaleY);
         }
 
         // Click handling + backing-tab forwarding so players can take out / interact with items directly.
@@ -1082,6 +1072,124 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
                         (int)MathF.Round(targetCenterY));
                 }
             }
+        }
+    }
+
+    private static void RenderPoEStyleTooltip(
+        IOverlayDraw ui,
+        StashTabViewSlotState slot,
+        StashTabViewTheme theme,
+        float scaleX,
+        float scaleY)
+    {
+        uint tooltipBg = OverlayColors.Rgba(5, 5, 5, 242);
+        uint headerBg = OverlayColors.Rgba(58, 50, 38, 250);
+        uint borderCol = OverlayColors.Rgba(108, 92, 62, 255);
+        uint titleCol = OverlayColors.Rgba(214, 196, 162, 255);
+        uint labelGrey = OverlayColors.Rgba(136, 136, 136, 255);
+        uint valueWhite = OverlayColors.Rgba(255, 255, 255, 255);
+        uint descBlue = OverlayColors.Rgba(136, 136, 255, 255);
+        uint hintMuted = OverlayColors.Rgba(158, 148, 126, 235);
+        uint dividerCol = OverlayColors.Rgba(92, 80, 58, 220);
+
+        string title = slot.ResolvedLabel;
+        uint maxStack = slot.MatchingItems.Count > 0 && slot.MatchingItems[0].MaxStackSize > 0
+            ? slot.MatchingItems[0].MaxStackSize
+            : 0u;
+        string stackValue = maxStack > 0
+            ? $"{slot.TotalStackSize}/{maxStack}"
+            : slot.TotalStackSize.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string? description = slot.Registration.Description;
+
+        float fontScale = Math.Max(0.7f, scaleY);
+        float estCharW = 8.2f * fontScale;
+        float minWidth = Math.Max(210f * scaleX, (title.Length * estCharW) + (36f * scaleX));
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            minWidth = Math.Max(minWidth, Math.Min(360f * scaleX, (description.Length * estCharW * 0.85f) + (28f * scaleX)));
+        }
+
+        float padX = Math.Max(8f, 12f * scaleX);
+        float padY = Math.Max(6f, 8f * scaleY);
+        float headerH = Math.Max(24f, 34f * scaleY);
+        float lineH = Math.Max(16f, 22f * scaleY);
+        float contentH = headerH + (padY * 2f) + lineH; // header + stack line
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            contentH += lineH + (10f * scaleY);
+        }
+
+        contentH += lineH + (10f * scaleY); // hint footer + divider
+
+        ui.PushStyleColor(OverlayStyleColor.WindowBg, tooltipBg);
+        ui.PushStyleColor(OverlayStyleColor.Border, borderCol);
+        ui.PushStyleVar(OverlayStyleVar.WindowPadding, 0f, 0f);
+        ui.PushStyleVar(OverlayStyleVar.WindowBorderSize, 1f);
+        ui.PushStyleVar(OverlayStyleVar.WindowRounding, 0f);
+        try
+        {
+            ui.BeginTooltip();
+            try
+            {
+                ui.BeginCanvas("##lece_stash_tooltip_canvas", minWidth, contentH, tooltipBg);
+                try
+                {
+                    // Framed dark-bronze header band.
+                    ui.CanvasRect(0f, 0f, minWidth, headerH, headerBg, filled: true);
+                    ui.CanvasLine(0f, headerH, minWidth, headerH, borderCol, 1f);
+                    ui.CanvasRect(0.5f, 0.5f, minWidth - 0.5f, contentH - 0.5f, borderCol, filled: false, thickness: 1f);
+
+                    float titleX = Math.Max(padX, (minWidth - (title.Length * estCharW * 0.9f)) * 0.5f);
+                    float titleY = Math.Max(3f, (headerH - (15f * fontScale)) * 0.5f);
+                    ui.CanvasText(titleX + 1f, titleY + 1f, theme.StackShadow, title);
+                    ui.CanvasText(titleX, titleY, titleCol, title);
+
+                    // Centered "Stack Size: X/Y" line.
+                    float curY = headerH + padY;
+                    string stackLabel = "Stack Size: ";
+                    float totalStackW = (stackLabel.Length + stackValue.Length) * estCharW * 0.85f;
+                    float stackX = Math.Max(padX, (minWidth - totalStackW) * 0.5f);
+                    ui.CanvasText(stackX, curY, labelGrey, stackLabel);
+                    ui.CanvasText(stackX + (stackLabel.Length * estCharW * 0.85f), curY, valueWhite, stackValue);
+                    curY += lineH;
+
+                    // Optional blue description line separated by a muted divider.
+                    if (!string.IsNullOrWhiteSpace(description))
+                    {
+                        curY += 3f * scaleY;
+                        ui.CanvasLine(padX, curY, minWidth - padX, curY, dividerCol, 1f);
+                        curY += 6f * scaleY;
+                        float descX = Math.Max(padX, (minWidth - (description.Length * estCharW * 0.82f)) * 0.5f);
+                        ui.CanvasText(descX, curY, descBlue, description);
+                        curY += lineH;
+                    }
+
+                    // Muted divider + helper hint.
+                    curY += 3f * scaleY;
+                    ui.CanvasLine(padX, curY, minWidth - padX, curY, dividerCol, 1f);
+                    curY += 6f * scaleY;
+                    string hint = slot.IsOccupied
+                        ? (slot.MatchingItems.Count > 1
+                            ? $"Click to withdraw ({slot.MatchingItems.Count} stacks)"
+                            : "Click to withdraw from stash")
+                        : "Empty slot";
+                    float hintX = Math.Max(padX, (minWidth - (hint.Length * estCharW * 0.78f)) * 0.5f);
+                    ui.CanvasText(hintX, curY, hintMuted, hint);
+                }
+                finally
+                {
+                    ui.EndCanvas();
+                }
+            }
+            finally
+            {
+                ui.EndTooltip();
+            }
+        }
+        finally
+        {
+            ui.PopStyleVar(3);
+            ui.PopStyleColor(2);
         }
     }
 

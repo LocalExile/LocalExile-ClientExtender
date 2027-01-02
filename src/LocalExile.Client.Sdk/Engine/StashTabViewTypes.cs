@@ -229,6 +229,9 @@ public sealed record StashTabSlotRegistration
     /// <summary>Optional display label used as tooltip/fallback when item art or base name is unavailable.</summary>
     public string? DisplayName { get; init; }
 
+    /// <summary>Optional effect/description line rendered in blue inside the slot hover tooltip.</summary>
+    public string? Description { get; init; }
+
     /// <summary>
     /// Optional explicit virtual <c>.dds</c> icon path. When omitted, the host resolves the icon from
     /// <c>BaseItemTypes</c> / <c>ItemVisualIdentity.DDSFile</c> using <see cref="BaseItemTypeId"/>.
