@@ -5,6 +5,7 @@
 #include "atlas_cluster_jewels.hpp"
 #include "atlas_widgets_patch.hpp"
 #include "coreclr_bootstrap.hpp"
+#include "custom_stash_tab.hpp"
 #include "exception_wall.hpp"
 #include "extreme_trace.hpp"
 #include "frame_queue.hpp"
@@ -632,6 +633,9 @@ static bool teardown_locked(ShimState& s, bool actions_drained, bool in_loader_l
         teardown_ok = false;
     }
     if (!s.phase1.reset(&s.hooks)) teardown_ok = false;
+    // Clear custom stash tracking BEFORE live_hooks.reset() (reverts live UI only when called
+    // on a pass-a frame tick; off-frame teardown drops tracking without touching UI pointers).
+    nativemods::custom_stash_tab_reset(&s.live_hooks, false);
     if (!s.live_hooks.reset(&s.hooks)) teardown_ok = false;
     // Never remove_all(), clear non-hook subsystems, or free live trampoline/stub pages while a
     // partial uninstall could still have in-flight or armed callbacks.
@@ -768,6 +772,7 @@ static nm_status_t transition_host(const HostInitialization* next) {
     s.audio.configure(std::string{}, image_base, build_id, &s.channels, s.startup.epoch.load());
 #endif
     s.phase6.configure(build_id, image_base);
+    custom_stash_tab_configure(build_id, image_base);
 
     if (startup_epoch) *startup_epoch = s.startup.epoch;
     s.initialized = true;
@@ -2959,6 +2964,30 @@ NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable)
     if (!state().initialized) return NM_ERR_NOT_INITIALIZED;
     atlas_set_renderer_skip_vtable(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(vtable)));
     return NM_OK;
+}
+
+NM_API nm_status_t NM_CALL nm_custom_stash_get_active_page(
+    uint32_t                     stash_mode,
+    nm_custom_stash_page_info_t* out_info) {
+    ActiveWork work;
+    if (!work.admitted() || !state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return custom_stash_get_active_page(stash_mode, out_info);
+}
+
+NM_API nm_status_t NM_CALL nm_custom_stash_apply_layout(
+    void*                         page_handle,
+    const char*                   backdrop_dds_utf8,
+    const nm_custom_stash_slot_t* slots,
+    uint32_t                      slot_count) {
+    ActiveWork work;
+    if (!work.admitted() || !state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return custom_stash_apply_layout(page_handle, backdrop_dds_utf8, slots, slot_count, &state().live_hooks);
+}
+
+NM_API nm_status_t NM_CALL nm_custom_stash_clear_layout(void* page_handle) {
+    ActiveWork work;
+    if (!work.admitted() || !state().initialized) return NM_ERR_NOT_INITIALIZED;
+    return custom_stash_clear_layout(page_handle, &state().live_hooks);
 }
 
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(

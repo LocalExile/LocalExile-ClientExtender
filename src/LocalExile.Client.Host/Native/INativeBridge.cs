@@ -1033,6 +1033,25 @@ public interface INativeBridge : IDisposable
     /// <summary>Reads stock stash tab affinity entries (<c>stash_get_affinities</c>) (SDK 1.6.0+).</summary>
     IReadOnlyList<StashAffinityEntry> GetStashAffinities(StashMode mode = StashMode.Personal) => [];
 
+    /// <summary>Whether the loaded shim exposes Path A grid-backed custom stash tab exports.</summary>
+    bool SupportsCustomStashTabs => false;
+
+    /// <summary>Reads metadata for the currently visible <c>StashGridPage</c>, if any.</summary>
+    bool TryGetActiveCustomStashPage(StashKind stashKind, out CustomStashTabPageInfo info)
+    {
+        info = default;
+        return false;
+    }
+
+    /// <summary>Applies a Path A custom slot layout and optional DDS backdrop to a stash page.</summary>
+    NmStatus ApplyCustomStashLayout(
+        nint pageHandle,
+        string? backdropDdsPath,
+        ReadOnlySpan<CustomStashTabSlotLayout> slots) => NmStatus.ErrNotSupportedOnPlatform;
+
+    /// <summary>Reverts a Path A custom layout on <paramref name="pageHandle"/> (or all pages when 0).</summary>
+    NmStatus ClearCustomStashLayout(nint pageHandle) => NmStatus.ErrNotSupportedOnPlatform;
+
     /// <summary>Reads enriched world entity metadata (<c>world_get_entity_extra</c>) (SDK 1.6.0+).</summary>
     WorldEntityExtraInfo? GetWorldEntityExtra(uint entityId) => null;
 

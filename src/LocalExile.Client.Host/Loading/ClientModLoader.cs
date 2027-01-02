@@ -3395,6 +3395,7 @@ internal sealed class ScopedGameServices : IGameServices
         track(tooltips);
         Tooltips = tooltips;
         StashAffinity = new TrackedStashAffinityService(runtime.StashAffinity, loader, mod.Manifest.Id, track);
+        CustomStashTabs = new TrackedCustomStashTabService(runtime.CustomStashTabs, track);
         var stackExtension = new TrackedStackExtensionService(runtime.StackExtension, mod.Manifest.Id);
         track(stackExtension);
         StackExtension = stackExtension;
@@ -3433,6 +3434,7 @@ internal sealed class ScopedGameServices : IGameServices
     public ICameraService Camera { get; }
     public ITooltipService Tooltips { get; }
     public IStashAffinityService StashAffinity { get; }
+    public ICustomStashTabService CustomStashTabs { get; }
     public IStackExtensionService StackExtension { get; }
     public IGealBuiltinRegistry GealBuiltins { get; }
     public IUiControlRegistry UiControls { get; }
@@ -6751,6 +6753,55 @@ internal sealed class ScopedGameServices : IGameServices
 
             inner.HideTooltipForMod(modId);
         }
+    }
+
+    private sealed class TrackedCustomStashTabService(
+        ICustomStashTabService inner,
+        Action<IDisposable> track) : ICustomStashTabService
+    {
+        public IDisposable RegisterSlot(
+            string tabName,
+            CustomStashTabSlotDeclaration slot,
+            CustomStashTabOptions? options = null)
+        {
+            IDisposable sub = inner.RegisterSlot(tabName, slot, options);
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable RegisterSlots(
+            string tabName,
+            IEnumerable<CustomStashTabSlotDeclaration> slots,
+            CustomStashTabOptions? options = null)
+        {
+            IDisposable sub = inner.RegisterSlots(tabName, slots, options);
+            track(sub);
+            return sub;
+        }
+
+        public IDisposable ConfigureTab(string tabName, CustomStashTabOptions options)
+        {
+            IDisposable sub = inner.ConfigureTab(tabName, options);
+            track(sub);
+            return sub;
+        }
+
+        public IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(
+            string tabName,
+            float pageWidth,
+            float pageHeight,
+            bool isQuad) => inner.PlanLayout(tabName, pageWidth, pageHeight, isQuad);
+
+        public IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(
+            string tabName,
+            StashKind stashKind,
+            float pageWidth,
+            float pageHeight,
+            bool isQuad) => inner.PlanLayout(tabName, stashKind, pageWidth, pageHeight, isQuad);
+
+        public IReadOnlyList<string> GetRegisteredTabNames() => inner.GetRegisteredTabNames();
+
+        public void SyncActiveTab() => inner.SyncActiveTab();
     }
 
     private sealed class TrackedStashAffinityService(StashAffinityService inner, ClientModLoader loader, string modId, Action<IDisposable> track) : IStashAffinityService

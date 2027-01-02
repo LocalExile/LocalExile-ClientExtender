@@ -3498,6 +3498,45 @@ NM_API uint32_t    NM_CALL nm_atlas_cluster_get_marker_stat_id(void);
  * (an ascendancy wheel placed on the tree). NULL clears it. Optional export: resolve it by name. */
 NM_API nm_status_t NM_CALL nm_atlas_set_renderer_skip_vtable(const void* vtable);
 
+/* Grid-backed native custom stash tab API (Path A).
+ * Keeps the backing tab as a standard Normal/Premium (12x12) or Quad (24x24) grid tab for vanilla
+ * save safety, hides its original InventoryGrid, mounts an optional procedural DDS backdrop Picture
+ * at child index 0, and creates one real native InventoryGrid slot view per entry via
+ * StashView::CreateSlotGrid + SetCellSize + SetViewRect. Optional exports: resolve by name. */
+typedef struct nm_custom_stash_slot_t {
+    uint32_t col;           /* Backing inventory column (0..gridCols-1). */
+    uint32_t row;           /* Backing inventory row (0..gridRows-1). */
+    uint32_t w_cells;       /* Backing cell width span (typically 1). */
+    uint32_t h_cells;       /* Backing cell height span (typically 1). */
+    float    x_px;          /* Pixel X relative to the stash page. */
+    float    y_px;          /* Pixel Y relative to the stash page. */
+    float    cell_size_px;  /* Rendered cell size in pixels (> 0). */
+    uint32_t flags;         /* Reserved (0). */
+} nm_custom_stash_slot_t;
+
+typedef struct nm_custom_stash_page_info_t {
+    void*    page_handle;   /* StashGridPage* (vtable == ui.vtable_stash_grid_page). */
+    void*    orig_grid;     /* Original 12x12 / 24x24 InventoryGrid* (slot_grids[0]). */
+    uint32_t tab_index;     /* Server stash tab index (page+0x4a4). */
+    uint32_t stash_kind;    /* 0 = personal, 1 = guild. */
+    uint32_t inventory_id;  /* Backing inventory id (page+0x4a0). */
+    uint32_t is_quad;       /* 1 if 24x24 Quad tab, 0 if 12x12 Normal/Premium. */
+    uint32_t is_custom;     /* 1 if custom layout is currently applied to this page. */
+    uint32_t active_slots;  /* Number of injected slot grids currently attached. */
+    float    page_width;    /* Original grid width in pixels. */
+    float    page_height;   /* Original grid height in pixels. */
+} nm_custom_stash_page_info_t;
+
+NM_API nm_status_t NM_CALL nm_custom_stash_get_active_page(
+    uint32_t                        stash_mode,
+    nm_custom_stash_page_info_t*    out_info);
+NM_API nm_status_t NM_CALL nm_custom_stash_apply_layout(
+    void*                           page_handle,
+    const char*                     backdrop_dds_utf8,
+    const nm_custom_stash_slot_t*   slots,
+    uint32_t                        slot_count);
+NM_API nm_status_t NM_CALL nm_custom_stash_clear_layout(void* page_handle);
+
 /* Deferred CoreCLR (.NET 10) bootstrapper (off game thread to avoid DeadlockDetector). */
 NM_API nm_status_t NM_CALL nm_bootstrap_managed_host(
     const char* hostfxr_path_utf8,

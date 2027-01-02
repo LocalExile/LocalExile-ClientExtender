@@ -24,7 +24,7 @@ constexpr std::array<BuildDescriptor, 3> kKnownBuilds = {{
     {NM_BUILD_3_29_3D_328228, "3.29.3d", "e9ba3d31c4d922e1826ef01d02fd22178a001b29e17264b68fc2446efd41f53d", 328228, 0x6af26d5eu, 0x45d6fe8ull},
 }};
 
-constexpr std::array<EmbeddedSymbol, 636> kSymbols3293d = {{
+constexpr std::array<EmbeddedSymbol, 640> kSymbols3293d = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -661,9 +661,13 @@ constexpr std::array<EmbeddedSymbol, 636> kSymbols3293d = {{
     {"ui.crucible_on_weapon_clicked",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x03e6630ull,  "48895c2410574883ec3048c744242814000000"},
     {"ui.crucible_on_back_clicked",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x03e8540ull,  "48895c2408574883ec30488bfa488bd9488b81e8"},
     {"ui.crucible_on_node_pressed",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_LIVE_VERIFIED,    0x03f7bf0ull,  "48895c2410488974241848897c24205541544155"},
+    {"ui.vtable_stash_grid_page",          "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x31ba100ull,  nullptr},
+    {"ui.stash_create_slot_grid",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0b1e4c0ull,  "48895c24104889742420574883ec600f"},
+    {"items.inv_grid_set_cell_size",       "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x02d30c0ull,  "40574883ec2048895c24380f28d1f30f"},
+    {"items.inv_grid_set_view_rect",       "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x02d3d90ull,  "405355565741544883ec30488b81c805"},
 }};
 
-constexpr std::array<EmbeddedSymbol, 636> kSymbols3293c327984 = {{
+constexpr std::array<EmbeddedSymbol, 640> kSymbols3293c327984 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -1300,9 +1304,13 @@ constexpr std::array<EmbeddedSymbol, 636> kSymbols3293c327984 = {{
     {"ui.crucible_on_weapon_clicked",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03e6630ull,  "48895c2410574883ec3048c744242814000000"},
     {"ui.crucible_on_back_clicked",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03e8540ull,  "48895c2408574883ec30488bfa488bd9488b81e8"},
     {"ui.crucible_on_node_pressed",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03f7bf0ull,  "48895c2410488974241848897c24205541544155"},
+    {"ui.vtable_stash_grid_page",          "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x31ba120ull,  nullptr},
+    {"ui.stash_create_slot_grid",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0b1e4c0ull,  "48895c24104889742420574883ec600f"},
+    {"items.inv_grid_set_cell_size",       "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x02d30c0ull,  "40574883ec2048895c24380f28d1f30f"},
+    {"items.inv_grid_set_view_rect",       "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x02d3d90ull,  "405355565741544883ec30488b81c805"},
 }};
 
-constexpr std::array<EmbeddedSymbol, 636> kSymbols3293c328126 = {{
+constexpr std::array<EmbeddedSymbol, 640> kSymbols3293c328126 = {{
     {"frame.state_stack_pass_a",           "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528f40ull,  "48895c241048896c24184889742420"},
     {"frame.state_stack_pass_a_hook",      "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x1528fbfull,  "488b5d284883eb10"},
     {"frame.ingame_tick",                  "frame",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0d54a00ull,  "40534883ec400fb6"},
@@ -1939,9 +1947,13 @@ constexpr std::array<EmbeddedSymbol, 636> kSymbols3293c328126 = {{
     {"ui.crucible_on_weapon_clicked",      "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03e6630ull,  "48895c2410574883ec3048c744242814000000"},
     {"ui.crucible_on_back_clicked",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03e8540ull,  "48895c2408574883ec30488bfa488bd9488b81e8"},
     {"ui.crucible_on_node_pressed",        "ui",           NM_SYM_CODE,         NM_SYM_STATUS_CODE_SHARED,      0x03f7bf0ull,  "48895c2410488974241848897c24205541544155"},
+    {"ui.vtable_stash_grid_page",          "ui",           NM_SYM_VTABLE,       NM_SYM_STATUS_STATIC_VERIFIED,  0x31ba120ull,  nullptr},
+    {"ui.stash_create_slot_grid",          "ui",           NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x0b1e4c0ull,  "48895c24104889742420574883ec600f"},
+    {"items.inv_grid_set_cell_size",       "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x02d30c0ull,  "40574883ec2048895c24380f28d1f30f"},
+    {"items.inv_grid_set_view_rect",       "items",        NM_SYM_CODE,         NM_SYM_STATUS_STATIC_VERIFIED,  0x02d3d90ull,  "405355565741544883ec30488b81c805"},
 }};
 
-constexpr std::array<EmbeddedOffset, 569> kOffsets3293d = {{
+constexpr std::array<EmbeddedOffset, 580> kOffsets3293d = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -2511,9 +2523,20 @@ constexpr std::array<EmbeddedOffset, 569> kOffsets3293d = {{
     {"ui.item_hover_container.primary_popup", 0x2b8u},
     {"ui.item_desc.frame_style",           0x90u},
     {"ui.item_desc.is_compact",            0xf14u},
+    {"ui.stash_page.slot_grids_begin",     0x470u},
+    {"ui.stash_page.slot_grids_end",       0x478u},
+    {"ui.stash_page.needs_refresh",        0x490u},
+    {"ui.stash_page.stash_kind",           0x491u},
+    {"ui.stash_page.inventory_id",         0x4a0u},
+    {"ui.stash_page.tab_index",            0x4a4u},
+    {"items.inv_grid.cell_size_px",        0x2f0u},
+    {"items.inv_grid.view_start_col",      0x5e0u},
+    {"items.inv_grid.view_start_row",      0x5e4u},
+    {"items.inv_grid.view_cols",           0x5e8u},
+    {"items.inv_grid.view_rows",           0x5ecu},
 }};
 
-constexpr std::array<EmbeddedOffset, 569> kOffsets3293c327984 = {{
+constexpr std::array<EmbeddedOffset, 580> kOffsets3293c327984 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -3083,9 +3106,20 @@ constexpr std::array<EmbeddedOffset, 569> kOffsets3293c327984 = {{
     {"ui.item_hover_container.primary_popup", 0x2b8u},
     {"ui.item_desc.frame_style",           0x90u},
     {"ui.item_desc.is_compact",            0xf14u},
+    {"ui.stash_page.slot_grids_begin",     0x470u},
+    {"ui.stash_page.slot_grids_end",       0x478u},
+    {"ui.stash_page.needs_refresh",        0x490u},
+    {"ui.stash_page.stash_kind",           0x491u},
+    {"ui.stash_page.inventory_id",         0x4a0u},
+    {"ui.stash_page.tab_index",            0x4a4u},
+    {"items.inv_grid.cell_size_px",        0x2f0u},
+    {"items.inv_grid.view_start_col",      0x5e0u},
+    {"items.inv_grid.view_start_row",      0x5e4u},
+    {"items.inv_grid.view_cols",           0x5e8u},
+    {"items.inv_grid.view_rows",           0x5ecu},
 }};
 
-constexpr std::array<EmbeddedOffset, 569> kOffsets3293c328126 = {{
+constexpr std::array<EmbeddedOffset, 580> kOffsets3293c328126 = {{
     {"ui.control.children_container",      0xb8u},
     {"ui.control.children_begin",          0xc0u},
     {"ui.control.children_end",            0xc8u},
@@ -3655,6 +3689,17 @@ constexpr std::array<EmbeddedOffset, 569> kOffsets3293c328126 = {{
     {"ui.item_hover_container.primary_popup", 0x2b8u},
     {"ui.item_desc.frame_style",           0x90u},
     {"ui.item_desc.is_compact",            0xf14u},
+    {"ui.stash_page.slot_grids_begin",     0x470u},
+    {"ui.stash_page.slot_grids_end",       0x478u},
+    {"ui.stash_page.needs_refresh",        0x490u},
+    {"ui.stash_page.stash_kind",           0x491u},
+    {"ui.stash_page.inventory_id",         0x4a0u},
+    {"ui.stash_page.tab_index",            0x4a4u},
+    {"items.inv_grid.cell_size_px",        0x2f0u},
+    {"items.inv_grid.view_start_col",      0x5e0u},
+    {"items.inv_grid.view_start_row",      0x5e4u},
+    {"items.inv_grid.view_cols",           0x5e8u},
+    {"items.inv_grid.view_rows",           0x5ecu},
 }};
 
 constexpr std::array<EmbeddedConstant, 18> kConstants3293d = {{

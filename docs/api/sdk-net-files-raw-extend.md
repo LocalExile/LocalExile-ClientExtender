@@ -3,7 +3,7 @@
 
 # Client SDK — Networking, Overlays, Protocol, Stacks, Extend & Raw
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `197`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `204`
 >
 > Typed bidirectional networking (`INetChannel`), GEAL script invocation (`IScriptService`), file overlays (`IFileOverlayService`, `ClientTextEncoding`), opt-in 32-bit stacks (`IStackExtensionService`), wire protocol codecs (`MessageCodec`, `ModEnvelope`), extend registries (`IGealBuiltinRegistry`, `IUiControlRegistry`, `IRulesetRegistry`, `IOpcodeRegistry`, `IContentRegistry`), and gated raw memory/hooks (`IRawMemory`).
 
@@ -60,6 +60,13 @@
 | [`IModRegistryService`](#imodregistryservice) | `interface` | `LocalExile.Client.Sdk` | Host registry exposing structured metadata, health/fault diagnostics, per-mod profiler stats, and live settings access for all loaded LECE client mods. |
 | [`NullModRegistryService`](#nullmodregistryservice) | `class` | `LocalExile.Client.Sdk` | No-op fallback `IModRegistryService` used only as a default interface fallback. |
 | [`DdsCodec`](#ddscodec) | `class` | `LocalExile.Client.Sdk.Assets` | Pure-managed DDS texture codec supporting RGBA8, BGRA8, BGRX8, R8, A8, bitmask, BC1 (DXT1), BC2 (DXT2/3), BC3 (DXT4/5), BC4, BC5, and BC7 (Modes 0..7) decoding, plus Path of Exile 3.29 DX10 RGBA8 `.dds` + `.dds.header` encoding. |
+| [`CustomStashTabSlotDeclaration`](#customstashtabslotdeclaration) | `record` | `LocalExile.Client.Sdk.Engine` | Declarative slot registration for a grid-backed native custom stash tab (Path A). Mods declare items by `Key`, `BaseItemTypeId`, optional `Group`, and ascending `Order` without hardcoding backing grid coordinates or screen pixels. |
+| [`CustomStashTabOptions`](#customstashtaboptions) | `record` | `LocalExile.Client.Sdk.Engine` | Visual and layout options for a named grid-backed custom stash tab. |
+| [`CustomStashTabSlotLayout`](#customstashtabslotlayout) | `record struct` | `LocalExile.Client.Sdk.Engine` | Concrete backing cell mapping and screen-space placement for a single native slot grid. |
+| [`CustomStashTabPageInfo`](#customstashtabpageinfo) | `record struct` | `LocalExile.Client.Sdk.Engine` | Snapshot of the currently active native `StashGridPage` reported by the shim. |
+| [`ICustomStashTabService`](#icustomstashtabservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Manages grid-backed native custom stash tabs (Path A): keeps the backing tab as a vanilla Normal/Premium (`12x12`) or Quad (`24x24`) stash tab for save safety, hides its original grid, mounts a copyright-safe procedural DDS backdrop behind the slots, and creates one real native `InventoryGrid` child per registered slot. |
+| [`NullCustomStashTabService`](#nullcustomstashtabservice) | `class` | `LocalExile.Client.Sdk.Engine` | No-op fallback implementation of `ICustomStashTabService`. |
+| [`CustomStashTabLayoutPlanner`](#customstashtablayoutplanner) | `class` | `LocalExile.Client.Sdk.Engine` | Deterministic multi-mod layout planner and copyright-safe procedural slate-teal engraved stone backdrop generator for Path A grid-backed custom stash tabs. |
 | [`DatColumnType`](#datcolumntype) | `enum` | `LocalExile.Client.Sdk.Engine` | Logical column value types supported by Path of Exile 3.29 `.datc64` tables. |
 | [`DatColumnInfo`](#datcolumninfo) | `record` | `LocalExile.Client.Sdk.Engine` | Schema description of a single column inside a `.datc64` table. |
 | [`DatTableSchemaInfo`](#dattableschemainfo) | `record` | `LocalExile.Client.Sdk.Engine` | Schema layout metadata for a Path of Exile 3.29 `.datc64` table. |
@@ -1504,6 +1511,195 @@ public static class DdsCodec
 ---
 
 ## Namespace `LocalExile.Client.Sdk.Engine`
+
+### `CustomStashTabSlotDeclaration`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CustomStashTabTypes.cs`
+
+Declarative slot registration for a grid-backed native custom stash tab (Path A). Mods declare items by `Key`, `BaseItemTypeId`, optional `Group`, and ascending `Order` without hardcoding backing grid coordinates or screen pixels.
+
+```csharp
+public sealed record CustomStashTabSlotDeclaration(string Key, string BaseItemTypeId, string? Group = null, int Order = 0, int WidthCells = 1, int HeightCells = 1)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Key` | — |
+| `string BaseItemTypeId` | — |
+| `string? Group = null` | — |
+| `int Order = 0` | — |
+| `int WidthCells = 1` | — |
+| `int HeightCells = 1` | — |
+
+---
+
+### `CustomStashTabOptions`
+
+**Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CustomStashTabTypes.cs`
+
+Visual and layout options for a named grid-backed custom stash tab.
+
+```csharp
+public sealed record CustomStashTabOptions(string TabName, StashKind StashKind = StashKind.Personal, float CellSizePx = 0f, float HorizontalGapPx = 12f, float VerticalGapPx = 12f, float GroupGapPx = 28f, float PaddingPx = 28f, bool DrawSlotSockets = true, string? BackdropVfsPath = null)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string TabName` | — |
+| `StashKind StashKind = StashKind.Personal` | — |
+| `float CellSizePx = 0f` | — |
+| `float HorizontalGapPx = 12f` | — |
+| `float VerticalGapPx = 12f` | — |
+| `float GroupGapPx = 28f` | — |
+| `float PaddingPx = 28f` | — |
+| `bool DrawSlotSockets = true` | — |
+| `string? BackdropVfsPath = null` | — |
+
+---
+
+### `CustomStashTabSlotLayout`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CustomStashTabTypes.cs`
+
+Concrete backing cell mapping and screen-space placement for a single native slot grid.
+
+```csharp
+public readonly record struct CustomStashTabSlotLayout(string Key, string BaseItemTypeId, string Group, int Order, int Col, int Row, int WidthCells, int HeightCells, float X, float Y, float CellSizePx)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `string Key` | — |
+| `string BaseItemTypeId` | — |
+| `string Group` | — |
+| `int Order` | — |
+| `int Col` | — |
+| `int Row` | — |
+| `int WidthCells` | — |
+| `int HeightCells` | — |
+| `float X` | — |
+| `float Y` | — |
+| `float CellSizePx` | — |
+
+---
+
+### `CustomStashTabPageInfo`
+
+**Kind:** `record struct` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CustomStashTabTypes.cs`
+
+Snapshot of the currently active native `StashGridPage` reported by the shim.
+
+```csharp
+public readonly record struct CustomStashTabPageInfo(nint PageHandle, nint OriginalGridHandle, uint TabIndex, StashKind StashKind, uint InventoryId, bool IsQuad, bool IsCustom, uint ActiveSlots, float PageWidth, float PageHeight)
+```
+
+**Parameters / Properties:**
+
+| Parameter | Description |
+|---|---|
+| `nint PageHandle` | — |
+| `nint OriginalGridHandle` | — |
+| `uint TabIndex` | — |
+| `StashKind StashKind` | — |
+| `uint InventoryId` | — |
+| `bool IsQuad` | — |
+| `bool IsCustom` | — |
+| `uint ActiveSlots` | — |
+| `float PageWidth` | — |
+| `float PageHeight` | — |
+
+---
+
+### `ICustomStashTabService`
+
+**Kind:** `interface` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CustomStashTabTypes.cs`
+
+Manages grid-backed native custom stash tabs (Path A): keeps the backing tab as a vanilla Normal/Premium (`12x12`) or Quad (`24x24`) stash tab for save safety, hides its original grid, mounts a copyright-safe procedural DDS backdrop behind the slots, and creates one real native `InventoryGrid` child per registered slot.
+
+```csharp
+public interface ICustomStashTabService
+```
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `IDisposable RegisterSlot(string tabName, CustomStashTabSlotDeclaration slot, CustomStashTabOptions? options = null)` | Registers a single custom slot into the named grid stash tab. |
+| `IDisposable RegisterSlots(string tabName, IEnumerable<CustomStashTabSlotDeclaration> slots, CustomStashTabOptions? options = null)` | Registers multiple custom slots into the named grid stash tab as one disposable handle. |
+| `IDisposable ConfigureTab(string tabName, CustomStashTabOptions options)` | Configures visual/layout options for the named grid stash tab. |
+| `IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(string tabName, float pageWidth, float pageHeight, bool isQuad)` | Deterministically computes the current layout for `tabName`. |
+| `IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(string tabName, StashKind stashKind, float pageWidth, float pageHeight, bool isQuad)` | Deterministically computes the current layout for `tabName` and `stashKind`. |
+| `IReadOnlyList<string> GetRegisteredTabNames()` | Returns the currently registered custom stash tab names. |
+| `void SyncActiveTab()` | Synchronizes the currently visible stash tab with registered custom layouts. |
+
+---
+
+### `NullCustomStashTabService`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CustomStashTabTypes.cs`
+
+No-op fallback implementation of `ICustomStashTabService`.
+
+```csharp
+public sealed class NullCustomStashTabService: ICustomStashTabService
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public static readonly NullCustomStashTabService Instance` | Singleton no-op instance. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public IDisposable RegisterSlot(string tabName, CustomStashTabSlotDeclaration slot, CustomStashTabOptions? options = null)` | — |
+| `public IDisposable RegisterSlots(string tabName, IEnumerable<CustomStashTabSlotDeclaration> slots, CustomStashTabOptions? options = null)` | — |
+| `public IDisposable ConfigureTab(string tabName, CustomStashTabOptions options)` | — |
+| `public IReadOnlyList<CustomStashTabSlotLayout> PlanLayout(string tabName, float pageWidth, float pageHeight, bool isQuad)` | — |
+| `public IReadOnlyList<string> GetRegisteredTabNames()` | — |
+| `public void SyncActiveTab()` | — |
+
+---
+
+### `CustomStashTabLayoutPlanner`
+
+**Kind:** `class` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/CustomStashTabTypes.cs`
+
+Deterministic multi-mod layout planner and copyright-safe procedural slate-teal engraved stone backdrop generator for Path A grid-backed custom stash tabs.
+
+```csharp
+public static class CustomStashTabLayoutPlanner
+```
+
+**Constants & Fields:**
+
+| Member | Summary |
+|---|---|
+| `public const int NormalGridCols = 12` | Normal/Premium stash tab backing grid dimensions (`12x12 = 144` cells). |
+| `public const int NormalGridRows = 12` | Normal/Premium stash tab backing grid height. |
+| `public const int QuadGridCols = 24` | Quad stash tab backing grid dimensions (`24x24 = 576` cells). |
+| `public const int QuadGridRows = 24` | Quad stash tab backing grid height. |
+| `public const float MaxOptionPixels = 16384f` | Maximum allowed finite pixel option value to prevent layout overflow. |
+
+**Methods:**
+
+| Method | Summary |
+|---|---|
+| `public static void ValidateOptions(CustomStashTabOptions options)` | Validates option floats and stash kind. |
+| `public static void ValidateDeclaration(CustomStashTabSlotDeclaration? decl)` | Validates a single slot declaration. |
+| `public static IReadOnlyList<CustomStashTabSlotLayout> Plan(IReadOnlyList<CustomStashTabSlotDeclaration> declarations, float pageWidth, float pageHeight, bool isQuad, CustomStashTabOptions options)` | Deterministically orders declarations by `(Group, Order, Key)`, assigns non-overlapping backing `(Col, Row)` cells inside `12x12` or `24x24` (column-major), and centers each group cleanly inside `pageWidth` × `pageHeight`. |
+| `public static byte[] RenderBackdropRgba32(int width, int height, IReadOnlyList<CustomStashTabSlotLayout>? slots, bool drawSlotSockets = true)` | Renders a 100%-original procedural slate-teal engraved stone backdrop (RGBA32) with optional recessed dark-iron/subtle-gold bevelled sockets aligned behind every planned slot. |
+| `public static void EncodeBackdropDds(byte[] rgba, int width, int height, out byte[] ddsBytes, out byte[] headerBytes)` | Encodes an RGBA32 backdrop buffer into PoE 3.29 paired DDS + DDS header bytes. |
+
+---
 
 ### `DatColumnType`
 
