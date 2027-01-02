@@ -14,11 +14,12 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
     private const int MaxCachedIcons = 128;
 
     // Calibrated interior grid margins of PoE's StashPanel in 1600-high virtual UI space,
-    // leaving the top tab strip and bottom search bar uncovered. Views can override any edge
+    // aligned flush to the native 12x12 tab border on left/right/top while leaving the tab
+    // strip and bottom Highlight Items search bar uncovered. Views can override any edge
     // via StashTabViewDefinition.GridInset*.
-    internal const float DefaultGridInsetLeftVirtual = 18f;
-    internal const float DefaultGridInsetRightVirtual = 22f;
-    internal const float DefaultGridInsetTopVirtual = 205f;
+    internal const float DefaultGridInsetLeftVirtual = 21f;
+    internal const float DefaultGridInsetRightVirtual = 19f;
+    internal const float DefaultGridInsetTopVirtual = 196f;
     internal const float DefaultGridInsetBottomVirtual = 328f;
     private const int BackgroundTexSize = 256;
 
@@ -1101,25 +1102,54 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             : slot.TotalStackSize.ToString(System.Globalization.CultureInfo.InvariantCulture);
         string? description = slot.Registration.Description;
 
-        float fontScale = Math.Max(0.7f, scaleY);
-        float estCharW = 8.2f * fontScale;
-        float minWidth = Math.Max(210f * scaleX, (title.Length * estCharW) + (36f * scaleX));
-        if (!string.IsNullOrWhiteSpace(description))
+        float fontScale = Math.Max(0.75f, scaleY);
+        float padX = Math.Max(12f, 16f * scaleX);
+        float padY = Math.Max(7f, 9f * scaleY);
+        float stackGap = Math.Max(4f, 5f * fontScale);
+
+        string stackLabel = "Stack Size:";
+        string hint = slot.IsOccupied
+            ? (slot.MatchingItems.Count > 1
+                ? $"Click to withdraw ({slot.MatchingItems.Count} stacks)"
+                : "Click to withdraw from stash")
+            : "Empty slot";
+
+        // Measure all tooltip strings using ImGui's real font metrics (with fallback estimate on frame 1).
+        OverlayVec2 titleSize = ui.CalcTextSize(title);
+        OverlayVec2 stackLabelSize = ui.CalcTextSize(stackLabel);
+        OverlayVec2 stackValueSize = ui.CalcTextSize(stackValue);
+        OverlayVec2 hintSize = ui.CalcTextSize(hint);
+
+        float lineH = Math.Max(18f * fontScale, Math.Max(titleSize.Y, stackValueSize.Y) + (4f * fontScale));
+        float headerH = Math.Max(28f * fontScale, titleSize.Y + (14f * fontScale));
+        float totalStackW = stackLabelSize.X + stackGap + stackValueSize.X;
+
+        // Word-wrap description lines so long text never clips off the right edge.
+        float maxWrapWidth = Math.Max(220f * scaleX, 340f * scaleX);
+        List<string> descLines = WrapTooltipText(ui, description, maxWrapWidth);
+        float maxDescLineW = 0f;
+        var descLineWidths = new float[descLines.Count];
+        for (int i = 0; i < descLines.Count; i++)
         {
-            minWidth = Math.Max(minWidth, Math.Min(360f * scaleX, (description.Length * estCharW * 0.85f) + (28f * scaleX)));
+            float w = ui.CalcTextSize(descLines[i]).X;
+            descLineWidths[i] = w;
+            if (w > maxDescLineW)
+            {
+                maxDescLineW = w;
+            }
         }
 
-        float padX = Math.Max(8f, 12f * scaleX);
-        float padY = Math.Max(6f, 8f * scaleY);
-        float headerH = Math.Max(24f, 34f * scaleY);
-        float lineH = Math.Max(16f, 22f * scaleY);
-        float contentH = headerH + (padY * 2f) + lineH; // header + stack line
-        if (!string.IsNullOrWhiteSpace(description))
-        {
-            contentH += lineH + (10f * scaleY);
-        }
+        float contentW = Math.Max(220f * scaleX, titleSize.X + (padX * 2f) + (16f * scaleX));
+        contentW = Math.Max(contentW, totalStackW + (padX * 2f));
+        contentW = Math.Max(contentW, maxDescLineW + (padX * 2f));
+        contentW = Math.Max(contentW, hintSize.X + (padX * 2f));
 
-        contentH += lineH + (10f * scaleY); // hint footer + divider
+        float dividerGap = Math.Max(5f, 6f * scaleY);
+        float contentH = headerH + padY + lineH + (dividerGap * 2f) + lineH + padY;
+        if (descLines.Count > 0)
+        {
+            contentH += (dividerGap * 2f) + (descLines.Count * lineH);
+        }
 
         ui.PushStyleColor(OverlayStyleColor.WindowBg, tooltipBg);
         ui.PushStyleColor(OverlayStyleColor.Border, borderCol);
@@ -1131,49 +1161,45 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             ui.BeginTooltip();
             try
             {
-                ui.BeginCanvas("##lece_stash_tooltip_canvas", minWidth, contentH, tooltipBg);
+                ui.BeginCanvas("##lece_stash_tooltip_canvas", contentW, contentH, tooltipBg);
                 try
                 {
                     // Framed dark-bronze header band.
-                    ui.CanvasRect(0f, 0f, minWidth, headerH, headerBg, filled: true);
-                    ui.CanvasLine(0f, headerH, minWidth, headerH, borderCol, 1f);
-                    ui.CanvasRect(0.5f, 0.5f, minWidth - 0.5f, contentH - 0.5f, borderCol, filled: false, thickness: 1f);
+                    ui.CanvasRect(0f, 0f, contentW, headerH, headerBg, filled: true);
+                    ui.CanvasLine(0f, headerH, contentW, headerH, borderCol, 1f);
+                    ui.CanvasRect(0.5f, 0.5f, contentW - 0.5f, contentH - 0.5f, borderCol, filled: false, thickness: 1f);
 
-                    float titleX = Math.Max(padX, (minWidth - (title.Length * estCharW * 0.9f)) * 0.5f);
-                    float titleY = Math.Max(3f, (headerH - (15f * fontScale)) * 0.5f);
+                    float titleX = Math.Max(padX, (contentW - titleSize.X) * 0.5f);
+                    float titleY = Math.Max(2f, (headerH - titleSize.Y) * 0.5f);
                     ui.CanvasText(titleX + 1f, titleY + 1f, theme.StackShadow, title);
                     ui.CanvasText(titleX, titleY, titleCol, title);
 
-                    // Centered "Stack Size: X/Y" line.
+                    // Centered "Stack Size: X/Y" line measured with exact glyph widths (no overlap).
                     float curY = headerH + padY;
-                    string stackLabel = "Stack Size: ";
-                    float totalStackW = (stackLabel.Length + stackValue.Length) * estCharW * 0.85f;
-                    float stackX = Math.Max(padX, (minWidth - totalStackW) * 0.5f);
+                    float stackX = Math.Max(padX, (contentW - totalStackW) * 0.5f);
                     ui.CanvasText(stackX, curY, labelGrey, stackLabel);
-                    ui.CanvasText(stackX + (stackLabel.Length * estCharW * 0.85f), curY, valueWhite, stackValue);
+                    ui.CanvasText(stackX + stackLabelSize.X + stackGap, curY, valueWhite, stackValue);
                     curY += lineH;
 
-                    // Optional blue description line separated by a muted divider.
-                    if (!string.IsNullOrWhiteSpace(description))
+                    // Optional blue wrapped description lines separated by a muted divider.
+                    if (descLines.Count > 0)
                     {
-                        curY += 3f * scaleY;
-                        ui.CanvasLine(padX, curY, minWidth - padX, curY, dividerCol, 1f);
-                        curY += 6f * scaleY;
-                        float descX = Math.Max(padX, (minWidth - (description.Length * estCharW * 0.82f)) * 0.5f);
-                        ui.CanvasText(descX, curY, descBlue, description);
-                        curY += lineH;
+                        curY += dividerGap;
+                        ui.CanvasLine(padX, curY, contentW - padX, curY, dividerCol, 1f);
+                        curY += dividerGap;
+                        for (int i = 0; i < descLines.Count; i++)
+                        {
+                            float descX = Math.Max(padX, (contentW - descLineWidths[i]) * 0.5f);
+                            ui.CanvasText(descX, curY, descBlue, descLines[i]);
+                            curY += lineH;
+                        }
                     }
 
-                    // Muted divider + helper hint.
-                    curY += 3f * scaleY;
-                    ui.CanvasLine(padX, curY, minWidth - padX, curY, dividerCol, 1f);
-                    curY += 6f * scaleY;
-                    string hint = slot.IsOccupied
-                        ? (slot.MatchingItems.Count > 1
-                            ? $"Click to withdraw ({slot.MatchingItems.Count} stacks)"
-                            : "Click to withdraw from stash")
-                        : "Empty slot";
-                    float hintX = Math.Max(padX, (minWidth - (hint.Length * estCharW * 0.78f)) * 0.5f);
+                    // Muted divider + centered helper footer.
+                    curY += dividerGap;
+                    ui.CanvasLine(padX, curY, contentW - padX, curY, dividerCol, 1f);
+                    curY += dividerGap;
+                    float hintX = Math.Max(padX, (contentW - hintSize.X) * 0.5f);
                     ui.CanvasText(hintX, curY, hintMuted, hint);
                 }
                 finally
@@ -1191,6 +1217,47 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
             ui.PopStyleVar(3);
             ui.PopStyleColor(2);
         }
+    }
+
+    private static List<string> WrapTooltipText(IOverlayDraw ui, string? text, float maxLineWidth)
+    {
+        var lines = new List<string>();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return lines;
+        }
+
+        foreach (string paragraph in text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            string trimmed = paragraph.Trim();
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+
+            string[] words = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            string current = string.Empty;
+            foreach (string word in words)
+            {
+                string candidate = current.Length == 0 ? word : $"{current} {word}";
+                if (current.Length > 0 && ui.CalcTextSize(candidate).X > maxLineWidth)
+                {
+                    lines.Add(current);
+                    current = word;
+                }
+                else
+                {
+                    current = candidate;
+                }
+            }
+
+            if (current.Length > 0)
+            {
+                lines.Add(current);
+            }
+        }
+
+        return lines;
     }
 
     private static void DrawCornerFlourishes(IOverlayDraw ui, float x0, float y0, float x1, float y1, float len, uint color, float thickness)
@@ -1299,14 +1366,48 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
     }
 
     /// <summary>
-    /// Generates a seamless 100%-original engraved slate-teal damask/stone background image
-    /// (zero copyrighted assets) reminiscent of classic ARPG specialty stash panels.
+    /// Generates a cohesive, 100%-original engraved slate-teal/verdigris stone background image
+    /// (zero copyrighted assets) with organic stone mottling, delicate low-contrast diamond
+    /// etching, subtle micro-grain, and a smooth radial vignette.
     /// </summary>
     internal static byte[] GenerateProceduralBackgroundRgba32(int size)
     {
         var rgba = new byte[size * size * 4];
         float invSize = 1f / size;
-        float twoPi = MathF.PI * 2f;
+
+        static float Hash2(int ix, int iy)
+        {
+            uint h = (uint)(ix * 374761393 + iy * 668265263);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            h ^= h >> 16;
+            return (h & 0xFFFFu) / 65535f;
+        }
+
+        static float SmoothNoise(float u, float v, int freq)
+        {
+            float fx = u * freq;
+            float fy = v * freq;
+            int x0 = (int)MathF.Floor(fx);
+            int y0 = (int)MathF.Floor(fy);
+            float tx = fx - x0;
+            float ty = fy - y0;
+            tx = tx * tx * (3f - (2f * tx));
+            ty = ty * ty * (3f - (2f * ty));
+
+            int ax0 = ((x0 % freq) + freq) % freq;
+            int ax1 = (ax0 + 1) % freq;
+            int ay0 = ((y0 % freq) + freq) % freq;
+            int ay1 = (ay0 + 1) % freq;
+
+            float n00 = Hash2(ax0, ay0);
+            float n10 = Hash2(ax1, ay0);
+            float n01 = Hash2(ax0, ay1);
+            float n11 = Hash2(ax1, ay1);
+
+            float nx0 = n00 + ((n10 - n00) * tx);
+            float nx1 = n01 + ((n11 - n01) * tx);
+            return nx0 + ((nx1 - nx0) * ty);
+        }
 
         for (int y = 0; y < size; y++)
         {
@@ -1317,29 +1418,32 @@ public sealed class StashTabViewService : IStashTabViewService, IDisposable
                 float u = x * invSize;
                 float dx = (u - 0.5f) * 2f;
 
-                // Soft radial vignette (lighter luminous slate-teal center, darker shadowed edges).
-                float distSq = (dx * dx * 0.85f) + (dy * dy * 0.72f);
-                float vig = Math.Clamp(1f - (distSq * 0.58f), 0.25f, 1.0f);
+                // Smooth dark-fantasy radial vignette.
+                float distSq = (dx * dx * 0.78f) + (dy * dy * 0.68f);
+                float vig = Math.Clamp(1f - (distSq * 0.52f), 0.34f, 1.0f);
 
-                // Symmetric procedural damask / diamond scrollwork lattice (tile-friendly).
-                float sx = MathF.Sin(u * twoPi * 4f);
-                float sy = MathF.Sin(v * twoPi * 4f);
-                float lattice = MathF.Abs(sx * sy);
-                float arch = MathF.Cos((u + v) * twoPi * 2f) * MathF.Cos((u - v) * twoPi * 2f);
-                float swirl = MathF.Sin((u * twoPi * 6f) + MathF.Sin(v * twoPi * 3f)) * 0.5f + 0.5f;
-                float ornament = (lattice * 0.45f) + ((arch * 0.5f + 0.5f) * 0.35f) + (swirl * 0.2f);
-                float ridge = ornament > 0.62f ? (ornament - 0.62f) * 2.1f : 0f;
+                // Multi-octave tileable organic stone mottling (no periodic dot blobs).
+                float n1 = SmoothNoise(u, v, 4);
+                float n2 = SmoothNoise(u, v, 9);
+                float n3 = SmoothNoise(u, v, 19);
+                float stone = (n1 * 0.55f) + (n2 * 0.30f) + (n3 * 0.15f);
 
-                // Subtle deterministic stone grain noise.
-                uint h = (uint)(x * 374761393 + y * 668265263);
-                h = (h ^ (h >> 13)) * 1274126177u;
-                float grain = (((h >> 24) & 0xFFu) / 255f - 0.5f) * 0.08f;
+                // Delicate, ultra-low-contrast etched diamond filigree lines.
+                const float etchFreq = 6f;
+                float d1 = MathF.Abs((((u + v) * etchFreq) % 1f) - 0.5f);
+                float d2 = MathF.Abs((((u - v + 4f) * etchFreq) % 1f) - 0.5f);
+                float line1 = d1 < 0.018f ? 1f - (d1 / 0.018f) : 0f;
+                float line2 = d2 < 0.018f ? 1f - (d2 / 0.018f) : 0f;
+                float etching = Math.Max(line1, line2) * (0.45f + (n2 * 0.55f));
 
-                // Deep slate-teal / verdigris-iron palette (matching dark fantasy ARPG chrome).
-                float lum = Math.Clamp(0.28f + (ridge * 0.24f) + grain, 0.12f, 0.75f) * vig;
-                byte r = (byte)Math.Clamp((int)(lum * 64f + (ridge * 10f * vig)), 0, 255);
-                byte g = (byte)Math.Clamp((int)(lum * 96f + (ridge * 14f * vig)), 0, 255);
-                byte b = (byte)Math.Clamp((int)(lum * 94f + (ridge * 11f * vig)), 0, 255);
+                // Subtle fine stone speckle grain.
+                float grain = (Hash2(x + 17, y + 53) - 0.5f) * 0.055f;
+
+                // Deep refined slate-teal / verdigris-iron surface.
+                float baseLum = Math.Clamp(0.24f + ((stone - 0.5f) * 0.14f) + (etching * 0.055f) + grain, 0.14f, 0.44f) * vig;
+                byte r = (byte)Math.Clamp((int)(baseLum * 54f), 0, 255);
+                byte g = (byte)Math.Clamp((int)(baseLum * 84f), 0, 255);
+                byte b = (byte)Math.Clamp((int)(baseLum * 86f), 0, 255);
 
                 int idx = ((y * size) + x) * 4;
                 rgba[idx] = r;
