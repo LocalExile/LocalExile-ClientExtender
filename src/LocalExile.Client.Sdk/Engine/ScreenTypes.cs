@@ -419,6 +419,24 @@ public interface ISlotAttachment : IDisposable
     event Action? Unmounted { add { } remove { } }
 }
 
+/// <summary>The game's own mode checkboxes on a league card. A card shows only the ones its league offers.</summary>
+/// <remarks>Unreleased.</remarks>
+[Flags]
+public enum StockLeagueModes
+{
+    /// <summary>No stock mode.</summary>
+    None = 0,
+
+    /// <summary>The Hardcore checkbox.</summary>
+    Hardcore = 1 << 0,
+
+    /// <summary>The Solo Self-Found checkbox.</summary>
+    SoloSelfFound = 1 << 1,
+
+    /// <summary>The Ruthless checkbox.</summary>
+    Ruthless = 1 << 2,
+}
+
 /// <summary>
 /// Options for registering a mod mode checkbox inside <see cref="ScreenSlot.LeagueCardModes"/>.
 /// </summary>
@@ -436,7 +454,21 @@ public sealed record LeagueModeCheckboxOptions(
     int Order = 0,
     string? Tooltip = null,
     float NaturalWidth = 220f,
-    Func<string, bool>? LeagueFilter = null);
+    Func<string, bool>? LeagueFilter = null)
+{
+    /// <summary>
+    /// Stock modes that cannot be combined with this one. On each card, checking this checkbox unchecks and disables
+    /// them, and checking one of them unchecks and disables this checkbox. Unchecking lifts the lock.
+    /// </summary>
+    /// <remarks>
+    /// Unreleased. A stock mode stays disabled while any mod's checked checkbox excludes it. The latest change wins, also
+    /// when it comes from <see cref="ILeagueModeRegistration.SetChecked"/>. When the game shows a card with a stock mode
+    /// already checked, the stock mode wins. A card without that checkbox has nothing to lock: Hardcore Allflame is a
+    /// separate card with no Hardcore checkbox, so this checkbox stays available there. This only guides the player: the
+    /// server must still reject the combination.
+    /// </remarks>
+    public StockLeagueModes IncompatibleStockModes { get; init; }
+}
 
 /// <summary>
 /// Handle for a mod mode checkbox registered into <see cref="ScreenSlot.LeagueCardModes"/>.

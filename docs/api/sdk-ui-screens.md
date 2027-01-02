@@ -3,7 +3,7 @@
 
 # Client SDK — UI, Stock Screens & Toasts
 
-> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `73`
+> **Assembly:** `LocalExile.Client.Sdk` · **Public types:** `74`
 >
 > Native `.ui` windows, typed controls (`IUiService`, `IUiWindow`, `IUiControl`, `IButton`, `ILabel`, `ITextBox`, `ICheckBox`, `IClipboardService`), stock panel & slot management (`IScreensService`, `ScreenSlot`, `GamePanel`), and HUD notifications (`IToastService`).
 
@@ -33,6 +33,7 @@
 | [`HudChangedEventArgs`](#hudchangedeventargs) | `record` | `LocalExile.Client.Sdk.Engine` | Event payload of `HudChanged`. |
 | [`SlotAttachmentOptions`](#slotattachmentoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Layout options controlling ordering, sizing, and spacing of an attachment inside a managed `ScreenSlot`. |
 | [`ISlotAttachment`](#islotattachment) | `interface` | `LocalExile.Client.Sdk.Engine` | Handle representing a mod control attached to a managed `ScreenSlot` or raw native control. Disposing detaches and destroys the attachment and reflows remaining siblings. |
+| [`StockLeagueModes`](#stockleaguemodes) | `enum` | `LocalExile.Client.Sdk.Engine` | The game's own mode checkboxes on a league card. A card shows only the ones its league offers. |
 | [`LeagueModeCheckboxOptions`](#leaguemodecheckboxoptions) | `record` | `LocalExile.Client.Sdk.Engine` | Options for registering a mod mode checkbox inside `LeagueCardModes`. |
 | [`ILeagueModeRegistration`](#ileaguemoderegistration) | `interface` | `LocalExile.Client.Sdk.Engine` | Handle for a mod mode checkbox registered into `LeagueCardModes`. Persists per-league checked state across `LeagueOverlay::Fill` card rebuilds. |
 | [`IScreensService`](#iscreensservice) | `interface` | `LocalExile.Client.Sdk.Engine` | Tracks in-game and pre-game screens, active stash tabs, and conflict-free managed auto-flow toolbar slots with automatic re-attachment across area transitions and `LeagueOverlay::Fill` rebuilds. |
@@ -644,6 +645,29 @@ public interface ISlotAttachment: IDisposable
 
 ---
 
+### `StockLeagueModes`
+
+**Kind:** `enum` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ScreenTypes.cs` · **Attributes:** `[Flags]`
+
+The game's own mode checkboxes on a league card. A card shows only the ones its league offers.
+
+> Unreleased.
+
+```csharp
+public enum StockLeagueModes
+```
+
+**Values:**
+
+| Value | Summary |
+|---|---|
+| `None = 0` | No stock mode. |
+| `Hardcore = 1 << 0` | The Hardcore checkbox. |
+| `SoloSelfFound = 1 << 1` | The Solo Self-Found checkbox. |
+| `Ruthless = 1 << 2` | The Ruthless checkbox. |
+
+---
+
 ### `LeagueModeCheckboxOptions`
 
 **Kind:** `record` · **Namespace:** `LocalExile.Client.Sdk.Engine` · **Source:** `LocalExile.Client.Sdk/Engine/ScreenTypes.cs`
@@ -665,6 +689,12 @@ public sealed record LeagueModeCheckboxOptions(string Id, string Caption, bool D
 | `string? Tooltip = null` | Optional hover tooltip text. |
 | `float NaturalWidth = 220f` | Estimated natural caption+box width in virtual units (used for width equalization when simulated). |
 | `Func<string, bool>? LeagueFilter = null` | Optional predicate selecting which league IDs display this checkbox (`null` = all leagues). |
+
+**Properties:**
+
+| Property | Summary |
+|---|---|
+| `public StockLeagueModes IncompatibleStockModes { get; init; }` | Stock modes that cannot be combined with this one. On each card, checking this checkbox unchecks and disables them, and checking one of them unchecks and disables this checkbox. Unchecking lifts the lock. |
 
 ---
 

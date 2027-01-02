@@ -381,7 +381,7 @@ Multiple mods can attach buttons, icon buttons, panels, and toggles to the same 
 | `MapDeviceExteriorRail` | Shared vertical exterior rail outside `MapDevice` / `MapReceptacle` right edge | Visible while the Map Device is open |
 | `CraftingBenchExteriorRail` | Shared vertical exterior rail outside `CraftingBench` / `DynamicCraftingBench` right edge | Visible while the Crafting Bench is open |
 | `LeftPanelExteriorRail` | Shared vertical exterior rail outside generic `LeftSide` panels | Covers World Map (`U`), Social, Challenges, and other left-side panels; automatically yields when a dedicated left-panel rail owns that panel |
-| `LeagueCardModes` | Mode checkbox `StackLayout` inside each `0xdc35` `LeagueCard` on `LeagueOverlay` | Auto-reinjected on every `LeagueOverlay::Fill`, equalizing widths with HC/SSF/Ruthless inside the `500×905` card budget |
+| `LeagueCardModes` | Mode checkbox `StackLayout` inside each `0xdc35` `LeagueCard` on `LeagueOverlay` | Auto-reinjected on every `LeagueOverlay::Fill`, equalizing widths with HC/SSF/Ruthless inside the `500×905` card budget; `IncompatibleStockModes` locks the stock modes an option cannot be combined with |
 | `CreateCharacterBar` | Bottom bar on `CreateCharacterState` | Visible when `LeagueOverlay` is closed or skipped |
 | `MercenaryEncounterActions` | Lower edge of `EncounterMercenaryLoadout` | Visible while `GamePanel.MercenaryEncounter` is open. The hired mercenary loadout is a separate panel. |
 
